@@ -833,3 +833,44 @@ swap 长期占满 2.3G/3.0G，dsh node 常驻 2.5G RSS。
 
 **结论：本机在当前资源状态下无法完成 qlmc 自举构建。基线同样失败，
 与代码无关。**
+
+---
+
+# ✅ 环境阻塞已解除（2026-11-28 复核）—— 上面 6 次失败的结论**不要当成永久状态**
+
+2026-11-28 在本机重跑同一条命令：
+
+```bash
+python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc.exe
+# [qlm] ... (5516288 字节, target=win) | 重编 238078 ms（无条目）
+```
+
+**238 秒成功**，随后 `bootstrap_test.py --strict` 全绿，`qlmc_test.py`
+全过（数字见 `06-status.md` 的 v4.144 小节）。同一台机器、同一个源树。
+
+当时的阻塞条件是**临时资源状态**，现在变了：
+
+| 项 | 2026-11-26 | 2026-11-28 |
+|---|---|---|
+| 根分区 | 94–97% 满（0.9–1.7G 空闲） | **35%（38G 空闲）** |
+| swap | 3.0G 用满 | 12G，用 1.6G |
+| `wine` | 未装（自举尝试卡在 RpcSs） | **已装**（`apt install wine64`） |
+
+## 三条可复用的判据（比结论本身重要）
+
+1. **构建超时先跑基线对照**：`git show HEAD:...` 编一遍。基线也超时 = 环境
+   问题，不要再猜自己的 pass 太慢（v4.142 / v4.143 就因此被误判回退）。
+2. **看 CPU 利用率**：长期 ~56% 是等 swap 换页；~100% 才是真在算。
+3. **看磁盘空闲**：`df -h /` 低于 5% 时，编译（大量临时写）会因 IO 等待
+   拖到不可用，跟在代码里找原因完全是两回事。
+
+## Linux 上跑 qlmc 产物的两个前置
+
+```bash
+apt-get install -y --no-install-recommends wine64 wine   # 跑 qlmc（PE 产物）
+apt-get install -y python3-capstone                      # dumpasm.py 反汇编
+```
+
+`build/speed/run.py` 与 `tests/qlmc_test.py` 都会在缺 `wine` 时**静默跳过**
+`quelmara` 列/用例（`_exe_runner` 直接 `SystemExit`）。看到"只跑了 C"先查这个，
+不要误以为基准通过。

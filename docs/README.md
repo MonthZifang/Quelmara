@@ -34,6 +34,7 @@
 | `perf/ANALYSIS.md` | 性能对比与差距根因 | 具体优化实现 |
 | `handoff/PERF-ROADMAP.md` | 性能优化交接：三大结构阻碍 + 已落地项 + 避坑清单 | vec 内联 5 次失败细节 |
 | `handoff/VEC-INLINE-PLAN.md` | vec 内联布局重启的**可执行步骤 + 验证门槛**（前置 &T 引用语义） | 实测数字（引用 06-status） |
+| `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
 | `08-handoff.md` | 交接：现状、下一步顺序、反复踩的坑、工作流 | 实测数字（引用 06） |
 | `versions/vX.Y.Z/CHANGELOG.md` | 该版本的任务、改动、验证 | 当前状态口径 |

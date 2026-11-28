@@ -68,3 +68,23 @@ if ins.b > 0 and op not in {BINI,CMPI,DIVC,JCMPI}: ucnt[b] += w
 - 只改代价模型，不动分配算法本身（线性扫描 + 8 轮贪心交换保持不变）。
 - 下一步仍是文档记载的三大结构工程：vec 双重访存（需 `&T` 内联布局）、
   寄存器饥饿（需图着色）、调用 ABI。
+
+## 同批文档修正（同一次提交）
+
+| 文件 | 改了什么 |
+|---|---|
+| `docs/08-handoff.md` | §3 原写"qlmc 完全没有泛型、只剩这一个缺口" —— **与事实相反**。v3.73 起 qlmc 原生支持泛型单态化（`fn mx[T](a:T,b:T)` 实测输出 `7 / 2.5`）。改为"`std/` 覆盖率已全绿"，并附可跑的复核命令 |
+| `OPTIMIZATION_SPRINT.md` → `docs/handoff/PERF-SPRINT-NOTES.md` | 原文件在仓库根（违反 `00-convention.md` §1），内容停在 v4.85.0。迁移并加勘误表：其"Auto-Vectorizer v1 已完成、已推送、已接入流水线"**不成立** —— `opt_vectorize`/`run_vectorization_pass` 从未被 `run_pipeline`/`opt_all` 调用，函数体全是 `pass`，是死代码 |
+| `docs/02-language.md` | §3 类型表补 `&T` 引用一行（v4.120 已落地的语言特性，此前只在 `handoff/` 与 `06-status.md` 提到） |
+| `docs/06-status.md` | 修掉第 16 行残留的 `\t` 字面量（`t174_peer_ip` / `test_reactor_dualstack` 被转义事故写坏） |
+| `docs/handoff/PERF-ROADMAP.md` | 末尾 6 次"环境阻塞、本机无法自举"的结论**已过时**。补"已解除"小节：同机同源树 238s 构建成功 + 自举全绿；给出对比表与三条可复用判据（先跑基线对照 / 看 CPU 利用率 / 看磁盘空闲） |
+| `docs/README.md` | 索引补新文件 |
+
+## 复核
+
+```bash
+python tools/dev/check_docs.py      # PASS
+python tools/dev/check_names.py     # PASS
+python tools/dev/check_origin.py    # PASS
+python tools/dev/gen_stdlib_doc.py --check --require-doc   # PASS（71 模块 / 657 公开函数）
+```
