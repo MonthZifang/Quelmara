@@ -10235,6 +10235,89 @@ fn _opt_mod_zero_cmp(fc: FnCtx) {
     }
 }
 
+/// v4.146：**跳转线程化**（jump threading）。
+///
+/// 形状：`JMP A`，而 `A:` 之后（跳过 NOP/LAB）第一条实指令又是 `JMP B`。
+/// 那么 `JMP A` 与 `JMP B` 目标等价 —— 直接把源跳转的目标改成 B，
+/// 省掉一次"跳到 A 再跳到 B"的分支。
+///
+/// 为什么安全：`A` 处没有任何实指令（只有 NOP/LAB 不会发射字节），
+/// 落到 `A` 必然顺序执行到那条 `JMP B`。只改**源跳转**的 imm，
+/// 不打乱任何标签、不改其它边，所以对别的跳转毫无影响。
+///
+/// 实测动机：`b18_insertion`（占全部 >1.5× 项总耗时 42.6%）的插入排序
+/// 内层循环尾部是 `JMP L10 / L10: / JMP L7` —— 每轮多走一次跳转。
+///
+/// 防环：链长封顶 8，并且记住走过的标签 id，撞到重复就停
+/// （A→B→A 这种互指不能无限跟）。
+fn _opt_thread_jumps(ir: vec[Ir]) {
+    let mut i = 0
+    let n = len(ir)
+    while i < n {
+        let ins = ir.get(i)
+        let op = ins.op
+        // **只做无条件 JMP**，条件跳转不做。
+        //
+        // 条件跳转线程化在语义上同样成立（条件成立时也是多走一跳），但实测
+        // 会**改变循环的跳转图**从而让寄存器分配整体重排：`b67_bubble_opt`
+        // 的 `JCMPI` 目标 8→5 之后，`r14/r6/s9` 三处位置互换，54→58.5ms
+        // （+9.6%，5 轮零重叠的真回退）。而 b18 的收益全部来自无条件 JMP
+        // （`JMP 10` → `JMP 7`，跳过一层），跟条件跳转无关。
+        // 所以缩到 JMP：收益保留、回退消失。
+        if op == OP_JMP {
+            let mut target = ins.imm
+            let mut steps = 0
+            let mut seen = vec[int].new(8)
+            let mut go = 1
+            let mut moved = 0
+            while go == 1 && steps < 8 {
+                let at = _lab_index(ir, target)
+                if at < 0 {
+                    go = 0
+                } else {
+                    // 记下走过的标签，防 A→B→A
+                    let mut dup = 0
+                    let mut s = 0
+                    while s < len(seen) {
+                        if seen.get(s) == target {
+                            dup = 1
+                        }
+                        s = s + 1
+                    }
+                    if dup == 1 {
+                        go = 0
+                    } else {
+                        seen.push(target)
+                        // 从标签之后找第一条实指令
+                        let mut j = at + 1
+                        let mut nxt = -1
+                        while j < n {
+                            let w = ir.get(j)
+                            if w.op == OP_LAB || w.op == OP_NOP {
+                                j = j + 1
+                            } else {
+                                nxt = j
+                                j = n
+                            }
+                        }
+                        if nxt >= 0 && ir.get(nxt).op == OP_JMP {
+                            target = ir.get(nxt).imm
+                            moved = 1
+                            steps = steps + 1
+                        } else {
+                            go = 0
+                        }
+                    }
+                }
+            }
+            if moved == 1 && target != ins.imm {
+                ir.set(i, Ir { op: op, dst: ins.dst, a: ins.a, b: ins.b, imm: target })
+            }
+        }
+        i = i + 1
+    }
+}
+
 fn _opt_empty_jumps(ir: vec[Ir]) {
     let mut i = 0
     while i < len(ir) {
@@ -10478,6 +10561,11 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     _opt_dce(fc, use)
     // Late propagation/DCE can expose additional transparent gaps.
     _opt_empty_jumps(ir)
+    // v4.146：跳转线程化。必须放在 `_opt_empty_jumps` **之后** —— 它先把
+    // "跳到自己下一条指令"的空跳转删掉，剩下的 `JMP A; A: JMP B` 才是
+    // 真能省一跳的形状（顺序反了会先串到 B，再由 ej 删源跳转，效果相同
+    // 但多一轮；放后面一次到位）。只改 imm，不动 IR 长度，故不需要重算下标。
+    _opt_thread_jumps(ir)
     // v4.122：非负范围分析 → 无符号常数 div/mod（2 的幂快路径）。放在所有 IR
     // 变换之后，先重算 ndef 保证单定义判定准确。只改 OP_DIVC 的 b 槽子操作码。
     i = 0
