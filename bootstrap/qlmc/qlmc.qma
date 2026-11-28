@@ -10686,6 +10686,28 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
         }
+        // v4.144：**读—改—写**（`acc = acc + x` / `i = i + 1`）的 dst 也是被读的。
+        //
+        // 以前只数 `a`/`b` 两个读槽，于是这类变量每轮"读一次写一次"只被算成
+        // 一次访问 —— 代价**少算一半**，排序时输给"循环外只用一次"的变量，
+        // 被赶到帧槽。落在槽里就是每轮多 `load` + `store` 两次内存往返
+        // （C 的同形状是 0 次），这是热循环里最贵的单点。
+        //
+        // 判据极窄：dst 与 a 或 b **是同一个 vreg** 才算一次额外的读。
+        // 这是"指令既读又写同一处"的定义，不依赖任何别名/类型推断。
+        // 只影响"谁进寄存器"的排序，不改任何 IR 语义。
+        //
+        // **必须排除 dst 槽不是 vreg 的操作码**：跳转类塞的是 jcc 机器码
+        // （0x80..0x8F），XMM 家族塞的是物理槽号。它们的 dst 可能偶然等于
+        // 某个 vreg 编号，误算会白抬一个变量。
+        if ins.dst > 0 && ins.dst < n && (ins.dst == ins.a || ins.dst == ins.b) {
+            if ins.op != OP_JCMP && ins.op != OP_JCMPI &&
+               ins.op != OP_JCMPVLEN && ins.op != OP_JCMPSTR &&
+               ins.op != OP_XMMLD && ins.op != OP_XMMST && ins.op != OP_XMMRR &&
+               ins.op != OP_XMMRI && ins.op != OP_XMMSH {
+                ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
+            }
+        }
         i = i + 1
     }
     let mut round = 0
