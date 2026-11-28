@@ -5392,3 +5392,16 @@ stage-2==stage-3 不动点、错误路径退 2）。几何平均 1.4510 → 1.44
 > 5 轮 A/B 确认两边完全相同（旧 2.4/2.5/2.4/2.4/2.5 vs 新 2.4/2.4/2.5/2.4/2.5），
 > 2.8 ms 是 C 侧噪声。亚毫秒级基准的比值不可用单次全表判定。
 > `≤1.10×` 项 20 → 21（b9_json 3.66×→3.38×）。详见 `versions/v4.146/CHANGELOG.md`。
+
+### v4.147 本地验证更新（比较—分支折叠 CMPI + JZ/JNZ → JCMPI）
+
+`if a < k` / `while a >= k` 每条发 7 条（`cmp`/`setcc`/`movzx`/`store`/`load`/
+`test`/`jcc`），折叠成 `cmp` + `jcc` 两条。`JZ` 翻转条件码、`JNZ` 保持；
+setcc(0x90..0x9F) 与 jcc(0x80..0x8F) 差 0x10，`inv(cc)=cc^1` 对 8 组全成立；
+要求该 vreg **单定义、单使用、非 pinned**。
+
+**判体积收益、速度中性**：全量 76 个 ELF 产物 **412023 → 411191 字节（−832 B）**。
+b22/b28/b23/b44/b18 交错 A/B 各 5 轮**全部区间重叠**；b79 首轮看似回退，
+**7 轮复测确认重叠**（旧 1158.8–1170.8 vs 新 1155.1–1164.4 ms）。
+`qlmc_test.py` **PASS=136 FAIL=0**；`bootstrap_test.py --strict` **PASS**
+（42/42、stage-2==stage-3 不动点、错误路径退 2）。详见 `versions/v4.147/CHANGELOG.md`。
