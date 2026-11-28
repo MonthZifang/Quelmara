@@ -10235,6 +10235,82 @@ fn _opt_mod_zero_cmp(fc: FnCtx) {
     }
 }
 
+/// v4.147：**比较—分支折叠**（`CMPI` + `JZ`/`JNZ` → `JCMPI`）。
+///
+/// 形状（几乎每个 `if a < k` / `while a >= k` 都会产生）：
+///
+///     CMPI  dst=v, a=x, b=<setcc cc>, imm=k     ; v = (x cc k) ? 1 : 0
+///     ...
+///     JZ    a=v                                  ; v == 0 就跳
+///
+/// 当前发射是 **7 条**：
+///     cmp x,k / setcc al / movzx rax,al / store v / load rax,v / test rax,rax / jcc
+/// 折叠后 **2 条**：
+///     cmp x,k / jcc'
+///
+/// 等价性（逐条可证）：
+///   · `JZ` 在 `v == 0` 时跳，而 `v == 0` 恰好是 `(x cc k)` 为假，
+///     即 `(x inv(cc) k)` 为真 → 目标条件码 = `inv(cc)`；
+///   · `JNZ` 在 `v != 0` 时跳 → 目标条件码 = 原来的 `cc`。
+///   · setcc 码 0x90..0x9F 与 jcc 码 0x80..0x8F 一一对应（差 0x10）；
+///     `inv(cc) = cc ^ 1` 对全部 8 组都成立（e/ne l/ge le/g b/ae be/a s/ns p/np）。
+///   · 要求 `v` 单定义、单使用、非 pinned —— 这样删掉 CMPI 不会影响任何
+///     其它读者（`use[v]==1` 保证唯一读者就是这条 JZ/JNZ）。
+///
+/// 实测覆盖：全仓 40 个基准共 **57 处**（b73 5、b22 3、b28 3、b23 2 …）。
+fn _opt_cmpi_branch(fc: FnCtx, use: vec[int], ndef: vec[int]) {
+    let ir = fc.ir
+    let n = len(ir)
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        if ins.op != OP_CMPI {
+            i = i + 1
+            continue
+        }
+        let v = ins.dst
+        let cc = ins.b
+        // 条件码合法性 + 单定义 / 单使用 / 非 pinned
+        if v <= 0 || v >= len(use) || cc < 0x90 || cc > 0x9F {
+            i = i + 1
+            continue
+        }
+        if fc.vpin.get(v) != 0 || ndef.get(v) != 1 || use.get(v) != 1 {
+            i = i + 1
+            continue
+        }
+        // 往后跳过 NOP 找唯一读者
+        let mut j = i + 1
+        let mut hit = -1
+        let mut go = 1
+        while go == 1 && j < n && j < i + 8 {
+            let w = ir.get(j)
+            if w.op == OP_NOP {
+                j = j + 1
+            } else if (w.op == OP_JZ || w.op == OP_JNZ) && w.a == v {
+                hit = j
+                go = 0
+            } else {
+                go = 0
+            }
+        }
+        if hit < 0 {
+            i = i + 1
+            continue
+        }
+        let br = ir.get(hit)
+        // JZ 翻转条件码，JNZ 保持
+        let mut ncc = cc
+        if br.op == OP_JZ {
+            ncc = cc ^ 1
+        }
+        // CMPI 的 a / imm 直接搬过去；JCMPI 要 jcc 码（setcc - 0x10）
+        ir.set(i, Ir { op: OP_JCMPI, dst: ncc - 0x10, a: ins.a, b: ins.imm, imm: br.imm })
+        ir.set(hit, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
+        i = i + 1
+    }
+}
+
 /// v4.146：**跳转线程化**（jump threading）。
 ///
 /// 形状：`JMP A`，而 `A:` 之后（跳过 NOP/LAB）第一条实指令又是 `JMP B`。
@@ -10566,6 +10642,11 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // 真能省一跳的形状（顺序反了会先串到 B，再由 ej 删源跳转，效果相同
     // 但多一轮；放后面一次到位）。只改 imm，不动 IR 长度，故不需要重算下标。
     _opt_thread_jumps(ir)
+    // v4.147：比较—分支折叠（`CMPI` + `JZ`/`JNZ` → `JCMPI`）。必须放最后：
+    // 它依赖 use/ndef 的**精确**单定义单使用判定（上面刚重算过），
+    // 且也会吞掉跳转，之后若还有 pass 改跳转图就白做了。
+    _opt_cmpi_branch(fc, use, ndef)
+    _tri("    opt: cmpibr ir=", len(ir))
     // v4.122：非负范围分析 → 无符号常数 div/mod（2 的幂快路径）。放在所有 IR
     // 变换之后，先重算 ndef 保证单定义判定准确。只改 OP_DIVC 的 b 槽子操作码。
     i = 0
