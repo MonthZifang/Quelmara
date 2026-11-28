@@ -90,3 +90,47 @@
 
 **下一步若要重做**：把折叠限制在**不在循环内**的比较—分支上（`b72` 的回退
 来自循环内），先只处理冷路径，验证全表无回退后再逐步放开。
+
+## 已回退：v4.148 整数标量多使用者拷贝转发（`_opt_copy_int`）
+
+**这次尝试已被完整回退（源码 `git checkout --`），代码不在树上。**
+
+想法：`_opt_copy` 只处理 `use[d]==1`。当 `d` 被多条指令读（循环里每轮读一次
+就是典型），MOV 留着，每条读者都要一条 `mov`。`b18_insertion` 内层循环的
+`MOV dst=100, a=146` 就是（146 是外提的 vec 数据指针，循环里两次 `LOADX a=100`
+都先经这条 mov）。照 `_opt_copy_f64` 的思路推广到整数标量。
+
+**结果：整段 qlmc 测试挂在 `s2_str`**：
+
+```
+[FAIL] s2_str: 输出不同 rc 0 vs 5
+  stage0= b'abc\n3\nabcdef\ntrue\ntrue\n0\nhello, world\n12\nxyxyxyxy\nzzz\n3\ntrue\n'
+  qlmc  = b'abc\n3\nabcdef\ntrue\ntrue\n0\nhello, world\nWineDbg attached...
+           Unhandled exception: page fault on read access to 0x0'
+```
+
+即**静默错编到段错误**（不是编译报错，是产物运行时崩）。基线
+`build/qlmc.exe` 跑同一夹具正常输出 `xyxyxyxy / zzz / 3 / true`，确认是这次
+改动引入的。
+
+### 为什么会错（已定位的方向，供重做时参考）
+
+`_opt_copy_int` 的判据比 f64 版宽松得多，漏掉了两类不能转发的读：
+
+1. **`dst` 槽被读的指令**：`STORE*` 把"要写的值"放 `dst` 槽、`MEMCPYN` 放
+   字节数。这些槽里的 vreg 是**被读**的，但我的"写 d 就拒绝"分支把它们
+   误判成"写 d"，于是既没拒绝、又在执行段把 `dst` 槽替换掉 —— 改坏了
+   存储的值。
+2. **`OP_COPY` / `OP_ZERON` / `OP_RETAGG` 的隐式读写**：这些是聚合搬运，
+   语义上读写整块，按 vreg 槽逐条判会漏。
+
+f64 版之所以安全，是因为它把读者**限定在 `OP_FBIN`/`OP_FCMP` 的 b 槽**
+（白名单，而非黑名单）。整数的读者种类太多，用黑名单必然漏 —— 这正是
+本版失败的原因。
+
+### 教训
+
+**拷贝转发的读者必须用白名单限定，不能用黑名单排除。** 黑名单在新操作码
+或罕见形态上会静默漏判，而漏判的后果是"生成能跑但结果错/崩"的产物。
+下次重做时：先枚举允许转发的 `(opcode, 槽位)` 组合，只列实测确认安全的
+几种（例如 `LOADX`/`STOREX`/`ADD`/`BINI` 的 a/b 槽），其余一律拒绝。
