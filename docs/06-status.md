@@ -5418,3 +5418,29 @@ v4.149 把 `bench/speed/c/b27_sieve.c` 对齐成 `int64_t`（算法/循环/校�
 > 「vec 窄元素槽压缩」（`vec[u8]` 能编过但槽仍是 8 字节）。若将来做了压缩，
 > 这一项的绝对值会再降，但**基准仍应保持两侧同宽度** —— 否则量的是缓存
 > 命中而不是编译器。详见 `versions/v4.149/CHANGELOG.md`。
+
+### v4.151 本地验证更新（修复 v4.132 的编译期越界 —— 覆盖率 49 → 70）
+
+CI 的 Windows job 自 v4.132 起一直红：`qlmc 覆盖率低于基线：21 个模块
+vec index out of bounds (fail-fast)`，覆盖率 49 < 基线 70。
+
+根因：`_nn_loop_induct` 里 `ir.get(_nn_safe_def(ndef, safe, w.b)).op == OP_CONST`
+把可能为 **-1** 的返回值先当下标用，下一行才判 `>= 0`。`_nn_safe_def` 在
+`safe[v]==0` 或 `ndef[v]!=1` 时返回 -1 → `ir.get(-1)` 越界。
+
+**为什么长期没发现**：只有 `std/regex` 等 21 个模块有该形状；全量 76 speed
+基准与 `qlmc_test` 都避开它。唯一能踩到的 `qlmc_coverage.py` 在 Linux 上需要
+`wine`，而本机长期没装 → 本地从未跑到这条门禁。（`08-handoff.md` §4.6
+"验证矩阵少一格那一格就烂掉"的又一例。）
+
+修复：把判据拆成"先取下标、验 `>= 0`、再解引用"。能进分支的情形与原逻辑
+完全一致，只是把"不满足"从崩溃改成正常跳过。
+
+| 项 | 修前 | 修后 |
+|---|---|---|
+| `qlmc_coverage.py` | 49 / 70（FAIL） | **70 / 70（PASS）** |
+| `qlmc_test.py` | PASS=136 | **PASS=136 FAIL=0** |
+| `std/regex.qma` 直编 | `vec index out of bounds` | 成功 |
+
+二分定位：v4.131 OK → **v4.132 FAIL** → 之后全失败，确认为既有缺陷。
+详见 `versions/v4.151/CHANGELOG.md`。

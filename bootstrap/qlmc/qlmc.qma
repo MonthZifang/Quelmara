@@ -11918,9 +11918,19 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                 else { sp = -2 }
                             } else if w.op == OP_ADD && w.a == ivar && w.b > 0 &&
                                       w.b < nv && ndef.get(w.b) == 1 &&
-                                      ir.get(_nn_safe_def(ndef, safe, w.b)).op == OP_CONST {
+                                      // v4.151 修：**先取出 si 并判 >=0，再 ir.get**。
+                                      // 原来把 `ir.get(_nn_safe_def(...)).op == OP_CONST`
+                                      // 直接串在条件里，而 `_nn_safe_def` 在
+                                      // `safe[v]==0`（定义不安全）或 ndef!=1 时**返回 -1**，
+                                      // 于是 `ir.get(-1)` 触发编译期
+                                      // `vec index out of bounds (fail-fast)`。
+                                      // 症状：`std/regex.qma` 等 21 个模块编不过，
+                                      // qlmc 覆盖率门禁 70 → 49（v4.132 起一直红，
+                                      // 但只在 CI 的 Windows job 上暴露，本地长期未跑）。
+                                      _nn_safe_def(ndef, safe, w.b) >= 0 {
                                 let si = _nn_safe_def(ndef, safe, w.b)
-                                if si >= 0 && ir.get(si).imm > 0 {
+                                if si >= 0 && ir.get(si).op == OP_CONST &&
+                                   ir.get(si).imm > 0 {
                                     if sp < 0 { sp = k  step = ir.get(si).imm }
                                     else { sp = -2 }
                                 } else { sp = -2 }
