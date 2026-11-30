@@ -22,17 +22,32 @@ python tools/dev/check_docs.py          # 文档漂移 / 数字单一来源
 
 ## 2. 上手先跑这四条
 
+> **v4.152 起：构建与性能测试一律交给 CI，本地不跑**（见 `05-toolchain.md` §6.1）。
+> 下面这四条里，`bootstrap_test.py --strict` 与 `qlmc_coverage.py` **都要构建
+> qlmc 并跑 wine**，本机会被压垮 —— **这两条改在 CI 上看结果**。
+
+本地可跑的（纯文本扫描，秒级，不 fork 编译器）：
+
 ```bash
 cd <repo>
 git log --oneline -3                    # 确认接的是哪一版
 python tools/dev/check_docs.py          # 文档门禁（最容易被忽略）
-python tests/bootstrap_test.py --strict # 自举是否还成立
-python tools/dev/qlmc_coverage.py       # 覆盖率有没有退化
+python tools/dev/check_names.py
+python tools/dev/check_origin.py
 ```
 
-四条全绿再动代码。**改 `std/` 之后必须补跑**
-`build <夹具> --target native` 与 `--target arm64` —— 主回归在 Windows 上，
-覆盖不到 ELF 后端（v3.15 就是这么把 CI 打红的，见 §4.6）。
+CI 上的（push 之后自动跑）：
+
+```bash
+gh run list --limit 5                   # 看 ci / bench 最近几轮
+# ci 的 windows job：PE 回归 + bootstrap --strict + qlmc_coverage（70/70）
+# ci 的 linux job：对拍四件套 + C 后端 + 自研 ELF 回归（含 A64 模拟器）
+# bench job：76 项 × 多语言的权威基准
+```
+
+全绿再动代码。**改 `std/` 之后 CI 的 linux job 会补跑**
+`--target native` 与 `--target arm64` —— 主回归在 Windows 上，覆盖不到
+ELF 后端（v3.15 就是这么把 CI 打红的，见 §4.6）。
 
 ## 3. 剩余缺口
 
@@ -163,18 +178,25 @@ p.mod_id = 131151930794504     ← 同一个地址，而且同一函数里两次
 
 ### 5.1 一个版本 = 一次完整流程
 
+> **v4.152 起的分工**：本地只做「改代码 + 文本类门禁」，**构建/回归/基准全部
+> 由 push 后的 CI 跑**。下表里标 ☁ 的在 CI 上做。
+
 ```
-改代码 → 重建 qlmc
-       → 验证功能
-       → python tests/bootstrap_test.py --strict（必须全 PASS + 不动点）
-       → 写差分夹具 + 注册进 tests/qlmc_test.py
-       → python tests/run_win_tests.py（全量回归）
-       → 文档门禁（check_names / check_origin / check_docs / gen_stdlib_doc）
-       → 写 docs/versions/vX.Y/CHANGELOG.md
-       → 改 VERSION + 上调 BASELINE（如果覆盖率涨了）
-       → 更新 docs/06-status.md（加 §3.10x 小节）
-       → 提交 → 推送 → 验证 TREE MATCH
+改代码（本地，编辑器 / read+edit）
+  → 本地跑文本类门禁：check_docs / check_names / check_origin
+  → 写 CHANGELOG + 改 VERSION + 更新 06-status.md（本地）
+  → 提交 + 推送（本地）
+  → ☁ CI 自动跑：ci.yml（门禁 + 对拍四件套 + PE 回归 + bootstrap --strict
+                        + qlmc_coverage + C 后端 + ELF/A64）
+  → ☁ CI 自动跑：bench.yml（76 项 × 多语言权威基准）
+  → 看 gh run list；红了就按日志改，绿了才算这版完成
+  → 需要补夹具时：写 tests/*.qma + 注册进 tests/qlmc_test.py（本地可写，
+    验证交给 CI 的 qlmc_test 步骤）
 ```
+
+**不再在本地做的事**（会压垮本机，见 `05-toolchain.md` §6.1）：
+重建 qlmc、`bootstrap_test.py --strict`、`run_win_tests.py`、
+`qlmc_coverage.py`、全量 `bench/speed/run.py`。
 
 ### 5.2 数字的单一出处
 

@@ -1522,24 +1522,63 @@ CPU，把噪声变成红。基线模式（`--check`）只在**有对应基线的
 
 超时 30 分钟。本机没有 gcc/WSL，Linux 侧只能在 CI 上验证。
 
+### 6.1 **构建与性能测试一律在 CI 上做**（v4.152 起的硬约定）
+
+用户要求：**所有构建和性能测试都推到 GitHub，由 CI 跑**，不在本地跑。原因是
+本机是共享小机器（内存 5.4 GB + swap，多个 agent 进程共存），实测多次出现：
+
+| 现象 | 后果 |
+|---|---|
+| 自举构建峰值 ~1.7 GB，多线程更甚 | 与其它进程争内存，触发 `spawn ENOMEM`（连 `echo` 都起不来） |
+| 全量 76 基准 × min-of-3 | 2 小时以上，期间机器基本不可用 |
+| 内存耗尽时连 `git` 都 fork 失败 | 无法提交/推送，会话被迫中断 |
+
+CI runner 是干净环境（`windows-latest` / `ubuntu-latest`），内存与 CPU 都远好于
+本机，且能拿到**权威数字**（`bench/speed/RESULTS.md` 与 `06-status.md` §7 的
+口径都以 CI 为准）。
+
+**因此本地只做不耗资源的事**：
+
+| 允许在本地做 | 必须在 CI 做 |
+|---|---|
+| `read` / `edit` / `git status` / `git diff` | 自举构建（`qlm_cli.py build bootstrap/qlmc/...`） |
+| `python tools/dev/check_*.py`（纯文本扫描，秒级） | `tests/bootstrap_test.py --strict` |
+| 单个模块定点编译 `-lib`（十几秒） | `tests/run_win_tests.py` / `run_native_tests.sh` |
+| 按需 `tests/qlmc_test.py` | 全量基准（`bench/speed/run.py`） |
+| | `tools/dev/qlmc_coverage.py`（需 wine，70 模块逐个编译） |
+
+**触发方式**：`git push origin master` 即自动触发 `ci.yml` + `bench.yml`
+（`bench.yml` 的路径过滤覆盖 `bench/**`、`bootstrap/qlmc/**`、`tools/stage0/**`）。
+看结果：
+
+```bash
+gh run list --limit 5
+gh run watch <run-id>
+gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs | grep -E "PASS=|FAIL="
+```
+
+> **代价（诚实记录）**：CI 一轮 `ci` 约 12 分钟、`bench` 约 13 分钟，比本地慢。
+> 但换来的是"不会把机器压垮"和"数字有权威口径"——2026-11-29 那次 `spawn ENOMEM`
+> 连续卡了 3 个 goal round，什么都没干成，代价比等 CI 大得多。
+
 ## 7. 本地开发循环
 
 ```bash
-# 改完代码的最小验证
-python tests/run_win_tests.py            # 主回归
+# 改完代码的最小验证（**不跑构建/基准**，见 §6.1）
 python tools/dev/check_docs.py           # 文档门禁（改了文档必跑）
+python tools/dev/check_names.py
+python tools/dev/check_origin.py
+python tests/qlmc_test.py                # 按需；纯 Python 驱动，中等开销
 
-# 动 parser / 自举相关
-python tests/lexdiff.py && python tests/parsediff.py && python tests/bodydiff.py
-
-# 性能改动
-python tools/stage0/qlm_cli.py bench bench/p0_bench.qma --runs 5 --update-baseline
-
-# 改了 parser / 降级（模糊测试抓崩溃，2 分钟一批）
-python tools/stage0/qlm_cli.py fuzz tests/t64_math.qma --cases 64 --seed 1
-python tools/dev/bench_gate.py --check            # 门禁：与基线比（改完先跑这个）
-python tools/dev/bench_gate.py --update           # 确认无回归后再更新基线
+# 其余全部交给 CI：push 之后看 gh run list
+git push origin master
+gh run list --limit 5
 ```
+
+> 旧的本地循环（`run_win_tests.py`、`bench_gate.py`、全量 `bench/speed/run.py`）
+> 仍然可用，但**只在本机内存充裕时**手动跑；默认走 CI。
+> `bench_gate.py --update` 仍可用来更新本机基线，但那不是权威口径。
+
 
 ## 8. 发布与推送
 
