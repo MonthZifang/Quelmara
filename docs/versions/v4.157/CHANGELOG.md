@@ -65,3 +65,16 @@
   v4.148/4.150/4.153 三次失败都是"跨槽改写范围过大"）。
 - 剩余最大比值项仍是结构性缺口（无循环展开 / 无自动向量化 / 寄存器池 7 个），
   见 `docs/handoff/PERF-ROADMAP.md` 与 `docs/07-gaps.md`。
+
+---
+
+## 附：本版的 CI 权威结果（bench 首次三平台全绿）
+
+`bench` workflow 在 v4.156 修掉 macOS 时钟分辨率假红后**首次全绿**
+（windows 12m57s / linux 12m59s / macOS 4m52s），几何平均
+**qlm/C = 1.504**（v4.156 为 1.512），>1.5× 项 **30 → 29**。
+
+同时把 `b70_lin_search` 的 11× 定性了：**是 C 侧自动向量化，不是 qlmc 代码生成**。
+同一份 C 源码本机三测：`gcc -O2` 811 ms、`-O2 -march=native` **127 ms（6.4×）**、
+`-O2 -fno-tree-vectorize` 828 ms —— CI runner 的默认 target 含 AVX2，所以 C 拿了
+6.4×，qlmc 是标量编译器补不上。详见 `../06-status.md` 的 v4.157 小节。
