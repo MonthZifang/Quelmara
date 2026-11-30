@@ -10399,6 +10399,32 @@ fn _opt_empty_jumps(ir: vec[Ir]) {
     }
 }
 
+fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
+    let nv = len(fc.vloc)
+    let n = len(ir)
+    let mut i = 0
+    while i + 1 < n {
+        let d1 = ir.get(i)
+        let d2 = ir.get(i + 1)
+        if (d1.op == OP_ADD || d1.op == OP_SUB) &&
+           (d2.op == OP_ADD || d2.op == OP_SUB) {
+            let t = d1.dst
+            let v = d2.dst
+            if t > 0 && t < nv && v > 0 && v < nv && t != v &&
+               fc.vpin.get(t) == 0 && ndef.get(t) == 1 && use.get(t) == 1 &&
+               _ty_is_agg(fc.vty.get(t)) == 0 && fc.vty.get(t) == TY_INT &&
+               _ty_is_agg(fc.vty.get(v)) == 0 && fc.vty.get(v) == TY_INT &&
+               d1.a == v && d1.b != t && d1.b != v && d2.a == t &&
+               d2.b != v && d2.b != t {
+                ir.set(i, Ir { op: d1.op, dst: v, a: v, b: d1.b, imm: d1.imm })
+                ir.set(i + 1, Ir { op: d2.op, dst: v, a: v, b: d2.b, imm: d2.imm })
+                use.set(t, 0)
+            }
+        }
+        i = i + 1
+    }
+}
+
 // ---------------------------------------------------------------------------
 // v4.154：`(x & M) == 0` → `test x, M`（省掉 `and` 的目的寄存器）
 // ---------------------------------------------------------------------------
@@ -10739,6 +10765,10 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // `use`/`ndef` 刚在 10670 附近重算过，判据（单定义/单使用）才准。
     // 只改/删既有指令、不动 IR 长度，故不需要再重算下标。
     _opt_and_test(fc, ir, use, ndef)
+    // v4.157：链式累加融合 `t = v +/- x; v = t +/- y` → `v = v +/- x; v = v +/- y`。
+    // 放在 `_opt_and_test` 之后：两者都只改既有指令、不改 IR 长度，
+    // 且 `use`/`ndef` 刚在上面重算过。省掉一次寄存器搬移。
+    _opt_chain_add(fc, ir, use, ndef)
     // v4.146：跳转线程化。必须放在 `_opt_empty_jumps` **之后** —— 它先把
     // "跳到自己下一条指令"的空跳转删掉，剩下的 `JMP A; A: JMP B` 才是
     // 真能省一跳的形状（顺序反了会先串到 B，再由 ej 删源跳转，效果相同
