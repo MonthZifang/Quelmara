@@ -38,7 +38,9 @@ DEFAULT_CONFIG = {
             "reuse_port": True, "backpressure": "drop"},
     "memory": {"arena_default": False, "heap_limit_mb": 512},
     "build": {"opt": "speed", "lto": True, "target": "native",
-              "bounds_check": True},
+              # v4.155：qlmc 帧槽上限（64..512）。0 = 用 qlmc 的编译期默认 416。
+              # 由 qlm_cli 的 build 子命令透传给 qlmc 的 --slot-limit。
+              "bounds_check": True, "slot_limit": 0},
 }
 
 # 文件命名契约（唯一权威，见 docs/EXTENSIONS.md）

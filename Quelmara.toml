@@ -26,3 +26,7 @@ opt     = "speed"
 lto     = true
 target  = "native"
 bounds_check = true      # false = 去掉定长数组的越界检查（更快，但越界即 UB）
+# 帧槽上限（个 8 字节槽，64..512）。0 = 用 qlmc 的编译期默认 416。
+# 某函数报"局部变量/聚合超出帧"时可在这里放宽，不必改编译器源码。
+# 临时槽池按 (512 - slot_limit) 自动收缩，所以调大它等于拿临时槽换变量槽。
+slot_limit = 0

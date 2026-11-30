@@ -41,6 +41,9 @@ IS_WIN = os.name == "nt"
 # v4.45：qlmc 的堆上限（MB）。None = 不传，用 qlmc 的编译期默认。
 # 由 main() 按"命令行 > Quelmara.toml"决定。
 HEAP_MB = None
+# v4.155：qlmc 的帧槽上限（个 8 字节槽）。None = 不传（qlmc 默认 416）。
+# 由 main() 按"命令行 > Quelmara.toml [build] slot_limit"决定。
+SLOT_LIMIT = None
 # v4.46：[build] bounds_check。None = 不传（qlmc 默认开）。
 NO_BOUNDS = None
 # v4.49：逐基准的 bounds_check 覆盖表。
@@ -69,19 +72,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def heap_mb_from_toml():
-    """读 `Quelmara.toml` 的 `[memory] heap_limit_mb`，返回 MB；没配就 None。
+def _toml_int(cfg_path, section, key, minimum=1):
+    """从 `Quelmara.toml` 读一个整数字段；没配 / 读不到 / 不合规都返回 None。
 
-    v4.45：qlmc 自己没有 toml 解析器（`_read_text` 走 Win32 API，Linux 上
-    不可用），所以由**这个跨平台脚本**读配置，再用 `--heap-mb` 传给 qlmc。
-    命令行给了 `--heap-mb` 的话以命令行为准（见 main）。
+    v4.155：qlmc 自己没有 toml 解析器（`_read_text` 走 Win32 API，Linux 上
+    不可用），所以由**这个跨平台脚本**读配置，再用命令行参数传给 qlmc。
+    这里统一处理 `[memory] heap_limit_mb` 与 `[build] slot_limit` 两个字段，
+    免得再各写一份 while 循环（原来的 `heap_mb_from_toml` 就是那么写的）。
     """
-    cfg = os.path.join(ROOT, "Quelmara.toml")
-    if not os.path.exists(cfg):
+    if not os.path.exists(cfg_path):
         return None
     sect = None
     try:
-        with open(cfg, encoding="utf-8") as f:
+        with open(cfg_path, encoding="utf-8") as f:
             for line in f:
                 line = line.split("#", 1)[0].strip()
                 if not line:
@@ -89,18 +92,35 @@ def heap_mb_from_toml():
                 if line.startswith("[") and line.endswith("]"):
                     sect = line[1:-1].strip()
                     continue
-                if sect != "memory":
-                    continue
-                if "=" not in line:
+                if sect != section or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
-                if k.strip() != "heap_limit_mb":
+                if k.strip() != key:
                     continue
                 n = int(v.strip())
-                return n if n > 0 else None
+                return n if n >= minimum else None
     except (OSError, ValueError):
         return None
     return None
+
+
+def heap_mb_from_toml():
+    """读 `[memory] heap_limit_mb`，返回 MB；没配就 None。"""
+    return _toml_int(os.path.join(ROOT, "Quelmara.toml"), "memory",
+                     "heap_limit_mb")
+
+
+def slot_limit_from_toml():
+    """读 `[build] slot_limit`（帧槽上限，64..512）；0 / 没配 → None。
+
+    v4.155：qlmc 的帧槽上限原来是硬编码 416，超了直接 `exit(2)`。现在
+    可以在这里调，脚本用 `--slot-limit` 传给 qlmc。
+    """
+    n = _toml_int(os.path.join(ROOT, "Quelmara.toml"), "build", "slot_limit",
+                  minimum=64)
+    if n is None or n > 512:
+        return None
+    return n
 OUT = os.path.join(ROOT, "build", "speed")
 
 # 基准表：(id, 一句话说明)
@@ -447,6 +467,9 @@ def build_all(langs, only):
                 # v4.45：把 Quelmara.toml 的 [memory] heap_limit_mb 传给 qlmc
                 if HEAP_MB:
                     cmd += ["--heap-mb", str(HEAP_MB)]
+                # v4.155：把 [build] slot_limit（帧槽上限）传给 qlmc
+                if SLOT_LIMIT:
+                    cmd += ["--slot-limit", str(SLOT_LIMIT)]
                 # 逐基准覆盖：默认关检查以匹配 C/Go 的无检查基线；
                 # 仅 b70_lin_search 实测关检查会 +28% 回退，保留其检查。
                 # 显式 --no-bounds-check（NO_BOUNDS=True）时全部关。
@@ -723,6 +746,9 @@ def main():
     ap.add_argument("--heap-mb", type=int, default=None,
                     help="传给 qlmc 的堆上限（MB）。不填则读 Quelmara.toml "
                          "的 [memory] heap_limit_mb")
+    ap.add_argument("--slot-limit", type=int, default=None,
+                    help="传给 qlmc 的帧槽上限（64..512）。不填则读 "
+                         "Quelmara.toml 的 [build] slot_limit")
     args = ap.parse_args()
     OUT = os.path.abspath(args.output_dir)
     args.output_dir = OUT
@@ -747,6 +773,12 @@ def main():
     if HEAP_MB:
         print(f"[heap] 堆上限 {HEAP_MB} MB"
               f"（{'命令行 --heap-mb' if args.heap_mb else 'Quelmara.toml'}）")
+    # v4.155：帧槽上限，同样"命令行 > Quelmara.toml > 不传"
+    global SLOT_LIMIT
+    SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
+    if SLOT_LIMIT:
+        print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
+              f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")
 
     built, notes = build_all(args.langs, args.only)
     for k, v in notes.items():

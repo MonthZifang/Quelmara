@@ -1236,9 +1236,27 @@ opt          = "speed"
 lto          = true
 target       = "native"
 bounds_check = true      # false = 去掉定长数组越界检查（更快，越界即 UB）
+slot_limit   = 0         # qlmc 帧槽上限（64..512）；0 = 编译器默认 416
 ```
 
 默认值定义在 `tools/stage0/qlm.py:33` `DEFAULT_CONFIG`。
+
+### 2.1 编译器自身的可调限制（v4.155）
+
+qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行调，不必改编译器源码：
+
+| 限制 | 默认 | 配置键 | qlmc 命令行 | 说明 |
+|---|---|---|---|---|
+| 堆上限 | 64 MB | `[memory] heap_limit_mb` | `--heap-mb N` | 编译期 mmap/VirtualAlloc 的字节数，封顶 2 GiB |
+| 帧槽上限 | 416 槽 | `[build] slot_limit` | `--slot-limit N` | 单个函数的局部变量+聚合槽数，64..512 |
+
+**帧槽上限为什么重要**：`_st_units` 一旦超限就 `exit(2)` 并打印"局部变量/聚合超出帧"。
+历史上三个 emit 函数（`_emit_ir` / `_lower_builtin` / `_emit_f64`）就是因为贴着
+416 而被迫**把大分支拆成独立函数**（v3.90 实测 417 就编不过自己）。
+调大它可以少拆函数；代价是临时值溢出池按 `512 - slot_limit` 自动收缩。
+
+命令行优先级高于配置文件；`bench/speed/run.py` 从 `Quelmara.toml` 读出这两个值
+再传给 qlmc（qlmc 自己没有 toml 解析器）。
 
 ## 3. `src/` 三类资源
 

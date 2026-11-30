@@ -816,6 +816,23 @@ const SW_NOBOUNDS = 9
 /// lowering/codegen 进度追踪（`--trace` 打开）。1 = 开。
 /// 用途：stage-2 出问题时能看到它卡在哪个函数、哪个阶段（否则完全静默）。
 const SW_TRACE = 10
+/// v4.155：帧槽上限（个 8 字节槽）。0 = 用编译期默认 `SLOT_TEMP`。
+///
+/// **为什么需要可配**：`SLOT_TEMP = 416` 是硬编码的，`_st_units` 一旦超了
+/// 就 `exit(2)`（"局部变量/聚合超出帧"）。这个限制一路造成三处别扭：
+/// `_emit_ir` / `_lower_builtin` / `_emit_f64` 都得把分支**拆成独立函数**
+/// 才能让各自帧不超 416（v3.90 实测 417 就编不过自己）。用户要求的
+/// "把限制性问题改成可在配套文件里自定义" 正是指这类。
+///
+/// 现在由 `--slot-limit N` 设置，`run.py` 从 `Quelmara.toml`
+/// `[build] slot_limit` 读出来传进去。上限仍是 `MAX_SLOT`(512)，
+/// 因为分配器的临时槽池按它开（再大要同时改 `MAX_SLOT`）。
+///
+/// **槽位 7**：StaticWord 表里 `8..55` 是泛型模板表（`SW_GT_BASE + GT_MAX*4`），
+/// `0..6` 与 `8..10`、`63` 都已被占。7 是唯一连续空闲的低位槽 ——
+/// v4.155 第一版写成 11，直接踩进模板表，自举不动点当场 FAIL
+/// （模板表被覆盖 → 泛型展开位置错乱）。改槽位前先看这张表。
+const SW_SLOTLIM = 7
 const SW_GT_N = 5
 const SW_GT_BASE = 8
 const GT_STRIDE = 4
@@ -4478,6 +4495,30 @@ const MAX_VAR = 64          // 变量最多占 64 个寄存器位（其余落槽
 const SLOT_TEMP = 416
 const MAX_SLOT = 512
 
+/// v4.155：**有效**帧槽上限。`--slot-limit N` 设了就用它（夹在
+/// `[64, MAX_SLOT]`），否则用编译期默认 `SLOT_TEMP`。
+///
+/// 用户要求的"限制性问题改成可自定义"：416 是历史值，`_st_units` 超了直接
+/// `exit(2)`。给出运行时开关后，遇到"某函数要 420 格"不必再改源码重编编译器，
+/// 调 `Quelmara.toml [build] slot_limit` 即可。
+///
+/// **上限仍是 MAX_SLOT**：分配器的临时槽池 (`MAX_SLOT - SLOT_TEMP`) 与
+/// `_alloc_var` 的 `baked`/`sent` 表都按 512 开；只放大 `SLOT_TEMP` 而不同步
+/// 放大这两处会越界。真要大改，见 `docs/07-gaps.md` 的"栈探测"条目。
+fn _slot_limit() -> int {
+    let v = mem_load64(static_word(SW_SLOTLIM), 0)
+    if v <= 0 {
+        return SLOT_TEMP
+    }
+    if v < 64 {
+        return 64
+    }
+    if v > MAX_SLOT {
+        return MAX_SLOT
+    }
+    return v
+}
+
 // 运行库例程在 rt 里的槽号
 const RT_PINT = 0
 const RT_PSTR = 1
@@ -5128,10 +5169,12 @@ fn _ty_arr_len(ty: int) -> int {
 
 fn _st_units(fc: FnCtx, n: int) -> int {
     let s = fc.cells.get(C_ST)
-    if s + n > SLOT_TEMP {
-        eprint("qlmc: 局部变量/聚合超出帧（" + (SLOT_TEMP).to_str() + " 个 8 字节槽）")
+    let lim = _slot_limit()
+    if s + n > lim {
+        eprint("qlmc: 局部变量/聚合超出帧（" + lim.to_str() + " 个 8 字节槽）")
         eprint("  当前函数：" + fc.names.get(fc.fns.get(fc.cells.get(C_CFI)).name))
         eprint("  需要 " + (s + n).to_str() + " 个槽（已用 " + s.to_str() + "，本次要 " + n.to_str() + "）")
+        eprint("  可用 --slot-limit N 或 Quelmara.toml [build] slot_limit 放宽（上限 " + MAX_SLOT.to_str() + "）")
         exit(2)
     }
     fc.cells.set(C_ST, s + n)
@@ -11406,7 +11449,10 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
         i = i + 1
     }
     let tbase = fc.cells.get(C_ST)
-    let tpool = MAX_SLOT - SLOT_TEMP
+    // v4.155：临时槽池大小跟着**有效**上限走（`--slot-limit` 可调）。
+    // 槽号是 `-(tbase + s + 1)`，tbase <= lim，所以 lim + tpool = MAX_SLOT
+    // 保证最深的槽号也不超过 MAX_SLOT（`baked`/`send` 表按它开）。
+    let tpool = MAX_SLOT - _slot_limit()
     let send = fc.send
     i = 0
     while i < tpool {
@@ -22937,7 +22983,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -23306,6 +23352,15 @@ fn main() {
                 exit(2)
             }
             _set_heap_mb(mb)
+        }
+        if a[i] == "--slot-limit" && i + 1 < len(a) {
+            let sl = a[i + 1].to_int()
+            if sl < 64 || sl > MAX_SLOT {
+                eprint("qlmc: --slot-limit 取值 64.." + MAX_SLOT.to_str() +
+                       "（得到 " + a[i + 1] + "）")
+                exit(2)
+            }
+            mem_store64(static_word(SW_SLOTLIM), 0, sl)
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
