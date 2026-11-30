@@ -109,3 +109,5 @@ python tools/stage0/qlm_cli.py version     # 版本、后端与优化/工具能�
 
 > 文档规则见 [`docs/00-convention.md`](docs/00-convention.md)：实测数字只出现在
 > `06-status.md` 与各版本 `CHANGELOG.md`；能力断言须有文档证据；一次任务一个版本文件夹。
+>
+> ![Quelmara 仓库分析报告](https://raw.githubusercontent.com/MonthZifang/analyze/main/site/assets/analysis.svg)
