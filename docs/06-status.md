@@ -5444,3 +5444,21 @@ vec index out of bounds (fail-fast)`，覆盖率 49 < 基线 70。
 
 二分定位：v4.131 OK → **v4.132 FAIL** → 之后全失败，确认为既有缺陷。
 详见 `versions/v4.151/CHANGELOG.md`。
+
+### v4.152 约定更新（构建与性能测试一律由 CI 承担）
+
+用户要求：以后所有构建/性能测试都推到 GitHub 由 CI 跑。本机是共享小机器
+（5.4 GB 内存 + swap，多 agent 共存），自举构建峰值 ~1.7 GB，实测多次触发
+`spawn ENOMEM`（连 `echo`/`git` 都 fork 失败），2026-11-29 那次连续卡了
+**3 个 goal round**。CI runner 内存/CPU 远好于本机，且 `bench.yml` 本就是
+基准数字的权威口径。
+
+本地只保留**纯文本类门禁**（`check_docs` / `check_names` / `check_origin`，
+秒级、不 fork 编译器）与**按需** `qlmc_test.py`；其余（自举构建、
+`bootstrap_test --strict`、`run_win_tests.py`、`qlmc_coverage.py`、全量基准）
+全部走 `git push` 后的 CI。详见 `05-toolchain.md` §6.1 与
+`08-handoff.md` §2 / §5.1。
+
+**v4.151 的 CI 权威结果**（验证该约定可行）：`ci` 三 job 全绿
+（windows 11m42s、linux 3m40s、perf 33s），其中 windows job 的
+`qlmc 覆盖 std/` 为 **70 / 70 PASS**（修复前 49）；`bench` 12m54s success。
