@@ -271,7 +271,16 @@ BUILD_COMMANDS = []
 
 
 class BenchmarkError(RuntimeError):
-    """A failed process/protocol is not a performance measurement."""
+    """基准协议/运行错误。`transient` 为真表示"值得重试一次"。
+
+    v4.156：加 `transient` 是为了把**时钟分辨率**与真协议错误分开 ——
+    macOS arm64 的 CLOCK_MONOTONIC 只有约 41.7 ns 分辨率，b75 这类
+    ~350 ns 的负载会偶发测出 0，重跑一次即可，不该让整个 bench job 红。
+    """
+
+    def __init__(self, message, transient=False):
+        super().__init__(message)
+        self.transient = transient
 
 
 def run_once(exe, args=None, sample_mem=False, timeout=DEFAULT_TIMEOUT):
@@ -326,8 +335,24 @@ def parse_out(out):
         raise BenchmarkError("protocol: expected one integer nanosecond line after T")
     ns = int(lines[i + 1])
     if ns <= 0:
-        raise BenchmarkError("protocol: nanoseconds must be positive")
+        # v4.156：**不是协议错误，是时钟分辨率问题**。
+        #
+        # macOS（arm64 runner）的 `CLOCK_MONOTONIC` 分辨率约 41.7 ns
+        # （24 MHz 时基），而 b75_fib_matrix 这类负载本体只有 300–400 ns：
+        # 负载跑完时刻与 T0 落在同一个 tick 时，差值就是 0。
+        # 这不是被测程序写错了，重跑一次几乎必然拿到非零值。
+        #
+        # 以前这里直接抛 BenchmarkError → 整格 FAIL → 整个 bench job 红，
+        # 把真正的性能信号盖掉（v4.150/v4.153/v4.154 三次红都是它，
+        # 而那三次一个是纯文档提交）。标成 transient，由 measure() 重试。
+        raise BenchmarkError("protocol: nanoseconds must be positive",
+                             transient=True)
     return "\n".join(lines[:i]), ns
+
+
+# 单轮最多重跑几次"时钟分辨不出"的瞬间。3 次足以穿过 41.7 ns 的量化误差，
+# 又不至于让一个真·空负载把 CI 卡住。
+TRANSIENT_RETRIES = 3
 
 
 def measure(cmd, reps, sample_mem=False, timeout=DEFAULT_TIMEOUT):
@@ -338,10 +363,23 @@ def measure(cmd, reps, sample_mem=False, timeout=DEFAULT_TIMEOUT):
         record = {"round": index + 1}
         result["rounds"].append(record)
         try:
-            dt, mem, out = run_once(cmd[0], cmd[1:], sample_mem=sample_mem,
-                                    timeout=timeout)
-            record.update(wall_ns=int(dt * 1e9), peak_bytes=mem, stdout=out)
-            ck, ns = parse_out(out)
+            attempt = 0
+            while True:
+                try:
+                    dt, mem, out = run_once(cmd[0], cmd[1:],
+                                            sample_mem=sample_mem,
+                                            timeout=timeout)
+                    record.update(wall_ns=int(dt * 1e9), peak_bytes=mem,
+                                  stdout=out)
+                    ck, ns = parse_out(out)
+                    break
+                except BenchmarkError as exc:
+                    # 只有明确标了 transient 的（时钟分辨率）才重跑
+                    if not getattr(exc, "transient", False) or \
+                       attempt >= TRANSIENT_RETRIES:
+                        raise
+                    attempt += 1
+                    record["retries"] = attempt
             record.update(checksum=ck, ns=ns)
             if reference is not None and ck != reference:
                 raise BenchmarkError("checksum changed between rounds")
