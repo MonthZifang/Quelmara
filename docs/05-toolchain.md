@@ -1237,6 +1237,7 @@ lto          = true
 target       = "native"
 bounds_check = true      # false = 去掉定长数组越界检查（更快，越界即 UB）
 slot_limit   = 0         # qlmc 帧槽上限（64..512）；0 = 编译器默认 416
+c_march      = ""        # 仅 bench：C/C++ 侧 -march=<值>；"" = 编译器默认档
 ```
 
 默认值定义在 `tools/stage0/qlm.py:33` `DEFAULT_CONFIG`。
@@ -1249,14 +1250,32 @@ qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行�
 |---|---|---|---|---|
 | 堆上限 | 64 MB | `[memory] heap_limit_mb` | `--heap-mb N` | 编译期 mmap/VirtualAlloc 的字节数，封顶 2 GiB |
 | 帧槽上限 | 416 槽 | `[build] slot_limit` | `--slot-limit N` | 单个函数的局部变量+聚合槽数，64..512 |
+| C 侧 ISA 档 | 编译器默认 | `[build] c_march` | `run.py --c-march ARCH` | **只影响 bench**：给 C/C++ 加 `-march=<ARCH>` |
 
 **帧槽上限为什么重要**：`_st_units` 一旦超限就 `exit(2)` 并打印"局部变量/聚合超出帧"。
 历史上三个 emit 函数（`_emit_ir` / `_lower_builtin` / `_emit_f64`）就是因为贴着
 416 而被迫**把大分支拆成独立函数**（v3.90 实测 417 就编不过自己）。
 调大它可以少拆函数；代价是临时值溢出池按 `512 - slot_limit` 自动收缩。
 
-命令行优先级高于配置文件；`bench/speed/run.py` 从 `Quelmara.toml` 读出这两个值
+命令行优先级高于配置文件；`bench/speed/run.py` 从 `Quelmara.toml` 读出这些值
 再传给 qlmc（qlmc 自己没有 toml 解析器）。
+
+### 2.2 为什么需要 `c_march`（v4.158）
+
+基准里 C 与 qlmc 的比值长期被**两侧 ISA 档位不同**污染。CI 的 ubuntu runner 上
+`cc` 默认 target 已含 AVX2，于是 C 侧被自动向量化，而 qlmc 是**标量**编译器。
+本机实测同一份 `bench/speed/c/b70_lin_search.c`：
+
+| 编译方式 | 耗时 | 说明 |
+|---|---|---|
+| `gcc -O2` | 811 ms | 标量（本机默认 target 无 AVX2 收益） |
+| `gcc -O2 -march=x86-64-v2` | 805 ms | SSE2 基线，仍是标量 |
+| `gcc -O2 -march=x86-64-v3` | **127 ms** | AVX2，`vpcmpeqq` 一次比 4 个元素（6.3×） |
+| `gcc -O2 -fno-tree-vectorize` | 828 ms | 与 `-O2` 相同 → 差的就是向量化 |
+
+`b70` 在 CI 上显示 11× 完全是这一条；本机同源只有 1.08×。
+把 `c_march` 设成 `x86-64-v2` 就能把 C 侧拉回基线 ISA，得到"纯代码生成质量"
+的比值。**默认留空**，保持历史上"各家默认档"的口径，不悄悄改既有数字。
 
 ## 3. `src/` 三类资源
 

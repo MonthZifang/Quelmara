@@ -44,6 +44,10 @@ HEAP_MB = None
 # v4.155：qlmc 的帧槽上限（个 8 字节槽）。None = 不传（qlmc 默认 416）。
 # 由 main() 按"命令行 > Quelmara.toml [build] slot_limit"决定。
 SLOT_LIMIT = None
+# v4.158：C 侧的 ISA 档位（`-march=...`）。"" = 不加，用编译器默认档。
+# 由 main() 按"命令行 > Quelmara.toml [build] c_march"决定。
+# 用途：把 C 侧从"runner 默认档（含 AVX2）"降到基线档，做**同 ISA 表**比较。
+C_MARCH = ""
 # v4.46：[build] bounds_check。None = 不传（qlmc 默认开）。
 NO_BOUNDS = None
 # v4.49：逐基准的 bounds_check 覆盖表。
@@ -70,6 +74,35 @@ if IS_WIN:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _toml_str(cfg_path, section, key):
+    """从 `Quelmara.toml` 读一个字符串字段；没配 / 读不到都返回 ""。
+
+    v4.158：与 `_toml_int` 同一个扫描逻辑，只是不做 int() 转换。用于
+    `[build] c_march` 这类"档位名"字段（`x86-64-v2` / `armv8-a` 等）。
+    """
+    if not os.path.exists(cfg_path):
+        return ""
+    sect = None
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    sect = line[1:-1].strip()
+                    continue
+                if sect != section or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() != key:
+                    continue
+                return v.strip().strip('"').strip("'")
+    except OSError:
+        return ""
+    return ""
 
 
 def _toml_int(cfg_path, section, key, minimum=1):
@@ -121,6 +154,17 @@ def slot_limit_from_toml():
     if n is None or n > 512:
         return None
     return n
+
+
+def c_march_from_toml():
+    """读 `[build] c_march`（C 侧 `-march=` 档位）；没配 → ""。
+
+    v4.158：留空 = 不加 `-march`，用编译器默认档（历史口径）。
+    设成 `x86-64-v2` 之类就能把 C 侧钉到基线 ISA，与标量的 qlmc 同表比较。
+    """
+    return _toml_str(os.path.join(ROOT, "Quelmara.toml"), "build", "c_march")
+
+
 OUT = os.path.join(ROOT, "build", "speed")
 
 # 基准表：(id, 一句话说明)
@@ -443,17 +487,35 @@ def find_zig():
 
 
 def cc_command():
-    """返回 (名字, 命令前缀列表)；找不到返回 (None, None)。"""
+    """返回 (名字, 命令前缀列表)；找不到返回 (None, None)。
+
+    v4.158：可选地把 C 侧的 **ISA 档位**钉死（`[build] c_march` / `--c-march`）。
+
+    为什么需要：CI 的 `cc` 在 ubuntu runner 上默认 target 已含 AVX2，于是 C 侧
+    自动向量化（`b70_lin_search` 一次比 4 个元素），而 qlmc 是**标量**编译器
+    补不上 —— b70 因此显示 11×。本机实测同一份源码三种编法：
+
+        gcc -O2                      811 ms
+        gcc -O2 -march=native        127 ms   （6.4×，vpcmpeqq）
+        gcc -O2 -fno-tree-vectorize  828 ms   （与 -O2 相同 → 差的就是向量化）
+
+    把 `c_march` 设成基线档（例如 `x86-64-v2`）就能让两侧站在**同一张 ISA 表**
+    上比较，得到"纯代码生成质量"的比值；留空则维持历史上"各家默认档"口径。
+    这是用户要求的"把限制性问题改成可在配套文件里自定义"，不锁死任何一方。
+
+    环境变量 `CC` 优先：显式给了就原样用（用户自己负责档位），不再追加 `-march`。
+    """
     env = os.environ.get("CC")
     if env:
         return env.split()[0], env.split()
+    march = ["-march=" + C_MARCH] if C_MARCH else []
     zig = find_zig()
     if zig:
-        return "zig cc", [zig, "cc", "-O2"]
+        return "zig cc", [zig, "cc", "-O2"] + march
     for cand in ("gcc", "clang", "cc"):
         p = shutil.which(cand)
         if p:
-            return cand, [p, "-O2"]
+            return cand, [p, "-O2"] + march
     return None, None
 
 
@@ -659,9 +721,11 @@ def _find(*names):
 
 EXTRA_LANGS = {
     # Prefer the explicitly configured C++ toolchain; CI uses zig c++ on Windows.
+    # v4.158：C++ 侧也遵守 `[build] c_march`，否则 C 与 C++ 会在不同 ISA 表上。
     "cpp": (".cpp", lambda: os.environ.get("CXX") or _find("g++", "clang++")(),
             lambda cc, src, out: ([cc, "c++"] if os.path.basename(cc).lower() in ("zig", "zig.exe") else [cc]) +
-                                  ["-O2", "-I", os.path.join(HERE, "c"), "-o", out, src], False),
+                                  ["-O2"] + (["-march=" + C_MARCH] if C_MARCH else []) +
+                                  ["-I", os.path.join(HERE, "c"), "-o", out, src], False),
     # Rust：bench/*.rs 里自己做了单调时钟，rustc -O
     "rust": (".rs", _find("rustc"),
              lambda cc, src, out: [cc, "-O", "-o", out, src], False),
@@ -787,6 +851,9 @@ def main():
     ap.add_argument("--slot-limit", type=int, default=None,
                     help="传给 qlmc 的帧槽上限（64..512）。不填则读 "
                          "Quelmara.toml 的 [build] slot_limit")
+    ap.add_argument("--c-march", default=None, metavar="ARCH",
+                    help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
+                         "Quelmara.toml 的 [build] c_march；两者都没有就不加")
     args = ap.parse_args()
     OUT = os.path.abspath(args.output_dir)
     args.output_dir = OUT
@@ -817,6 +884,14 @@ def main():
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")
+    # v4.158：C 侧 ISA 档位（同 ISA 表比较用）。留空 = 编译器默认档。
+    global C_MARCH
+    C_MARCH = (args.c_march if args.c_march is not None
+               else c_march_from_toml()) or ""
+    if C_MARCH:
+        print(f"[march] C 侧 -march={C_MARCH}"
+              f"（{'命令行 --c-march' if args.c_march is not None else 'Quelmara.toml'}）"
+              " —— 与标量 qlmc 同 ISA 表比较")
 
     built, notes = build_all(args.langs, args.only)
     for k, v in notes.items():
