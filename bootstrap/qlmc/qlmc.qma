@@ -12066,6 +12066,194 @@ fn _loop_def1(ir: vec[Ir], h: int, e: int, x: int) -> int {
 
 // safe[v] = 唯一定义下标 + 1。只接受无地址逃逸、循环外的单定义临时值。
 // 所有回边覆盖的定义，以及能被前向跳转绕过的定义，都被排除。
+/// v4.169：**收敛型循环的下界证明**（`while x > 0 { ... x = x / D ... }`）。
+///
+/// ## 为什么需要它
+///
+/// `_nn_loop_induct` 证的是"有上界的计数循环"（`i < hi`）。但
+/// `digit_sum` / `count_ones` 这类**收敛型**循环的守卫是 `x > 0` / `x != 0`
+/// —— 上界上什么也证不出，于是循环里的 `x % 10` / `x / 10` 一直走有符号
+/// 魔数链（每轮多 `sar r,63` + `xor` + `sub` 三条符号修正，结果还要用
+/// 两条恢复）。实测 `b78_sum_digits` 2.57× 就是它。
+///
+/// ## 核心洞察：**不需要上界，也不需要入口常量**
+///
+/// 无符号 div/mod 只要求"**被除数非负**"。而循环体内的 `v` 非负这件事，
+/// 由**守卫本身**保证 —— 只要"进入体内必然先过守卫"：
+///
+/// **A. 未旋转**（回边 `JMP`，守卫在头、分支出循环）：
+///
+///     LAB head
+///     JCMPI cc, v, 0, L_exit      ; 落空进体
+///     <body>
+///     JMP head
+///
+/// 进体时 `!cc`：cc=`jle`(0x8E) ⇒ `v > 0`；cc=`je`(0x84) ⇒ `v != 0`。
+///
+/// **B. 已旋转**（v4.167 之后**这是常态**，回边本身就是条件跳转）：
+///
+///     JMP L_test                  ; 入口也先测
+///     LAB head
+///     <body>
+///     LAB L_test
+///     JCMPI cc, v, 0, head        ; cc 真 ⇒ 回体
+///
+/// 回体时 `cc`：cc=`jg`(0x8F) ⇒ `v > 0`；cc=`jne`(0x85) ⇒ `v != 0`。
+///
+/// 两种形态都要求"**进入体内时 v 严格为正**"。因此只要证明
+///
+///   ① **指向 `head` 的跳转只有这一条回边** —— 否则 `continue` 之类会
+///      绕过守卫直达体头，`v > 0` 就不成立了；
+///   ② 体内对 `v` 的写**恰好一处**，且是"非负进 → 非负出"的收敛：
+///      `v = v / D`（`D >= 2`）或 `v = v >> k`（`k > 0`）—— 含
+///      `v = t` 这种"先算临时值再拷回"的常见降级形态（`t` 单定义且满足
+///      同一条件）；
+///   ③ `v` 没被取址（`_nn_escaped == 0`），排除别名绕写；
+///
+/// 则体内恒 `v >= 0`。**不需要**循环外的初始值非负 —— 守卫已经管住了。
+///
+/// ## 保守性
+///
+/// 写点多于一处就放弃（多一处可能就是 `v = v + 1`）。
+/// 只认 `v/D` 与 `v>>k`：`v - c` 也保下界但需额外证明 `c <= v`，本版不做。
+fn _nn_loop_down(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+                 cv: vec[int], safe: vec[int], dn: vec[int]) {
+    let ir = fc.ir
+    let nv = len(fc.vloc)
+    let n = len(ir)
+    let mut i = 0
+    while i < n {
+        let jm = ir.get(i)
+        let h0 = _lab_index(ir, jm.imm)
+        if _nn_jump(jm.op) == 1 && h0 >= 0 && h0 < i && h0 + 1 < i {
+            let mut ivar = 0
+            let mut ok = 0
+            if jm.op == OP_JMP {
+                // ---- 形态 A：守卫在头、分支出循环 ----
+                let mut gi = h0
+                let mut guard = ir.get(gi)
+                while gi <= h0 + 3 && (guard.op == OP_NOP || guard.op == OP_LAB) {
+                    gi = gi + 1
+                    if gi > h0 + 3 { break }
+                    guard = ir.get(gi)
+                }
+                let gt = _lab_index(ir, guard.imm)
+                if (guard.op == OP_JCMPI || guard.op == OP_JCMP) &&
+                   guard.b == 0 && gt > i && guard.a > 0 &&
+                   (guard.dst == 0x8E || guard.dst == 0x84) {
+                    ivar = guard.a
+                    ok = 1
+                }
+            } else {
+                // ---- 形态 B：回边即守卫（旋转后的常态）----
+                if (jm.op == OP_JCMPI || jm.op == OP_JCMP) &&
+                   jm.b == 0 && jm.a > 0 && (jm.dst == 0x8F || jm.dst == 0x85) {
+                    ivar = jm.a
+                    ok = 1
+                }
+            }
+            // ① 指向 head 的跳转必须只有这一条（否则能绕过守卫直达体头）
+            if ok == 1 {
+                let mut k = 0
+                while k < n {
+                    if k != i {
+                        let w = ir.get(k)
+                        if _nn_jump(w.op) == 1 && w.imm == jm.imm { ok = 0 }
+                    }
+                    k = k + 1
+                }
+            }
+            if ok == 1 && ivar > 0 && ivar < nv && _nn_escaped(fc, ivar) == 0 {
+                // ② 体内恰好一处写，且保非负
+                let mut nw = 0
+                let mut bad = 0
+                let mut k = h0
+                while k < i {
+                    let w = ir.get(k)
+                    if w.dst == ivar && _opt_writes(w.op) == 1 {
+                        nw = nw + 1
+                        if _nn_keep_nonneg(ir, w, ivar, ndef) == 0 { bad = 1 }
+                    }
+                    k = k + 1
+                }
+                if nw == 1 && bad == 0 {
+                    nn.set(ivar, 1)
+                    // **不能写 `safe`**：`safe` 的语义是"唯一安全定义、且位于
+                    // 每个使用之前"，循环携带变量的写点在体尾，永远不满足
+                    // `safe[d] < use+1`。改用一个独立标记 `dn`（down-proven
+                    // non-negative），只让标记循环用它放行，不喂给
+                    // `_nn_propagate` —— 否则传播会把"体内非负"错当成
+                    // "全函数非负"（循环外它可能是负的）。
+                    dn.set(ivar, 1)
+                    _nn_loop_derive_down(ir, nv, ndef, dn, nn, h0, i, ivar)
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// `w`（写在 `ivar` 上）是否"非负进 → 非负出"？
+///
+/// 认三种：`ivar / D`（D>=2）、`ivar >> k`（k>0）、`ivar = t` 而 `t` 在循环内
+/// 单定义且本身满足前者（`x = x / 10` 在 qlmc 里就是 `t = x / 10; x = t`）。
+fn _nn_keep_nonneg(ir: vec[Ir], w: Ir, ivar: int, ndef: vec[int]) -> int {
+    if w.op == OP_DIVC && w.a == ivar && w.imm >= 2 &&
+       (w.b == OP_DIV || w.b == SUB_DIVU) {
+        return 1
+    }
+    if w.op == OP_BINI && w.a == ivar && (w.b == OP_SHR || w.b == OP_SAR) && w.imm > 0 {
+        return 1
+    }
+    if w.op == OP_MOV && w.a > 0 && w.a < len(ndef) && ndef.get(w.a) == 1 {
+        // 反查 `t` 的唯一处定义
+        let mut k = 0
+        let mut hit = -1
+        while k < len(ir) {
+            let x = ir.get(k)
+            if x.dst == w.a && _opt_writes(x.op) == 1 {
+                if hit >= 0 { return 0 }
+                hit = k
+            }
+            k = k + 1
+        }
+        if hit < 0 { return 0 }
+        let t = ir.get(hit)
+        if t.op == OP_DIVC && t.a == ivar && t.imm >= 2 &&
+           (t.b == OP_DIV || t.b == SUB_DIVU) { return 1 }
+        if t.op == OP_BINI && t.a == ivar &&
+           (t.b == OP_SHR || t.b == OP_SAR) && t.imm > 0 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+/// 把已证"恒非负"的 `iv` 在循环 `[h,e]` 内派生的单定义临时值也标成非负。
+fn _nn_loop_derive_down(ir: vec[Ir], nv: int, ndef: vec[int], dn: vec[int],
+                        nn: vec[int], h: int, e: int, iv: int) {
+    let mut i = h
+    while i <= e {
+        let ins = ir.get(i)
+        let d = ins.dst
+        if d > 0 && d < nv && d != iv && ndef.get(d) == 1 && nn.get(d) == 0 {
+            let mut good = 0
+            if ins.op == OP_DIVC && ins.a == iv && ins.imm >= 2 { good = 1 }
+            if ins.op == OP_BINI && ins.a == iv {
+                if ins.b == OP_SHR || ins.b == OP_SAR { good = 1 }
+                if ins.b == OP_SHL { good = 1 }
+                if ins.b == OP_AND && ins.imm >= 0 { good = 1 }
+                if ins.b == OP_MUL && ins.imm > 0 { good = 1 }
+            }
+            if ins.op == OP_MOV && ins.a == iv { good = 1 }
+            if good == 1 {
+                nn.set(d, 1)
+                dn.set(d, 1)
+            }
+        }
+        i = i + 1
+    }
+}
+
 fn _nn_safe(fc: FnCtx, ndef: vec[int], safe: vec[int]) {
     let ir = fc.ir
     let nv = len(fc.vloc)
@@ -12931,6 +13119,14 @@ fn _opt_divc_unsigned(fc: FnCtx, ndef: vec[int]) {
         cv.push(SENT)
         i = i + 1
     }
+    // v4.169：`dn` = "只在循环体内非负"（下降型归纳证明），与 `nn` 区分开 ——
+    // `nn` 是"全函数非负"，可以喂给 `_nn_propagate`；`dn` 只在标记时放行。
+    let dn = vec[int].new(nv)
+    i = 0
+    while i < nv {
+        dn.push(0)
+        i = i + 1
+    }
     _nn_safe(fc, ndef, safe)
     _nn_propagate(fc, ndef, nn, ub, cv, safe)
     // v4.130：LCG 归纳（在传播之后；把循环携带的 seed 补成已证非负）。
@@ -12939,12 +13135,26 @@ fn _opt_divc_unsigned(fc: FnCtx, ndef: vec[int]) {
     // 派生的单定义临时值（i*i / 3*i / i+step）也重新传播上界。
     _nn_loop_induct(fc, ndef, nn, ub, cv, safe)
     _nn_propagate(fc, ndef, nn, ub, cv, safe)
+    // v4.169：**只依赖下界的循环归纳**（`while x > 0 { x = x / D }` 形态）。
+    // 与 `_nn_loop_induct` 互补：那个证的是"有上界的计数循环"，这个证的是
+    // "单调递减到 0 的循环" —— 后者在上界上什么也证不出，但只要能证
+    // 下界 >= 0，循环里的 `x % D` / `x / D` 就能走无符号快路径。
+    _nn_loop_down(fc, ndef, nn, ub, cv, safe, dn)
+    _nn_propagate(fc, ndef, nn, ub, cv, safe)
     // ---- 标记无符号 DIVC（2 的幂 → and/shr；其它 → 无符号魔数）----
     i = 0
     while i < len(ir) {
         let ins = ir.get(i)
+        // `safe.get(a) > 0 && safe.get(a) < i + 1` 是"唯一且在每次使用之前
+        // 定义"的判据，循环携带变量永远不满足 —— 但 `dn` 项已经单独论证过
+        // "体内恒非负"，那个论证与具体指令位置无关，所以对它跳过这条。
+        let mut okpos = 0
+        if ins.a > 0 && ins.a < nv {
+            if safe.get(ins.a) > 0 && safe.get(ins.a) < i + 1 { okpos = 1 }
+            if ins.a < len(dn) && dn.get(ins.a) == 1 { okpos = 1 }
+        }
         if ins.op == OP_DIVC && ins.a > 0 && ins.a < nv &&
-           safe.get(ins.a) > 0 && safe.get(ins.a) < i + 1 && nn.get(ins.a) == 1 &&
+           okpos == 1 && nn.get(ins.a) == 1 &&
            ins.imm >= 2 {
             // 2 的幂：沿用 v4.122 的原判据（包括 imm = 2^31 的 LCG 更新）。
             // 非 2 的幂：v4.130 新增，限 imm < 2^31（魔数公式的定义域）。
