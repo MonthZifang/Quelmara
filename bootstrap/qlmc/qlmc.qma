@@ -10474,6 +10474,44 @@ fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
         }
         i = i + 1
     }
+    // ---- v4.170：`v = v + t; v = v + imm` 的 BINI 形态 ----
+    //
+    // 上面那条只认"两条 ADD/SUB"。但 `s = s + i*2 + 1` 在 qlmc 里降级成
+    //
+    //     BINI t, i, MUL, 2      ; t = i*2
+    //     ADD  r, s, t           ; r = s + t      ← 临时值
+    //     BINI s, r, ADD, 1      ; s = r + 1
+    //
+    // 发射出来每轮多两次寄存器搬移（`mov r9, r13` / `mov r13, r9`）。
+    // 这里把 `ADD r, v, t` 的 dst 直接改成 `v`，下游 `BINI s, r, ADD, 1`
+    // 的基址也改成 `v` —— 于是变成 `ADD v, v, t; BINI v, v, ADD, 1`，
+    // 两条指令、零搬移，与 C 的 `add rdx, rax; add rdx, 1` 一致。
+    //
+    // 判据（与上一条同源，全部形状级）：
+    //   · `r` 是临时值、单定义、单使用，使用者就是紧邻的那条 BINI；
+    //   · 第一条是 `ADD/SUB r, v, t`（`a == v`），且 `t != v`、`t != r`；
+    //   · 第二条是 `BINI dst, r, OP_ADD/OP_SUB, imm`，且 `dst == v`；
+    //   · `v` 是 vpin 变量或单定义临时值（两种都能安全改写 dst）。
+    i = 0
+    while i + 1 < n {
+        let d1 = ir.get(i)
+        let d2 = ir.get(i + 1)
+        if (d1.op == OP_ADD || d1.op == OP_SUB) && d2.op == OP_BINI &&
+           (d2.b == OP_ADD || d2.b == OP_SUB) {
+            let r = d1.dst
+            let v = d1.a
+            if r > 0 && r < nv && v > 0 && v < nv && r != v &&
+               fc.vpin.get(r) == 0 && ndef.get(r) == 1 && use.get(r) == 1 &&
+               _ty_is_agg(fc.vty.get(r)) == 0 && fc.vty.get(r) == TY_INT &&
+               _ty_is_agg(fc.vty.get(v)) == 0 && fc.vty.get(v) == TY_INT &&
+               d2.dst == v && d2.a == r && d1.b != r && d1.b != v {
+                ir.set(i, Ir { op: d1.op, dst: v, a: v, b: d1.b, imm: d1.imm })
+                ir.set(i + 1, Ir { op: OP_BINI, dst: v, a: v, b: d2.b, imm: d2.imm })
+                use.set(r, 0)
+            }
+        }
+        i = i + 1
+    }
 }
 
 // ---------------------------------------------------------------------------
