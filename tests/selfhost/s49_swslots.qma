@@ -1,0 +1,84 @@
+// s22_swslots.qma — v4.172 回归夹具：static_word 槽位不能撞泛型模板表
+//
+// 背景：泛型模板表占 static_word 槽 SW_GT_BASE(8) + i*GT_STRIDE(4)，
+// i = 0..GT_MAX-1(0..11)，即 8,12,16,...,52。v4.172 第一版把两个新开关
+// 放在槽 12/13 —— 12 正好是第 1 个泛型模板的起始槽，会覆盖它的
+// name id，让泛型实例化错乱。这个夹具**用满 12 个模板**，
+// 任何槽位越界都会让输出偏离期望值 12。
+
+fn mn1[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn2[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn3[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn4[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn5[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn6[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn7[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn8[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn9[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn10[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn11[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn mn12[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    let mut s = 0
+    s = s + mn1(1, 0)
+    s = s + mn2(2, 1)
+    s = s + mn3(3, 2)
+    s = s + mn4(4, 3)
+    s = s + mn5(5, 4)
+    s = s + mn6(6, 5)
+    s = s + mn7(7, 6)
+    s = s + mn8(8, 7)
+    s = s + mn9(9, 8)
+    s = s + mn10(10, 9)
+    s = s + mn11(11, 10)
+    s = s + mn12(12, 11)
+    print(s)
+}

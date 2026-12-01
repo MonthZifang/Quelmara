@@ -261,6 +261,12 @@ CASES = [
     # Fused scalar loads may reuse dying base/index registers, including
     # retained addresses, byte reads, aliases, growth and nested-loop values.
     ("load_endpoints", "tests/s_load_endpoints.qma"),
+    # v4.172：**static_word 槽位不能撞泛型模板表**。
+    # 泛型模板表占槽 SW_GT_BASE(8) + i*GT_STRIDE(4)（i = 0..11），
+    # 即 8/12/16/.../52。v4.172 第一版把两个新开关放在 12/13 ——
+    # 12 正好是第 1 个模板的起始槽，会覆盖它的 name id。
+    # 这个夹具**用满 12 个模板**，任何越界都会让输出偏离 66。
+    ("sw_slots", "tests/selfhost/s49_swslots.qma"),
 ]
 
 npass = 0

@@ -4512,6 +4512,41 @@ const MAX_SLOT = 512
 const SW_LOOPALIGN = 11
 const LOOP_ALIGN_DEF = 16
 
+/// v4.172：**装载外提的两个硬编码阈值**（用户要求的"写死的限制改成可配"）。
+///
+///   `SW_HOISTN`   —— 每个循环头至多外提几条（原硬编码 1）
+///   `SW_HOISTDC`  —— 循环体内不同临时值种类数 D 的上限（原硬编码 5）
+///
+/// 为什么原先是硬编码：v4.116 定 1 条是因为"多提会把循环自己的临时值挤进
+/// 溢出槽"；v4.145 把 D 从 4 提到 5 是因为 6 时 b18 反而更慢。但**这两个
+/// 值都依赖具体循环的形状与寄存器压力**，换一台机器或换一个循环就可能不同
+/// 最优 —— 固定在源码里只能靠重编编译器来试。现在由
+/// `Quelmara.toml [build] hoist_per_head / hoist_dcnt` 或
+/// `qlmc --hoist-per-head N / --hoist-dcnt M` 设置，便于在夹具里调参。
+// **槽位必须是 56/57**，不能是 12/13：模板表象是
+//   `SW_GT_BASE(8) + i*GT_STRIDE(4)`，i = 0..GT_MAX-1(0..11)
+//   ⇒ 槽位 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52
+// 所以 12 恰好是**第 1 个泛型模板的起始槽**！写它会覆盖模板的 name id，
+// 让泛型实例化错乱（且只在"第一次遇到泛型"时暴露）。
+// 模板表之后第一个空闲槽是 8 + 12*4 = 56；56..62 空着，63 是
+// `SW_GT_EXPANDING`。故取 56/57。
+const SW_HOISTN = 56
+const SW_HOISTDC = 57
+const HOISTN_DEF = 1
+const HOISTDC_DEF = 5
+
+fn _hoist_per_head() -> int {
+    let v = mem_load64(static_word(SW_HOISTN), 0)
+    if v <= 0 { return HOISTN_DEF }
+    return v
+}
+
+fn _hoist_dcnt_max() -> int {
+    let v = mem_load64(static_word(SW_HOISTDC), 0)
+    if v <= 0 { return HOISTDC_DEF }
+    return v
+}
+
 /// v4.155：**有效**帧槽上限。`--slot-limit N` 设了就用它（夹在
 /// `[64, MAX_SLOT]`），否则用编译期默认 `SLOT_TEMP`。
 ///
@@ -9853,16 +9888,17 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
         if callish == 1 {
             continue
         }
-        // 已提过的头不再提（每头至多一条，见 _opt_load_hoist）
+        // 这个头已经提过几条？到上限就不再提。
+        // v4.172：上限由 `[build] hoist_per_head` 决定（原硬编码 1 条）。
         let mut dh = 0
-        let mut already = 0
+        let mut nh = 0
         while dh < len(done_heads) {
             if done_heads.get(dh) == h {
-                already = 1
+                nh = nh + 1
             }
             dh = dh + 1
         }
-        if already == 1 {
+        if nh >= _hoist_per_head() {
             continue
         }
         // **寄存器压力闸**：临时池只有 4 个（R8-R11）。外提值整段占 1 个，
@@ -9897,7 +9933,8 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
         // 两条 `LOADD [h+0]` 提出去了，但实测 2722.8ms vs 2703.6ms（更慢）——
         // 多占的临时寄存器把循环自己的临时值挤进溢出槽，正好复现 v4.116 的
         // 教训（阈值不是越大越好，4→5 是正收益，5→6 是负收益）。已回退到 5。
-        if dcnt > 5 {
+        // v4.172：阈值由 `[build] hoist_dcnt` 决定（原硬编码 5）。
+        if dcnt > _hoist_dcnt_max() {
             continue
         }
         let mut k = e - 1
@@ -24022,6 +24059,24 @@ fn main() {
                 exit(2)
             }
             mem_store64(static_word(SW_SLOTLIM), 0, sl)
+        }
+        if a[i] == "--hoist-per-head" && i + 1 < len(a) {
+            let hn = a[i + 1].to_int()
+            if hn < 1 || hn > 8 {
+                eprint("qlmc: --hoist-per-head 取值 1..8（得到 " + a[i + 1] + "）")
+                exit(2)
+            }
+            mem_store64(static_word(SW_HOISTN), 0, hn)
+            i = i + 1
+        }
+        if a[i] == "--hoist-dcnt" && i + 1 < len(a) {
+            let hd = a[i + 1].to_int()
+            if hd < 1 || hd <= 0 {
+                eprint("qlmc: --hoist-dcnt 取值 >= 1（得到 " + a[i + 1] + "）")
+                exit(2)
+            }
+            mem_store64(static_word(SW_HOISTDC), 0, hd)
+            i = i + 1
         }
         if a[i] == "--loop-align" && i + 1 < len(a) {
             // v4.167：循环头对齐字节数（0..64）。0 = 关掉对齐。

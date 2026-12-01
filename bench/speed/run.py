@@ -47,6 +47,9 @@ SLOT_LIMIT = None
 # v4.167：[build] loop_align —— 循环头对齐字节数（0 = 关闭）。
 # 由 main() 按"命令行 > Quelmara.toml [build] loop_align"决定。
 LOOP_ALIGN = None
+# v4.172：两个装载外提阈值（原硬编码）。None = 不传，用 qlmc 的编译期默认。
+HOIST_PER_HEAD = None
+HOIST_DCNT = None
 # v4.158：C 侧的 ISA 档位（`-march=...`）。"" = 不加，用编译器默认档。
 # 由 main() 按"命令行 > Quelmara.toml [build] c_march"决定。
 # 用途：把 C 侧从"runner 默认档（含 AVX2）"降到基线档，做**同 ISA 表**比较。
@@ -588,6 +591,11 @@ def build_all(langs, only):
                 # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc
                 if LOOP_ALIGN is not None:
                     cmd += ["--loop-align", str(LOOP_ALIGN)]
+                # v4.172：装载外提的两个阈值
+                if HOIST_PER_HEAD is not None:
+                    cmd += ["--hoist-per-head", str(HOIST_PER_HEAD)]
+                if HOIST_DCNT is not None:
+                    cmd += ["--hoist-dcnt", str(HOIST_DCNT)]
                 # 逐基准覆盖：默认关检查以匹配 C/Go 的无检查基线；
                 # 仅 b70_lin_search 实测关检查会 +28% 回退，保留其检查。
                 # 显式 --no-bounds-check（NO_BOUNDS=True）时全部关。
@@ -872,6 +880,12 @@ def main():
     ap.add_argument("--loop-align", type=int, default=None,
                     help="传给 qlmc 的循环头对齐字节数（0..64，0 = 关掉）。不填则读 "
                          "Quelmara.toml 的 [build] loop_align")
+    ap.add_argument("--hoist-per-head", type=int, default=None,
+                    help="传给 qlmc 的每循环头外提条数上限（1..8）。"
+                         "不填则用 qlmc 的编译期默认（1）")
+    ap.add_argument("--hoist-dcnt", type=int, default=None,
+                    help="传给 qlmc 的外提寄存器压力阈值（不同临时值种类数上限）。"
+                         "不填则用 qlmc 的编译期默认（5）")
     ap.add_argument("--c-march", default=None, metavar="ARCH",
                     help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
                          "Quelmara.toml 的 [build] c_march；两者都没有就不加")
@@ -900,9 +914,11 @@ def main():
         print(f"[heap] 堆上限 {HEAP_MB} MB"
               f"（{'命令行 --heap-mb' if args.heap_mb else 'Quelmara.toml'}）")
     # v4.155：帧槽上限，同样"命令行 > Quelmara.toml > 不传"
-    global SLOT_LIMIT, LOOP_ALIGN
+    global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT
     SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
     LOOP_ALIGN = args.loop_align if args.loop_align is not None else loop_align_from_toml()
+    HOIST_PER_HEAD = args.hoist_per_head
+    HOIST_DCNT = args.hoist_dcnt
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")
