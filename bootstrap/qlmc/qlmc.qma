@@ -12205,13 +12205,36 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                     }
                                 }
                                 // 不许跳转落进 (gi, sp]，否则守卫/步的局部性失效。
+                                //
+                                // v4.163：旧判据**不区分跳转来源与方向**，只要目标
+                                // 落在 (gi, sp] 就整条否掉。而循环体里最常见的一条
+                                // 前向跳转恰恰就落在那里 —— if/else 的汇合点
+                                // （`if c { a } else { b }` 编译成 `JMP join`，
+                                // join 就在守卫之后、步之前）。实测 b62_pred_branch
+                                // 的 `(i*7+3)%5` 与 b9_json / b44_stack_sim 等
+                                // 计数循环全部因此证不出非负，热循环退化成有符号
+                                // 魔数除法链（每轮多 7 条：sar/xor/sub/movabs/mul/
+                                // shr/xor/sub），42 处散在 22 个基准里。
+                                //
+                                // 精确判据：只有**两种**跳转真正危险 ——
+                                //   ① 从循环体外跳进来（绕过守卫，可能在 ivar>=hi
+                                //      时进入体内）；
+                                //   ② 体内**向后**跳（形成不含守卫的环，每轮可重复
+                                //      执行 `ivar += step`，上界立刻失效）。
+                                // 体内**向前**跳（`k > gi && k < i && tp > k`）既不
+                                // 能形成环，也不会绕过守卫：控制流只可能从守卫之后的
+                                // 某点继续往前走，最终仍恰好执行一次 `ivar += step`。
                                 if ok == 1 {
                                     k = 0
                                     while k < n {
                                         let jw = ir.get(k)
                                         if _nn_jump(jw.op) == 1 {
                                             let tp = _lab_index(ir, jw.imm)
-                                            if tp > gi && tp <= sp { ok = 0 }
+                                            if tp > gi && tp <= sp {
+                                                let mut fine = 0
+                                                if k > gi && k < i && tp > k { fine = 1 }
+                                                if fine == 0 { ok = 0 }
+                                            }
                                         }
                                         k = k + 1
                                     }
