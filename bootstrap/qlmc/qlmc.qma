@@ -10695,11 +10695,16 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // 单线程纯算术基准的收益（b28 -5.7%）撑不起"递归/数组/容器全类别
     // 可能算错"的风险，所以关掉。下一步见 docs/07-gaps.md。
     // 拷贝传播放在融合之前：它先把纯搬运消掉，融合看到的形状更干净
-    // v4.93：**CSE 已撤回**（实现保留在 `_opt_cse`，但不在流水线里）。
-    // 三版修复都被 checksum 打回：`b49_floyd` 的 5994 变成 0。
-    // 根因尚未定位 —— 我排查过 keys/vals 压缩失配、`b` 槽非 vreg 两类，
-    // 都修了但现象不变，说明对这套 IR 的某条语义理解还有偏差。
-    // 按项目纪律：现象没解释清楚就不留在树上运行。见 docs/07-gaps.md。
+    // CSE：v4.93 曾撤回，**v4.105 已重新启用并修对**。
+    //
+    // v4.93 的失败不是实现错，是**位置错**：CSE 靠 `OP_LAB` 判定基本块边界，
+    // 而后面的 `_opt_copy` / `_opt_fuse` / `_opt_dce` 会删掉或合并 LAB。
+    // 等 CSE 跑到时边界已经没了，跨块表达式被误当成同块复用 ——
+    // `b75_fib_matrix` 的 491479 因此变成 988098、`b49_floyd` 变成 0。
+    //
+    // 修法：把 CSE 提到 `_opt_copy`/`_opt_fuse` **之前**（即现在这个位置），
+    // 此时 LAB 还完整。v4.105 实测 `b35_branch` 热循环 13 → 8 条指令。
+    // 细节见 `versions/v4.105/CHANGELOG.md`。
     _opt_cse(fc, use, ndef)
     _tri("    opt: cse ir=", len(ir))
     _opt_copy(fc, ir, use, ndef)
