@@ -18533,6 +18533,28 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     //
     // 地址 = &bss[STATICW_BSS_OFF] + i*8。用 LEA rip 相对 + FK_BSS 重定位。
     if bn == "static_word" {
+        // v4.161：**字面量下标做编译期越界检查**（对齐 stage-0 的 v3.23）。
+        //
+        // stage-0 在 `qlm_native.py` 里对 `static_word(<字面量>)` 检查
+        // `0 <= i < STATIC_SLOTS`，越界直接报语法错。qlmc 一直没有这条，
+        // 于是同一份源码在 qlmc 下会**静默**算出 `&bss[32] + i*8`——
+        // 越界时写到静态区之外，踩别的全局数据或直接崩。
+        //
+        // 这个检查是 v3.22 那次"测试夹具借用 120–123 槽位把程序搞崩"之后
+        // 专门加的（stage-0 注释里写着"以前越界是**静默**的"）。两个编译器
+        // 在"能不能编过"上必须同口径，否则差分测试会漏掉真实的静默越界。
+        //
+        // 与 `_xmm_slot` 同一手法：只认 `E_NUM` 字面量，运行期变量放行
+        // （静态判不了，与 stage-0 一致）。
+        if nd.b >= 0 {
+            let ic = fc.nodes.get(nd.b)
+            if ic.op == E_NUM && (ic.a < 0 || ic.a >= STATIC_SLOTS) {
+                eprint("qlmc: static_word(" + ic.a.to_str() + ") 越界：槽位下标必须在 " +
+                       "0.." + (STATIC_SLOTS - 1).to_str() + " 之间（共 " +
+                       STATIC_SLOTS.to_str() + " 个槽位）")
+                exit(2)
+            }
+        }
         let i = _lower_expr(fc, nd.b)
         let base = _vnew(fc)
         fc.vty.set(base, TY_INT)
