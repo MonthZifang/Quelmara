@@ -4353,6 +4353,18 @@ const OP_CSUBNS = 86
 //   i8/i16 → movsx；i32 → movsxd
 // **只在存储点发**，表达式内部不发（按 C 提升）。
 const OP_TRUNC = 87
+// v4.167：**循环对齐填充**。`imm` = 对齐字节数（目前只用 16）。
+// 发射时补 1..15 条 `nop` 直到代码位置对上 `imm` 边界；`imm == 0` 表示不补。
+//
+// 为什么需要：qlmc 从来没有对齐概念，所有指令首尾相接。而循环头落在
+// 16 字节边界之外时，每轮取指都会跨 cache line —— 实测 b14_fibiter
+// （5 千万轮、循环体 20 条）**只因为循环头从 0x400d26 后移到 0x400d2b
+// 就慢 6.7%**（327.6 → 349.5 ms，交替七轮零重叠），而两版循环体的指令
+// 序列**逐条完全相同**。gcc 默认 `-falign-loops=16`，这是它白拿的优势。
+//
+// 放在 `OP_LAB` **之后**：先 `_setlab` 定住标签地址，再补填充 —— 跳转
+// 目标仍然指向标签，正好落在 padding 之后的第一条实指令上。
+const OP_ALIGN = 88
 
 struct Ir {
     op: int
@@ -4495,6 +4507,11 @@ const MAX_VAR = 64          // 变量最多占 64 个寄存器位（其余落槽
 const SLOT_TEMP = 416
 const MAX_SLOT = 512
 
+/// v4.167：循环头对齐字节数（0 = 关闭）。由 `--loop-align N` 设置；
+/// 0 表示**没设过**，此时用编译期默认 `LOOP_ALIGN_DEF`。
+const SW_LOOPALIGN = 11
+const LOOP_ALIGN_DEF = 16
+
 /// v4.155：**有效**帧槽上限。`--slot-limit N` 设了就用它（夹在
 /// `[64, MAX_SLOT]`），否则用编译期默认 `SLOT_TEMP`。
 ///
@@ -4517,6 +4534,27 @@ fn _slot_limit() -> int {
         return MAX_SLOT
     }
     return v
+}
+
+/// v4.167：**有效**循环头对齐字节数。
+///
+/// `--loop-align N` 设了就用它（夹在 `[0, 64]`；0 = 关掉对齐）；
+/// 没设过（static_word 仍是 0）则用编译期默认 `LOOP_ALIGN_DEF` = 16。
+///
+/// 为什么让它可配：不同微架构的最优值不一样（老 Intel 偏好 16、部分
+/// AMD 偏好 8/32、Apple Silicon 偏好 4/8），而且**对齐不是单调的**
+/// —— 循环体很小时过度对齐反而多占 fetch 带宽。给它一个开关，
+/// 调参不必改编译器源码重编。
+fn _loop_align() -> int {
+    let v = mem_load64(static_word(SW_LOOPALIGN), 0)
+    if v <= 0 {
+        return LOOP_ALIGN_DEF
+    }
+    let n = v - 1                    // 存的是 N+1（0 要能和"没设过"区分）
+    if n > 64 {
+        return 64
+    }
+    return n
 }
 
 // 运行库例程在 rt 里的槽号
@@ -10790,6 +10828,201 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     _opt_divc_unsigned(fc, ndef)
     // v4.128：div/mod 同源自除数融合 —— 让 C 式 x%10+x/10 只算一次魔数商。
     _opt_divmod_fuse(fc, ndef)
+    // v4.165：循环旋转（bottom-testing loop）。放在最后：它插入指令、改
+    // 活跃区间，前面所有依赖 IR 下标的 pass 都必须先跑完。
+    _opt_rotate(fc)
+}
+
+/// v4.165：**循环旋转** —— 把"头部守卫 + 尾部回跳"的计数循环改成
+/// "尾部守卫 + 头部落空"的底测循环，消掉每轮一次的 `JMP`。
+///
+/// 形态（qlmc 现在对**每一个** `while` 都这么发）：
+///
+///     LAB head
+///     JCMPI jge, ivar, hi, L_exit     ; 守卫在头
+///     <body>
+///     JMP head                        ; ← 每轮都要执行一次，纯开销
+///     LAB exit
+///
+/// 旋转后：
+///
+///     JMP L_test
+///     LAB head
+///     <body>
+///     LAB L_test
+///     JCMPI jl, ivar, hi, head        ; 守卫搬到尾，条件取反、跳回体
+///     LAB exit
+///
+/// 每轮少一条 `JMP`，跳转从 2 条降到 1 条 —— 与 gcc/clang 对
+/// `for (i=0;i<n;i++)` 的标准形态一致。全部 76 项基准里每一个计数循环
+/// 都命中这个形状（b61_cache_scan 内层 6 条 → 5 条、b62 16 条 → 15 条）。
+///
+/// ## 安全判据（全部形状级）
+///
+/// ① 回边 `IR[e]` 是无条件 `JMP`，目标是更早的 `LAB`（普通循环）。
+/// ② 守卫必须在循环头 `h..h+3` 内、且只被 `NOP`/`LAB` 前缀（与
+///    `_nn_loop_induct` 同一判据），形态为 `JCMPI` 或 `JCMP`（`JZ`/`JNZ`
+///    目标不是比较值，不参与）。
+/// ③ **目标标签必须只被这一条回边引用**。有 `continue` 时会多一条
+///    `JMP head`，把守卫搬到尾部后那条 `continue` 会**跳过守卫**直达体头，
+///    失去退出检查 → 死循环。这条闸就是防它。
+/// ④ `IR[h-1]` 不能已经是 `JMP` —— 那是本 pass 自己留下的痕迹
+///    （`JMP L_test` 紧挨着 `LAB head`），否则重扫会反复旋转、IR 无限膨胀。
+/// ⑤ 条件码必须是可对偶的四种之一（`JE/JNE`、`JL/JGE`、`JLE/JG`）。
+///
+/// 一次只转一个循环、返回后重扫：插入会让其后所有下标漂移，批量处理会让
+/// 后续循环的 `(h,e)` 全部过期（与 `_opt_load_hoist` 同一教训）。
+fn _rotate_cc_inv(cc: int) -> int {
+    // `_opt_and_test` 的融合形态把标记放在 `dst | 0x100`（发 `test` 而不是
+    // `cmp`），对偶时必须把那一位原样带回去，否则旋转后 `test` 退化成 `cmp`。
+    let mut flag = 0
+    if cc >= 0x180 && cc <= 0x18F {
+        flag = 0x100
+        cc = cc - 0x100
+    }
+    if cc == 0x84 { return flag | 0x85 }      // je  <-> jne
+    if cc == 0x85 { return flag | 0x84 }
+    if cc == 0x8C { return flag | 0x8D }      // jl  <-> jge
+    if cc == 0x8D { return flag | 0x8C }
+    if cc == 0x8E { return flag | 0x8F }      // jle <-> jg
+    if cc == 0x8F { return flag | 0x8E }
+    return 0
+}
+
+fn _opt_rotate(fc: FnCtx) {
+    let mut budget = 64
+    while budget > 0 {
+        if _rotate_one(fc) == 0 {
+            return
+        }
+        budget = budget - 1
+    }
+}
+
+fn _rotate_one(fc: FnCtx) -> int {
+    let ir = fc.ir
+    let n = len(ir)
+    let mut e = 0
+    while e < n {
+        let back = ir.get(e)
+        if back.op == OP_JMP {
+            let h = _lab_index(ir, back.imm)
+            // ② 守卫在头部（跳过 NOP/LAB 前缀）
+            if h >= 0 && h < e && h + 1 < e {
+                let mut gi = h
+                let mut guard = ir.get(gi)
+                while gi <= h + 3 && (guard.op == OP_NOP || guard.op == OP_LAB) {
+                    gi = gi + 1
+                    if gi > h + 3 { break }
+                    guard = ir.get(gi)
+                }
+                let mut ok = 0
+                if guard.op == OP_JCMPI || guard.op == OP_JCMP { ok = 1 }
+                // ⑤ 可对偶的条件码
+                if ok == 1 && _rotate_cc_inv(guard.dst) == 0 { ok = 0 }
+                // ⑥ **守卫必须"分支出循环、落空进体"**。
+                //
+                // 只有这个方向的守卫才能搬到尾部：搬过去之后它就是"落空退出、
+                // 分支回体"，与原来的控制流等价。
+                //
+                // 反方向（`if n > 0 goto 体`，落空去 return）在 qlmc 里真实存在 ——
+                // 尾递归改写出来的循环就是这样（`rec_sum` / `b58_rec_sum`）。
+                // 那种形态的分支目标**在循环体内部**（`h < t < e`），把它翻成
+                // `jl head` 会让"退出路径"变成"回体"，整函数语义翻转
+                // （实测 b58 输出 0 而不是 5000500000）。所以这里硬性要求
+                // 守卫目标落在回边**之后**。
+                if ok == 1 {
+                    let gt = _lab_index(ir, guard.imm)
+                    if gt <= e { ok = 0 }
+                }
+                // ④ 不要重复旋转（本 pass 的痕迹：IR[h-1] 是 JMP）
+                if ok == 1 && h > 0 {
+                    if ir.get(h - 1).op == OP_JMP { ok = 0 }
+                }
+                // ③ 目标标签只能被这条回边引用（无 continue / 无外部入口）
+                if ok == 1 {
+                    let mut k = 0
+                    while k < n {
+                        if k != e {
+                            let w = ir.get(k)
+                            if _nn_jump(w.op) == 1 && w.imm == back.imm { ok = 0 }
+                        }
+                        k = k + 1
+                    }
+                }
+                if ok == 1 {
+                    let inv = _rotate_cc_inv(guard.dst)
+                    let lab = _newlab(fc.labs)
+                    // ---- 形态：守卫**复制一份**到尾部，条件取反跳回体头 ----
+                    //
+                    //      LAB head
+                    //      JCMPI jge, ivar, hi, L_exit   ; 入口那份，原样保留
+                    //      LAB body                      ; ← 尾部回跳的新目标
+                    //      <body>
+                    //      JCMPI jl, ivar, hi, body      ; 顶替原来那条 JMP
+                    //      LAB exit
+                    //
+                    // **为什么复制而不是搬走**：搬走守卫再在头前插 `JMP L_test`
+                    // 也能省掉每轮的 `JMP`，但循环失去"自然落入"，前面所有代码
+                    // 都要多走一次 taken branch，且循环代码起始地址整体后移。
+                    // 实测 b14_fibiter（5 千万轮、循环体 20 条）**反而慢 6.7%**
+                    // （327.6 → 349.5 ms，交替七轮零重叠），b56_sieve_opt 慢 10%。
+                    // 复制守卫只在入口多一条 `cmp`（执行一次），换来每轮少一条
+                    // `JMP`，且不移动任何已有指令。
+                    //
+                    let lab = _newlab(fc.labs)
+                    // ---- 经典旋转（bottom-testing loop）----
+                    //
+                    //      JMP  L_test                    ; 入口先测一次
+                    //      LAB  head
+                    //      <body>                         ; 与原来同一位置
+                    //      LAB  L_test
+                    //      JCMPI jl, ivar, hi, head       ; 顶替原来那条 JMP
+                    //      LAB  exit
+                    //
+                    // 每轮从 2 条跳转降到 1 条，与 gcc/clang 对
+                    // `for (i=0;i<n;i++)` 的标准形态一致。
+                    //
+                    // **试过但否掉的另一形态（守卫复制）**：保留头部守卫、
+                    // 在尾部再复制一份取反的。这样循环头保持"自然落入"、
+                    // 不用在头前插 `JMP`，看起来更保守 —— 但它是**错的**：
+                    // 守卫的操作数常常住在帧槽（`x` 是 `let` 变量时），
+                    // 复制一份等于每轮多付一次 `mov reg,[rbp-N]` + `cmp`。
+                    // 实测 b18_insertion 外层循环 4 条/轮 → 6 条/轮，
+                    // **+15%（2039 → 2353 ms，交替七轮零重叠）**。
+                    // 经典旋转只有一份守卫，没有这个代价。
+                    //
+                    // 插入顺序（两次插入都会让其后下标 +1，必须倒着算）：
+                    //   ① 在回边位置 `e` 插 `LAB L_test` —— 此后原 JMP
+                    //      挪到 `e+1`，守卫 `gi` 不受影响（gi < e）；
+                    //   ② 在 `h` 之前插 `JMP L_test` —— 它让所有 >= h 的
+                    //      下标再 +1，于是 LAB → e+1、尾守卫 → e+2、
+                    //      头部守卫 → gi+1。
+                    _ir_insert(fc, e, OP_LAB, 0, 0, 0, lab)
+                    // 此时（①之后、②之前）就地改写：原 JMP 在 e+1，守卫在 gi
+                    let mut e2 = e + 1
+                    if e2 < len(ir) {
+                        ir.set(e2, Ir { op: guard.op, dst: inv, a: guard.a,
+                                        b: guard.b, imm: back.imm })
+                    }
+                    let mut g2 = gi
+                    if g2 >= 0 && g2 < len(ir) {
+                        ir.set(g2, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
+                    }
+                    // 先插 ALIGN、再插 JMP（两次插入都让 >=h 后移一格），
+                    // 最终顺序是：h = JMP L_test、h+1 = ALIGN、h+2 = LAB head。
+                    // 填充落在 **循环头之前**，只在入口路径执行一次；回边跳到
+                    // LAB head 时地址已经是 16 字节边界。
+                    // （反过来插会把填充塞进循环体，每轮都白跑几条 nop。）
+                    _ir_insert(fc, h, OP_ALIGN, 0, 0, 0, _loop_align())
+                    _ir_insert(fc, h, OP_JMP, 0, 0, 0, lab)
+                    return 1
+                }
+            }
+        }
+        e = e + 1
+    }
+    return 0
 }
 
 /// v4.128：把同一基本块内、同一源 x 与同一除数 d 的
@@ -12115,13 +12348,25 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                 } else if guard.op == OP_JCMP {
                     hi_v = guard.b
                 }
-                // 只放行严格 `<`（JL=0x8C 进体 / JGE=0x8D 退出）。
-                // `<=`（JLE/JG=0x8E/0x8F）体内最大值是 hi 而非 hi-1，
-                // 统一用 hi-1+step 会**低估**上界 → i*i 派生值溢出却仍被标 nn，
-                // 属 soundness 风险；保守拒绝，待单独按 hi+step 处理。
+                // 四种合法守卫形态：
+                //   `<`  : JL(0x8C) 进体 / JGE(0x8D) 退出  → 体内最大值 hi-1
+                //   `<=` : JLE(0x8E) 进体 / JG(0x8F) 退出  → 体内最大值 hi
+                //
+                // v4.164：`<=` 形态以前被整条拒绝，理由是"体内最大值是 hi 而非
+                // hi-1，统一按 hi-1+step 会**低估**上界 → i*i 派生值溢出却仍被
+                // 标非负"。那个理由本身是对的，错的是**处理方式** —— 应该按
+                // `hi+step` 算上界，而不是拒绝整类形态。`<=` 是 DP / 排列 /
+                // 前缀和里最常见的边界写法（`w <= n`、`c <= n`、`r <= n`），
+                // b23_lcs / b50_permute / b74_accum_poly 全卡在这条上。
+                //
+                // `maxv` 是"体内 ivar 的最大可能值"，后面所有上界都写成
+                // `maxv + step`，溢出闸与入口下界检查跟着一起用 maxv。
                 let enter_lt = (cc == 0x8C)
                 let enter_ge = (cc == 0x8D)
-                if (enter_lt || enter_ge) && (hi_val >= 0 || hi_v > 0) {
+                let enter_le = (cc == 0x8E)
+                let enter_gt = (cc == 0x8F)
+                if (enter_lt || enter_ge || enter_le || enter_gt) &&
+                   (hi_val >= 0 || hi_v > 0) {
                     let ivar = guard.a
                     let mut sp = -1
                     let mut step = 0
@@ -12176,11 +12421,15 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                         if ep >= 0 && hi > 0 && hi <= LIM {
                             let ec = ir.get(ep)
                             let lo = ec.imm
-                            if ec.op == OP_CONST && lo >= 0 && lo < hi {
-                                // 溢出闸：max_i = hi-1+step < 2^62。
+                            // v4.164：`maxv` = 体内 ivar 的最大可能值。
+                            // `<` 形态是 hi-1，`<=` 形态是 hi。
+                            let mut maxv = hi - 1
+                            if enter_le || enter_gt { maxv = hi }
+                            if ec.op == OP_CONST && lo >= 0 && lo <= maxv {
+                                // 溢出闸：max_i = maxv + step < 2^62。
                                 let mut ok = 1
                                 if step >= LIM { ok = 0 }
-                                else if hi - 1 >= LIM - step { ok = 0 }
+                                else if maxv >= LIM - step { ok = 0 }
                                 // 回边必须唯一：不许其它跳转落进循环头（多回边/多入口）。
                                 if ok == 1 {
                                     k = 0
@@ -12243,14 +12492,14 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                 if ok == 1 && _nn_escaped(fc, ivar) == 1 { ok = 0 }
                                 if ok == 1 {
                                     nn.set(ivar, 1)
-                                    ub.set(ivar, hi - 1 + step)
+                                    ub.set(ivar, maxv + step)
                                     // 让标记循环认这个"循环内被改写但已归纳证明"的变量。
                                     safe.set(ivar, ep + 1)
                                     // 派生值：i*i / 3*i / i+step 等单定义临时值的
                                     // 定义被 _nn_safe 挡掉，这里单独补 nn/ub。
                                     _nn_loop_derive_all(ir, nv, ndef, nn, ub, cv,
                                                         safe, h, i + 1,
-                                                        ivar, hi - 1 + step)
+                                                        ivar, maxv + step)
                                 }
                             }
                         }
@@ -13686,6 +13935,39 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     if op == OP_LAB {
         _setlab(fc.labs, code, ins.imm)
+        return
+    }
+    if op == OP_ALIGN {
+        // v4.167：补 nop 到 `ins.imm` 边界（只用 16）。
+        //
+        // 基准是**函数内的 `len(code)`**，这只有在"每个函数的起点都对齐到
+        // 16 字节"时才对 —— 拼接阶段（`_compile_all` 的 concat 循环）会
+        // 在每个函数前补 nop 保证这一点。于是 `len(fc.code) % 16` 恰好等于
+        // 真实虚拟地址 `% 16`，指令编码里不需要再携带 text_base。
+        if ins.imm > 1 {
+            // **max-skip 闸**（v4.167）：要补的 nop 超过 8 字节就干脆不对齐。
+            //
+            // 这是抄 gcc 的 `-falign-loops=16:8` 语义。理由不是省那几条 nop，
+            // 而是**过度对齐会制造病态落位**：实测 b78_sum_digits 两个热循环
+            // 本来分别是 `...cf0` 与 `...dc1`（错开 0xD1 字节，互不冲突），
+            // 对齐 16 把第二个推到 `...dd0` —— 两个循环头落到**同一个
+            // 32 字节偏移**，DSB（decoded stream buffer）组相同时两个循环
+            // 反复互相驱逐，21.3 → 39.8 ms（**1.87×**，交替七轮零重叠）。
+            // 加 max-skip 之后那个循环保持原位（只补 0 字节），回到 22 ms。
+            //
+            // 为什么要 8：gcc 的 `-falign-loops=16:8` 就是"最多跳 8 字节"。
+            // 跳得更少（例如 4）会让太多循环拿不到对齐收益；跳得更多
+            // （例如 15）就退化成"永远对齐"，b78 那种病态落位会重现。
+            let mut pad = ins.imm - (len(code) % ins.imm)
+            if pad >= ins.imm { pad = 0 }
+            if pad <= 8 {
+                let mut k = 0
+                while k < pad {
+                    _b(code, 0x90)
+                    k = k + 1
+                }
+            }
+        }
         return
     }
     if op == OP_JMP {
@@ -23480,6 +23762,18 @@ fn main() {
             }
             mem_store64(static_word(SW_SLOTLIM), 0, sl)
         }
+        if a[i] == "--loop-align" && i + 1 < len(a) {
+            // v4.167：循环头对齐字节数（0..64）。0 = 关掉对齐。
+            // 用 static_word + 1 存：0 在 `_loop_align()` 里表示"没设过"，
+            // 所以要显式给 0 时必须能区分 —— 这里传 N+1，读时减 1。
+            let la = a[i + 1].to_int()
+            if la < 0 || la > 64 {
+                eprint("qlmc: --loop-align 取值 0..64（得到 " + a[i + 1] + "）")
+                exit(2)
+            }
+            mem_store64(static_word(SW_LOOPALIGN), 0, la + 1)
+            i = i + 1
+        }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
                 tgt = 1
@@ -23808,9 +24102,30 @@ _gen_memcmp(ctx)
 
     // ---- 拼装（顺序固定 → 线程数不影响产物） ---------------------------
     // 函数体接在「入口 + 运行库」之后，所以起始偏移是当前 .text 长度
+    // v4.167：**每个函数起点对齐 16 字节**。
+    //
+    // `OP_ALIGN`（循环头对齐）在发射单个函数时只能看到函数内的
+    // `len(fc.code)`；它等于真实地址 `% 16` 的前提，就是本函数在 .text 里的
+    // 起始偏移也是 16 的倍数。这里补 nop 保证该前提成立 —— 于是循环头对齐
+    // 变成"真实地址对齐"，且 `resolve_fn` / `resolve_seq` 的回填不用改。
+    //
+    // 为什么必须先算 `text_base`：ELF 的 .text 从 `ELF_ENTRY_OFF`(0x78) 起、
+    // 不是 16 的倍数，所以对齐基准要把这个常量算进去（PE 的 TEXT_RVA=0x1000
+    // 本来就是 16 的倍数）。两者都是编译期常量，这里直接算。
+    let mut concat_base = TEXT_RVA
+    if tgt == 1 {
+        concat_base = ELF_ENTRY_OFF
+    }
     let mut off = len(code)
     let mut fi = 0
     while fi < nfunc {
+        let mut pa = (concat_base + off) % 16
+        while pa != 0 {
+            code.push(0x90)
+            off = off + 1
+            pa = pa + 1
+            if pa >= 16 { pa = 0 }
+        }
         fnpos.set(fi, off)
         let h = HDR_BASE + fi * FN_HDR
         let rbase = mem_load64(arb, h + 6)

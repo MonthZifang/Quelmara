@@ -44,6 +44,9 @@ HEAP_MB = None
 # v4.155：qlmc 的帧槽上限（个 8 字节槽）。None = 不传（qlmc 默认 416）。
 # 由 main() 按"命令行 > Quelmara.toml [build] slot_limit"决定。
 SLOT_LIMIT = None
+# v4.167：[build] loop_align —— 循环头对齐字节数（0 = 关闭）。
+# 由 main() 按"命令行 > Quelmara.toml [build] loop_align"决定。
+LOOP_ALIGN = None
 # v4.158：C 侧的 ISA 档位（`-march=...`）。"" = 不加，用编译器默认档。
 # 由 main() 按"命令行 > Quelmara.toml [build] c_march"决定。
 # 用途：把 C 侧从"runner 默认档（含 AVX2）"降到基线档，做**同 ISA 表**比较。
@@ -141,6 +144,18 @@ def heap_mb_from_toml():
     """读 `[memory] heap_limit_mb`，返回 MB；没配就 None。"""
     return _toml_int(os.path.join(ROOT, "Quelmara.toml"), "memory",
                      "heap_limit_mb")
+
+
+def loop_align_from_toml():
+    """读 `[build] loop_align`（循环头对齐字节数，0..64）；没配 → None。
+
+    v4.167：不是所有微架构都偏好同一个值，而且**对齐不是单调的** ——
+    循环体很小时过度对齐反而会占 fetch 带宽。给它一个开关，调参不必
+    改编译器源码重编。0 = 显式关掉对齐（所以不能用 `_toml_int` 的
+    minimum=1 语义，这里用 minimum=0）。
+    """
+    return _toml_int(os.path.join(ROOT, "Quelmara.toml"), "build",
+                     "loop_align", minimum=0)
 
 
 def slot_limit_from_toml():
@@ -570,6 +585,9 @@ def build_all(langs, only):
                 # v4.155：把 [build] slot_limit（帧槽上限）传给 qlmc
                 if SLOT_LIMIT:
                     cmd += ["--slot-limit", str(SLOT_LIMIT)]
+                # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc
+                if LOOP_ALIGN is not None:
+                    cmd += ["--loop-align", str(LOOP_ALIGN)]
                 # 逐基准覆盖：默认关检查以匹配 C/Go 的无检查基线；
                 # 仅 b70_lin_search 实测关检查会 +28% 回退，保留其检查。
                 # 显式 --no-bounds-check（NO_BOUNDS=True）时全部关。
@@ -851,6 +869,9 @@ def main():
     ap.add_argument("--slot-limit", type=int, default=None,
                     help="传给 qlmc 的帧槽上限（64..512）。不填则读 "
                          "Quelmara.toml 的 [build] slot_limit")
+    ap.add_argument("--loop-align", type=int, default=None,
+                    help="传给 qlmc 的循环头对齐字节数（0..64，0 = 关掉）。不填则读 "
+                         "Quelmara.toml 的 [build] loop_align")
     ap.add_argument("--c-march", default=None, metavar="ARCH",
                     help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
                          "Quelmara.toml 的 [build] c_march；两者都没有就不加")
@@ -879,8 +900,9 @@ def main():
         print(f"[heap] 堆上限 {HEAP_MB} MB"
               f"（{'命令行 --heap-mb' if args.heap_mb else 'Quelmara.toml'}）")
     # v4.155：帧槽上限，同样"命令行 > Quelmara.toml > 不传"
-    global SLOT_LIMIT
+    global SLOT_LIMIT, LOOP_ALIGN
     SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
+    LOOP_ALIGN = args.loop_align if args.loop_align is not None else loop_align_from_toml()
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")
