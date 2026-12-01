@@ -60,4 +60,25 @@ fn main() {
     print(to_int(0.0))
     print(to_int(-0.0))
     if 0.0 == -0.0 { print(1) } else { print(0) }
+
+    // ---- v4.162：`f64.to_str()` 必须走 f64 格式化，不能走整数格式化 ----
+    //
+    // 这是一个真实的编译器间不一致：qlmc 原来无条件用 `__i64_fmt`，
+    // 于是 `print(1.5.to_str())` 打出 `4609434218613702656`（1.5 的 IEEE 位模式），
+    // 而 stage-0 打出 `1.5`。`print(f64)` 本身一直是对的，所以差分只照到了
+    // `print(x)` 而漏了 `print(x.to_str())` —— 这条就是补那个盲区。
+    // **注意：不能在字面量上直接点方法**（`1.5.to_str()`）—— qlmc 的
+    // 方法调用要求接收者是个变量；这是既有的解析器限制，不是本版引入的。
+    let h1: f64 = 1.5
+    let h2: f64 = 0.5
+    let h3: f64 = 3.0
+    print(h1.to_str())
+    print(h2.to_str())
+    print(h3.to_str())
+    let fv: f64 = 2.25
+    print(fv.to_str())
+    print(half(5.0).to_str())
+    // str.to_str() 必须恒等（stage-0 的 `_is_str` 分支直接返回原文）
+    let sv: str = "abc"
+    print(sv.to_str())
 }

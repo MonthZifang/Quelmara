@@ -20968,6 +20968,44 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             eprint("qlmc: to_str() 不接受实参")
             exit(2)
         }
+        // v4.162：**f64 的 .to_str() 必须走 `__f64_fmt`，不能走 `__i64_fmt`**。
+        //
+        // 这是一个真实的编译器间不一致（实测）：
+        //     let v: f64 = 1.5
+        //     print(v.to_str())
+        //   stage-0 → `1.5`
+        //   qlmc    → `4609434218613702656`   ← 1.5 的 IEEE-754 位模式
+        // 因为原实现无条件走 `RT_I64FMT`（整数格式化），把 f64 的位模式
+        // 当成整数打印了。更隐蔽的是 `print(x)` 本身是**对的**（S_PRINT 有
+        // f64 分支），所以 `print(v)` 正常、`print(v.to_str())` 出错 ——
+        // 差分夹具里 `print(f64)` 用得多、`.to_str()` 用得少，一直没照到。
+        //
+        // 修法与 S_PRINT 的 f64 分支完全一致（同一套 RT_F64FMT 调用序列）：
+        // f64 值住 XMM，`__f64_fmt` 要的是**地址**，先落进一个帧槽再传。
+        if hty == TY_F64 {
+            let pslot = _st_slot(fc)
+            let pa = _vnew(fc)
+            fc.vty.set(pa, TY_INT)
+            _ir_emit(fc, OP_ADDRV, pa, 0, 0, pslot)
+            _ir_emit(fc, OP_STORE, 0, pa, h, 8)
+            let fsz = _vnew(fc)
+            fc.vty.set(fsz, TY_INT)
+            _ir_emit(fc, OP_CONST, fsz, 0, 0, 96)
+            _ir_emit(fc, OP_ARG, 0, fsz, 0, 0)
+            let fbuf = _vnew(fc)
+            fc.vty.set(fbuf, TY_INT)
+            _ir_emit(fc, OP_CALLRT, fbuf, 0, 0, RT_ALLOC)
+            _ir_emit(fc, OP_ARG, 0, fbuf, 0, 0)
+            _ir_emit(fc, OP_ARG, 0, pa, 0, 1)
+            let fn2 = _vnew(fc)
+            fc.vty.set(fn2, TY_INT)
+            _ir_emit(fc, OP_CALLRT, fn2, 0, 0, RT_F64FMT)
+            return _bi_mem_str(fc, fbuf, fn2)
+        }
+        if hty == TY_STR {
+            // str.to_str() 恒等（stage-0 的 `_is_str` 分支直接返回 obj）
+            return h
+        }
         let sz = _vnew(fc)
         fc.vty.set(sz, TY_INT)
         _ir_emit(fc, OP_CONST, sz, 0, 0, 32)
