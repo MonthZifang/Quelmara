@@ -83,7 +83,13 @@ fn jval(s: str, p0: int, st: vec[int]) -> int {
         }
         let mut go = 1
         while go == 1 {
-            q = jws(s, q)
+            // v4.209：把对象成员热路径上的 jws 就地内联（qlmc 没有内联器，
+            // 每次 jws 都是真实 call+建帧；这里 900 元素 × 2000 遍 × 3 次）。
+            let mut g1 = 1
+            while g1 == 1 && q < n {
+                let w = s[q]
+                if w == 32 || w == 9 || w == 10 || w == 13 { q = q + 1 } else { g1 = 0 }
+            }
             q = jstr(s, q)
             q = jcolon(s, q)
             acc = acc + jval(s, q, st)
@@ -107,7 +113,13 @@ fn jval(s: str, p0: int, st: vec[int]) -> int {
         let mut go = 1
         while go == 1 {
             acc = acc + jval(s, q, st)
-            q = jws(s, st.get(0))
+            q = st.get(0)
+            // v4.209：数组循环的尾部 jws 也内联（同对象循环的理由）。
+            let mut g2 = 1
+            while g2 == 1 && q < n {
+                let w = s[q]
+                if w == 32 || w == 9 || w == 10 || w == 13 { q = q + 1 } else { g2 = 0 }
+            }
             if q < n && s[q] == 44 {
                 q = q + 1
             } else {
