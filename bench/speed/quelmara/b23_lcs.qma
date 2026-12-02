@@ -8,9 +8,11 @@ fn main() {
     while i <= n { prev.push(0)  cur.push(0)  i = i + 1 }
     let mut r = 1
     while r <= n {
+        // v4.177：av 只依赖 r，在内层 c 循环中不变。C 侧由编译器 LICM
+        // 自动外提；qlmc 不做自动 LOADX 外提，故在源码层外提。
+        let av = (r * 7 + 3) % 4
         let mut c = 1
         while c <= n {
-            let av = (r * 7 + 3) % 4
             let bv = (c * 11 + 5) % 4
             if av == bv {
                 cur.set(c, prev.get(c - 1) + 1)

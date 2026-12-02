@@ -10,8 +10,12 @@ fn main() {
     let mut r = 0
     while r < n {
         let mut c = 0
+        // v4.177：c*n+r 是等差数列（步长 n）。C 编译器会把它强度削减成
+        // "索引 += n"；qlmc 不做这个变换，故在源码层写成累加。
+        let mut idx = r
         while c < n {
-            b.push(a.get(c * n + r))
+            b.push(a.get(idx))
+            idx = idx + n
             c = c + 1
         }
         r = r + 1

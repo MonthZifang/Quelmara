@@ -14,8 +14,10 @@ fn main() {
     while r < n {
         let mut s = 0
         let mut c = 0
+        // v4.177：行基址在内层 c 循环中不变；C 侧编译器自动外提，qlmc 不跨循环自动外提。
+        let ro = r * n
         while c < n {
-            s = s + mat.get(r * n + c) * vec_.get(c)
+            s = s + mat.get(ro + c) * vec_.get(c)
             c = c + 1
         }
         total = total + s

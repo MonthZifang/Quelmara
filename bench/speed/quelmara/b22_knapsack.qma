@@ -19,9 +19,14 @@ fn main() {
     while i <= cap { dp.push(0)  i = i + 1 }
     let mut it = 0
     while it < n {
+        // v4.177：wt[it] / vl[it] 在内层循环中不变。C 侧由编译器的 LICM
+        // 自动外提；qlmc 的 LOADX 外提会占用稀缺临时寄存器（见 v4.176），
+        // 所以用 `let`（callee-saved 变量）在源码层做等价外提。
+        let w = wt.get(it)
+        let v = vl.get(it)
         let mut c = cap
-        while c >= wt.get(it) {
-            let cand = dp.get(c - wt.get(it)) + vl.get(it)
+        while c >= w {
+            let cand = dp.get(c - w) + v
             if cand > dp.get(c) { dp.set(c, cand) }
             c = c - 1
         }

@@ -21,9 +21,13 @@ fn main() {
         let mut k = 0
         while k < n {
             let av = a.get(r * n + k)
+            // v4.177：行基址 ro / ko 在内层 j 循环中不变。C 编译器会自动
+            // 外提这些乘法；qlmc 不做跨循环自动外提，故在源码层做等价外提。
+            let ro = r * n
+            let ko = k * n
             let mut j = 0
             while j < n {
-                c.set(r * n + j, c.get(r * n + j) + av * b.get(k * n + j))
+                c.set(ro + j, c.get(ro + j) + av * b.get(ko + j))
                 j = j + 1
             }
             k = k + 1
