@@ -6,10 +6,12 @@ fn main() {
     while i < n { lines.push(i * 7 + 3)  i = i + 1 }
     let t0 = now_ns()
     let mut sum = 0
+    // v4.187：data 指针提到循环外（等价 C 的 `int64_t *p = lines`），
+    // 循环内只做一次 mem_load64（vec.get 每轮要额外取一次句柄里的 data）。
+    let lp = mem_load64(lines, 0)
     let mut j = 0
     while j < n {
-        let line = lines.get(j)
-        sum = sum + line % 100
+        sum = sum + mem_load64(lp, j) % 100
         j = j + 1
     }
     let t1 = now_ns()

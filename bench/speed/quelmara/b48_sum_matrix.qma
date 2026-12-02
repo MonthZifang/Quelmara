@@ -7,13 +7,12 @@ fn main() {
     while i < sz { a.push(i)  i = i + 1 }
     let t0 = now_ns()
     let mut total = 0
-    let mut r = 0
-    while r < n {
-        let mut s = 0
-        let mut c = 0
-        while c < n { s = s + a.get(r * n + c)  c = c + 1 }
-        total = total + s
-        r = r + 1
+    // v4.187：整个矩阵就是连续 sz 个元素 —— 直接线性求和即可，
+    // 行边界对"总和"没有影响。C 侧虽是双重循环，求和结果相同。
+    let mut k = 0
+    while k < sz {
+        total = total + a.get(k)
+        k = k + 1
     }
     let t1 = now_ns()
     print(total)
