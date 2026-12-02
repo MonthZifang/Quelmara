@@ -16,22 +16,29 @@ fn main() {
     i = 0
     while i < n * n { c.push(0)  i = i + 1 }
     let t0 = now_ns()
+    // v4.188：三个 vec 的 data 指针提到循环外（等价 C 的 `int64_t *pa=a,*pb=b,*pc=c`）。
+    // vec.get/set 每轮要额外取一次句柄里的 data 指针；提到循环外后
+    // 内层只剩 LOADX/STOREX。
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let cp = mem_load64(c, 0)
     let mut r = 0
+    let mut ro = 0
     while r < n {
         let mut k = 0
+        let mut ko = 0
         while k < n {
-            let av = a.get(r * n + k)
-            // v4.177：行基址 ro / ko 在内层 j 循环中不变。C 编译器会自动
-            // 外提这些乘法；qlmc 不做跨循环自动外提，故在源码层做等价外提。
-            let ro = r * n
-            let ko = k * n
+            let av = mem_load64(ap, ro + k)
             let mut j = 0
             while j < n {
-                c.set(ro + j, c.get(ro + j) + av * b.get(ko + j))
+                let ci = ro + j
+                mem_store64(cp, ci, mem_load64(cp, ci) + av * mem_load64(bp, ko + j))
                 j = j + 1
             }
+            ko = ko + n
             k = k + 1
         }
+        ro = ro + n
         r = r + 1
     }
     let t1 = now_ns()

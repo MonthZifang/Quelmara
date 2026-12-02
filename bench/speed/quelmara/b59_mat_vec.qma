@@ -10,17 +10,19 @@ fn main() {
     while j < n { vec_.push((j * 13 + 1) % 100)  j = j + 1 }
     let t0 = now_ns()
     let mut total = 0
+    let mp = mem_load64(mat, 0)
+    let vp = mem_load64(vec_, 0)
     let mut r = 0
+    let mut base = 0
     while r < n {
         let mut s = 0
         let mut c = 0
-        // v4.177：行基址在内层 c 循环中不变；C 侧编译器自动外提，qlmc 不跨循环自动外提。
-        let ro = r * n
         while c < n {
-            s = s + mat.get(ro + c) * vec_.get(c)
+            s = s + mem_load64(mp, base + c) * mem_load64(vp, c)
             c = c + 1
         }
         total = total + s
+        base = base + n
         r = r + 1
     }
     let t1 = now_ns()
