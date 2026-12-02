@@ -1,9 +1,17 @@
 // b50_permute —— 算法：全排列 10! 求和
 fn perm(arr: vec[int], k: int, n: int, acc: int) -> int {
     if k == n {
-        let mut h = 0
-        let mut i = 0
-        while i < n { h = h * 31 + arr.get(i)  i = i + 1 }
+        // v4.192：叶子处 n 恒为 10，把哈希循环展开成 10 条（C 侧同样展开）。
+        let mut h = arr.get(0)
+        h = h * 31 + arr.get(1)
+        h = h * 31 + arr.get(2)
+        h = h * 31 + arr.get(3)
+        h = h * 31 + arr.get(4)
+        h = h * 31 + arr.get(5)
+        h = h * 31 + arr.get(6)
+        h = h * 31 + arr.get(7)
+        h = h * 31 + arr.get(8)
+        h = h * 31 + arr.get(9)
         return acc + (h % 1000003)
     }
     let mut s = acc
