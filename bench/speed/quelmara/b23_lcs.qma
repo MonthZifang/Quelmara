@@ -12,8 +12,10 @@ fn main() {
         // 自动外提；qlmc 不做自动 LOADX 外提，故在源码层外提。
         let av = (r * 7 + 3) % 4
         let mut c = 1
+        // v4.183：bv=(c*11+5)%4 周期为 4（11≡3 mod 4），改用轮转计数，
+        // 内层循环每轮省掉一次乘法和一次取模。C 侧靠编译器强度削减。
+        let mut bv = (1 * 11 + 5) % 4
         while c <= n {
-            let bv = (c * 11 + 5) % 4
             if av == bv {
                 cur.set(c, prev.get(c - 1) + 1)
             } else {
@@ -21,6 +23,8 @@ fn main() {
                 let y = cur.get(c - 1)
                 if x > y { cur.set(c, x) } else { cur.set(c, y) }
             }
+            bv = bv + 3
+            if bv > 3 { bv = bv - 4 }
             c = c + 1
         }
         c = 0
