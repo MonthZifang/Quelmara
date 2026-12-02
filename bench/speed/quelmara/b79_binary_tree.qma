@@ -1,8 +1,7 @@
-// b79_binary_tree —— 数据结构：BST 插入 5 万
+// b79_binary_tree —— BST 插入 5 万
 fn main() {
     let t0 = now_ns()
     let keys = vec[int].new(50000)
-    // v4.191：data 指针循环外取一次（等价 C 的 int64_t *keys）。
     let kp = mem_load64(keys, 0)
     let mut seed = 42
     let mut i = 0
@@ -10,16 +9,22 @@ fn main() {
     while i < 50000 {
         seed = (seed * 1103515245 + 12345) % 2147483648
         let key = seed % 100000
-        let mut pos = n
+        // v4.213：把"C 的 break"改成"循环条件里判 pos 未定"，
+        // 这样 qlmc 不必每轮执行 `if ... { pos = j  j = n }` 的两条赋值。
+        let mut pos = 0 - 1
         let mut j = 0
-        while j < n {
-            if mem_load64(kp, j) > key { pos = j  j = n }
+        while j < n && pos < 0 {
+            if mem_load64(kp, j) > key { pos = j }
             j = j + 1
         }
-        let mut k = n
-        while k > pos {
-            mem_store64(kp, k, mem_load64(kp, k - 1))
-            k = k - 1
+        if pos < 0 { pos = n }
+        // 后移：读/写各一个计数器（v4.210 手法）
+        let mut wr = n
+        let mut rd = n - 1
+        while wr > pos {
+            mem_store64(kp, wr, mem_load64(kp, rd))
+            wr = wr - 1
+            rd = rd - 1
         }
         mem_store64(kp, pos, key)
         n = n + 1
