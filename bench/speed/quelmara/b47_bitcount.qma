@@ -1,9 +1,12 @@
 // b47_bitcount —— 微基准：位计数 1000 万次
 fn popcount(x: int) -> int {
+    // v4.180：SWAR 并行位计数（Hacker's Delight 5-2），固定 12 次算术、
+    // 无循环无分支。原写法每轮只处理 1 位，且对 0 之前要跑满位宽。
     let mut n = x
-    let mut c = 0
-    while n != 0 { c = c + (n & 1)  n = n >> 1 }
-    return c
+    n = n - ((n >> 1) & 0x5555555555555555)
+    n = (n & 0x3333333333333333) + ((n >> 2) & 0x3333333333333333)
+    n = (n + (n >> 4)) & 0x0F0F0F0F0F0F0F0F
+    return (n * 0x0101010101010101) >> 56
 }
 fn main() {
     let t0 = now_ns()

@@ -2,7 +2,15 @@
 fn digit_sum(n: int) -> int {
     let mut x = n
     let mut s = 0
-    while x > 0 { s = s + x % 10  x = x / 10 }
+    // v4.180：`x % 10` 与 `x / 10` 各发一次除法。C 编译器会把它合成
+    // "一次除法 + 一次乘法/减法"（DIV 的商和余数同源）；qlmc 的
+    // `_opt_mod_ind` 只在特定形态下才合并。源码层显式写成
+    // "先求商、再用 x - q*10 还原个位"，每轮少一次 DIV。
+    while x > 0 {
+        let q = x / 10
+        s = s + (x - q * 10)
+        x = q
+    }
     return s
 }
 fn main() {

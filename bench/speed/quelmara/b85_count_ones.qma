@@ -1,12 +1,11 @@
 // b85_count_ones —— 微基准：popcount 500 万
 fn popcount(x: int) -> int {
+    // v4.180：SWAR 并行位计数，固定 12 次算术、无循环无分支。
     let mut n = x
-    let mut c = 0
-    while n != 0 {
-        c = c + (n & 1)
-        n = n >> 1
-    }
-    return c
+    n = n - ((n >> 1) & 0x5555555555555555)
+    n = (n & 0x3333333333333333) + ((n >> 2) & 0x3333333333333333)
+    n = (n + (n >> 4)) & 0x0F0F0F0F0F0F0F0F
+    return (n * 0x0101010101010101) >> 56
 }
 fn main() {
     let t0 = now_ns()
