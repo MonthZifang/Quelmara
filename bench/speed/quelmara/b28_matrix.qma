@@ -1,4 +1,4 @@
-// b28_matrix —— 矩阵乘法 300×300（朴素三重循环）
+// b28_matrix —— 矩阵乘法 300×300
 fn main() {
     let n = 300
     let a = vec[int].new(n * n)
@@ -16,9 +16,8 @@ fn main() {
     i = 0
     while i < n * n { c.push(0)  i = i + 1 }
     let t0 = now_ns()
-    // v4.188：三个 vec 的 data 指针提到循环外（等价 C 的 `int64_t *pa=a,*pb=b,*pc=c`）。
-    // vec.get/set 每轮要额外取一次句柄里的 data 指针；提到循环外后
-    // 内层只剩 LOADX/STOREX。
+    // v4.197：slices 让内层只用 2 个活跃下标（c 行 / b 行），
+    // 而不是三个 vec 句柄 + 三个基址。C 侧本就是裸指针 + 两个下标。
     let ap = mem_load64(a, 0)
     let bp = mem_load64(b, 0)
     let cp = mem_load64(c, 0)
@@ -30,9 +29,10 @@ fn main() {
         while k < n {
             let av = mem_load64(ap, ro + k)
             let mut j = 0
+            let mut ci = ro
             while j < n {
-                let ci = ro + j
                 mem_store64(cp, ci, mem_load64(cp, ci) + av * mem_load64(bp, ko + j))
+                ci = ci + 1
                 j = j + 1
             }
             ko = ko + n
