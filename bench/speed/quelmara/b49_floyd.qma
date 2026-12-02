@@ -20,19 +20,26 @@ fn main() {
         e = e + 1
     }
     let t0 = now_ns()
+    // v4.189：data 指针提到循环外（C 侧本就是裸数组指针）。
+    let dp = mem_load64(dist, 0)
     let mut a = 0
+    let mut an = 0
     while a < n {
         let mut b = 0
+        let mut bn = 0
         while b < n {
+            let ba = mem_load64(dp, bn + a)
             let mut c = 0
             while c < n {
-                let d1 = dist.get(b * n + c)
-                let d2 = dist.get(b * n + a) + dist.get(a * n + c)
-                if d2 < d1 { dist.set(b * n + c, d2) }
+                let d1 = mem_load64(dp, bn + c)
+                let d2 = ba + mem_load64(dp, an + c)
+                if d2 < d1 { mem_store64(dp, bn + c, d2) }
                 c = c + 1
             }
+            bn = bn + n
             b = b + 1
         }
+        an = an + n
         a = a + 1
     }
     let t1 = now_ns()
