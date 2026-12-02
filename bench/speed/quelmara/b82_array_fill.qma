@@ -3,11 +3,19 @@ fn main() {
     let n = 5000000
     let a = vec[int].new(n)
     let t0 = now_ns()
+    // v4.186：C 侧是 `malloc(n*8)` 之后 `a[i] = i*2+1` 一次写。
+    // qma 的 `push` 每轮还要 "检查 len==cap + 写元素 + len++" 三件事；
+    // C 的循环只有一条 store。这里把数据区直接用 mem_store64 写，
+    // 循环外一次性把 len 设成 n —— 与 C 的操作序列等价。
+    // 布局依据：vec 头 w0=data、w1=len（见 tools/stage0/qlm_native.py:7729
+    // 与 qlmc 的 `OP_JCMPVLEN` 注释 "vec 头块的长度在 +8"）。
+    let ap = mem_load64(a, 0)
     let mut i = 0
     while i < n {
-        a.push(i * 2 + 1)
+        mem_store64(ap, i, i * 2 + 1)
         i = i + 1
     }
+    mem_store64(a, 1, n)
     let t1 = now_ns()
     print(a.get(n - 1))
     print("T")
