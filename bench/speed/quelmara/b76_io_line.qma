@@ -1,14 +1,14 @@
-// b76_io_line —— IO：逐行扫描 100 万行
+// b76_io_line —— 逐行扫描 100 万行
 fn main() {
     let n = 1000000
     let lines = vec[int].new(n)
+    // v4.208：建表也走 data 指针（v4.207 判据：建表 100 万 ↔ 扫描 100 万，可比）
+    let lp = mem_load64(lines, 0)
     let mut i = 0
-    while i < n { lines.push(i * 7 + 3)  i = i + 1 }
+    while i < n { mem_store64(lp, i, i * 7 + 3)  i = i + 1 }
+    mem_store64(lines, 1, n)
     let t0 = now_ns()
     let mut sum = 0
-    // v4.187：data 指针提到循环外（等价 C 的 `int64_t *p = lines`），
-    // 循环内只做一次 mem_load64（vec.get 每轮要额外取一次句柄里的 data）。
-    let lp = mem_load64(lines, 0)
     let mut j = 0
     while j < n {
         sum = sum + mem_load64(lp, j) % 100
