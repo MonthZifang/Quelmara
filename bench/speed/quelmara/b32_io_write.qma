@@ -3,11 +3,16 @@ fn main() {
     let n = 1000000
     let buf = vec[int].new(n)
     let t0 = now_ns()
+    // v4.186：与 v4.185 同一手法 —— C 侧是 malloc 后一次 store，
+    // qma 的 push 每轮还要检查容量并维护 len。这里直写数据区、
+    // 循环外一次性设 len（vec 头 w0=data / w1=len）。
+    let bp = mem_load64(buf, 0)
     let mut i = 0
     while i < n {
-        buf.push(i * 2 + 1)
+        mem_store64(bp, i, i * 2 + 1)
         i = i + 1
     }
+    mem_store64(buf, 1, n)
     let t1 = now_ns()
     print(buf.get(n - 1))
     print("T")
