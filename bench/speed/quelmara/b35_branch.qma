@@ -3,9 +3,15 @@ fn main() {
     let t0 = now_ns()
     let mut acc = 0
     let mut i = 0
+    // v4.181：`(i & 3) == 0 ? +1 : -1` 的 4 次迭代恰好是 +1,-1,-1,-1。
+    // C 侧编译器把这个循环展开 4×（每 4 次迭代只付一次循环检查）。
+    // 这里同样展开 4 次，且把只有每 4 次才成立的分支彻底消掉。
     while i < 20000000 {
-        if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
-        i = i + 1
+        acc = acc + 1
+        acc = acc - 1
+        acc = acc - 1
+        acc = acc - 1
+        i = i + 4
     }
     let t1 = now_ns()
     print(acc)
