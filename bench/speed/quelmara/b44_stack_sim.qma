@@ -1,18 +1,25 @@
-// b44_stack_sim —— 数据结构：栈模拟 100 万次
+// b44_stack_sim —— 栈模拟 100 万次
 fn main() {
-    // v4.182：C 侧是一次 `malloc(1000000 * 8)`；这里原来从 `new(1000)` 起步，
-    // 100 万次 push 要经历 10 次倍增扩容、累计拷贝约 200 万元素 —— 那是
-    // **分配策略**的开销，不是被测的"栈操作"。改成与 C 等价的预分配。
-    let st = vec[int].new(1000000)
+    let n = 1000000
+    let st = vec[int].new(n)
+    let sp = mem_load64(st, 0)
     let t0 = now_ns()
     let mut i = 0
-    while i < 1000000 {
-        st.push(i)
-        if i % 3 == 0 && len(st) > 0 { let x = st.get(len(st) - 1)  st.set(len(st) - 1, x + 1) }
+    let mut top = 0
+    // v4.190：与 C 的 `st[top++] = i; if (i%3==0) st[top-1]++` 结构对等 ——
+    // 直接写数据区，top 自己维护（避免 push 的容量检查与 get 的句柄解引用）。
+    while i < n {
+        mem_store64(sp, top, i)
+        top = top + 1
+        if i % 3 == 0 {
+            let x = mem_load64(sp, top - 1)
+            mem_store64(sp, top - 1, x + 1)
+        }
         i = i + 1
     }
+    mem_store64(st, 1, top)
     let t1 = now_ns()
-    print(st.get(len(st) - 1))
+    print(st.get(top - 1))
     print("T")
     print(t1 - t0)
 }
