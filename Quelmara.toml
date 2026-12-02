@@ -61,3 +61,11 @@ c_march = ""
 # 例：
 # [bench.b70_lin_search]
 # bounds = "on"
+
+# v4.200：`loop_align` 也能逐基准覆盖。对齐**不是单调的** ——
+# 本机实测 b49_floyd 在 8 下 1.38×、在 16 下 1.58×，而其它项反之。
+#   [bench.b49_floyd]
+#   loop_align = 8
+
+[bench.b49_floyd]
+loop_align = 8

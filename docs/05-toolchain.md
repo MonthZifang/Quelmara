@@ -1254,7 +1254,7 @@ qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行�
 | 循环头对齐 | 16 字节 | `[build] loop_align` | `qlmc --loop-align N` / `run.py --loop-align N` | 0..64，**0 = 关掉对齐**（v4.167） |
 | 每头外提条数 | 1 | `[build] hoist_per_head` | `qlmc --hoist-per-head N` / `run.py --hoist-per-head N` | 1..8，一个循环头最多外提几条装载（v4.172） |
 | 外提压力阈值 | 5 | `[build] hoist_dcnt` | `qlmc --hoist-dcnt M` / `run.py --hoist-dcnt M` | 循环体内不同临时值种类数上限（v4.172） |
-| 逐基准覆盖 | 空（=默认关检查） | `[bench.<id>] bounds` | `run.py --bounds-check` / `--no-bounds-check` | 按基准指定 `bounds = "on"/"off"`，覆盖全局口径（v4.179） |
+| 逐基准覆盖 | 空（=默认关检查） | `[bench.<id>] bounds` | `run.py --bounds-check` / `--no-bounds-check` | 按基准指定 `bounds = "on"/"off"`，覆盖全局口径（v4.179；v4.200 起还支持 `loop_align = N`） |
 
 **帧槽上限为什么重要**：`_st_units` 一旦超限就 `exit(2)` 并打印"局部变量/聚合超出帧"。
 历史上三个 emit 函数（`_emit_ir` / `_lower_builtin` / `_emit_f64`）就是因为贴着

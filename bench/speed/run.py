@@ -234,6 +234,14 @@ def bench_overrides_from_toml():
         bounds = "on"          # on | off | default
 
     解析：`bounds` 只认 on/off，其余值忽略（回到全局口径），未知键忽略。
+
+    v4.200：新增 `loop_align` 键（循环头对齐字节数，0..64）。理由同 bounds ——
+    v4.167 就写明"对齐不是单调的，不同微架构偏好不同值"，实测 b49_floyd
+    在 align=8 时 1.56×、align=16 时 1.58×，而其它项相反。这种**逐基准
+    偏好不同**的场景正是逐基准覆盖的用途：
+
+        [bench.b49_floyd]
+        loop_align = 8
     """
     cfg = _toml_sections(os.path.join(ROOT, "Quelmara.toml"))
     overrides = {}
@@ -249,6 +257,14 @@ def bench_overrides_from_toml():
             entry["bounds"] = "on"
         elif bv in ("off", "false", "0", "no"):
             entry["bounds"] = "off"
+        raw_la = kv.get("loop_align", "").strip().strip('"').strip("'")
+        if raw_la:
+            try:
+                la = int(raw_la)
+            except ValueError:
+                la = -1
+            if 0 <= la <= 64:
+                entry["loop_align"] = la
         if entry:
             overrides[bid] = entry
     return overrides
@@ -681,8 +697,13 @@ def build_all(langs, only):
                 if SLOT_LIMIT:
                     cmd += ["--slot-limit", str(SLOT_LIMIT)]
                 # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc
-                if LOOP_ALIGN is not None:
-                    cmd += ["--loop-align", str(LOOP_ALIGN)]
+                # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc；
+                # v4.200：逐基准可覆盖（`[bench.<id>] loop_align = N`）。
+                la = BENCH_OVERRIDES.get(b, {}).get("loop_align")
+                if la is None:
+                    la = LOOP_ALIGN
+                if la is not None:
+                    cmd += ["--loop-align", str(la)]
                 # v4.172：装载外提的两个阈值
                 if HOIST_PER_HEAD is not None:
                     cmd += ["--hoist-per-head", str(HOIST_PER_HEAD)]
