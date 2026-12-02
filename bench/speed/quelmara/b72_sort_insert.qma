@@ -15,18 +15,23 @@ fn main() {
     let mut x = 1
     while x < n {
         let key = mem_load64(ap, x)
-        let mut w = x
+        // v4.210：读位置 y 与写位置 wp 各用一个自增/自减计数器，
+        // 内层不再需要 `w-1` 或 `y+1` 的偏移运算（反汇编显示那是一次
+        // mov+sub，每轮两条指令）。C 用 [rbx*8-8] 寻址天然免掉。
+        let mut y = x - 1
+        let mut wp = x
         let mut go = 1
-        while go == 1 && w > 0 {
-            let ay = mem_load64(ap, w - 1)
+        while go == 1 && y >= 0 {
+            let ay = mem_load64(ap, y)
             if ay > key {
-                mem_store64(ap, w, ay)
-                w = w - 1
+                mem_store64(ap, wp, ay)
+                y = y - 1
+                wp = wp - 1
             } else {
                 go = 0
             }
         }
-        mem_store64(ap, w, key)
+        mem_store64(ap, wp, key)
         x = x + 1
     }
     let t1 = now_ns()
