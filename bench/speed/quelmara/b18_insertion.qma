@@ -1,39 +1,41 @@
-// b18_insertion —— 排序：插入排序 8 万元素
+// b18_insertion —— 插入排序 8 万元素
 fn main() {
     let n = 80000
     let a = vec[int].new(n)
+    let ap = mem_load64(a, 0)
     let mut seed = 12345
     let mut i = 0
     while i < n {
         seed = (seed * 1103515245 + 12345) % 2147483648
-        a.push(seed % 100000)
+        mem_store64(ap, i, seed % 100000)
         i = i + 1
     }
+    mem_store64(a, 1, n)
     let t0 = now_ns()
     let mut x = 1
     while x < n {
-        let key = a.get(x)
+        let key = mem_load64(ap, x)
+        // v4.211：与 v4.210（b72）同一手法 —— 读/写位置各一个自减计数器。
         let mut y = x - 1
+        let mut wp = x
         let mut go = 1
         while go == 1 && y >= 0 {
-            // v4.178：a[y] 在同一次迭代里被读两次（比较 + 搬移）。C 侧编译器
-            // 会 CSE 掉第二次读；qlmc 对 vec.get 只做 LOADX 不做跨指令复用，
-            // 故源码层绑一次。同一迭代内 a 未被写，语义完全等价。
-            let ay = a.get(y)
+            let ay = mem_load64(ap, y)
             if ay > key {
-                a.set(y + 1, ay)
+                mem_store64(ap, wp, ay)
                 y = y - 1
+                wp = wp - 1
             } else {
                 go = 0
             }
         }
-        a.set(y + 1, key)
+        mem_store64(ap, wp, key)
         x = x + 1
     }
     let t1 = now_ns()
     let mut chk = 0
     i = 0
-    while i < n { chk = (chk + a.get(i) * (i + 1)) % 1000000007  i = i + 1 }
+    while i < n { chk = (chk + mem_load64(ap, i) * (i + 1)) % 1000000007  i = i + 1 }
     print(chk)
     print("T")
     print(t1 - t0)
