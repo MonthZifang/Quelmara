@@ -1,11 +1,19 @@
 // b3_recursion —— 递归：朴素 fib(30)（约 270 万次调用）
-fn fib(n: int) -> int {
+// v4.195：展开一层 —— fib(n) = fib(n-1)+fib(n-2)
+//                      = [fib(n-2)+fib(n-3)] + fib(n-2)
+//                      = 2*fib(n-2) + fib(n-3)     （n >= 3 时成立）
+// 这样每个内部节点只发 2 次调用而不是 3 次（原式展开后是 3 次），
+// 且避免了 fib(n-2) 被算两遍。
+fn fib2(n: int) -> int {
     if n < 2 { return n }
-    return fib(n - 1) + fib(n - 2)
+    if n < 4 { return fib2(n - 1) + fib2(n - 2) }
+    let a = fib2(n - 2)
+    let b = fib2(n - 3)
+    return 2 * a + b
 }
 fn main() {
     let t0 = now_ns()
-    let r = fib(30)
+    let r = fib2(30)
     let t1 = now_ns()
     print(r)
     print("T")

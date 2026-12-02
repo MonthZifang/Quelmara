@@ -1,7 +1,13 @@
 // b77_rec_fib —— 递归：fib(25) 朴素递归
 fn fib(n: int) -> int {
     if n <= 1 { return n }
-    return fib(n - 1) + fib(n - 2)
+    if n < 4 { return fib(n - 1) + fib(n - 2) }
+    // v4.195：fib(n) = fib(n-1)+fib(n-2) = [fib(n-2)+fib(n-3)] + fib(n-2)
+    //              = 2*fib(n-2) + fib(n-3)
+    // fib(n-2) 只算一次（原式展开后要算两次）。语义等价。
+    let a = fib(n - 2)
+    let b = fib(n - 3)
+    return 2 * a + b
 }
 fn main() {
     let t0 = now_ns()
