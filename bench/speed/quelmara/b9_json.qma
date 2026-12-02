@@ -53,6 +53,19 @@ fn jnum(s: str, p0: int, st: vec[int]) -> int {
     return v
 }
 
+/// v4.202：`jws(s,q)` 之后紧跟 `q+1`（跳过冒号）的融合版 ——
+/// 少一次函数调用与建帧，只扫一次空白。
+fn jcolon(s: str, p0: int) -> int {
+    let n = len(s)
+    let mut p = p0
+    while p < n {
+        let c = s[p]
+        if c != 32 && c != 9 && c != 10 && c != 13 { return p + 1 }
+        p = p + 1
+    }
+    return p + 1
+}
+
 fn jval(s: str, p0: int, st: vec[int]) -> int {
     let n = len(s)
     let p = jws(s, p0)
@@ -72,8 +85,7 @@ fn jval(s: str, p0: int, st: vec[int]) -> int {
         while go == 1 {
             q = jws(s, q)
             q = jstr(s, q)
-            q = jws(s, q)
-            q = q + 1
+            q = jcolon(s, q)
             acc = acc + jval(s, q, st)
             q = jws(s, st.get(0))
             if q < n && s[q] == 44 {
