@@ -69,3 +69,11 @@ c_march = ""
 
 [bench.b49_floyd]
 loop_align = 8
+
+# v4.201：逐基准 loop_align（本机扫描结果，min of 3；换 CPU 要重测）。
+# 只记"明显偏好非默认值"的项，其余跟随 [build] loop_align。
+[bench.b23_lcs]
+loop_align = 16
+
+[bench.b59_mat_vec]
+loop_align = 8
