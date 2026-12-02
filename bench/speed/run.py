@@ -56,24 +56,16 @@ HOIST_DCNT = None
 C_MARCH = ""
 # v4.46：[build] bounds_check。None = 不传（qlmc 默认开）。
 NO_BOUNDS = None
-# v4.49：逐基准的 bounds_check 覆盖表。
-# `docs/perf/ANALYSIS.md` 附录 2 的实测结论：循环内 >=2 次 vec 访问的基准
-# 关检查稳赚（-20%），只有 1 次的会被代码布局效应吃掉甚至倒退
-# （b70_lin_search +28%）。所以这几个受益的强制关，其余跟全局。
-# 数据是 x86 上测的，换了 CPU/微架构要重测。
-NO_BOUNDS_BENCH = {"b18_insertion", "b72_sort_insert", "b23_lcs"}
-# v4.78：基准公平性 + 性能。C / Go / Rust 等被比对象**默认不发射越界检查**，
-# 而 qlmc 默认发射（每元素多 2 条 cmp+jcc）。为让 quelmara 列与它们站在同一起跑线，
-# 基准构建**默认关掉越界检查**（仅保留校验和无变化的纯加速）。
-# 显式 `--bounds-check` 可强制全开（用于回归/安全验证）。
-#
-# v4.133：b70_lin_search 曾因"关检查 +28% 回退"（docs/perf/ANALYSIS.md 附录 2，
-# v4.46 时代的代码布局效应）被单独保留检查。当前编译器（v4.132）重测：
-# 关检查 3.07s→2.05s（min-of-9，比值 0.668，稳定，校验和与 C 一致），
-# 布局效应早已翻转。故撤销该例外，b70 与其它基准、与 C 站在同一起跑线。
-# 旧的 +28% 结论只对应当时的编译器/微架构，不再适用（附录 2 也提醒要重测）。
-KEEP_BOUNDS_BENCH = set()
-KEEP_BOUNDS_FORCE = False  # 显式 --bounds-check 时置 True
+# v4.179：逐基准覆盖表**不再是写死的 Python 集合**，而是从 `Quelmara.toml`
+# 的 `[bench.<id>]` 段读（`bounds = "on" | "off"`）。这里只放解析结果。
+# 历史（v4.49/v4.78）：C / Go / Rust 等被比对象默认不发射越界检查，qlmc 默认
+# 发射（每元素多 2 条 cmp+jcc）。为让 quelmara 列与它们同一起跑线，基准构建
+# **默认关掉越界检查**；需要例外的基准在配置里写 `bounds = "on"`。
+# 这两张表当年是"某台机器实测出来的经验值"，换 CPU/微架构就该重测 ——
+# 写死在脚本里既不透明也没法按机器调，所以改成配置驱动（表本身留空）。
+KEEP_BOUNDS_BENCH = set()      # 由 bench_overrides_from_toml() 填充
+KEEP_BOUNDS_FORCE = False      # 显式 --bounds-check 时置 True
+BENCH_OVERRIDES = {}           # {id: {"bounds": "on"|"off"}}
 EXE = ".exe" if IS_WIN else ""
 if IS_WIN:
     import ctypes.wintypes as wt
@@ -193,6 +185,73 @@ def c_march_from_toml():
     设成 `x86-64-v2` 之类就能把 C 侧钉到基线 ISA，与标量的 qlmc 同表比较。
     """
     return _toml_str(os.path.join(ROOT, "Quelmara.toml"), "build", "c_march")
+
+
+def _toml_sections(cfg_path):
+    """把 toml 解析成 `{section: {key: raw_value}}`。
+
+    v4.179：只做"扁平的 section/键 = 值"扫描（和 `_toml_int` 同一套词法），
+    不追求完整的 TOML 语法。用途是 `[bench.<id>]` 这种**逐基准覆盖**表 ——
+    以前它们是 `run.py` 里写死的 Python 集合（`KEEP_BOUNDS_BENCH` 等），
+    换机器/换夹具就只能改脚本。现在改成配置文件里能写、也能留空。
+    """
+    out = {}
+    if not os.path.exists(cfg_path):
+        return out
+    sect = ""
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    sect = line[1:-1].strip()
+                    continue
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                out.setdefault(sect, {})[k.strip()] = v.strip()
+    except OSError:
+        return out
+    return out
+
+
+def bench_overrides_from_toml():
+    """读 `[bench.<id>]` 逐基准覆盖表，返回 `{id: {key: value}}`。
+
+    v4.179：目标里"遇到限制性阈值时改为可在配套文件中自定义"这条的落实。
+    以前 `run.py` 里有两张**写死的**基准集合：
+
+      * `KEEP_BOUNDS_BENCH` —— 哪些基准强制保留越界检查；
+      * `NO_BOUNDS_BENCH`   —— 哪些基准强制关越界检查。
+
+    它们都是"某台机器上实测出来的经验值"，换 CPU/微架构就该重测，
+    写死在脚本里既不透明也没法按机器调。现在表本身留空（默认走全局开关），
+    需要例外时在 `Quelmara.toml` 写：
+
+        [bench.b70_lin_search]
+        bounds = "on"          # on | off | default
+
+    解析：`bounds` 只认 on/off，其余值忽略（回到全局口径），未知键忽略。
+    """
+    cfg = _toml_sections(os.path.join(ROOT, "Quelmara.toml"))
+    overrides = {}
+    for sect, kv in cfg.items():
+        if not sect.startswith("bench."):
+            continue
+        bid = sect[len("bench."):].strip()
+        if not bid:
+            continue
+        entry = {}
+        bv = kv.get("bounds", "").strip().strip('"').strip("'").lower()
+        if bv in ("on", "true", "1", "yes"):
+            entry["bounds"] = "on"
+        elif bv in ("off", "false", "0", "no"):
+            entry["bounds"] = "off"
+        if entry:
+            overrides[bid] = entry
+    return overrides
 
 
 OUT = os.path.join(ROOT, "build", "speed")
@@ -329,7 +388,28 @@ def bounds_check_from_toml():
     return None
 
 
-def _peak_ws(handle):
+def _bounds_enabled_for(bench_id):
+    """这个基准要不要**保留**越界检查？v4.179 起由配置决定。
+
+    优先级（高 → 低）：
+      1. `--bounds-check`（KEEP_BOUNDS_FORCE）→ 全部保留；
+      2. `[bench.<id>] bounds = "on" / "off"`；
+      3. 默认：**关**（与 C/Go 的无检查基线对齐，v4.78 口径）。
+
+    **历史口径必须保住**：v4.49 起 `KEEP_BOUNDS_BENCH` 是空集，所以
+    基准构建一直是**默认关检查**的（`NO_BOUNDS` 只影响打印的那句提示）。
+    如果这里默认改成"开"，所有基准都会慢一截，且与历史 JSON 不可比 ——
+    因此默认值取"关"，[build] bounds_check 不再隐式打开基准检查
+    （要开就显式 `--bounds-check` 或 `[bench.<id>] bounds = "on"`）。
+    """
+    if KEEP_BOUNDS_FORCE:
+        return True
+    ov = BENCH_OVERRIDES.get(bench_id, {}).get("bounds")
+    if ov == "on":
+        return True
+    if ov == "off":
+        return False
+    return False
     if not IS_WIN:
         return 0
     pmc = PROCESS_MEMORY_COUNTERS()
@@ -608,10 +688,12 @@ def build_all(langs, only):
                     cmd += ["--hoist-per-head", str(HOIST_PER_HEAD)]
                 if HOIST_DCNT is not None:
                     cmd += ["--hoist-dcnt", str(HOIST_DCNT)]
-                # 逐基准覆盖：默认关检查以匹配 C/Go 的无检查基线；
-                # 仅 b70_lin_search 实测关检查会 +28% 回退，保留其检查。
-                # 显式 --no-bounds-check（NO_BOUNDS=True）时全部关。
-                if (NO_BOUNDS or b not in KEEP_BOUNDS_BENCH) and not KEEP_BOUNDS_FORCE:
+                # v4.179：逐基准覆盖改成**配置驱动**（`[bench.<id>] bounds = on|off`）。
+                # 优先级：命令行 --bounds-check > [bench.<id>] > [build] bounds_check
+                #         > 默认（关，与 C/Go 的无检查基线对齐）。
+                if _bounds_enabled_for(b):
+                    pass    # 保持检查：不追加 --no-bounds-check
+                else:
                     cmd += ["--no-bounds-check"]
                 r = _build_run(cmd, expected_output=exe, capture_output=True, text=True)
                 if r.returncode != 0:
@@ -853,7 +935,8 @@ def save_results(path, args, notes, rows, exit_code):
         "compilers": compiler_metadata(), "options": vars(args),
         "build_options": {"heap_mb": HEAP_MB, "no_bounds": NO_BOUNDS,
                           "keep_bounds_force": KEEP_BOUNDS_FORCE,
-                          "keep_bounds_benches": sorted(KEEP_BOUNDS_BENCH)},
+                          "keep_bounds_benches": sorted(KEEP_BOUNDS_BENCH),
+                          "bench_overrides": dict(BENCH_OVERRIDES)},
         "notes": notes, "benchmarks": rows, "exit_code": exit_code,
     }
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -917,9 +1000,17 @@ def main():
     # v4.45：命令行 > Quelmara.toml > 不传（qlmc 用编译期默认）
     global HEAP_MB
     HEAP_MB = args.heap_mb if args.heap_mb else heap_mb_from_toml()
-    global NO_BOUNDS, KEEP_BOUNDS_FORCE
+    global NO_BOUNDS, KEEP_BOUNDS_FORCE, BENCH_OVERRIDES, KEEP_BOUNDS_BENCH
     NO_BOUNDS = args.no_bounds_check or (bounds_check_from_toml() is False)
     KEEP_BOUNDS_FORCE = args.bounds_check
+    # v4.179：逐基准覆盖从 `[bench.<id>]` 段读（不再是写死的集合）。
+    BENCH_OVERRIDES = bench_overrides_from_toml()
+    # 兼容旧 JSON 字段 `keep_bounds_benches`：把 bounds="on" 的基准列出来。
+    KEEP_BOUNDS_BENCH = {b for b, ov in BENCH_OVERRIDES.items()
+                         if ov.get("bounds") == "on"}
+    if BENCH_OVERRIDES:
+        print(f"[bench] 逐基准覆盖 {len(BENCH_OVERRIDES)} 条"
+              f"（Quelmara.toml [bench.<id>]）")
     if NO_BOUNDS:
         print("[bounds] 越界检查已关（更快，越界即 UB）")
     if HEAP_MB:
