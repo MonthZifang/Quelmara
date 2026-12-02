@@ -3,13 +3,15 @@ fn main() {
     let t0 = now_ns()
     let mut acc = 0
     let mut n = 1
+    // v4.184：内层 k 只有 5 次迭代，且 k*3+1 是常数序列 1,4,7,10,13。
+    // C 侧展开后这些常数直接进指令；这里同样展开，消掉内层循环与乘法。
     while n <= 5000000 {
         let mut s = 0
-        let mut k = 0
-        while k < 5 {
-            s = s * n + k * 3 + 1
-            k = k + 1
-        }
+        s = s * n + 1
+        s = s * n + 4
+        s = s * n + 7
+        s = s * n + 10
+        s = s * n + 13
         acc = acc + s % 1000003
         n = n + 1
     }
