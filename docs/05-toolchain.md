@@ -1251,6 +1251,9 @@ qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行�
 | 堆上限 | 64 MB | `[memory] heap_limit_mb` | `--heap-mb N` | 编译期 mmap/VirtualAlloc 的字节数，封顶 2 GiB |
 | 帧槽上限 | 416 槽 | `[build] slot_limit` | `--slot-limit N` | 单个函数的局部变量+聚合槽数，64..512 |
 | C 侧 ISA 档 | 编译器默认 | `[build] c_march` | `run.py --c-march ARCH` | **只影响 bench**：给 C/C++ 加 `-march=<ARCH>` |
+| 循环头对齐 | 16 字节 | `[build] loop_align` | `qlmc --loop-align N` / `run.py --loop-align N` | 0..64，**0 = 关掉对齐**（v4.167） |
+| 每头外提条数 | 1 | `[build] hoist_per_head` | `qlmc --hoist-per-head N` / `run.py --hoist-per-head N` | 1..8，一个循环头最多外提几条装载（v4.172） |
+| 外提压力阈值 | 5 | `[build] hoist_dcnt` | `qlmc --hoist-dcnt M` / `run.py --hoist-dcnt M` | 循环体内不同临时值种类数上限（v4.172） |
 
 **帧槽上限为什么重要**：`_st_units` 一旦超限就 `exit(2)` 并打印"局部变量/聚合超出帧"。
 历史上三个 emit 函数（`_emit_ir` / `_lower_builtin` / `_emit_f64`）就是因为贴着

@@ -5738,3 +5738,26 @@ b18/b28/b79/b61 四档全在噪声内。这条实验的价值不是"调出更好
 **教训**：`static_word` 槽位不是"看着没用到就能拿"。改之前必须把
 `SW_GT_BASE` / `GT_MAX` / `GT_STRIDE` 乘一遍算出完整区间，再挑它之后
 的位置。v4.167 的 `SW_LOOPALIGN = 11` 侥幸成立，只因 8 与 12 之间恰好空着。
+
+### v4.173 本地验证更新（三个编译器阈值接进 `Quelmara.toml`）
+
+v4.167/v4.172 给 `loop_align` / `hoist_per_head` / `hoist_dcnt` 加了**命令行**
+开关，但没接进 `bench/speed/run.py` 的 toml 读取链路 —— 而 `run.py` 是所有
+基准（含 CI）的唯一入口，它不读 toml 就等于**实际使用中没法配置**。
+本版补齐：
+
+| 配置键 | 默认 | run.py | qlmc |
+|---|---|---|---|
+| `[build] loop_align` | 16 | `--loop-align N` | `--loop-align N` |
+| `[build] hoist_per_head` | 1 | `--hoist-per-head N` | `--hoist-per-head N` |
+| `[build] hoist_dcnt` | 5 | `--hoist-dcnt M` | `--hoist-dcnt M` |
+
+优先级：命令行 > `Quelmara.toml` > qlmc 编译期默认（与 `slot_limit` 一致），
+三个值都记进 `results.json` 的 `build_options`。`docs/05-toolchain.md` §2.1
+的"可调限制"表从 3 行扩到 6 行 —— 以后新增开关时，**qlmc 命令行里每个
+`--xxx` 都必须在这张表出现一次**。
+
+编译器本体零改动；76/76 输出一致；qlmc_test PASS=140；覆盖率 70/70。
+
+同类问题在 v4.168 已经出现过一次（`--no-bounds-check` 漏了字符串下标）。
+判据是"这个开关影响到的**全部代码路径**"，不是"我改了哪几处"。

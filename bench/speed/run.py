@@ -149,6 +149,18 @@ def heap_mb_from_toml():
                      "heap_limit_mb")
 
 
+def hoist_per_head_from_toml():
+    """读 `[build] hoist_per_head`（1..8）；没配 → None。"""
+    return _toml_int(os.path.join(ROOT, "Quelmara.toml"), "build",
+                     "hoist_per_head", minimum=1)
+
+
+def hoist_dcnt_from_toml():
+    """读 `[build] hoist_dcnt`（>=1）；没配 → None。"""
+    return _toml_int(os.path.join(ROOT, "Quelmara.toml"), "build",
+                     "hoist_dcnt", minimum=1)
+
+
 def loop_align_from_toml():
     """读 `[build] loop_align`（循环头对齐字节数，0..64）；没配 → None。
 
@@ -917,8 +929,10 @@ def main():
     global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT
     SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
     LOOP_ALIGN = args.loop_align if args.loop_align is not None else loop_align_from_toml()
-    HOIST_PER_HEAD = args.hoist_per_head
-    HOIST_DCNT = args.hoist_dcnt
+    HOIST_PER_HEAD = (args.hoist_per_head if args.hoist_per_head is not None
+                      else hoist_per_head_from_toml())
+    HOIST_DCNT = (args.hoist_dcnt if args.hoist_dcnt is not None
+                  else hoist_dcnt_from_toml())
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")
