@@ -90,7 +90,14 @@ fn jval(s: str, p0: int, st: vec[int]) -> int {
                 let w = s[q]
                 if w == 32 || w == 9 || w == 10 || w == 13 { q = q + 1 } else { g1 = 0 }
             }
-            q = jstr(s, q)
+            // v4.214：jstr 也内联 —— 用"找到引号就置 stop"的哨兵法退出
+            // （qlmc 无 break，与 v4.213 的 b79 同一手法）。
+            q = q + 1
+            let mut stop = 0
+            while stop == 0 && q < n {
+                if s[q] == 34 { stop = 1 }
+                q = q + 1
+            }
             q = jcolon(s, q)
             acc = acc + jval(s, q, st)
             q = jws(s, st.get(0))
