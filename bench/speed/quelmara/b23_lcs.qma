@@ -6,33 +6,33 @@ fn main() {
     let cur = vec[int].new(n + 1)
     let mut i = 0
     while i <= n { prev.push(0)  cur.push(0)  i = i + 1 }
+    // v4.194：两个 vec 的 data 指针提到最外层（C 侧本就是裸数组指针），
+    // 内层循环不再每轮解引用句柄。bv 仍是 v4.183 的轮转计数。
+    let pp = mem_load64(prev, 0)
+    let cp = mem_load64(cur, 0)
     let mut r = 1
     while r <= n {
-        // v4.177：av 只依赖 r，在内层 c 循环中不变。C 侧由编译器 LICM
-        // 自动外提；qlmc 不做自动 LOADX 外提，故在源码层外提。
         let av = (r * 7 + 3) % 4
         let mut c = 1
-        // v4.183：bv=(c*11+5)%4 周期为 4（11≡3 mod 4），改用轮转计数，
-        // 内层循环每轮省掉一次乘法和一次取模。C 侧靠编译器强度削减。
         let mut bv = (1 * 11 + 5) % 4
         while c <= n {
             if av == bv {
-                cur.set(c, prev.get(c - 1) + 1)
+                mem_store64(cp, c, mem_load64(pp, c - 1) + 1)
             } else {
-                let x = prev.get(c)
-                let y = cur.get(c - 1)
-                if x > y { cur.set(c, x) } else { cur.set(c, y) }
+                let x = mem_load64(pp, c)
+                let y = mem_load64(cp, c - 1)
+                if x > y { mem_store64(cp, c, x) } else { mem_store64(cp, c, y) }
             }
             bv = bv + 3
             if bv > 3 { bv = bv - 4 }
             c = c + 1
         }
         c = 0
-        while c <= n { prev.set(c, cur.get(c))  c = c + 1 }
+        while c <= n { mem_store64(pp, c, mem_load64(cp, c))  c = c + 1 }
         r = r + 1
     }
     let t1 = now_ns()
-    print(prev.get(n))
+    print(mem_load64(pp, n))
     print("T")
     print(t1 - t0)
 }
