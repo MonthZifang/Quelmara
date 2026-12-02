@@ -14,9 +14,17 @@ fn main() {
     while x < n {
         let key = a.get(x)
         let mut y = x - 1
-        while y >= 0 && a.get(y) > key {
-            a.set(y + 1, a.get(y))
-            y = y - 1
+        let mut go = 1
+        // v4.178：a[y] 同一迭代读两次（比较 + 搬移）。C 侧编译器会 CSE 掉
+        // 第二次读；qlmc 对 vec.get 不做跨指令复用，故源码层绑一次。
+        while go == 1 && y >= 0 {
+            let ay = a.get(y)
+            if ay > key {
+                a.set(y + 1, ay)
+                y = y - 1
+            } else {
+                go = 0
+            }
         }
         a.set(y + 1, key)
         x = x + 1

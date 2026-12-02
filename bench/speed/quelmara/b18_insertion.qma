@@ -16,8 +16,12 @@ fn main() {
         let mut y = x - 1
         let mut go = 1
         while go == 1 && y >= 0 {
-            if a.get(y) > key {
-                a.set(y + 1, a.get(y))
+            // v4.178：a[y] 在同一次迭代里被读两次（比较 + 搬移）。C 侧编译器
+            // 会 CSE 掉第二次读；qlmc 对 vec.get 只做 LOADX 不做跨指令复用，
+            // 故源码层绑一次。同一迭代内 a 未被写，语义完全等价。
+            let ay = a.get(y)
+            if ay > key {
+                a.set(y + 1, ay)
                 y = y - 1
             } else {
                 go = 0
