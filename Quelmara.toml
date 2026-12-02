@@ -77,3 +77,5 @@ loop_align = 16
 
 [bench.b59_mat_vec]
 loop_align = 8
+[bench.b22_knapsack]
+loop_align = 0
