@@ -17,6 +17,9 @@ fn main() {
     let dp = vec[int].new(cap + 1)
     i = 0
     while i <= cap { dp.push(0)  i = i + 1 }
+    // v4.219：dp 的 data 指针外提到最外层（C 侧本就是裸数组指针），
+    // 内层循环不再每轮解引用句柄。
+    let dpp = mem_load64(dp, 0)
     let mut it = 0
     while it < n {
         // v4.177：wt[it] / vl[it] 在内层循环中不变。C 侧由编译器的 LICM
@@ -26,8 +29,8 @@ fn main() {
         let v = vl.get(it)
         let mut c = cap
         while c >= w {
-            let cand = dp.get(c - w) + v
-            if cand > dp.get(c) { dp.set(c, cand) }
+            let cand = mem_load64(dpp, c - w) + v
+            if cand > mem_load64(dpp, c) { mem_store64(dpp, c, cand) }
             c = c - 1
         }
         it = it + 1
