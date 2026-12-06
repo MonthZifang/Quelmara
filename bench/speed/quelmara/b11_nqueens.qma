@@ -6,7 +6,9 @@ fn solve(col: vec[int], n: int, r: int) -> int {
     while c < n {
         let mut ok = 1
         let mut k = 0
-        while k < r {
+        // v4.221：一旦发现冲突就停止扫后面的行 —— ok 只可能从 1 变成 0，
+        // 后面的检查不可能把它改回来，所以提前退出与扫满 r 行结果完全一致。
+        while k < r && ok == 1 {
             let cc = col.get(k)
             if cc == c { ok = 0 }
             let d = cc - c
