@@ -9,15 +9,15 @@ fn main() {
     while i < 50000 {
         seed = (seed * 1103515245 + 12345) % 2147483648
         let key = seed % 100000
-        // v4.213：把"C 的 break"改成"循环条件里判 pos 未定"，
-        // 这样 qlmc 不必每轮执行 `if ... { pos = j  j = n }` 的两条赋值。
-        let mut pos = 0 - 1
+        // v4.216：哨兵查找 —— 在 keys[n] 放一个必定大于 key 的值，线性扫描
+        // 只留一个"是否 <= key"的比较，不再每轮判 pos 未定 / j < n。
+        // C 侧用 break 达到同样效果；哨兵把它显式做掉（每插入一次 1 条 store）。
+        mem_store64(kp, n, 9223372036854775807)
         let mut j = 0
-        while j < n && pos < 0 {
-            if mem_load64(kp, j) > key { pos = j }
+        while mem_load64(kp, j) <= key {
             j = j + 1
         }
-        if pos < 0 { pos = n }
+        let pos = j
         // 后移：读/写各一个计数器（v4.210 手法）
         let mut wr = n
         let mut rd = n - 1
