@@ -242,6 +242,19 @@ def bench_overrides_from_toml():
 
         [bench.b49_floyd]
         loop_align = 8
+
+    v4.220：可覆盖键扩到全部"会因机器/基准而异"的构建旋钮，任一项都
+    先在基准自己的段里找、找不到才回落到 `[build]` / `[memory]` 的全局值：
+
+        slot_limit    = 416       # 帧槽上限（64..512）
+        heap_mb       = 512       # 堆上限 MB（1..4096）
+        hoist_per_head= 1         # 每个循环头最多外提几条装载（1..8）
+        hoist_dcnt    = 5         # 循环体内不同临时值种类上限（0..64）
+        loop_align    = 16        # 0..64
+        bounds        = "on"|"off"
+
+    这样"某个基准的某个函数撞 416 槽 / 某个基准的对齐偏好 8"都能在
+    配套文件里就地解决，不必改编译器源码，也不必全局放宽阈值。
     """
     cfg = _toml_sections(os.path.join(ROOT, "Quelmara.toml"))
     overrides = {}
@@ -265,6 +278,29 @@ def bench_overrides_from_toml():
                 la = -1
             if 0 <= la <= 64:
                 entry["loop_align"] = la
+
+        def _int_key(name, lo, hi):
+            raw = kv.get(name, "").strip().strip('"').strip("'")
+            if not raw:
+                return None
+            try:
+                v = int(raw)
+            except ValueError:
+                return None
+            return v if lo <= v <= hi else None
+
+        sl = _int_key("slot_limit", 64, 512)
+        if sl is not None:
+            entry["slot_limit"] = sl
+        hm = _int_key("heap_mb", 1, 4096)
+        if hm is not None:
+            entry["heap_mb"] = hm
+        hp = _int_key("hoist_per_head", 1, 8)
+        if hp is not None:
+            entry["hoist_per_head"] = hp
+        hd = _int_key("hoist_dcnt", 0, 64)
+        if hd is not None:
+            entry["hoist_dcnt"] = hd
         if entry:
             overrides[bid] = entry
     return overrides
@@ -690,25 +726,28 @@ def build_all(langs, only):
                 cmd = runner + ["build", src, "-o", exe]
                 if ELF:
                     cmd += ["--target", "elf"]
-                # v4.45：把 Quelmara.toml 的 [memory] heap_limit_mb 传给 qlmc
-                if HEAP_MB:
-                    cmd += ["--heap-mb", str(HEAP_MB)]
-                # v4.155：把 [build] slot_limit（帧槽上限）传给 qlmc
-                if SLOT_LIMIT:
-                    cmd += ["--slot-limit", str(SLOT_LIMIT)]
+                ovb = BENCH_OVERRIDES.get(b, {})
+                # v4.220：逐基准优先，找不到才回落全局值。
+                hm = ovb.get("heap_mb", HEAP_MB)
+                if hm:
+                    cmd += ["--heap-mb", str(hm)]
+                sl = ovb.get("slot_limit", SLOT_LIMIT)
+                if sl:
+                    cmd += ["--slot-limit", str(sl)]
                 # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc
-                # v4.167：把 [build] loop_align（循环头对齐）传给 qlmc；
                 # v4.200：逐基准可覆盖（`[bench.<id>] loop_align = N`）。
-                la = BENCH_OVERRIDES.get(b, {}).get("loop_align")
+                la = ovb.get("loop_align")
                 if la is None:
                     la = LOOP_ALIGN
                 if la is not None:
                     cmd += ["--loop-align", str(la)]
                 # v4.172：装载外提的两个阈值
-                if HOIST_PER_HEAD is not None:
-                    cmd += ["--hoist-per-head", str(HOIST_PER_HEAD)]
-                if HOIST_DCNT is not None:
-                    cmd += ["--hoist-dcnt", str(HOIST_DCNT)]
+                hp = ovb.get("hoist_per_head", HOIST_PER_HEAD)
+                if hp is not None:
+                    cmd += ["--hoist-per-head", str(hp)]
+                hd = ovb.get("hoist_dcnt", HOIST_DCNT)
+                if hd is not None:
+                    cmd += ["--hoist-dcnt", str(hd)]
                 # v4.179：逐基准覆盖改成**配置驱动**（`[bench.<id>] bounds = on|off`）。
                 # 优先级：命令行 --bounds-check > [bench.<id>] > [build] bounds_check
                 #         > 默认（关，与 C/Go 的无检查基线对齐）。

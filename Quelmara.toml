@@ -66,6 +66,16 @@ c_march = ""
 # 本机实测 b49_floyd 在 8 下 1.38×、在 16 下 1.58×，而其它项反之。
 #   [bench.b49_floyd]
 #   loop_align = 8
+#
+# v4.220：撞限制时不必改编译器源码，本表还能逐基准覆盖
+#   slot_limit     = 64..512   （帧槽上限；某个函数贴 416 时放宽它）
+#   heap_mb        = 1..4096   （堆上限）
+#   hoist_per_head = 1..8      （每头外提条数）
+#   hoist_dcnt     = 0..64     （外提压力阈值）
+# 优先级一律是：基准段 > 全局段 > 编译器默认。例：
+#   [bench.b70_lin_search]
+#   slot_limit = 480
+#   loop_align = 8
 
 [bench.b49_floyd]
 loop_align = 8
