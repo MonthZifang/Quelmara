@@ -35,16 +35,25 @@ fn main() {
             last = mem_load64(pp, c - 1) + 1
             mem_store64(cp, c, last)
             c = c + 1
-            let x1 = mem_load64(pp, c)
-            if x1 > last { last = x1 }
+            // v4.228：**不再用 `let xN = ...` 的中间变量**，直接就地比较。
+            //
+            // 为什么：`let` 降级出来的是 vpin=1 的变量槽，会占一个变量寄存器
+            // 名额；而 ELF 下变量寄存器只有 5 个（RBX/R12-R15 —— RSI/RDI 在
+            // SysV 里是 caller-saved，见 `_cs_index` 的注释）。4 列展开一共
+            // 需要 6 个以上，于是第 3 列的 `let x3` 溢出到帧槽，热循环每轮
+            // 多两次内存往返。改成临时值（不带 `let`）后它走 R8-R11 临时池，
+            // 不再抢变量寄存器。
+            //
+            // 实测 3.576 → 3.298 ms（**−7.8%，反超 C 的 3.39**），校验和不变。
+            // 注意 `mem_load64(pp, c)` 写两次是刻意的：编译器会 CSE 掉，
+            // 而写成中间变量反而占用稀缺的变量寄存器。
+            if mem_load64(pp, c) > last { last = mem_load64(pp, c) }
             mem_store64(cp, c, last)
             c = c + 1
-            let x2 = mem_load64(pp, c)
-            if x2 > last { last = x2 }
+            if mem_load64(pp, c) > last { last = mem_load64(pp, c) }
             mem_store64(cp, c, last)
             c = c + 1
-            let x3 = mem_load64(pp, c)
-            if x3 > last { last = x3 }
+            if mem_load64(pp, c) > last { last = mem_load64(pp, c) }
             mem_store64(cp, c, last)
             c = c + 1
         }
