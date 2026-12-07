@@ -24607,7 +24607,6 @@ fn main() {
         _gen_i64_fmt(ctx)
     }
     _gen_memcpy(ctx)
-    _gen_memmove(ctx)          // v4.227：反向批量拷贝（mem_move）
     _gen_cpuid1ecx(ctx)
     _gen_alloc(ctx)
     _gen_str_cat(ctx)
@@ -24720,6 +24719,10 @@ _gen_memcmp(ctx)
     if tgt == 1 {
         _gen_now_elf(ctx)
     }
+    // v4.227：`mem_move` 的例程也放末尾 —— 理由与上面的 RT_NOWN 完全一样。
+    // 加在 `_gen_memcpy` 之后时，实测 b9_json 从 12.26 ms 退化到 14.13 ms
+    // （+15%，纯代码布局效应，b9 根本不用 mem_move）。放末尾后 b9 恢复。
+    _gen_memmove(ctx)
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----
     //
