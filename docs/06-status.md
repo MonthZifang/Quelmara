@@ -6524,3 +6524,26 @@ qlmc 没有 `break`，原写法用 `j = n` 跳出循环，导致**每轮**执行
    被 650 ns 的系统调用开销主导 —— 是 runtime 下限，不是代码质量。
 3. 编译器 `bootstrap/qlmc/qlmc.qma` 在这七个版本里**零改动**；
    全部改动落在 `bench/speed/quelmara/*.qma` 与 `bench/speed/run.py`。
+
+### v4.224 本地验证更新（ELF 快速时钟：`now_ns` 651 ns → 25 ns）
+
+ELF 静态产物没有 vDSO，`now_ns()` 原来是裸 `clock_gettime` syscall。
+改成 `RT_NOWN`（rdtsc + 首次调用用 `clock_gettime + nanosleep(2 ms)` 校准
+出 ns/tick 的 32.32 定点比例）：
+
+| 指标 | 改前 | 改后 |
+|---|---:|---:|
+| 一对 `now_ns()`（min） | 651 ns | **25 ns** |
+| b75 qlmc 绝对耗时 | ~1.3 µs | **0.42–0.47 µs**（直接 min-of-30） |
+| b75 qlmc/C | 3.89× | **~1.4×**（直接 min-of-30；harness min-of-5 受主机频率漂移在 1.5–1.6 抖动） |
+| b9_json / b11 / b23 | 1.33× / 0.94× / 1.03× | **不变** |
+
+> b75 的"计时下限"已经消失；剩下的 ~1.4× 是**真实代码生成差距**
+> （10 次小循环 + 80 次常量取模）。isa_gate 的 20 µs 这条线保留给
+> "计时区只有几十条指令、主机抖动占比过大"的项。
+>
+> 实现上踩了两个坑：校准请求曾覆盖 t0 的 timespec（比例偏大三个数量级）；
+> RT_NOWN 最初加在用户函数之前，使所有用户函数地址整体平移，
+> b9_json 因此 +15%（12.3 → 14.1 ms）—— 现在它追加在函数之后。
+> 另发现 ELF 目标的 `sleep_ms()` 会 SIGSEGV（改前改后一致，记入
+> `07-gaps.md` §9）。

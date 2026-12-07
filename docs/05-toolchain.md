@@ -319,9 +319,11 @@ python tools/dev/isa_gate.py --bench-json bench.json --warn-only
 
 `isa_gate.py` 读 `run.py` 的结果 JSON，只对 `quelmara/C > 1.5×` 的项跑
 `isa_neutral_compare.py`：判定为 **ISA 限制**（C 侧 AVX2 自动向量化）或
-**计时下限**（qlmc 绝对耗时 < 20 µs，被裸 syscall `now_ns()` 主导）的放过，
+**测量下限**（qlmc 绝对耗时 < 20 µs，计时区本身只有几十条指令）的放过，
 标量 C 仍 >1.5× 的判 FAIL。CI 的 ubuntu 作业在语言基准后跑一次；
 首次接入用 `--warn-only` 观察分类稳定性，确认后去掉该参数即为硬门禁。
+（v4.224 起 ELF 的 `now_ns()` 已改成 rdtsc + 校准，651 ns 的 syscall
+开销消失；20 µs 这条线保留给"计时区太短、噪声占比过大"的项。）
 
 性能回归门禁与语言基准独立（v1.88）：
 

@@ -4643,7 +4643,14 @@ const RT_CGT = 30
 const RT_SYSCALL = 31
 const RT_SPAWN_ELF = 32  // v4.85：ELF 原生 spawn 调用方（clone），替代 Win32 CreateThread
 const RT_NCORES = 33     // v4.99：可用 CPU 数（ELF: sched_getaffinity）
-const RT_COUNT = 34      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+// v4.224：ELF 侧的快速单调时钟（rdtsc + 一次性校准）。
+// 为什么不再走 RT_CGT：静态 ELF 没有 vDSO，clock_gettime 是裸 syscall，
+// 一对 now_ns() 实测 651 ns；计时区只有一两微秒的基准（b75）会被时钟开销
+// 主导。RT_NOWN 用 rdtsc 读数，首次调用时用 clock_gettime+nanosleep 校准
+// 出 ns/tick 的 32.32 定点比例，之后每次只要 rdtsc + 乘法（约几 ns）。
+// 语义仍是"单调递增的纳秒近似值"；PE 侧继续用 QPC，不受影响。
+const RT_NOWN = 34
+const RT_COUNT = 35      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -17077,7 +17084,11 @@ const HEAP_SIZE = 0x10000000      // 256 MB，VirtualAlloc / mmap 按需分页
 // 多两条分支还多一次间接。bss 本来就是零初始化，正好。
 const STATIC_SLOTS = 64          // 与 stage-0 的 STATIC_SLOTS 一致
 const STATICW_BSS_OFF = 32       // 静态字区在 .bss 里的偏移
-const BSS_SIZE = 32 + STATIC_SLOTS * 8   // 游标/锁/基址/上限 + 静态字区
+// v4.224：时钟校准区（16 字节）跟在静态字区之后：
+//   [CLOCK_BSS_OFF + 0] = ns/tick 的 32.32 定点比例（0 = 还没校准）
+//   [CLOCK_BSS_OFF + 8] = 校准时刻的 rdtsc 值
+const CLOCK_BSS_OFF = 32 + STATIC_SLOTS * 8
+const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 16   // 游标/锁/基址/上限 + 静态字区 + 时钟校准区
 
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
@@ -18299,70 +18310,19 @@ fn _bi_now_ns_pe(fc: FnCtx) -> int {
 }
 
 fn _bi_now_ns_elf(fc: FnCtx) -> int {
-            // **buf 放在帧槽里，不用 `RT_ALLOC`**（v4.03）。
-            //
-            // 原来用 `CALLRT RT_ALLOC` 拿 32 字节，返回值是个临时 vreg。
-            // 问题：分配器可能把它和后面的 `LOAD` 结果放进**同一个寄存器**，
-            // 于是 `LOAD dst, [buf+0]` 就地覆盖了 buf 指针，后面再读
-            // `[buf+8]`（nsec）就落到垃圾地址 —— 表现为 `t1` 拿到
-            // 完全错误的值（实测 `print(t1-t0)` 打出 -5e14 这种负数）。
-            //
-            // 用 `OP_ADDRV` 直接取一个**帧槽的地址**：槽是函数固定的，
-            // 不会被任何分配决策复用，`ADDRV` 的 dst 是每次新开的临时值，
-            // 用完即弃 —— 从根上避开别名。
-            let slot = _st_units(fc, 4)          // 4 个 8 字节 = 32 字节
-            // **`buf` 必须是变量（`_pin`），不能是临时值**。
-            //
-            // 分配器会给临时值挑"当前空闲"的寄存器 —— 它在 `ADDRV` 那一刻
-            // 看 buf 的活跃区间只到 `LOAD` 为止，于是可能把它和后面的
-            // `MOV t1, ...` 放进**同一个寄存器**（实测落到 RDI）。
-            // 之后 `LOADD [buf+8]` 读 nsec 就落到垃圾地址，`t1` 变成
-            // 循环耗时那种值，`t1 - t0` 打出负数。
-            //
-            // `_pin` 把它变成变量：变量在函数内**固定一个位置**，
-            // 分配器不会拿它当临时值复用。`RT_CGT` 只用 rax/rdi/rsi 且
-            // 自己 push/pop，所以跨调用也安全。
-            let raw = _vnew(fc)
-            fc.vty.set(raw, TY_INT)
-            // `OP_ADDRV` 的 imm 是**槽号本身**（不是负偏移编码）。
-            // v4.03 写成 `0 - slot - 1` 是错的：那会算出
-            // `_slot_disp(-s-1) = 8s`，指向 **rbp 上方**（保存的 RBP/返回地址），
-            // `clock_gettime` 直接覆盖它们 —— 这就是计时负数的根因。
-            // 参考 `_new_var` 里的写法：`_ir_emit(fc, OP_ADDRV, ..., -vloc-1)`
-            // 其中 `vloc = -(slot+1)`，所以 `imm = slot`。
-            // **帧槽向负方向增长**：slot N 在 `[rbp - 8*(N+1)]`。
-            // timespec 的 sec 在 `[buf+0]`、nsec 在 `[buf+8]`。
-            // buf = slot 0 (`[rbp-8]`) 时 `[buf+8] = [rbp]` = **保存的 RBP**！
-            // buf 必须指向**第二个槽**（slot+1），让 `[buf+8]` 落到 slot 0。
-            // _st_units 已经分配了 4 个槽（够放 2 个 int64），不会越界。
-            _ir_emit(fc, OP_ADDRV, raw, 0, 0, slot + 1)
-            let buf = _pin(fc, raw)
-            // sys_clock_gettime(228)：rdi=CLOCK_MONOTONIC(1)，rsi=&ts
-            // 包成 RT_CGT 例程走既有通路（IR 层没有 syscall 操作码）。
-            // **注意只有一次 OP_ARG**：`RT_CGT` 的入参是 rcx=&timespec。
-            _ir_emit(fc, OP_ARG, 0, buf, 0, 0)
-            let r0 = _vnew(fc)
-            fc.vty.set(r0, TY_INT)
-            _ir_emit(fc, OP_CALLRT, r0, 0, 0, RT_CGT)
-            let secp = _vnew(fc)
-            fc.vty.set(secp, TY_INT)
-            _ir_emit(fc, OP_LOAD, secp, buf, 0, 8)
-            let nsp = _vnew(fc)
-            fc.vty.set(nsp, TY_INT)
-            _ir_emit(fc, OP_ADDRF, nsp, buf, 0, 8)
-            let ns = _vnew(fc)
-            fc.vty.set(ns, TY_INT)
-            _ir_emit(fc, OP_LOAD, ns, nsp, 0, 8)
-            let big = _vnew(fc)
-            fc.vty.set(big, TY_INT)
-            _ir_emit(fc, OP_CONST, big, 0, 0, 1000000000)
-            let whole = _vnew(fc)
-            fc.vty.set(whole, TY_INT)
-            _ir_emit(fc, OP_MUL, whole, secp, big, 0)
-            let d = _vnew(fc)
-            fc.vty.set(d, TY_INT)
-            _ir_emit(fc, OP_ADD, d, whole, ns, 0)
-            return d
+    // v4.224：ELF 侧现在只发一次 `RT_NOWN`。
+    //
+    // 以前这里发 ADDRV / ARG / CALLRT(RT_CGT) / LOAD / MUL / ADD 一整串 IR，
+    // 每次 `now_ns()` 都是一次裸 `clock_gettime` syscall —— 静态 ELF 没有
+    // vDSO，实测一对 now_ns 要 651 ns（gcc 的 vDSO 版 29 ns）。计时区只有
+    // 一两微秒的基准（b75）会被这个固定开销主导。
+    //
+    // `RT_NOWN`（rdtsc + 首次调用校准）直接返回 ns，IR 层只需一个临时值；
+    // 语义仍是单调递增的纳秒近似值。
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_NOWN)
+    return d
 }
 
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
@@ -22023,6 +21983,150 @@ fn _gen_cgt_elf(ctx: Ctx) {
     _ret(code)
 }
 
+/// v4.224：rdtsc / 无符号乘除 / 带位移的 imul —— 只给 RT_NOWN 用。
+fn _rdtsc(code: vec[int]) {
+    _b(code, 0x0F)
+    _b(code, 0x31)
+}
+
+/// `mul r64`（F7 /4）：RDX:RAX = RAX * r64（无符号 128 位积）。
+fn _mul_rr(code: vec[int], reg: int) {
+    _rex2(code, 1, 0, reg)
+    _b(code, 0xF7)
+    _modrm(code, 3, 4, reg)
+}
+
+/// `div r64`（F7 /6）：RDX:RAX / r64 → 商在 RAX、余数在 RDX。
+fn _udiv_rr(code: vec[int], reg: int) {
+    _rex2(code, 1, 0, reg)
+    _b(code, 0xF7)
+    _modrm(code, 3, 6, reg)
+}
+
+/// `imul dst, src, imm32`（69 /r id）。
+fn _imul_rri(code: vec[int], dst: int, src: int, v: int) {
+    _rex2(code, 1, dst, src)
+    _b(code, 0x69)
+    _modrm(code, 3, dst, src)
+    _w32(code, v)
+}
+
+/// `sub dst, [base+disp32]`（2B /r）。
+fn _sub_rm(code: vec[int], dst: int, base: int, disp: int) {
+    _rex2(code, 1, dst, base)
+    _b(code, 0x2B)
+    _modrm_mem(code, 2, dst, base)
+    _w32(code, disp)
+}
+
+/// `shrd dst, src, imm8`（0F AC /r ib）：把 src 的低位接进 dst 的高位。
+fn _shrd_imm(code: vec[int], dst: int, src: int, imm: int) {
+    _rex2(code, 1, src, dst)
+    _b(code, 0x0F)
+    _b(code, 0xAC)
+    _modrm(code, 3, src, dst)
+    _b(code, imm)
+}
+
+/// `__nown() -> rax`（v4.224，ELF 侧的快速单调时钟）。
+///
+/// 为什么需要：静态 ELF 没有 vDSO，`now_ns()` 原来是裸 `clock_gettime`
+/// syscall —— 实测一对 651 ns；b75 这类计时区只有一两微秒的基准被它主导。
+/// 这里用 `rdtsc` + **首次调用时一次性校准**：
+///
+///   1. 读 clock_gettime(t0)、rdtsc(t0)；
+///   2. `nanosleep(2 ms)`；
+///   3. 读 clock_gettime(t1)、rdtsc(t1)（**syscall 会破坏 R11**，所以 t1
+///      必须在第二个 syscall 之后再读）；
+///   4. scale = ((t1_ns - t0_ns) << 32) / (t1_tsc - t0_tsc)，
+///      存进 .bss 的 CLOCK_BSS_OFF（32.32 定点：ns/tick）；
+///   5. 之后每次 `ns = ((tsc - base) * scale) >> 32`。
+///
+/// 校准发生在**第一次 now_ns 返回之前**，所以它不在任何"t1 - t0"计时区里
+/// （基准的 t0 就是第一次调用，工作负载在 t0 之后）。语义仍是单调递增的
+/// 纳秒近似值；PE 侧继续用 QPC，不受影响。
+///
+/// 寄存器约定：只碰 RAX/RCX/RDX/R8-R11（发射器暂存/临时池），
+/// RSI/RDI 是变量寄存器池的第 6/7 个，进来先 push、返回前 pop。
+fn _gen_now_elf(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
+    ctx.rt_pos.set(RT_NOWN, len(code))
+    let lhave = _newlab(labs)
+    _b(code, 0x57)                         // push rdi
+    _b(code, 0x56)                         // push rsi
+    // r8 = &bss[CLOCK_BSS_OFF]
+    _lea_rip(code, R8, 0)
+    _addfix(ctx.fixes, len(code) - 4, CLOCK_BSS_OFF, FK_BSS)
+    _mov_load(code, R9, R8, 0)             // r9 = scale
+    _test_rr(code, R9, R9)
+    let p0 = _jcc(code, 0x85)              // jne .have
+    _addfix(ctx.fixes, p0, lhave, FK_LAB)
+    // ---------- 一次性校准 ----------
+    // 栈布局（48 字节）：[rsp]=ts0、[rsp+16]=ts1、[rsp+32]=nanosleep 请求。
+    // **不能把请求写在 ts0 上**：那样 elapsed 会用被覆盖的秒/纳秒算，
+    // 实测比例会偏大三个数量级（两个相邻 now_ns 差 192 µs）。
+    _sub_rsp(code, 48)
+    _mov_imm(code, RDI, 1)                 // CLOCK_MONOTONIC
+    _mov_rr(code, RSI, RSP)
+    _mov_imm(code, RAX, 228)               // sys_clock_gettime
+    _syscall(code)
+    _rdtsc(code)                           // t0
+    _shift_imm(code, 4, RDX, 32)
+    _alu_rr(code, 0x09, RAX, RDX)          // or rax, rdx
+    _mov_rr(code, R10, RAX)
+    // nanosleep({0, 2000000}, NULL) —— 请求放在 [rsp+32]，避开 ts0
+    _mov_imm(code, RCX, 0)
+    _mov_store_rsp(code, 32, RCX)
+    _mov_imm(code, RCX, 2000000)
+    _mov_store_rsp(code, 40, RCX)
+    _mov_rr(code, RDI, RSP)
+    _alu_imm(code, 0, RDI, 32)             // add rdi, 32（&req）
+    _mov_imm(code, RSI, 0)
+    _mov_imm(code, RAX, 35)                // sys_nanosleep
+    _syscall(code)
+    // clock_gettime(1, rsp+16)
+    _mov_imm(code, RDI, 1)
+    _mov_rr(code, RSI, RSP)
+    _alu_imm(code, 0, RSI, 16)             // add rsi, 16
+    _mov_imm(code, RAX, 228)
+    _syscall(code)
+    _rdtsc(code)                           // t1（必须在 syscall 之后读）
+    _shift_imm(code, 4, RDX, 32)
+    _alu_rr(code, 0x09, RAX, RDX)
+    _mov_rr(code, R11, RAX)
+    // elapsed_ns = (sec1-sec0)*1e9 + (nsec1-nsec0)
+    _mov_rr(code, RCX, RSP)
+    _mov_load(code, RAX, RCX, 16)
+    _sub_rm(code, RAX, RCX, 0)
+    _imul_rri(code, RAX, RAX, 1000000000)
+    _mov_load(code, RDX, RCX, 24)
+    _sub_rm(code, RDX, RCX, 8)
+    _alu_rr(code, 0x01, RAX, RDX)          // add rax, rdx
+    // ticks = r11 - r10
+    _mov_rr(code, RCX, R11)
+    _alu_rr(code, 0x29, RCX, R10)          // sub rcx, r10
+    // scale = (elapsed << 32) / ticks
+    _shift_imm(code, 4, RAX, 32)
+    _mov_imm(code, RDX, 0)
+    _udiv_rr(code, RCX)
+    _mov_store(code, R8, 0, RAX)           // scale
+    _mov_store(code, R8, 8, R10)           // base
+    _mov_rr(code, R9, RAX)
+    _add_rsp(code, 48)
+    _setlab(labs, code, lhave)
+    // ---------- 快路径：ns = ((tsc - base) * scale) >> 32 ----------
+    _rdtsc(code)
+    _shift_imm(code, 4, RDX, 32)
+    _alu_rr(code, 0x09, RAX, RDX)
+    _sub_rm(code, RAX, R8, 8)
+    _mul_rr(code, R9)
+    _shrd_imm(code, RAX, RDX, 32)
+    _b(code, 0x5E)                         // pop rsi
+    _b(code, 0x5F)                         // pop rdi
+    _ret(code)
+}
+
 /// `__syscall(n, a, b, c)`：通用内核入口（ELF 侧的 `syscall()` 内建）。
 /// 参数约定：rcx=n, rdx=a, r8=b, r9=c → rdi/rsi/rdx/r10。
 fn _gen_syscall_elf(ctx: Ctx) {
@@ -24454,6 +24558,17 @@ _gen_memcmp(ctx)
         }
         off = off + clen
         fi = fi + 1
+    }
+
+    // v4.224：`RT_NOWN`（rdtsc 快速时钟）**追加在用户函数之后**。
+    //
+    // 为什么放这里：运行库例程通常在函数之前发射，新增一个例程会让
+    // **所有用户函数的绝对地址整体平移** —— 实测 b9_json 因此从 12.3 ms
+    // 退化到 14.1 ms（+15%，纯代码布局/取指效应，代码字节完全相同）。
+    // 放末尾后，原有函数偏移与改动前逐字节一致；CALLRT 走的是 FK_RT
+    // 回填（resolve_seq 时才取 rt_pos），所以顺序不影响正确性。
+    if tgt == 1 {
+        _gen_now_elf(ctx)
     }
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----

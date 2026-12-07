@@ -3296,3 +3296,12 @@ $ git log -S_opt_flag_loop --oneline -- bootstrap/qlmc/qlmc.qma
 > 剩下的红标按「撞到的场景有多近」排序，不按条数排序。
 
 > 排序原则：性能是普适杠杆；语言层决定库能不能写；工具链最后。
+
+## 9. 待修：ELF 目标的 `sleep_ms`
+
+`--target elf` 的程序调用 `sleep_ms(n)` 会 SIGSEGV（PE 目标正常）。
+v4.224 实测**改前改后一致**，与新的 rdtsc 时钟无关；本次没有动它。
+
+复核方式：写一个只含 `fn main() { sleep_ms(1) }` 的 `.qma`，用 qlmc 编到
+ELF 后直接运行。待查方向：ELF 侧 `nanosleep` syscall 封装的参数指针/栈槽，
+以及 `std/time`、`std/timer` 在 Linux 上的可用性（这两者大量依赖它）。

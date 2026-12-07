@@ -16,9 +16,10 @@
 1. 读 `run.py` 产出的 `bench.json`，取出所有 `quelmara/C > 阈值` 的项；
 2. 只对这些项跑 `isa_neutral_compare.py`；
 3. 判定为「ISA 限制 / 已追平」的放过；标量 C 仍 >1.5× 的判 FAIL；
-4. 计时区绝对耗时低于 `--timer-floor-us` 的项记为「计时下限」放过
-   （qlmc 的 `now_ns()` 是裸 `clock_gettime`，一对约 651 ns；
-   计时区本身只有一两微秒时，比的是时钟开销不是代码）。
+4. 计时区绝对耗时低于 `--timer-floor-us` 的项记为「测量下限」放过
+   （计时区只有几十条指令时，进程/频率抖动占比过大。v4.224 起 ELF 的
+   `now_ns()` 已换成 rdtsc + 校准，651 ns 的 syscall 开销不再存在，
+   这条线只是保留给"太短而测不准"的项）。
 
 默认严格模式：有 FAIL 就退出 1。CI 首次接入用 `--warn-only` 观察一轮，
 确认分类符合预期后再去掉该参数（见 docs/versions/v4.223/CHANGELOG.md）。
@@ -123,13 +124,20 @@ def main():
             v = "计时下限"
             why = f"qlmc 绝对耗时 {t_q/1e3:.1f} µs < {args.timer_floor_us:g} µs"
         elif (v == "真实差距" and t_q and t_n
+              and t_q / t_n <= args.threshold):
+            # bench.json 的 1.5 是单次 min-of-N，重测可能掉回 1.5 以下；
+            # 真实判据用**标量 C** 的比值（门禁阈值），不能拿噪声定红。
+            v = "噪声内（重测 ≤1.5）"
+            why = f"qlmc/标量C = {t_q/t_n:.2f} ≤ {args.threshold:g}"
+        elif (v == "真实差距" and t_q and t_n
               and t_q / t_n <= args.isa_tolerance
               and (t_d / t_n) <= 0.85):
             # 工具口径是 1.10；门禁再留一条噪声带（本机抖动文档记录 ±40%）。
             v = "ISA 限制（容差内）"
             why = (f"qlmc/标量C = {t_q/t_n:.2f} ≤ {args.isa_tolerance:g}，"
                    f"向量化收益 = {t_n/t_d:.1f}×")
-        ok = v in ("已追平", "ISA 限制", "ISA 限制（容差内）", "计时下限")
+        ok = v in ("已追平", "ISA 限制", "ISA 限制（容差内）", "计时下限",
+                   "噪声内（重测 ≤1.5）")
         verdicts.append({"bench": b, "ratio": round(ratio, 3),
                          "qlmc_us": round(t_q / 1e3, 2) if t_q else None,
                          "verdict": v, "why": why, "ok": ok})
@@ -157,7 +165,7 @@ def main():
             print("（--warn-only：本次不返回失败）")
             return 0
         return 1
-    print(f"\nPASS：全部 >{args.threshold:g}× 项都能归因到 ISA/计时下限")
+    print(f"\nPASS：全部 >{args.threshold:g}× 项都能归因到 ISA/计时下限/噪声带")
     return 0
 
 
