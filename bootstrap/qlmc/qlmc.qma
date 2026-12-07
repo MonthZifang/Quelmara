@@ -22588,13 +22588,15 @@ fn _gen_memmove(ctx: Ctx) {
     _b(code, 0xC9)
     let pz = _jcc(code, 0x84)              // jz .done
     _addfix(ctx.fixes, pz, ldone, 1)
-    // 先把块数存进 rax —— 后面 rcx 会被 and 7 消耗掉，那时就算不出来了。
-    _b(code, 0x48)                         // mov rax, rcx
+    // 块数存进 **r11**（发射器保留、永不持有 vreg）。不能用 rax：
+    // 字节尾部要 `mov al, [r9]`，会把它清掉 —— 第一版就是栽在这里，
+    // n=11 这类"尾部非空且块数非零"的输入会读到被污染的块数。
+    _b(code, 0x49)                         // mov r11, rcx
     _b(code, 0x89)
-    _b(code, 0xC8)
-    _b(code, 0x48)                         // shr rax, 3
+    _b(code, 0xCB)
+    _b(code, 0x49)                         // shr r11, 3
     _b(code, 0xC1)
-    _b(code, 0xE8)
+    _b(code, 0xEB)
     _b(code, 0x03)
     // 游标推到末尾：r8 += rcx; r9 += rcx（此后 r8/r9 指向"尾后一位"）
     _b(code, 0x49)                         // add r8, rcx
@@ -22622,24 +22624,22 @@ fn _gen_memmove(ctx: Ctx) {
     _b(code, 0x49)                         // dec r9
     _b(code, 0xFF)
     _b(code, 0xC9)
-    _b(code, 0x41)                         // mov al, [r9]
+    _b(code, 0x45)                         // mov r10b, [r9]（用 r10 中转，不碰 rax）
     _b(code, 0x8A)
-    _b(code, 0x01)
-    _b(code, 0x41)                         // mov [r8], al
+    _b(code, 0x11)
+    _b(code, 0x45)                         // mov [r8], r10b
     _b(code, 0x88)
-    _b(code, 0x00)
+    _b(code, 0x10)
     _b(code, 0x48)                         // dec rcx
     _b(code, 0xFF)
     _b(code, 0xC9)
     let p3 = _jcc(code, 0x85)              // jnz .bloop
     _addfix(ctx.fixes, p3, lb, 1)
-    // --- qword 反向块：此时 rcx 已被消耗成 0，用 rax 重算块数 ---
+    // --- qword 反向块：块数在 r11 ---
     _setlab(labs, code, lq)
-    // 块数 = (原 n) >> 3。原 n 已经没了（rcx 被 and 掉），所以上面
-    // 在推游标之前就把 n>>3 存进了 rax —— 这里直接用。
-    _b(code, 0x48)                         // test rax, rax
+    _b(code, 0x4D)                         // test r11, r11
     _b(code, 0x85)
-    _b(code, 0xC0)
+    _b(code, 0xDB)
     let p0 = _jcc(code, 0x84)              // jz .done
     _addfix(ctx.fixes, p0, ldone, 1)
     _setlab(labs, code, lqq)
@@ -22657,9 +22657,9 @@ fn _gen_memmove(ctx: Ctx) {
     _b(code, 0x4D)                         // mov [r8], r10
     _b(code, 0x89)
     _b(code, 0x10)
-    _b(code, 0x48)                         // dec rax
+    _b(code, 0x49)                         // dec r11
     _b(code, 0xFF)
-    _b(code, 0xC8)
+    _b(code, 0xCB)
     let p1 = _jcc(code, 0x85)              // jnz .qloop
     _addfix(ctx.fixes, p1, lqq, 1)
     _setlab(labs, code, ldone)
