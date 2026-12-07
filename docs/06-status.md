@@ -6693,3 +6693,26 @@ v4.224 给 `RT_NOWN` 踩过同一个坑，注释里写着同样的数字。
    延长"没做对。
 
 验证：`qlmc_test` **PASS=142 FAIL=0**、`bootstrap_test --strict` 不动点 PASS。
+
+### v4.229 定位：剩余三项性能差距的共同根因（无代码改动）
+
+`b9_json` 1.33×、`b22_knapsack` 1.32×、`b79_binary_tree` 1.10× 三项
+压不到 ≤1.0，逐个查下来是**同一个结构缺口**的三次表现：
+
+| 池 | 寄存器 | 数量 |
+|---|---|---:|
+| 变量池（callee-saved） | RBX / R12–R15 | **5** |
+| 临时池（caller-saved） | R8–R11 | **4** |
+
+`RSI`/`RDI` 在 SysV 里 caller-saved，不能进变量池（v4.85 与 v4.229 两次
+复测：加回去会让 `t121_syncmpmc`/`t169_spin_wait`/`t170_wg_park` SIGSEGV）。
+
+| 基准 | 现象 |
+|---|---|
+| `b9_json` | `jval` **79 个变量** / 408 vreg / 1041 IR / **400 B 帧**，每次递归都建；gcc 内联成单帧 16 B |
+| `b22_knapsack` | 内层 11 条 vs gcc 7 条；`v` 溢出到 `-0x110(%rbp)` |
+| `b79_binary_tree` | `cnt` 溢出到 `-0x30(%rbp)`，写完立刻读回 |
+
+五项尝试全部否决（变量池扩 7 个 / `_opt_copy_let` pass / b22 去 `cand` /
+b22 指针倒走 / b79 去 `cnt`），理由与重启条件见 `07-gaps.md` §11。
+**本版编译器零改动，无性能收益。**
