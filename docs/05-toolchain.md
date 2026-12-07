@@ -300,6 +300,29 @@ Nim）目前没有所有题目的实现，不应当标成完整跨语言矩阵�
 `system_clock` 纳秒换算在长时间运行时仍可能发生整数溢出，不能将其作为可靠的
 完整基准结果；驱动器会将负耗时报为失败。
 
+#### 逐基准调参与 ISA 中性门禁（v4.223）
+
+```bash
+# 只扫已有 [bench.<id>] 覆盖的基准；--only 指定别的，--tune-all 才扫全部（数小时）
+python3 bench/speed/run.py --tune --tune-aligns 0,8,16,32 --reps 5
+python3 bench/speed/run.py --tune --only b49_floyd --tune-aligns 8,16 --tune-write
+```
+
+`--tune` 对每个候选 `loop_align` 重新构建并完整跑一遍（含跨语言校验和），
+取最小耗时；`--tune-write` 写回 `Quelmara.toml` 的同名 `[bench.<id>]` 段
+（保留注释与其它键）。它把"某台机器实测出来的经验值"从人肉扫描变成一条命令。
+
+```bash
+python tools/dev/isa_gate.py --bench-json bench.json --reps 5   # 严格
+python tools/dev/isa_gate.py --bench-json bench.json --warn-only
+```
+
+`isa_gate.py` 读 `run.py` 的结果 JSON，只对 `quelmara/C > 1.5×` 的项跑
+`isa_neutral_compare.py`：判定为 **ISA 限制**（C 侧 AVX2 自动向量化）或
+**计时下限**（qlmc 绝对耗时 < 20 µs，被裸 syscall `now_ns()` 主导）的放过，
+标量 C 仍 >1.5× 的判 FAIL。CI 的 ubuntu 作业在语言基准后跑一次；
+首次接入用 `--warn-only` 观察分类稳定性，确认后去掉该参数即为硬门禁。
+
 性能回归门禁与语言基准独立（v1.88）：
 
 `quelmara bench` 量的是**进程墙钟**（含冷启动），只能看出"慢了半秒"这种量级；

@@ -1006,6 +1006,131 @@ def save_results(path, args, notes, rows, exit_code):
     print(f"JSON: {path}")
 
 
+def _update_toml_bench(path, bid, key, value):
+    """把 `[bench.<bid>]` 的 `key = value` 写进 Quelmara.toml（保留注释/其它键）。
+
+    v4.223：`--tune-write` 用。只做最小文本编辑 —— 找到同名段就更新键，
+    没有就追加一段；不重排、不重写注释。
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    header = f"[bench.{bid}]"
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == header:
+            start = i
+            break
+    if start is None:
+        lines.extend(["", header, f"{key} = {value}"])
+    else:
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            t = lines[j].strip()
+            if t.startswith("[") and t.endswith("]"):
+                end = j
+                break
+        found = None
+        for j in range(start + 1, end):
+            if lines[j].split("=")[0].strip() == key:
+                found = j
+                break
+        if found is not None:
+            lines[found] = f"{key} = {value}"
+        else:
+            lines.insert(start + 1, f"{key} = {value}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def tune(args):
+    """v4.223：逐基准扫 loop_align，取最小耗时并报告/写回 Quelmara.toml。
+
+    为什么用子进程：正常跑分的构建/校验/计时都封装在 main() 里，
+    调参只需"换一个 loop_align 再跑一遍"。子进程调用本文件既能复用全链路
+    （含跨语言校验和），又不必把 main() 拆成可重入函数。
+
+    默认只扫**已经有 `[bench.<id>]` 覆盖**的基准（现在 3 条），
+    `--only` 指定别的，`--tune-all` 才扫全部 76 项（数小时）。
+    """
+    try:
+        aligns = sorted({int(x) for x in args.tune_aligns.split(",") if x.strip()})
+    except ValueError:
+        print("[tune] --tune-aligns 需要逗号分隔的整数")
+        return 2
+    toml_path = os.path.join(ROOT, "Quelmara.toml")
+    if args.only:
+        ids = list(args.only)
+    elif args.tune_all:
+        ids = [b for b, _ in BENCHES]
+    else:
+        ids = sorted(bench_overrides_from_toml().keys())
+        if not ids:
+            print("[tune] 没有已覆盖的基准；用 --only <id...> 或 --tune-all")
+            return 2
+    print(f"[tune] 基准 {len(ids)} 项 × loop_align {aligns} × reps {args.reps}")
+    if len(ids) > 8:
+        print("[tune] 警告：项目较多，可能跑很久（每项都要重新构建+跨语言校验）")
+    tmp_json = os.path.join(OUT, "_tune_tmp.json")
+    best = {}
+    for b in ids:
+        print(f"[tune] {b}")
+        per = []
+        for a in aligns:
+            cmd = [sys.executable, os.path.abspath(__file__),
+                   "--langs", "quelmara", "c", "--only", b,
+                   "--reps", str(args.reps), "--loop-align", str(a),
+                   "--require-complete", "--json", tmp_json]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            ns = None
+            ok = r.returncode == 0 and os.path.isfile(tmp_json)
+            if ok:
+                try:
+                    d = json.load(open(tmp_json, encoding="utf-8"))
+                except (OSError, ValueError):
+                    ok = False
+                    d = {}
+                rows = d.get("benchmarks") or d.get("results") or []
+                for row in rows:
+                    if row.get("bench") == b:
+                        t = (row.get("t") or {}).get("quelmara")
+                        # run.py 的 JSON 里 t 的单位是**秒**；tune 内部统一用 ns。
+                        if t:
+                            ns = float(t) * 1e9
+                        ok = ok and bool((row.get("out") or {}).get("quelmara"))
+                        break
+            per.append((a, ns, ok))
+            if ok and ns:
+                print(f"        align={a:<3} {ns/1e6:9.3f} ms")
+            else:
+                tail = (r.stdout + r.stderr).strip().splitlines()
+                print(f"        align={a:<3} FAIL：{tail[-1][:70] if tail else 'rc=' + str(r.returncode)}")
+        good = [(ns, a) for a, ns, ok in per if ok and ns]
+        if good:
+            ns, a = min(good)
+            best[b] = (a, ns)
+    if not best:
+        print("[tune] 没有可用的测量结果")
+        return 1
+    print()
+    print("基准                 最优 loop_align   耗时")
+    print("-" * 46)
+    for b in ids:
+        if b in best:
+            a, ns = best[b]
+            print(f"{b:<20}{a:>10}   {ns/1e6:8.3f} ms")
+    print("-" * 46)
+    print("把下面几段写进 Quelmara.toml 的 [bench.<id>] 即可（或用 --tune-write）：")
+    for b in ids:
+        if b in best:
+            print(f"  [bench.{b}]")
+            print(f"  loop_align = {best[b][0]}")
+    if args.tune_write:
+        for b, (a, _ns) in best.items():
+            _update_toml_bench(toml_path, b, "loop_align", a)
+        print(f"[tune] 已写回 {toml_path}")
+    return 0
+
+
 def main():
     global OUT
     ap = argparse.ArgumentParser()
@@ -1044,6 +1169,18 @@ def main():
     ap.add_argument("--c-march", default=None, metavar="ARCH",
                     help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
                          "Quelmara.toml 的 [build] c_march；两者都没有就不加")
+    # v4.223：**自动调参**。把"某台机器实测出来的逐基准经验值"从人肉扫描
+    # 变成一条命令：对每个基准试一组 loop_align，取最小耗时，报告/写回
+    # Quelmara.toml 的 [bench.<id>] 段。
+    ap.add_argument("--tune", action="store_true",
+                    help="自动扫描逐基准 loop_align（默认只扫已有 "
+                         "[bench.<id>] 覆盖的基准；配合 --only 指定基准）")
+    ap.add_argument("--tune-all", action="store_true",
+                    help="--tune 时扫描全部 76 项（很慢，需数小时）")
+    ap.add_argument("--tune-aligns", default="0,8,16,32",
+                    help="--tune 的 loop_align 候选（逗号分隔，默认 0,8,16,32）")
+    ap.add_argument("--tune-write", action="store_true",
+                    help="--tune 后把每个基准的最优 loop_align 写回 Quelmara.toml")
     args = ap.parse_args()
     OUT = os.path.abspath(args.output_dir)
     args.output_dir = OUT
@@ -1057,6 +1194,9 @@ def main():
         ap.error("--only contains unknown benchmark IDs")
     args.langs = list(dict.fromkeys(args.langs))
     BUILD_COMMANDS.clear()
+    # v4.223：自动调参模式在正常构建/跑分之前分叉出去。
+    if args.tune:
+        return tune(args)
     # v4.45：命令行 > Quelmara.toml > 不传（qlmc 用编译期默认）
     global HEAP_MB
     HEAP_MB = args.heap_mb if args.heap_mb else heap_mb_from_toml()
