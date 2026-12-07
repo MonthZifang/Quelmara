@@ -50,6 +50,9 @@ LOOP_ALIGN = None
 # v4.172：两个装载外提阈值（原硬编码）。None = 不传，用 qlmc 的编译期默认。
 HOIST_PER_HEAD = None
 HOIST_DCNT = None
+# v4.226：`JCMP/MOV → cmovcc` 融合开关。None = 不传（qlmc 默认关）。
+# 逐基准可用 `[bench.<id>] cmov_fuse = "on"` 打开。
+CMOV_FUSE = None
 # v4.158：C 侧的 ISA 档位（`-march=...`）。"" = 不加，用编译器默认档。
 # 由 main() 按"命令行 > Quelmara.toml [build] c_march"决定。
 # 用途：把 C 侧从"runner 默认档（含 AVX2）"降到基线档，做**同 ISA 表**比较。
@@ -748,6 +751,13 @@ def build_all(langs, only):
                 hd = ovb.get("hoist_dcnt", HOIST_DCNT)
                 if hd is not None:
                     cmd += ["--hoist-dcnt", str(hd)]
+                # v4.226：cmov 融合是**逐基准**的旋钮（默认关）。
+                # 它语义等价但只在分支真不可预测时更快；b26 实测 −6%。
+                cf = ovb.get("cmov_fuse", CMOV_FUSE)
+                if cf in ("on", "1", 1, True):
+                    cmd += ["--cmov-fuse"]
+                elif cf in ("off", "0", 0, False):
+                    cmd += ["--no-cmov-fuse"]
                 # v4.179：逐基准覆盖改成**配置驱动**（`[bench.<id>] bounds = on|off`）。
                 # 优先级：命令行 --bounds-check > [bench.<id>] > [build] bounds_check
                 #         > 默认（关，与 C/Go 的无检查基线对齐）。
@@ -1042,21 +1052,95 @@ def _update_toml_bench(path, bid, key, value):
         f.write("\n".join(lines) + "\n")
 
 
+# v4.226：`--tune` 可扫的三个旋钮。键名与 `[bench.<id>]` / 命令行一致，
+# 顺序即"逐轴下降"的顺序（见 `_tune_axes`）。
+TUNE_KNOBS = ("loop_align", "hoist_per_head", "hoist_dcnt")
+
+
+def _tune_list(raw, knob):
+    """把 `--tune-<knob> 1,2,3` 解析成有序去重列表；空串 → None（不扫这轴）。"""
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    try:
+        return sorted({int(x) for x in raw.split(",") if x.strip()})
+    except ValueError:
+        raise ValueError(f"--tune-{knob.replace('_', '-')} 需要逗号分隔的整数")
+
+
+def _tune_axes(args):
+    """把命令行拆成 `{knob: [候选值...]}`，只保留真的给了候选的轴。
+
+    v4.226 之前只扫 `loop_align` 一个轴；目标里的"逐基准 loop_align/hoist"
+    要求三个轴都能扫。**不做笛卡尔积**：三个轴各 4 个候选就是 64 次全链路
+    重编，而这三个旋钮互相干扰不强（都是"每循环头外提几条 / 循环体多复杂 /
+    循环头对齐到几字节"），逐轴下降（coordinate descent）两轮就收敛，
+    成本只有线性。`--tune-rounds` 控制轮数。
+    """
+    out = {}
+    for knob in TUNE_KNOBS:
+        vals = _tune_list(getattr(args, "tune_" + knob, None), knob)
+        if vals:
+            out[knob] = vals
+    if not out:
+        # 一个都没给 → 保持 v4.223 的默认口径（只扫 loop_align 默认候选）。
+        out["loop_align"] = _tune_list(args.tune_aligns, "loop_align") or [0, 8, 16, 32]
+    return out
+
+
+def _tune_measure(bench_id, knob, value, reps, tmp_json):
+    """用给定旋钮跑一次全链路，返回 (ns, ok)。ns 为 None 表示这一轮没拿到数。
+
+    **仍然走子进程 + 完整链路**：构建、跨语言校验和、min-of-N 全部复用
+    `main()`，避免把跑分逻辑复制一份。命令行显式传该旋钮，覆盖 TOML。
+    """
+    cmd = [sys.executable, os.path.abspath(__file__),
+           "--langs", "quelmara", "c", "--only", bench_id,
+           "--reps", str(reps), "--require-complete", "--json", tmp_json,
+           "--" + knob.replace("_", "-"), str(value)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    ns = None
+    ok = r.returncode == 0 and os.path.isfile(tmp_json)
+    if ok:
+        try:
+            with open(tmp_json, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d, ok = {}, False
+        rows = d.get("benchmarks") or d.get("results") or []
+        for row in rows:
+            if row.get("bench") == bench_id:
+                t = (row.get("t") or {}).get("quelmara")
+                # run.py 的 JSON 里 t 的单位是**秒**；tune 内部统一用 ns。
+                if t:
+                    ns = float(t) * 1e9
+                ok = ok and bool((row.get("out") or {}).get("quelmara"))
+                break
+    return ns, ok, r
+
+
 def tune(args):
-    """v4.223：逐基准扫 loop_align，取最小耗时并报告/写回 Quelmara.toml。
+    """v4.223 起：逐基准扫编译旋钮，取最小耗时并报告/写回 Quelmara.toml。
 
     为什么用子进程：正常跑分的构建/校验/计时都封装在 main() 里，
-    调参只需"换一个 loop_align 再跑一遍"。子进程调用本文件既能复用全链路
+    调参只需"换一个旋钮值再跑一遍"。子进程调用本文件既能复用全链路
     （含跨语言校验和），又不必把 main() 拆成可重入函数。
 
-    默认只扫**已经有 `[bench.<id>]` 覆盖**的基准（现在 3 条），
+    v4.226：从"只扫 loop_align"扩到 `loop_align` / `hoist_per_head` /
+    `hoist_dcnt` 三轴，逐轴下降（不做笛卡尔积），并把**每一轴的最优值**
+    都写回 `[bench.<id>]`。
+
+    默认只扫**已经有 `[bench.<id>]` 覆盖**的基准，
     `--only` 指定别的，`--tune-all` 才扫全部 76 项（数小时）。
     """
     try:
-        aligns = sorted({int(x) for x in args.tune_aligns.split(",") if x.strip()})
-    except ValueError:
-        print("[tune] --tune-aligns 需要逗号分隔的整数")
+        axes = _tune_axes(args)
+    except ValueError as e:
+        print(f"[tune] {e}")
         return 2
+    rounds = max(1, int(getattr(args, "tune_rounds", 1) or 1))
     toml_path = os.path.join(ROOT, "Quelmara.toml")
     if args.only:
         ids = list(args.only)
@@ -1067,66 +1151,64 @@ def tune(args):
         if not ids:
             print("[tune] 没有已覆盖的基准；用 --only <id...> 或 --tune-all")
             return 2
-    print(f"[tune] 基准 {len(ids)} 项 × loop_align {aligns} × reps {args.reps}")
+    grid = "、".join(f"{k} {v}" for k, v in axes.items())
+    print(f"[tune] 基准 {len(ids)} 项 × {grid} × reps {args.reps} × {rounds} 轮")
     if len(ids) > 8:
         print("[tune] 警告：项目较多，可能跑很久（每项都要重新构建+跨语言校验）")
     tmp_json = os.path.join(OUT, "_tune_tmp.json")
-    best = {}
+    best = {}       # bench -> {"knobs": {...}, "ns": float}
     for b in ids:
         print(f"[tune] {b}")
-        per = []
-        for a in aligns:
-            cmd = [sys.executable, os.path.abspath(__file__),
-                   "--langs", "quelmara", "c", "--only", b,
-                   "--reps", str(args.reps), "--loop-align", str(a),
-                   "--require-complete", "--json", tmp_json]
-            r = subprocess.run(cmd, capture_output=True, text=True)
-            ns = None
-            ok = r.returncode == 0 and os.path.isfile(tmp_json)
-            if ok:
-                try:
-                    d = json.load(open(tmp_json, encoding="utf-8"))
-                except (OSError, ValueError):
-                    ok = False
-                    d = {}
-                rows = d.get("benchmarks") or d.get("results") or []
-                for row in rows:
-                    if row.get("bench") == b:
-                        t = (row.get("t") or {}).get("quelmara")
-                        # run.py 的 JSON 里 t 的单位是**秒**；tune 内部统一用 ns。
-                        if t:
-                            ns = float(t) * 1e9
-                        ok = ok and bool((row.get("out") or {}).get("quelmara"))
-                        break
-            per.append((a, ns, ok))
-            if ok and ns:
-                print(f"        align={a:<3} {ns/1e6:9.3f} ms")
-            else:
-                tail = (r.stdout + r.stderr).strip().splitlines()
-                print(f"        align={a:<3} FAIL：{tail[-1][:70] if tail else 'rc=' + str(r.returncode)}")
-        good = [(ns, a) for a, ns, ok in per if ok and ns]
-        if good:
-            ns, a = min(good)
-            best[b] = (a, ns)
+        cur = {}            # 当前该基准的旋钮取值（未扫的轴不出现）
+        cur_ns = None
+        for rd in range(rounds):
+            improved = False
+            for knob, vals in axes.items():
+                per = []
+                for v in vals:
+                    ns, ok, r = _tune_measure(b, knob, v, args.reps, tmp_json)
+                    per.append((v, ns, ok))
+                    if ok and ns:
+                        print(f"        r{rd + 1} {knob}={v:<3} {ns/1e6:9.3f} ms")
+                    else:
+                        tail = (r.stdout + r.stderr).strip().splitlines()
+                        print(f"        r{rd + 1} {knob}={v:<3} FAIL："
+                              f"{tail[-1][:70] if tail else 'rc=' + str(r.returncode)}")
+                good = [(ns, v) for v, ns, ok in per if ok and ns]
+                if not good:
+                    continue
+                ns, v = min(good)
+                if cur_ns is None or ns < cur_ns:
+                    improved = True
+                cur[knob] = v
+                cur_ns = ns
+            if not improved and rd > 0:
+                break       # 这一轮没有任何轴变好 → 已收敛
+        if cur_ns is not None:
+            best[b] = {"knobs": dict(cur), "ns": cur_ns}
     if not best:
         print("[tune] 没有可用的测量结果")
         return 1
+    cols = [k for k in TUNE_KNOBS if any(k in v["knobs"] for v in best.values())]
     print()
-    print("基准                 最优 loop_align   耗时")
-    print("-" * 46)
+    print("基准                " + "".join(f"{c:>16}" for c in cols) + "        耗时")
+    print("-" * (20 + 16 * len(cols) + 14))
     for b in ids:
         if b in best:
-            a, ns = best[b]
-            print(f"{b:<20}{a:>10}   {ns/1e6:8.3f} ms")
-    print("-" * 46)
+            row = "".join(f"{best[b]['knobs'].get(c, '-'):>16}" for c in cols)
+            print(f"{b:<20}{row}   {best[b]['ns']/1e6:8.3f} ms")
+    print("-" * (20 + 16 * len(cols) + 14))
     print("把下面几段写进 Quelmara.toml 的 [bench.<id>] 即可（或用 --tune-write）：")
     for b in ids:
         if b in best:
             print(f"  [bench.{b}]")
-            print(f"  loop_align = {best[b][0]}")
+            for k in cols:
+                if k in best[b]["knobs"]:
+                    print(f"  {k} = {best[b]['knobs'][k]}")
     if args.tune_write:
-        for b, (a, _ns) in best.items():
-            _update_toml_bench(toml_path, b, "loop_align", a)
+        for b, info in best.items():
+            for k, v in info["knobs"].items():
+                _update_toml_bench(toml_path, b, k, v)
         print(f"[tune] 已写回 {toml_path}")
     return 0
 
@@ -1166,6 +1248,11 @@ def main():
     ap.add_argument("--hoist-dcnt", type=int, default=None,
                     help="传给 qlmc 的外提寄存器压力阈值（不同临时值种类数上限）。"
                          "不填则用 qlmc 的编译期默认（5）")
+    ap.add_argument("--cmov-fuse", action="store_true",
+                    help="打开 qlmc 的 JCMP/MOV → cmovcc 融合（默认关；"
+                         "逐基准可用 [bench.<id>] cmov_fuse = \"on\"）")
+    ap.add_argument("--no-cmov-fuse", action="store_true",
+                    help="显式关闭 cmov 融合（覆盖 Quelmara.toml）")
     ap.add_argument("--c-march", default=None, metavar="ARCH",
                     help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
                          "Quelmara.toml 的 [build] c_march；两者都没有就不加")
@@ -1179,8 +1266,18 @@ def main():
                     help="--tune 时扫描全部 76 项（很慢，需数小时）")
     ap.add_argument("--tune-aligns", default="0,8,16,32",
                     help="--tune 的 loop_align 候选（逗号分隔，默认 0,8,16,32）")
+    # v4.226：把可扫的旋钮从 1 个扩到 3 个（逐轴下降，不做笛卡尔积）。
+    # 空串 = 不扫这一轴；不写 `--tune-loop-align` 时回落到 `--tune-aligns`。
+    ap.add_argument("--tune-loop-align", default=None, metavar="LIST",
+                    help="--tune 的 loop_align 候选（覆盖 --tune-aligns）")
+    ap.add_argument("--tune-hoist-per-head", default=None, metavar="LIST",
+                    help="--tune 的 hoist_per_head 候选（1..8，逗号分隔）")
+    ap.add_argument("--tune-hoist-dcnt", default=None, metavar="LIST",
+                    help="--tune 的 hoist_dcnt 候选（0..64，逗号分隔）")
+    ap.add_argument("--tune-rounds", type=int, default=1, metavar="N",
+                    help="--tune 逐轴下降的轮数（默认 1；2 轮用于确认收敛）")
     ap.add_argument("--tune-write", action="store_true",
-                    help="--tune 后把每个基准的最优 loop_align 写回 Quelmara.toml")
+                    help="--tune 后把每个基准的最优旋钮值写回 Quelmara.toml")
     args = ap.parse_args()
     OUT = os.path.abspath(args.output_dir)
     args.output_dir = OUT
@@ -1217,13 +1314,23 @@ def main():
         print(f"[heap] 堆上限 {HEAP_MB} MB"
               f"（{'命令行 --heap-mb' if args.heap_mb else 'Quelmara.toml'}）")
     # v4.155：帧槽上限，同样"命令行 > Quelmara.toml > 不传"
-    global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT
+    global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT, CMOV_FUSE
     SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
     LOOP_ALIGN = args.loop_align if args.loop_align is not None else loop_align_from_toml()
     HOIST_PER_HEAD = (args.hoist_per_head if args.hoist_per_head is not None
                       else hoist_per_head_from_toml())
     HOIST_DCNT = (args.hoist_dcnt if args.hoist_dcnt is not None
                   else hoist_dcnt_from_toml())
+    # v4.226：cmov 融合。命令行 > Quelmara.toml [build] cmov_fuse > 默认（关）。
+    if args.cmov_fuse:
+        CMOV_FUSE = "on"
+    elif args.no_cmov_fuse:
+        CMOV_FUSE = "off"
+    else:
+        CMOV_FUSE = _toml_str(os.path.join(ROOT, "Quelmara.toml"), "build",
+                              "cmov_fuse")
+    if CMOV_FUSE == "on":
+        print("[cmov] JCMP/MOV 融合已开（--cmov-fuse）")
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")

@@ -6560,3 +6560,52 @@ ELF 静态产物没有 vDSO，`now_ns()` 原来是裸 `clock_gettime` syscall。
 
 调用总数约 9.86M → 2.6M（v4.217 去掉 3.6M 叶子调用，本版再去掉 3.6M
 `perm(9)` 调用）。这是继 b11 之后第二项反超 C 的真实差距。
+
+### v4.226 本地验证更新（`--tune` 三轴 / ISA 棘轮门禁 / cmov 降级）
+
+**① `--tune` 从单轴扩到三轴。** `loop_align` / `hoist_per_head` /
+`hoist_dcnt` 都能扫，逐轴下降不做笛卡尔积。实测 b22_knapsack
+（loop_align 0/16 × hoist_per_head 1/2，reps 3）：
+
+| loop_align | hoist_per_head | 耗时 |
+|---:|---:|---:|
+| **0** | **1** | **0.761 ms** |
+| 0 | 2 | 0.761 ms |
+| 16 | 1 | 0.773 ms |
+| 16 | 2 | 0.773 ms |
+
+推荐值与 `Quelmara.toml` 里已有的 `[bench.b22_knapsack] loop_align = 0`
+一致 —— 工具独立复现了人工结论。
+
+**② ISA 门禁改棘轮。** CI runner（Zen4，run 47757034067）实测
+**17 项 >1.5×，其中 11 项对「标量 C」也 >1.5×**（本机 Xeon 看不到）。
+严格模式会让主干每轮都红，所以改成"只拦比基线更差"：
+
+| 基准 | qlm/C | qlmc/标量C |
+|---|---:|---:|
+| b28_matrix | 3.45 | 2.03 |
+| b79_binary_tree | 2.26 | 2.26 |
+| b36_call | 1.99 | 1.98 |
+| b72_sort_insert | 1.92 | 1.97 |
+| b18_insertion | 1.87 | 1.87 |
+| b56_sieve_opt | 1.53 | 1.60 |
+| b13_collatz | 1.59 | 1.60 |
+| b58_rec_sum | 1.56 | 1.59 |
+| b1_int | 1.56 | 1.53 |
+| b84_pair_swap | 2.66 | 1.52 |
+| b59_mat_vec | 3.31 | 1.85 |
+
+这 11 项进 `tools/dev/isa_baseline.json` 记账；门禁只拦恶化
+（相对 10% 或绝对 0.15，取或）。**注意：本机 Xeon 上这些项多数同速，
+CI runner 上才有差距 —— 基线是机器相关的。**
+
+**③ `cmov` 融合降级为逐基准可选项（默认关）。** 语义等价、差分
+140/140 PASS，但实测：
+
+| 基准 | 关（默认） | 开 | 变化 |
+|---|---:|---:|---:|
+| `b26_maxsub` | **57.9 ms** | 61.5 ms | **−6%** |
+| `b23_lcs` | 3.62 ms | 3.63 ms | 中性 |
+
+`cmov` 只在分支真不可预测时划算，而这是运行期信息。改为
+`[bench.<id>] cmov_fuse = "on"` 或 `--cmov-fuse` 显式打开。

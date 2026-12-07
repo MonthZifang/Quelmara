@@ -1,0 +1,23 @@
+{
+  "_comment": "isa_gate 棘轮基线：qlmc/标量C 的比值。只能降，不能升。",
+  "_source": "v4.225 CI run 47757034067 (ubuntu-latest x86_64, Zen4), reps=5",
+  "baseline": {
+    "b13_collatz": 1.6,
+    "b18_insertion": 1.87,
+    "b1_int": 1.53,
+    "b28_matrix": 2.03,
+    "b34_bitops": 0.74,
+    "b36_call": 1.98,
+    "b48_sum_matrix": 0.95,
+    "b52_io_scan": 1.06,
+    "b56_sieve_opt": 1.6,
+    "b58_rec_sum": 1.59,
+    "b59_mat_vec": 1.85,
+    "b61_cache_scan": 1.08,
+    "b70_lin_search": 1.02,
+    "b72_sort_insert": 1.97,
+    "b79_binary_tree": 2.26,
+    "b81_bit_reverse": 0.95,
+    "b84_pair_swap": 1.52
+  }
+}

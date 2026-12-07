@@ -49,6 +49,31 @@ def load_benchmarks(path):
     return out
 
 
+def _load_baseline(path):
+    """读棘轮基线 `{bench: qlmc/标量C}`；文件缺失/损坏返回 None。"""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    rows = d.get("baseline") if isinstance(d, dict) else None
+    if not isinstance(rows, dict):
+        return None
+    return {k: float(v) for k, v in rows.items() if isinstance(v, (int, float))}
+
+
+def _save_baseline(path, rows):
+    """写棘轮基线。只存数字，不存时间戳 —— 免得每次更新都产生无意义 diff。"""
+    d = {"_comment": "isa_gate 棘轮基线：qlmc/标量C 的比值。只能降，不能升。",
+         "baseline": dict(sorted(rows.items()))}
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
 def run_isa(benches, reps):
     os.makedirs(OUT, exist_ok=True)
     out_json = os.path.join(OUT, "isa.json")
@@ -82,6 +107,18 @@ def main():
     ap.add_argument("--json", default=None, help="把判定结果另存一份 JSON")
     ap.add_argument("--warn-only", action="store_true",
                     help="只报告不失败（CI 首次接入用）")
+    # v4.226：棘轮（ratchet）门禁。给基线文件就切到"只拦退化"模式 ——
+    # CI runner 上真实存在的 11 项 >1.5× 记为已知债务，不再每轮报红；
+    # 但只要有一项比基线更差就 FAIL。基线随改进单调下调。
+    ap.add_argument("--baseline", default=None, metavar="PATH",
+                    help="棘轮基线 JSON；给了就只拦「比基线恶化」，不要求全 ≤1.5×")
+    ap.add_argument("--update-baseline", action="store_true",
+                    help="把本次更好的结果写回基线（只降不升）")
+    ap.add_argument("--regress-tolerance", type=float, default=1.10,
+                    help="允许的抖动倍数（默认 1.10；超过基线的 10%% 判退化）")
+    ap.add_argument("--abs-slack", type=float, default=0.15,
+                    help="绝对容差：比值至少要变差这么多才算退化（默认 0.15）。"
+                         "基线里 ≤1.0 的项相对容差只有 0.1，比本机抖动还小")
     args = ap.parse_args()
 
     if not os.path.isfile(args.bench_json):
@@ -140,6 +177,10 @@ def main():
                    "噪声内（重测 ≤1.5）")
         verdicts.append({"bench": b, "ratio": round(ratio, 3),
                          "qlmc_us": round(t_q / 1e3, 2) if t_q else None,
+                         # v4.226：棘轮模式比的是**标量 C**（去掉 ISA 差异后
+                         # 的纯代码生成质量），不是混着 AVX2 的默认 C。
+                         "scalar_ratio": (round(t_q / t_n, 3)
+                                          if (t_q and t_n) else None),
                          "verdict": v, "why": why, "ok": ok})
         if not ok:
             failed.append(b)
@@ -157,6 +198,81 @@ def main():
             json.dump(verdicts, f, ensure_ascii=False, indent=2)
             f.write("\n")
         print(f"JSON: {args.json}")
+
+    # ---- v4.226：棘轮（ratchet）模式 ----------------------------------
+    # 严格模式要求"全部 ≤1.5×"，但 CI runner（Zen4）实测有 11 项标量 C
+    # 仍 >1.5×（见 docs/versions/v4.226/CHANGELOG.md 的表）。直接把严格模式
+    # 接成门禁会让主干**每一轮都红**，那不叫门禁，叫噪音 —— 真正的门禁要
+    # 拦的是"比基线更差"，而不是"还不够好"。
+    #
+    # 所以基线文件记下每一项的 `qlmc/标量C` 比值；本次只要没有一项比基线
+    # **恶化超过 --regress-tolerance** 就 PASS。基线随每次改进单调下调
+    # （`--update-baseline`），于是门禁是单向的：可以变好，不能变差。
+    baseline = {}
+    if args.baseline:
+        baseline = _load_baseline(args.baseline)
+        if baseline is None:
+            print(f"\n[isa_gate] 基线 {args.baseline} 不存在，"
+                  "用 --update-baseline 生成")
+            return 2
+    if baseline:
+        def _regressed(base, now):
+            """这一项算不算退化？
+
+            两个判据取**或**：
+              1. 相对：now > base * tolerance（默认 10%）；
+              2. 绝对：now - base > abs_slack（默认 0.15）。
+
+            为什么需要绝对下限：基线里有些项本来就 ≤1.0（qlmc 已经快过
+            标量 C，如 b34_bitops 0.74、b48_sum_matrix 0.95）。这时 10% 的
+            相对容差只有 0.07–0.10，**比本机抖动还小** —— 一次 0.95→1.07
+            的读数就会被判红，而它其实只是噪声。加一条"绝对值也至少变差
+            0.15 才算退化"，小比值项就只在大幅变差时才拦。
+            """
+            if now > base * args.regress_tolerance:
+                return True
+            return (now - base) > args.abs_slack
+
+        regressed = []
+        for v in verdicts:
+            base = baseline.get(v["bench"])
+            if base is None or v.get("scalar_ratio") is None:
+                continue
+            if _regressed(base, v["scalar_ratio"]):
+                regressed.append((v["bench"], base, v["scalar_ratio"]))
+        print()
+        print(f"{'基准':<20}{'基线':>8}{'本次':>8}  变化")
+        print("-" * 46)
+        for v in verdicts:
+            base = baseline.get(v["bench"])
+            if base is None or v.get("scalar_ratio") is None:
+                continue
+            now = v["scalar_ratio"]
+            mark = "恶化" if _regressed(base, now) else "OK"
+            print(f"{v['bench']:<20}{base:>8.2f}{now:>8.2f}  {mark}")
+        print("-" * 46)
+        if args.update_baseline:
+            merged = dict(baseline)
+            for v in verdicts:
+                if v.get("scalar_ratio") is not None:
+                    old = merged.get(v["bench"])
+                    # 只降不升：改进才写回，退化保留基线值（等下一次修好）。
+                    if old is None or v["scalar_ratio"] < old:
+                        merged[v["bench"]] = round(v["scalar_ratio"], 3)
+            _save_baseline(args.baseline, merged)
+            print(f"[isa_gate] 基线已更新：{args.baseline}")
+        if regressed:
+            print(f"\nFAIL：{len(regressed)} 项比基线恶化超过 "
+                  f"{args.regress_tolerance:g}×：")
+            for b, base, now in regressed:
+                print(f"  {b:<20} 基线 {base:.2f}× → 本次 {now:.2f}×")
+            if args.warn_only:
+                print("（--warn-only：本次不返回失败）")
+                return 0
+            return 1
+        print(f"\nPASS：{len(baseline)} 项基线全部未退化"
+              f"（容差 {args.regress_tolerance:g}×）")
+        return 0
 
     if failed:
         print(f"\nFAIL：{len(failed)} 项标量 C 仍 >{args.threshold:g}×："

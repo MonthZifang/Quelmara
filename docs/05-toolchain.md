@@ -300,30 +300,61 @@ Nim）目前没有所有题目的实现，不应当标成完整跨语言矩阵�
 `system_clock` 纳秒换算在长时间运行时仍可能发生整数溢出，不能将其作为可靠的
 完整基准结果；驱动器会将负耗时报为失败。
 
-#### 逐基准调参与 ISA 中性门禁（v4.223）
+#### 逐基准调参与 ISA 中性门禁（v4.223 / v4.226）
 
 ```bash
 # 只扫已有 [bench.<id>] 覆盖的基准；--only 指定别的，--tune-all 才扫全部（数小时）
 python3 bench/speed/run.py --tune --tune-aligns 0,8,16,32 --reps 5
 python3 bench/speed/run.py --tune --only b49_floyd --tune-aligns 8,16 --tune-write
+
+# v4.226：三轴（loop_align / hoist_per_head / hoist_dcnt），逐轴下降
+python3 bench/speed/run.py --tune --only b22_knapsack \
+    --tune-loop-align 0,16 --tune-hoist-per-head 1,2 --tune-hoist-dcnt 5,8 --reps 3
+python3 bench/speed/run.py --tune --tune-all --tune-rounds 2 --tune-write
 ```
 
-`--tune` 对每个候选 `loop_align` 重新构建并完整跑一遍（含跨语言校验和），
-取最小耗时；`--tune-write` 写回 `Quelmara.toml` 的同名 `[bench.<id>]` 段
-（保留注释与其它键）。它把"某台机器实测出来的经验值"从人肉扫描变成一条命令。
+`--tune` 对每个候选值重新构建并完整跑一遍（含跨语言校验和），取最小耗时；
+`--tune-write` 写回 `Quelmara.toml` 的同名 `[bench.<id>]` 段（保留注释与其它键）。
+它把"某台机器实测出来的经验值"从人肉扫描变成一条命令。
+
+**不做笛卡尔积**：三轴各 4 个候选是 64 次全链路重编，而这三个旋钮互相
+干扰不强，所以逐轴下降（一轮扫完三轴各取最优，`--tune-rounds 2` 再确认
+收敛），成本从 O(4³) 降到 O(2×3×4)。
 
 ```bash
-python tools/dev/isa_gate.py --bench-json bench.json --reps 5   # 严格
-python tools/dev/isa_gate.py --bench-json bench.json --warn-only
+# v4.226：棘轮门禁（CI 用的就是这条）
+python tools/dev/isa_gate.py --bench-json bench.json --reps 5 \
+    --baseline tools/dev/isa_baseline.json
+python tools/dev/isa_gate.py --bench-json bench.json --update-baseline \
+    --baseline tools/dev/isa_baseline.json     # 变好了就把基线降下来
+python tools/dev/isa_gate.py --bench-json bench.json --reps 5   # 严格模式（本地排查用）
 ```
 
 `isa_gate.py` 读 `run.py` 的结果 JSON，只对 `quelmara/C > 1.5×` 的项跑
 `isa_neutral_compare.py`：判定为 **ISA 限制**（C 侧 AVX2 自动向量化）或
-**测量下限**（qlmc 绝对耗时 < 20 µs，计时区本身只有几十条指令）的放过，
-标量 C 仍 >1.5× 的判 FAIL。CI 的 ubuntu 作业在语言基准后跑一次；
-首次接入用 `--warn-only` 观察分类稳定性，确认后去掉该参数即为硬门禁。
+**测量下限**（qlmc 绝对耗时 < 20 µs，计时区本身只有几十条指令）的放过。
+
+**给 `--baseline` 就切到棘轮模式**：CI runner（Zen4）实测有 11 项对
+「标量 C」仍 >1.5×（本机 Xeon 看不到），严格模式会让主干每轮都红。
+棘轮只拦"比基线更差"：基线记 `qlmc/标量C` 比值，本次任一项恶化超过
+10%（或绝对值变差 >0.15）才 FAIL；`--update-baseline` 只降不升。
+绝对下限是必需的 —— 基线里有些项本来就 ≤1.0，10% 相对容差比本机抖动还小。
+
 （v4.224 起 ELF 的 `now_ns()` 已改成 rdtsc + 校准，651 ns 的 syscall
 开销消失；20 µs 这条线保留给"计时区太短、噪声占比过大"的项。）
+
+#### 逐基准编译旋钮（v4.226）
+
+`Quelmara.toml` 的 `[bench.<id>]` 还能开/关编译器变换：
+
+```toml
+[bench.b23_lcs]
+loop_align = 16
+cmov_fuse  = "on"     # JCMP/MOV → cmovcc；默认关，b26 上实测 −6%
+```
+
+`cmov_fuse` 默认**关**：语义等价但只在分支真不可预测时更快，而这是运行期
+信息。命令行 `--cmov-fuse` / `--no-cmov-fuse` 覆盖。
 
 性能回归门禁与语言基准独立（v1.88）：
 

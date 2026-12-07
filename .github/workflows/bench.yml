@@ -192,17 +192,24 @@ jobs:
             python bench/speed/run.py --langs c cpp go --require-complete --reps "$REPS" --markdown --json bench.json 2>&1 | tee bench.md
           fi
 
-      - name: ISA 中性门禁（非硬件项 ≤1.5×）
+      - name: ISA 中性门禁（棘轮：只拦退化）
         # v4.223：只对 quelmara/C > 1.5× 的项跑 isa_neutral_compare；
         # 判定为 ISA（C 侧 AVX2 自动向量化）或计时下限的放过。
-        # **首次接入用 --warn-only 观察一轮**：确认分类在 CI runner 上稳定后
-        # 去掉该参数，这一步就变成真正会红的门禁。
+        #
+        # v4.226：从 `--warn-only` 升级成**会红的硬门禁**，但用棘轮口径。
+        # 原因：CI runner（Zen4）实测有 11 项标量 C 仍 >1.5×，严格模式
+        # 会让主干每轮都红 —— 那不是门禁是噪音。现在基线
+        # `tools/dev/isa_baseline.json` 记下每项的 qlmc/标量C 比值，
+        # 只要没有一项恶化超过 10% 就 PASS。基线随改进单调下调
+        # （本地跑 `--update-baseline` 后提交），于是门禁单向：
+        # 可以变好，不能变差。
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
-          python tools/dev/isa_gate.py --bench-json bench.json --reps 5 --warn-only 2>&1 | tee isa.md
+          python tools/dev/isa_gate.py --bench-json bench.json --reps 5 \
+            --baseline tools/dev/isa_baseline.json 2>&1 | tee isa.md
           rc=${PIPESTATUS[0]}
-          { echo "## ISA 中性门禁（真实差距 ≤1.5×）"; echo '```'; cat isa.md; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## ISA 中性门禁（棘轮：只拦退化）"; echo '```'; cat isa.md; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
       - name: 写 job summary
