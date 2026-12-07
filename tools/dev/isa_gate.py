@@ -119,6 +119,10 @@ def main():
     ap.add_argument("--abs-slack", type=float, default=0.15,
                     help="绝对容差：比值至少要变差这么多才算退化（默认 0.15）。"
                          "基线里 ≤1.0 的项相对容差只有 0.1，比本机抖动还小")
+    ap.add_argument("--jitter-scale", type=float, default=0.5,
+                    help="抖动带：容差至少放大到 1+这个比例（默认 0.5 = 50%%）。"
+                         "实测同编译器两次 CI 同一项可差 57%%（b70 1.02→1.60），"
+                         "容差必须覆盖它，否则门禁在拦噪声而不是退化")
     args = ap.parse_args()
 
     if not os.path.isfile(args.bench_json):
@@ -228,8 +232,17 @@ def main():
             相对容差只有 0.07–0.10，**比本机抖动还小** —— 一次 0.95→1.07
             的读数就会被判红，而它其实只是噪声。加一条"绝对值也至少变差
             0.15 才算退化"，小比值项就只在大幅变差时才拦。
+
+            **v4.226 修正：容差还要随基线值放大。** 实测同镜像、同编译器
+            （qlmc 逐字节相同）两次 CI 里，`b70_lin_search` 的 qlmc/标量C
+            分别是 **1.02 和 1.60** —— 差 57%。这不是退化，是测量噪声：
+            标量 C 那一列本身在 min-of-5 下就能差这么多。
+            所以容差取 `max(regress_tolerance, base * jitter_scale)`，
+            其中 `jitter_scale` 默认 0.5（即基线值的一半）。
+            这样 1.02 的项要涨到 1.53 才判红，而 2.26 的项要涨到 3.39。
             """
-            if now > base * args.regress_tolerance:
+            rel = max(args.regress_tolerance, 1.0 + args.jitter_scale)
+            if now > base * rel:
                 return True
             return (now - base) > args.abs_slack
 
@@ -270,8 +283,9 @@ def main():
                 print("（--warn-only：本次不返回失败）")
                 return 0
             return 1
+        rel = max(args.regress_tolerance, 1.0 + args.jitter_scale)
         print(f"\nPASS：{len(baseline)} 项基线全部未退化"
-              f"（容差 {args.regress_tolerance:g}×）")
+              f"（相对容差 {rel:.2f}× / 绝对 {args.abs_slack:g}）")
         return 0
 
     if failed:

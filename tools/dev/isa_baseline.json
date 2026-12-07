@@ -1,23 +1,24 @@
 {
-  "_comment": "isa_gate 棘轮基线：qlmc/标量C 的比值。只能降，不能升。",
-  "_source": "v4.225 CI run 47757034067 (ubuntu-latest x86_64, Zen4), reps=5",
+  "_comment": "isa_gate 棘轮基线：qlmc/标量C 的比值。只能降，不能升。取多次 CI 采样的**较差值**——同编译器两次跑同一项可差 57%（b70 1.02 vs 1.60），单次采样当基线必然误判。",
+  "_source": "max(run 47757034067, run 47784865626)；两次 qlmc 逐字节相同，ubuntu-26.04 x86_64",
+  "samples": 2,
   "baseline": {
     "b13_collatz": 1.6,
-    "b18_insertion": 1.87,
+    "b18_insertion": 1.99,
     "b1_int": 1.53,
     "b28_matrix": 2.03,
-    "b34_bitops": 0.74,
+    "b34_bitops": 1.03,
     "b36_call": 1.98,
-    "b48_sum_matrix": 0.95,
+    "b48_sum_matrix": 0.96,
     "b52_io_scan": 1.06,
     "b56_sieve_opt": 1.6,
     "b58_rec_sum": 1.59,
     "b59_mat_vec": 1.85,
     "b61_cache_scan": 1.08,
-    "b70_lin_search": 1.02,
+    "b70_lin_search": 1.6,
     "b72_sort_insert": 1.97,
     "b79_binary_tree": 2.26,
-    "b81_bit_reverse": 0.95,
+    "b81_bit_reverse": 1.01,
     "b84_pair_swap": 1.52
   }
 }
