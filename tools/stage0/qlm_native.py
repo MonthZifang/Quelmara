@@ -3538,6 +3538,13 @@ class Lower:
             vals = [self.eval(a, fn, env) for a in e[2]]
             fn.emit("call", None, "__memcpy", vals)
             return ("imm", 0)
+        if name == "mem_move" and name not in self.fns_ast:
+            # v4.227：重叠安全的反向批量拷贝（语义同 C memmove）。
+            if len(e[2]) != 3:
+                raise SyntaxError("mem_move(dst, src, n) 需要三个实参")
+            vals = [self.eval(a, fn, env) for a in e[2]]
+            fn.emit("call", None, "__memmove", vals)
+            return ("imm", 0)
         if name == "mem_zero" and name not in self.fns_ast:
             if len(e[2]) != 2:
                 raise SyntaxError("mem_zero(p, n) 需要两个实参")
@@ -9495,6 +9502,64 @@ class Lower:
         f.emit("bin", "add", i, i, ("imm", 1))
         f.emit("jmp", l_t)
         f.emit("label", l_e)
+        f.emit("ret", ("imm", 0))
+        self.out.append(f)
+
+        # __memmove(dst, src, n)  反向拷贝（v4.227；处理重叠，语义同 C 的 memmove）
+        # 与 __memcpy 逐条对称，只是从末尾往前搬 —— dst > src 且区间重叠时，
+        # 前向拷贝会在读到 src[i] 之前把它覆盖掉。
+        f = Fn("__memmove")
+        # **禁止内联**：内联会把 (d, s, m) 三个形参绑到调用方的 vreg，而
+        # 调用点常写成 `mem_move(mem_ptr(p, x+8), mem_ptr(p, x), n)` ——
+        # 两个 mem_ptr 展开后是同一条计算链上的临时值，内联后容易互相
+        # 覆盖（v4.227 第一版就是这样：n=8 时输出完全没变，只有侧效应）。
+        # 代价是每次一次 call，但 memmove 本来就是"调用点少、单次搬运多"
+        # 的例程，不像 __memcpy 那样被切分/拼接高频调用。
+        f.no_inline = True
+        d, s, m = f.new_v(), f.new_v(), f.new_v()
+        f.emit("args", [d, s, m])
+        # **下标语义**：`load`/`store` 的下标会自动乘 8（元素下标），
+        # `load8`/`store8` 用字节下标。两段必须各自用自己的口径 ——
+        # v4.227 第一版混用了同一个 i，n=8 时直接搬错位置。
+        #
+        # 1) 字节尾部：最后 (m & 7) 个字节，字节下标从 m-1 走到 m-(m&7)
+        tail = f.new_v()
+        f.emit("bin", "and", tail, m, ("imm", 7))
+        i = f.new_v()
+        f.emit("bin", "sub", i, m, ("imm", 1))
+        lo = f.new_v()
+        f.emit("bin", "sub", lo, m, tail)
+        l_t, l_e = f.label("mmt"), f.label("mme")
+        f.emit("label", l_t)
+        f.emit("jcc", "l", i, lo, l_e)                   # i < lo → 尾部结束
+        c = f.new_v()
+        f.emit("load8", c, s, i)
+        f.emit("store8", d, i, c)
+        f.emit("bin", "sub", i, i, ("imm", 1))
+        f.emit("jmp", l_t)
+        f.emit("label", l_e)
+        # 2) qword 块：元素下标从 mw-1 往回（load/store 自动乘 8）
+        mw = f.new_v()
+        f.emit("bin", "shr", mw, m, ("imm", 3))
+        j = f.new_v()
+        f.emit("bin", "sub", j, mw, ("imm", 1))
+        # **条件方向**：要的是"j < 0 就退出"，但 CC 表里没有 lt。
+        # 用"先无条件跳进条件块、在块内 jge 跳到出口"的三段式：
+        #   jmp  Lcond
+        # Lbody:  ...body... ; dec j ; jmp Lcond
+        # Lcond:  jge j,0 -> Lend   ; jmp Lbody
+        # Lend:
+        l_cond, l_body = f.label("mmwc"), f.label("mmwb")
+        f.emit("jmp", l_cond)
+        f.emit("label", l_body)
+        w = f.new_v()
+        f.emit("load", w, s, j)
+        f.emit("store", d, j, w)
+        f.emit("bin", "sub", j, j, ("imm", 1))
+        f.emit("label", l_cond)
+        # `jcc cc, a, b, L` = `if a cc b goto L`。循环继续的条件是 j >= 0，
+        # 所以直接 `jge j, 0 → Lbody`；不成立就自然落到下面（循环结束）。
+        f.emit("jcc", "ge", j, ("imm", 0), l_body)
         f.emit("ret", ("imm", 0))
         self.out.append(f)
 

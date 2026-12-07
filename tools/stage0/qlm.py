@@ -5211,7 +5211,7 @@ def global_dce(fns_ast, keep=None):
 _C_ABSENT_MEM_BUILTINS = {
     "mem_alloc", "mem_free", "mem_load8", "mem_load16", "mem_load32",
     "mem_load64", "mem_store8", "mem_store16", "mem_store32", "mem_store64",
-    "mem_copy", "mem_zero", "mem_cmp", "mem_str", "mem_ptr", "mem_chr",
+    "mem_copy", "mem_move", "mem_zero", "mem_cmp", "mem_str", "mem_ptr", "mem_chr",
     "mem_load_acq", "mem_store_rel", "static_word", "syscall", "rdtsc",
 }
 

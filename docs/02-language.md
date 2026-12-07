@@ -875,6 +875,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `str_from_bytes(v)` | 从 `vec[int]` 构造 |
 | `mem_ptr(p, off)` | 指针偏移（**str 指针算术必须用它**，`s + n` 会被拼接劫持） |
 | `mem_copy(dst, src, n)` / `mem_zero(p, n)` / `mem_cmp(a, b, n)` | 内存操作 |
+| `mem_move(dst, src, n)` | **反向**批量拷贝（v4.227）。用于 `dst > src` 且区间重叠的后移；`mem_copy` 是前向的，重叠时会破坏源数据 |
 | `mem_chr(p, n, byte)` | 在 n 字节内找首个等于 byte 的字节，返回下标或 -1（v1.29，8 字节 SWAR） |
 | `mem_diff(p1, p2, n)` | 两段 n 字节的**首个不同字节下标**，全等返回 n（v1.30，8 字节字比较；即公共前缀长度） |
 | `cpu_aes()` | AES-NI 特征位（CPUID.1:ECX[25]，v1.31）；1 = 走硬件快路径 |

@@ -1,0 +1,50 @@
+// s49_memmove —— `mem_move`（重叠安全的反向批量拷贝，v4.227）
+//
+// 覆盖四种形态，两个编译器必须输出逐字节相同：
+//   1. dst > src 且重叠（插入排序后移）—— 只有反向拷贝才对
+//   2. dst < src 且重叠（前移）—— 反向拷贝同样安全
+//   3. n 不是 8 的倍数（走字节尾部路径）
+//   4. n < 8（纯字节路径，qword 块数为 0）
+module s49
+
+fn main() {
+    // 1) 后移：a[2..6] = a[0..4]
+    let a = vec[int].new(8)
+    let pa = mem_load64(a, 0)
+    let mut i = 0
+    while i < 8 { mem_store64(pa, i, (i + 1) * 10)  i = i + 1 }
+    mem_move(mem_ptr(pa, 16), mem_ptr(pa, 0), 32)
+    i = 0
+    while i < 8 { print(mem_load64(pa, i))  i = i + 1 }
+
+    // 2) 前移：b[0..4] = b[2..6]
+    let b = vec[int].new(8)
+    let pb = mem_load64(b, 0)
+    i = 0
+    while i < 8 { mem_store64(pb, i, (i + 1) * 10)  i = i + 1 }
+    mem_move(mem_ptr(pb, 0), mem_ptr(pb, 16), 32)
+    i = 0
+    while i < 8 { print(mem_load64(pb, i))  i = i + 1 }
+
+    // 3) 非 8 倍数长度：3 个字节后移 1
+    let c = vec[int].new(2)
+    let pc = mem_load64(c, 0)
+    mem_store64(pc, 0, 0)
+    mem_store8(mem_ptr(pc, 0), 0, 65)
+    mem_store8(mem_ptr(pc, 1), 0, 66)
+    mem_store8(mem_ptr(pc, 2), 0, 67)
+    mem_store8(mem_ptr(pc, 3), 0, 68)
+    mem_move(mem_ptr(pc, 1), mem_ptr(pc, 0), 3)
+    i = 0
+    while i < 5 { print(mem_load8(mem_ptr(pc, i), 0))  i = i + 1 }
+
+    // 4) 纯字节：n = 3（< 8，块数 0）
+    let d = vec[int].new(2)
+    let pd = mem_load64(d, 0)
+    mem_store8(mem_ptr(pd, 0), 0, 11)
+    mem_store8(mem_ptr(pd, 1), 0, 22)
+    mem_store8(mem_ptr(pd, 2), 0, 33)
+    mem_move(mem_ptr(pd, 1), mem_ptr(pd, 0), 3)
+    i = 0
+    while i < 4 { print(mem_load8(mem_ptr(pd, i), 0))  i = i + 1 }
+}

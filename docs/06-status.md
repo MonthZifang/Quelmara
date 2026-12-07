@@ -6613,3 +6613,27 @@ CI runner 上才有差距 —— 基线是机器相关的。**
 （R8/R9 对调）。收益为负、代价是硬一致性判据，所以整体回退。
 `bootstrap/qlmc/qlmc.qma` 相对 v4.225 逐字节不变。详见
 `07-gaps.md` §10。
+
+### v4.227 本地验证更新（`mem_move`：b79 1.39× → 1.12×）
+
+新增内建 `mem_move(dst, src, n)`（重叠安全的**反向**批量拷贝），
+两侧实现：qlmc 走 `RT_MEMMOVE` + `OP_MEMMOVEN`（手写机器码），
+stage-0 走 `__memmove`（声明式 IR）。
+
+根因是反汇编对照发现的：gcc 把 b79 的后移循环
+（`for (k=n; k>pos; k--) keys[k]=keys[k-1]`）整个替换成一次
+`call memmove@plt`，而 qlmc 只能逐元素搬。
+
+| 基准 | v4.226 | v4.227 | 变化 | 校验和 |
+|---|---:|---:|---|---|
+| `b79_binary_tree` | 816.6 ms（1.39×） | **664.1 ms（1.12×）** | **−18.7%** | `1` 一致 |
+| `b26_maxsub` | 58.0 ms | 58.3 ms | 噪声内 | 一致 |
+| `b23_lcs` | 3.5 ms | 3.5 ms | 不变 | 一致 |
+| `b22_knapsack` | 0.8 ms | 0.8 ms | 不变 | 一致 |
+
+验证：`bootstrap_test --strict` **不动点 PASS**（846848 B，44/44 组）、
+`qlmc_test` **PASS=140 FAIL=0**、新夹具 `s49_memmove`（四种形态）
+两侧逐字节一致。
+
+**注意**：`mem_copy` 不能顶替 —— 它是前向拷贝，`dst > src` 且重叠时
+会在读到 `src[i]` 之前覆盖它（实测校验和从 1 变成别的值）。

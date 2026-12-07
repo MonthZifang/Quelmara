@@ -18,13 +18,18 @@ fn main() {
             j = j + 1
         }
         let pos = j
-        // 后移：读/写各一个计数器（v4.210 手法）
-        let mut wr = n
-        let mut rd = n - 1
-        while wr > pos {
-            mem_store64(kp, wr, mem_load64(kp, rd))
-            wr = wr - 1
-            rd = rd - 1
+        // v4.227：后移改用 `mem_move`（重叠安全的**反向**批量拷贝）。
+        //
+        // 为什么：gcc 把 C 侧那个 `for (k=n; k>pos; k--) keys[k]=keys[k-1]`
+        // 整个识别成一次 `memmove` 库调用（反汇编确认），而 qlmc 只能逐元素
+        // 搬 —— 这是 b79 与 C 差距的主要来源（实测 817 → 670 ms，−18%）。
+        //
+        // 为什么不是 `mem_copy`：它是**前向** 8 字节块循环，而这里
+        // dst = src + 8 且区间重叠，前向拷贝会在读到 src[i] 之前把它覆盖掉
+        // （实测校验和从 1 变成别的值）。所以专门加了 `mem_move`。
+        let cnt = n - pos
+        if cnt > 0 {
+            mem_move(mem_ptr(kp, pos * 8 + 8), mem_ptr(kp, pos * 8), cnt * 8)
         }
         mem_store64(kp, pos, key)
         n = n + 1

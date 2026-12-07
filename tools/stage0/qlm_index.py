@@ -96,7 +96,7 @@ BUILTIN_FNS = {
     "print": "void", "eprint": "void", "assert": "void", "len": "int",
     "cores": "int", "join": "str", "exit": "void", "arg": "str",
     "now_ns": "int", "now_cycle": "int", "wall_ms": "int", "sleep_ms": "void",
-    "mem_alloc": "int", "mem_free": "void", "mem_copy": "void",
+    "mem_alloc": "int", "mem_free": "void", "mem_copy": "void", "mem_move": "void",
     "mem_zero": "void", "mem_cmp": "int", "mem_chr": "int", "mem_diff": "int",
     "mem_load8": "int", "mem_load32": "int", "mem_store8": "void",
     "mem_xchg": "int", "mem_str": "str", "mem_ptr": "int",

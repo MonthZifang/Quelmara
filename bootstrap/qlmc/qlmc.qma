@@ -4366,6 +4366,15 @@ const OP_TRUNC = 87
 // 目标仍然指向标签，正好落在 padding 之后的第一条实指令上。
 const OP_ALIGN = 88
 
+/// v4.227：`mem_move(dst, src, n)` —— **反向**批量拷贝（重叠安全的 memmove）。
+///
+/// 与 `OP_MEMCPYN` 完全同形（字节数塞在 dst 槽），只是发到 `RT_MEMMOVE`
+/// 而不是 `RT_MEMCPY`。为什么要独立 opcode 而不是给 MEMCPYN 加个标志位：
+/// 标志位要占 Ir 的一个字段，而 MEMCPYN 已经把 dst 用来放字节数了；再说
+/// 分开的 opcode 在优化层的"哪些操作数被读"清单里更好审（v4.227 踩过的
+/// 坑：漏列一条就是静默删掉活代码）。
+const OP_MEMMOVEN = 89
+
 struct Ir {
     op: int
     dst: int
@@ -4650,7 +4659,18 @@ const RT_NCORES = 33     // v4.99：可用 CPU 数（ELF: sched_getaffinity）
 // 出 ns/tick 的 32.32 定点比例，之后每次只要 rdtsc + 乘法（约几 ns）。
 // 语义仍是"单调递增的纳秒近似值"；PE 侧继续用 QPC，不受影响。
 const RT_NOWN = 34
-const RT_COUNT = 35      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v4.227：**反向**批量拷贝（`mem_move`）—— 区间重叠且 dst > src 时用。
+///
+/// 为什么需要它：b79_binary_tree 的插入排序后移是
+/// `while wr > pos { keys[wr] = keys[wr-1]; wr--; rd-- }`，gcc 把它整个
+/// 识别成一次 `memmove` 库调用（反向拷贝），而 qlmc 只能逐元素搬 ——
+/// 实测 b79 的 1.39× 差距几乎全部来自这里。
+///
+/// `mem_copy` 不能顶替：它是**前向** 8 字节块循环，在 `dst > src` 且区间
+/// 重叠时会把还没读的源数据先覆盖掉（实测校验和从 1 变成别的值）。
+/// 所以单独加一个从末尾往前的版本，语义与 C 的 `memmove` 一致。
+const RT_MEMMOVE = 35
+const RT_COUNT = 36      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -5112,7 +5132,7 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     }
     // OP_MEMCPYN 把字节数放在 dst 槽里——它是**被读**的，必须算一次使用，
     // 否则分配器会认为它的活跃区间在这条指令之前就结束，把寄存器复用掉。
-    if op == OP_MEMCPYN && dst > 0 {
+    if (op == OP_MEMCPYN || op == OP_MEMMOVEN) && dst > 0 {
         fc.vend.set(dst, i)
     }
     return i
@@ -8573,7 +8593,7 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
             use.set(ins.b, use.get(ins.b) + 1)
         }
     }
-    if ins.op == OP_MEMCPYN && ins.dst > 0 && ins.dst < len(use) {
+    if (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN) && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
     // STORE* 系列把"值"放在 dst 槽 —— 那是被读的。
@@ -9887,6 +9907,7 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
             if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
                x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
                x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
+               x.op == OP_MEMMOVEN ||
                x.op == OP_ZERON || x.op == OP_RETAGG {
                 callish = 1
             }
@@ -11321,7 +11342,8 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
         }
         // 这几个操作码的 dst 槽是被读的（"值"/"地址"/"字节数"）
         if ins.dst > 0 && ins.dst < n {
-            if ins.op == OP_MEMCPYN || ins.op == OP_STORED || ins.op == OP_STOREX ||
+            if ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
+               ins.op == OP_STORED || ins.op == OP_STOREX ||
                ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
@@ -11457,7 +11479,8 @@ fn _rebuild_temp_ends(fc: FnCtx) {
                op != OP_XMMLD && op != OP_XMMST {
                 _end_read(ins.b, i, bb, last, block)
             }
-            if op == OP_MEMCPYN || op == OP_STORED || op == OP_STOREX ||
+            if op == OP_MEMCPYN || op == OP_MEMMOVEN ||
+               op == OP_STORED || op == OP_STOREX ||
                op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I {
                 _end_read(ins.dst, i, bb, last, block)
             } else if ins.dst > 0 && ins.dst < nv &&
@@ -11735,7 +11758,8 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
             // 只在"qlmc 编自己"（寄存器压力大）时才暴露。
             if ins.op == OP_CALL || ins.op == OP_CALLRT || ins.op == OP_CALLIAT ||
                ins.op == OP_CALLR || ins.op == OP_CALLV ||
-               ins.op == OP_MEMCPYN || ins.op == OP_ZERON ||
+               ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
+               ins.op == OP_ZERON ||
                ins.op == OP_COPY || ins.op == OP_RETAGG {
                 c = c + 1          // 都会清 caller-saved
             }
@@ -14948,6 +14972,17 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _mov_rr(code, R9, RDX)
         let p = _call_rel(code)
         _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
+        return
+    }
+    // v4.227：反向批量拷贝，形状与 OP_MEMCPYN 完全一致，只是目标例程不同。
+    if op == OP_MEMMOVEN {
+        _to_reg(fc, RCX, ins.dst)
+        _to_reg(fc, RAX, ins.a)
+        _to_reg(fc, RDX, ins.b)
+        _mov_rr(code, R8, RAX)
+        _mov_rr(code, R9, RDX)
+        let p = _call_rel(code)
+        _addfix(fc.fixes, p, RT_MEMMOVE, FK_RT)
         return
     }
     if op == OP_ZERON {
@@ -18507,6 +18542,18 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let sp = _lower_expr(fc, nd.c)
         let n = _lower_expr(fc, nd.n)
         _ir_emit(fc, OP_MEMCPYN, n, dp, sp, 0)
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+        return d
+    }
+    // v4.227：`mem_move(dst, src, n)` —— 重叠安全的反向批量拷贝。
+    // 与 mem_copy 同形，只是发到 RT_MEMMOVE。
+    if bn == "mem_move" {
+        let dp = _lower_expr(fc, nd.b)
+        let sp = _lower_expr(fc, nd.c)
+        let n = _lower_expr(fc, nd.n)
+        _ir_emit(fc, OP_MEMMOVEN, n, dp, sp, 0)
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
         _ir_emit(fc, OP_CONST, d, 0, 0, 0)
@@ -22517,6 +22564,108 @@ fn _gen_memcpy(ctx: Ctx) {
     _ret(code)
 }
 
+/// v4.227：`__memmove(r8 = dst, r9 = src, rcx = n)` —— **反向**批量拷贝。
+///
+/// 与 `__memcpy` 逐条对称，只是把两个游标先推到 `dst+n` / `src+n`，
+/// 然后**往前**走。为什么必须反向：调用方是 b79 的插入排序后移
+/// （`keys[pos+1..n+1] = keys[pos..n]`），`dst > src` 且区间重叠；前向拷贝
+/// 会在读到 `src[i]` 之前就把它覆盖掉（实测校验和从 1 变成别的值）。
+///
+/// 寄存器约定与 `__memcpy` 一致：实参 r8/r9/rcx，内部用 r10 当中转
+/// （发射器保留、永不持有 vreg，所以不用保存）；**绝不碰 rsi/rdi**。
+fn _gen_memmove(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs = ctx.labs
+    ctx.rt_pos.set(RT_MEMMOVE, len(code))
+    let lq = _newlab(labs)          // 进入 qword 段
+    let lqq = _newlab(labs)         // qword 循环体
+    let lb = _newlab(labs)
+    let ldone = _newlab(labs)
+    // 空拷贝直接返回（n == 0 时"游标推到末尾"仍是 dst/src 本身，安全，
+    // 但省掉两条加法与一次分支判断）。
+    _b(code, 0x48)                         // test rcx, rcx
+    _b(code, 0x85)
+    _b(code, 0xC9)
+    let pz = _jcc(code, 0x84)              // jz .done
+    _addfix(ctx.fixes, pz, ldone, 1)
+    // 先把块数存进 rax —— 后面 rcx 会被 and 7 消耗掉，那时就算不出来了。
+    _b(code, 0x48)                         // mov rax, rcx
+    _b(code, 0x89)
+    _b(code, 0xC8)
+    _b(code, 0x48)                         // shr rax, 3
+    _b(code, 0xC1)
+    _b(code, 0xE8)
+    _b(code, 0x03)
+    // 游标推到末尾：r8 += rcx; r9 += rcx（此后 r8/r9 指向"尾后一位"）
+    _b(code, 0x49)                         // add r8, rcx
+    _b(code, 0x01)
+    _b(code, 0xC8)
+    _b(code, 0x49)                         // add r9, rcx
+    _b(code, 0x01)
+    _b(code, 0xC9)
+    // **先做字节尾部、再做 qword 块**：尾部就是最后 (n & 7) 个字节，
+    // 从 r8-1 往回到 r8-(n&7)；之后 r8/r9 正好落在 qword 块的尾后一位。
+    // 反过来做（先前向推 r8 -= 8*qwords）在 n<8 时会把尾部算错位。
+    _b(code, 0x48)                         // and rcx, 7  → 尾部字节数
+    _b(code, 0x83)
+    _b(code, 0xE1)
+    _b(code, 0x07)
+    _setlab(labs, code, lb)
+    _b(code, 0x48)                         // test rcx, rcx
+    _b(code, 0x85)
+    _b(code, 0xC9)
+    let p2 = _jcc(code, 0x84)              // jz .qpart
+    _addfix(ctx.fixes, p2, lq, 1)
+    _b(code, 0x49)                         // dec r8
+    _b(code, 0xFF)
+    _b(code, 0xC8)
+    _b(code, 0x49)                         // dec r9
+    _b(code, 0xFF)
+    _b(code, 0xC9)
+    _b(code, 0x41)                         // mov al, [r9]
+    _b(code, 0x8A)
+    _b(code, 0x01)
+    _b(code, 0x41)                         // mov [r8], al
+    _b(code, 0x88)
+    _b(code, 0x00)
+    _b(code, 0x48)                         // dec rcx
+    _b(code, 0xFF)
+    _b(code, 0xC9)
+    let p3 = _jcc(code, 0x85)              // jnz .bloop
+    _addfix(ctx.fixes, p3, lb, 1)
+    // --- qword 反向块：此时 rcx 已被消耗成 0，用 rax 重算块数 ---
+    _setlab(labs, code, lq)
+    // 块数 = (原 n) >> 3。原 n 已经没了（rcx 被 and 掉），所以上面
+    // 在推游标之前就把 n>>3 存进了 rax —— 这里直接用。
+    _b(code, 0x48)                         // test rax, rax
+    _b(code, 0x85)
+    _b(code, 0xC0)
+    let p0 = _jcc(code, 0x84)              // jz .done
+    _addfix(ctx.fixes, p0, ldone, 1)
+    _setlab(labs, code, lqq)
+    _b(code, 0x49)                         // sub r8, 8
+    _b(code, 0x83)
+    _b(code, 0xE8)
+    _b(code, 0x08)
+    _b(code, 0x49)                         // sub r9, 8
+    _b(code, 0x83)
+    _b(code, 0xE9)
+    _b(code, 0x08)
+    _b(code, 0x4D)                         // mov r10, [r9]
+    _b(code, 0x8B)
+    _b(code, 0x11)
+    _b(code, 0x4D)                         // mov [r8], r10
+    _b(code, 0x89)
+    _b(code, 0x10)
+    _b(code, 0x48)                         // dec rax
+    _b(code, 0xFF)
+    _b(code, 0xC8)
+    let p1 = _jcc(code, 0x85)              // jnz .qloop
+    _addfix(ctx.fixes, p1, lqq, 1)
+    _setlab(labs, code, ldone)
+    _ret(code)
+}
+
 /// __str_cat(rcx = a, rdx = b) -> rax：新分配 [len][bytes][NUL]
 fn _gen_str_cat(ctx: Ctx) {
     let code: vec[int] = ctx.code
@@ -24458,6 +24607,7 @@ fn main() {
         _gen_i64_fmt(ctx)
     }
     _gen_memcpy(ctx)
+    _gen_memmove(ctx)          // v4.227：反向批量拷贝（mem_move）
     _gen_cpuid1ecx(ctx)
     _gen_alloc(ctx)
     _gen_str_cat(ctx)
