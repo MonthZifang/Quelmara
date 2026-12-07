@@ -123,6 +123,15 @@ min-of-5 就能抖 57% 的指标上，能可靠拦住的是"量级变化"，不�
 百分点"。真要抓小幅退化，得先把测量做成多次采样取中位数 —— 那是
 另一件事，记在 `07-gaps.md`。
 
+### ②补2：bench 作业的 paths 过滤漏了 `tools/dev/**`
+
+门禁本身放在 `bench.yml` 里，但那个作业的 `push.paths` 只列了
+`bench/**`、`bootstrap/qlmc/**`、`tools/stage0/**`。于是"只改
+`tools/dev/isa_gate.py` 与基线文件"的提交**不会触发 bench 作业** ——
+改了门禁却不跑门禁，等于没有门禁。本版最后一条提交就正好撞上这个洞。
+
+已把 `tools/dev/**` 与 `Quelmara.toml` 加进 `paths`。
+
 ## ③ `cmov` 融合：语义正确、但**实测负收益**，且会打破自举不动点 → 整体回退
 
 上一轮遗留的未提交改动是 `_try_cmov_fuse`：把

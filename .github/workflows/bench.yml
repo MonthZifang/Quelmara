@@ -27,6 +27,11 @@ on:
       - "bench/**"
       - "bootstrap/qlmc/**"
       - "tools/stage0/**"
+      # v4.226：门禁工具本身也要触发。之前只列了 tools/stage0/**，于是
+      # "只改 tools/dev/isa_gate.py 与基线"的提交不会跑 bench —— 而那条
+      # 门禁就在这个作业里，改了它却不验证它，等于没门禁。
+      - "tools/dev/**"
+      - "Quelmara.toml"
       - ".github/workflows/bench.yml"
   schedule:
     - cron: "0 18 * * 0"
