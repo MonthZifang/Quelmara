@@ -116,6 +116,11 @@ def main():
                     help="把本次更好的结果写回基线（只降不升）")
     ap.add_argument("--regress-tolerance", type=float, default=1.10,
                     help="允许的抖动倍数（默认 1.10；超过基线的 10%% 判退化）")
+    ap.add_argument("--ratchet-floor-us", type=float, default=1000.0,
+                    help="绝对耗时低于此值（微秒）的项**不参与棘轮比较**"
+                         "（默认 1000 µs = 1 ms）。实测 b84_pair_swap 只有"
+                         " 0.4 ms，同编译器三次 CI 跑出 1.52/1.79/1.14，"
+                         "单次采样无意义")
     ap.add_argument("--abs-slack", type=float, default=0.15,
                     help="绝对容差：比值至少要变差这么多才算退化（默认 0.15）。"
                          "基线里 ≤1.0 的项相对容差只有 0.1，比本机抖动还小")
@@ -246,10 +251,27 @@ def main():
                 return True
             return (now - base) > args.abs_slack
 
+        # v4.230：**绝对耗时太短的项不参与棘轮比较**。
+        #
+        # 实测教训：`b84_pair_swap` 的 qlmc 绝对耗时只有 **0.4 ms**，
+        # 同编译器（逐字节相同）三次 CI 跑出 1.52 / 1.79 / 1.14 三个比值，
+        # 本地再测是 1.14–1.25 —— 单次采样根本没意义。它把门禁打红了一次，
+        # 而那次的 diff 里**只有 b9_json.qma**，编译器一个字节没动。
+        #
+        # 判据用绝对耗时而不是比值：耗时越短，进程启动/调度/频率抖动
+        # 占比越大。默认 1 ms（`--ratchet-floor-us`），低于它的项只报告
+        # 不判定。这与 `--timer-floor-us`（20 µs，判"计时下限"）是两个
+        # 口径：前者管"能不能参与棘轮"，后者管"能不能归因到计时开销"。
+        def _too_short(v):
+            t = (v.get("qlmc_us") or 0) * 1000.0     # µs → ns
+            return t and t < args.ratchet_floor_us * 1000.0
+
         regressed = []
         for v in verdicts:
             base = baseline.get(v["bench"])
             if base is None or v.get("scalar_ratio") is None:
+                continue
+            if _too_short(v):
                 continue
             if _regressed(base, v["scalar_ratio"]):
                 regressed.append((v["bench"], base, v["scalar_ratio"]))
@@ -261,7 +283,12 @@ def main():
             if base is None or v.get("scalar_ratio") is None:
                 continue
             now = v["scalar_ratio"]
-            mark = "恶化" if _regressed(base, now) else "OK"
+            if _too_short(v):
+                mark = "跳过(耗时太短)"
+            elif _regressed(base, now):
+                mark = "恶化"
+            else:
+                mark = "OK"
             print(f"{v['bench']:<20}{base:>8.2f}{now:>8.2f}  {mark}")
         print("-" * 46)
         if args.update_baseline:
