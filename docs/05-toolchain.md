@@ -343,18 +343,26 @@ python tools/dev/isa_gate.py --bench-json bench.json --reps 5   # 严格模式�
 （v4.224 起 ELF 的 `now_ns()` 已改成 rdtsc + 校准，651 ns 的 syscall
 开销消失；20 µs 这条线保留给"计时区太短、噪声占比过大"的项。）
 
-#### 逐基准编译旋钮（v4.226）
+#### 逐基准编译旋钮（v4.220 / v4.226）
 
-`Quelmara.toml` 的 `[bench.<id>]` 还能开/关编译器变换：
+`Quelmara.toml` 的 `[bench.<id>]` 可逐基准覆盖编译参数（优先级：
+基准段 > 全局段 > 编译器默认）：
 
 ```toml
-[bench.b23_lcs]
-loop_align = 16
-cmov_fuse  = "on"     # JCMP/MOV → cmovcc；默认关，b26 上实测 −6%
+[bench.b70_lin_search]
+loop_align     = 8
+slot_limit     = 480
+hoist_per_head = 2
+hoist_dcnt     = 8
+bounds         = "on"    # on | off | 不写（跟随 [build] bounds_check）
 ```
 
-`cmov_fuse` 默认**关**：语义等价但只在分支真不可预测时更快，而这是运行期
-信息。命令行 `--cmov-fuse` / `--no-cmov-fuse` 覆盖。
+`--tune` 能自动扫出 `loop_align` / `hoist_per_head` / `hoist_dcnt` 三轴的
+最优值并写回这里。
+
+> **v4.226 记录**：`cmov_fuse`（`JCMP/MOV → cmovcc`）曾作为逐基准旋钮
+> 实现过，因实测 b26 −6% 且会打破自举不动点而**整体回退**，
+> 现无此旋钮。复现与结论见 `07-gaps.md` §10。
 
 性能回归门禁与语言基准独立（v1.88）：
 

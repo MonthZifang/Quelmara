@@ -6,7 +6,8 @@
   `cmov` 融合收口（实测它会让 b26 退化，所以不能默认开）。
 - 影响面：`bench/speed/run.py`、`tools/dev/isa_gate.py`、
   `tools/dev/isa_baseline.json`（新）、`.github/workflows/bench.yml`、
-  `bootstrap/qlmc/qlmc.qma`、`docs/05-toolchain.md`。
+  `docs/05-toolchain.md`、`docs/07-gaps.md`。**编译器零改动**
+  （`bootstrap/qlmc/qlmc.qma` 相对 v4.225 逐字节不变 —— 见 ③）。
 
 ## ① `--tune` 从单轴扩到三轴（逐轴下降，不做笛卡尔积）
 
@@ -82,7 +83,7 @@ python tools/dev/isa_gate.py --bench-json bench.json --reps 5 \
 于是门禁是单向的：可以变好，不能变差。11 项已知债务在基线里显式记账，
 不再是"每轮红一次然后被无视"。
 
-## ③ `cmov` 融合：语义正确，但实测不是普遍更快 → 降级为可选项
+## ③ `cmov` 融合：语义正确、但**实测负收益**，且会打破自举不动点 → 整体回退
 
 上一轮遗留的未提交改动是 `_try_cmov_fuse`：把
 
@@ -105,15 +106,55 @@ JCMP cc,a,b,L / MOV d,s / ... LAB L
 多引入一条数据依赖，吃掉了乱序窗口。而"这条分支可不可预测"是运行期
 信息，编译器静态看不到。
 
-所以把它做成**逐基准的旋钮**，默认关：
+所以先做成"逐基准可选项、默认关"（`[bench.<id>] cmov_fuse = "on"`）。
+**这个版本没能留住它 —— CI 打红了自举不动点。**
 
-```toml
-[bench.<id>]
-cmov_fuse = "on"
+### CI 失败与根因定位
+
+`ci` 的 windows 作业在 `bootstrap_test.py --strict` 上报：
+
+```
+[3] 不动点 stage-2 == stage-3（-j1）：未达成（字节不同）
 ```
 
-命令行 `--cmov-fuse` / `--no-cmov-fuse` 覆盖。这样在真吃分支预测失败的
-基准上能拿到收益，又不会让 b26 这类项白白退化。
+逐层定位（每一步都跑了完整的 stage-1 → stage-2 → stage-3 链）：
+
+| 实验 | 结果 |
+|---|---|
+| v4.225 源码，stage-2 与 stage-3 **都用 `-j1`** | **PASS** |
+| v4.225 源码，stage-2 多线程 / stage-3 `-j1`（测试的原样口径） | **PASS** |
+| v4.226 源码，同样都 `-j1` | PASS |
+| v4.226 源码，stage-2 多线程 / stage-3 `-j1` | **FAIL**（5 字节不同） |
+| v4.226 源码 + `_cmov_fuse_on()` 改成常量 `0` | **PASS** |
+
+差异只有 5 个字节，反汇编看是 **R8/R9 对调**（寄存器分配不同），
+不是 cmov 指令本身。也就是说：`_cmov_fuse_on()` 是 `mem_load64(static_word(...))`，
+**qlmc 不会内联它**，于是 `_emit_ir` 的 OP_JCMP 分支多了一次真实函数调用，
+寄存器压力与活跃值集合随之改变 —— 把一个**既有的**"`-jN` 与 `-j1` 编自己
+产物不一致"的潜在缺陷顶到了台面上。
+
+顺带确认：多线程构建**本身是确定性的**（同一台机器连跑两次 `-jN`，产物
+逐字节相同）。所以这不是"并行竞态"，而是 `-jN` 与 `-j1` 两条路径之间
+的分配器状态差异。
+
+### 决定：整体回退
+
+两害相权：
+
+- 收益是负的（b26 −6%，b23 中性）；
+- 代价是打红自举不动点，而那是这个项目唯一的硬一致性判据。
+
+所以 `bootstrap/qlmc/qlmc.qma` **整体回退到 v4.225 的状态**，
+`run.py` 里的 `--cmov-fuse` / `cmov_fuse` 传参一并移除。
+
+**留下的是两条可复用的结论**（已写进 `docs/07-gaps.md`）：
+
+1. 在发射器热路径里加**不可内联的辅助调用**会改变寄存器分配 —— 即使它
+   在语义上是常量。要加开关，应当走编译期已经读好的普通变量，而不是
+   每条指令都 `mem_load64` 一次。
+2. `-jN` 与 `-j1` 编自己产物不一致是一个**独立的既有缺陷**，与 cmov 无关，
+   只是被它触发。它现在有了一条最小复现：任何让 `_emit_ir` 的活跃值集合
+   变化的改动都可能把它暴露出来。
 
 ## 验证
 
@@ -124,7 +165,7 @@ cmov_fuse = "on"
 | `isa_gate --baseline` 正向 | 3 项全部 OK，`PASS：17 项基线全部未退化` |
 | `isa_gate --baseline` 负向（伪造 b79 2.26→3.00） | 正确判 FAIL |
 | 绝对容差边界（b48 0.95→1.04 放过 / 0.95→1.20 判红） | 符合预期 |
-| `cmov` 默认关 / `--cmov-fuse` 开 | 反汇编 cmov 计数 0 / 1，行为可切换 |
+| 自举不动点（`-jN` stage-2 → `-j1` stage-3） | v4.225 源码 PASS / v4.226+cmov FAIL / v4.226 回退后 PASS |
 | 11 项基准跨语言校验 | **11/11 校验和一致**，b26 恢复 57.9 ms |
 | 三套门禁 | check_docs / check_names / check_origin 全 PASS |
 
@@ -134,6 +175,7 @@ cmov_fuse = "on"
   需要手工再试；`--tune-rounds 2` 只能确认一阶收敛。
 - 棘轮基线是**机器相关**的：`isa_baseline.json` 来自 CI runner（Zen4）。
   换 runner 镜像或换 CPU 要重测基线，否则门禁会系统性误判。
-- `cmov` 融合只覆盖"MOV 的 dst 已在寄存器"一种形态；dst 在帧槽时不融合。
+- `cmov` 融合本版**未落地**（整体回退）。要重做的话，开关必须走编译期
+  已读好的普通变量，不能在 `_emit_ir` 里 `mem_load64(static_word(...))`。
 - 11 项标量差距（b28/b59/b84/b79/b36/b72/b18/b13/b58/b1/b56）**本版未修**，
   只记账。它们归到后续的编译器收口线。

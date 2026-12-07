@@ -50,9 +50,6 @@ LOOP_ALIGN = None
 # v4.172：两个装载外提阈值（原硬编码）。None = 不传，用 qlmc 的编译期默认。
 HOIST_PER_HEAD = None
 HOIST_DCNT = None
-# v4.226：`JCMP/MOV → cmovcc` 融合开关。None = 不传（qlmc 默认关）。
-# 逐基准可用 `[bench.<id>] cmov_fuse = "on"` 打开。
-CMOV_FUSE = None
 # v4.158：C 侧的 ISA 档位（`-march=...`）。"" = 不加，用编译器默认档。
 # 由 main() 按"命令行 > Quelmara.toml [build] c_march"决定。
 # 用途：把 C 侧从"runner 默认档（含 AVX2）"降到基线档，做**同 ISA 表**比较。
@@ -751,13 +748,6 @@ def build_all(langs, only):
                 hd = ovb.get("hoist_dcnt", HOIST_DCNT)
                 if hd is not None:
                     cmd += ["--hoist-dcnt", str(hd)]
-                # v4.226：cmov 融合是**逐基准**的旋钮（默认关）。
-                # 它语义等价但只在分支真不可预测时更快；b26 实测 −6%。
-                cf = ovb.get("cmov_fuse", CMOV_FUSE)
-                if cf in ("on", "1", 1, True):
-                    cmd += ["--cmov-fuse"]
-                elif cf in ("off", "0", 0, False):
-                    cmd += ["--no-cmov-fuse"]
                 # v4.179：逐基准覆盖改成**配置驱动**（`[bench.<id>] bounds = on|off`）。
                 # 优先级：命令行 --bounds-check > [bench.<id>] > [build] bounds_check
                 #         > 默认（关，与 C/Go 的无检查基线对齐）。
@@ -1248,11 +1238,6 @@ def main():
     ap.add_argument("--hoist-dcnt", type=int, default=None,
                     help="传给 qlmc 的外提寄存器压力阈值（不同临时值种类数上限）。"
                          "不填则用 qlmc 的编译期默认（5）")
-    ap.add_argument("--cmov-fuse", action="store_true",
-                    help="打开 qlmc 的 JCMP/MOV → cmovcc 融合（默认关；"
-                         "逐基准可用 [bench.<id>] cmov_fuse = \"on\"）")
-    ap.add_argument("--no-cmov-fuse", action="store_true",
-                    help="显式关闭 cmov 融合（覆盖 Quelmara.toml）")
     ap.add_argument("--c-march", default=None, metavar="ARCH",
                     help="C 侧的 -march=<ARCH> 档位（如 x86-64-v2）。不填则读 "
                          "Quelmara.toml 的 [build] c_march；两者都没有就不加")
@@ -1314,23 +1299,13 @@ def main():
         print(f"[heap] 堆上限 {HEAP_MB} MB"
               f"（{'命令行 --heap-mb' if args.heap_mb else 'Quelmara.toml'}）")
     # v4.155：帧槽上限，同样"命令行 > Quelmara.toml > 不传"
-    global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT, CMOV_FUSE
+    global SLOT_LIMIT, LOOP_ALIGN, HOIST_PER_HEAD, HOIST_DCNT
     SLOT_LIMIT = args.slot_limit if args.slot_limit else slot_limit_from_toml()
     LOOP_ALIGN = args.loop_align if args.loop_align is not None else loop_align_from_toml()
     HOIST_PER_HEAD = (args.hoist_per_head if args.hoist_per_head is not None
                       else hoist_per_head_from_toml())
     HOIST_DCNT = (args.hoist_dcnt if args.hoist_dcnt is not None
                   else hoist_dcnt_from_toml())
-    # v4.226：cmov 融合。命令行 > Quelmara.toml [build] cmov_fuse > 默认（关）。
-    if args.cmov_fuse:
-        CMOV_FUSE = "on"
-    elif args.no_cmov_fuse:
-        CMOV_FUSE = "off"
-    else:
-        CMOV_FUSE = _toml_str(os.path.join(ROOT, "Quelmara.toml"), "build",
-                              "cmov_fuse")
-    if CMOV_FUSE == "on":
-        print("[cmov] JCMP/MOV 融合已开（--cmov-fuse）")
     if SLOT_LIMIT:
         print(f"[slot] 帧槽上限 {SLOT_LIMIT}"
               f"（{'命令行 --slot-limit' if args.slot_limit else 'Quelmara.toml'}）")

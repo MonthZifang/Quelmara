@@ -4535,25 +4535,6 @@ const SW_HOISTDC = 57
 const HOISTN_DEF = 1
 const HOISTDC_DEF = 5
 
-/// v4.226：`JCMP/MOV → cmp+cmovcc` 融合的开关。`--cmov-fuse` 打开，
-/// `--no-cmov-fuse` 关闭；**默认关闭**。
-///
-/// 为什么默认关闭：这个变换在语义上完全等价（差分测试 140/140 PASS），
-/// 但实测**不是普遍更快** —— b26_maxsub 的 Kadane 循环 58.0 → 61.5 ms
-/// （−6%），因为那里的 `cmov` 落在一条已经高度可预测的分支上，反而
-/// 多了一条数据依赖；而 b23_lcs 的 `if x > last { last = x }` 形态在
-/// 本机是中性（3.62 vs 3.63 ms）。x86 的 `cmov` 只有在**分支真的
-/// 不可预测**时才划算，而这个判据编译器看不到（需要运行期 profile）。
-///
-/// 所以它作为**逐基准可选的旋钮**存在：`[bench.<id>] cmov_fuse = "on"`，
-/// 由 `run.py --cmov-fuse` 传下来。这样在真吃分支预测失败的基准上能拿到
-/// 收益，又不会让 b26 这类项白白退化。
-const SW_CMOVFUSE = 58
-
-fn _cmov_fuse_on() -> int {
-    return mem_load64(static_word(SW_CMOVFUSE), 0)
-}
-
 fn _hoist_per_head() -> int {
     let v = mem_load64(static_word(SW_HOISTN), 0)
     if v <= 0 { return HOISTN_DEF }
@@ -13998,92 +13979,6 @@ fn _emit_bini_peephole(fc: FnCtx, ins: Ir, d: int) -> int {
     return 0
 }
 
-fn _cmov_rr(code: vec[int], cc: int, dst: int, src: int) {
-    _rex2(code, 1, dst, src)
-    _b(code, 0x0F)
-    _b(code, cc)
-    _modrm(code, 3, dst, src)
-}
-
-fn _cmov_rm(code: vec[int], cc: int, dst: int, base: int, disp: int) {
-    _rex2(code, 1, dst, base)
-    _b(code, 0x0F)
-    _b(code, cc)
-    _modrm_mem(code, 2, dst, base)
-    _w32(code, disp)
-}
-
-/// v4.226：把 `JCMP cc,a,b,L / MOV d,s / ... LAB L` 融合成
-/// `cmp a,b; cmov(!cc) d,s`（d 必须在寄存器）。
-///
-/// 为什么值得：`if x > last { last = x }` 是 b23 / b13 这类热循环里的
-/// 典型形状；qlmc 一直发"比较 + 条件跳 + mov"，分支在数据相关时会被
-/// 预测失败（~15 周期）。x86 的 `cmovcc` 无分支，语义完全等价：
-///
-///   · 原路径条件不成立时**跳过 MOV**，条件成立时执行 MOV；
-///   · 融合路径先用 `cmp` 置标志，再 `cmov(取反条件)` —— 条件成立才搬。
-///
-/// 只融合"MOV 的 dst 已在寄存器"这一种；dst 在帧槽时不值得（要先
-/// load/store，收益不稳定）。LAB 保留不删 —— 别的跳转仍然落在
-/// MOV 之后的位置，与融合后的落点一致。
-///
-/// **没有新增 IR opcode**：这是发射器的局部窥孔，优化器/分配器不受影响，
-/// 也不改变 stage-0 的差分口径（它只比运行输出，不比机器码）。
-fn _try_cmov_fuse(fc: FnCtx, i: int, ins: Ir) -> int {
-    let ir = fc.ir
-    let mut j = i + 1
-    while j < len(ir) {
-        if ir.get(j).op == OP_NOP { j = j + 1 } else { break }
-    }
-    if j >= len(ir) { return 0 }
-    let mv = ir.get(j)
-    if mv.op != OP_MOV { return 0 }
-    if fc.vty.get(mv.dst) == TY_F64 { return 0 }
-    let dloc = fc.vloc.get(mv.dst)
-    if dloc <= 0 { return 0 }                 // dst 不在寄存器 → 不融合
-    let sloc = fc.vloc.get(mv.a)
-    if sloc == 0 { return 0 }                 // src 没分配 → 不碰
-    // MOV 之后到目标 LAB 之间不能有别的发射指令（NOP/LAB 可以）。
-    let mut k = j + 1
-    let mut hit = 0
-    while k < len(ir) {
-        let w = ir.get(k)
-        if w.op == OP_NOP {
-            k = k + 1
-        } else if w.op == OP_LAB {
-            if w.imm == ins.imm { hit = 1 }
-            k = k + 1
-        } else {
-            break
-        }
-    }
-    if hit == 0 { return 0 }
-    let code = fc.code
-    // 与 OP_JCMP 的现有发射完全同序：cmp a,b（a 可能在槽里 → RAX）。
-    let aloc = fc.vloc.get(ins.a)
-    let mut ar = RAX
-    if aloc > 0 {
-        ar = aloc - 1
-    } else {
-        _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
-    }
-    let bloc = fc.vloc.get(ins.b)
-    if bloc > 0 {
-        _alu_rr(code, 0x39, ar, bloc - 1)
-    } else {
-        _alu_rm(code, 0x3B, ar, RBP, _slot_disp(-bloc - 1))
-    }
-    let cc = _cc_inv(ins.dst) - 0x40          // jcc 0x84..0x8F → cmov 0x44..0x4F
-    let d = dloc - 1
-    if sloc > 0 {
-        _cmov_rr(code, cc, d, sloc - 1)
-    } else {
-        _cmov_rm(code, cc, d, RBP, _slot_disp(-sloc - 1))
-    }
-    ir.set(j, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
-    return 1
-}
-
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -14421,9 +14316,6 @@ fn _emit_ir(fc: FnCtx, i: int) {
         if ins.dst < 0x80 || ins.dst > 0x8F {
             eprint("qlmc: 内部错误：OP_JCMP 的条件码必须是 jcc（0x80..0x8F），拿到 " + ins.dst.to_str())
             exit(2)
-        }
-        if _cmov_fuse_on() != 0 && _try_cmov_fuse(fc, i, ins) == 1 {
-            return
         }
         let aloc = fc.vloc.get(ins.a)
         let mut ar = RAX
@@ -23893,7 +23785,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--loop-align N] [--hoist-per-head N] [--hoist-dcnt M] [--cmov-fuse] [--no-bounds-check] [--trace] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -24289,12 +24181,6 @@ fn main() {
             }
             mem_store64(static_word(SW_HOISTDC), 0, hd)
             i = i + 1
-        }
-        if a[i] == "--cmov-fuse" {
-            mem_store64(static_word(SW_CMOVFUSE), 0, 1)
-        }
-        if a[i] == "--no-cmov-fuse" {
-            mem_store64(static_word(SW_CMOVFUSE), 0, 0)
         }
         if a[i] == "--loop-align" && i + 1 < len(a) {
             // v4.167：循环头对齐字节数（0..64）。0 = 关掉对齐。
