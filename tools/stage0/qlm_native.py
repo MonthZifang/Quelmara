@@ -10617,12 +10617,21 @@ class Lower:
                 f.emit("load", sec, ts, ("imm", 0))
                 nsec = f.new_v()
                 f.emit("load", nsec, ts, ("imm", 1))
+                # v4.237 修：**量纲必须各自换到毫秒再相加**。
+                #
+                # 原来写的是 `(sec*1000 + nsec) / 1000000` —— 前一项已经是
+                # 毫秒、后一项还是纳秒，相除之后 `sec` 被除了 1000 倍。
+                # 实测 `wall_ms()` 返回 1796851（真实值 1796748547106），
+                # 量级差三个数量级，而且**不报错、不崩溃**：只靠"看起来
+                # 像个数"根本发现不了。
+                #
+                # 正确公式：`sec*1000 + nsec/1000000`。
                 ms = f.new_v()
                 f.emit("bin", "mul", ms, sec, ("imm", 1000))
-                ms2 = f.new_v()
-                f.emit("bin", "add", ms2, ms, nsec)
+                msn = f.new_v()
+                f.emit("bin", "div", msn, nsec, ("imm", 1000000))
                 ms3 = f.new_v()
-                f.emit("bin", "div", ms3, ms2, ("imm", 1000000))
+                f.emit("bin", "add", ms3, ms, msn)
                 f.emit("ret", ms3)
             self.out.append(f)
 

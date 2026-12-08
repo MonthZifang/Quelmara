@@ -968,7 +968,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 |---|---|
 | `now_ns()` | 单调纳秒（墙钟时间，含等待）。**ELF 后端 v4.224 起用 rdtsc + 一次性校准**（约 25 ns/对），PE 用 QPC；首次调用会花约 2 ms 校准，校准不在任何 `t1-t0` 计时区里 |
 | `cpu_ns()` | **进程累计 CPU 时间**纳秒（内核+用户态）；与 `now_ns` 的比值就是"这段时间有多少在真跑" |
-| `wall_ms()` | 墙钟 Unix epoch 毫秒 |
+| `wall_ms()` | 墙钟 Unix epoch 毫秒。**毫秒精度**（`sec*1000 + nsec/1000000`）。v4.237 修：qlmc 的 ELF 侧以前调 Win32 `GetSystemTimeAsFileTime`（SIGSEGV），补分支后又只读 `tv_sec`（精度只有 1 秒）；stage-0 的 ELF 侧量纲错乱（`(sec*1000+nsec)/1000000`，返回 1796851 而不是 1796748547106） |
 | `sleep_ms(n)` | 睡眠。v4.235 起 Linux 侧走 `nanosleep`（以前无条件调 Win32 `Sleep`，ELF 上 SIGSEGV） |
 | `read_text(path)` / `write_text(path, s)` | 文本读写。v4.235 起 `read_text` 在 Linux（native/arm64）上也可用。**上限 1 MiB**：缓冲固定 1 MiB、单次 `read`，超过部分被**截断**（不报错）。这是 stage-0 从 v3.x 起就有的口径，两侧一致（见 `07-gaps.md` §4.3） |
 | `file_exists(path)` / `file_size(path)` | 文件查询 |

@@ -501,9 +501,9 @@ want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0\n9\ntrue\nroundtrip\n0\ntrue\nbc\nabc
 $NAT build tests/selfhost/s52_rtelf.qma -o build/nat_rtelf >/dev/null 2>&1 \
   && ok "ELF 运行时内建：native 编译通过" || bad "ELF 运行时内建：native 编译失败"
 out=$(timeout 60 ./build/nat_rtelf alpha "b c" delta 2>&1); rc=$?
-want=$(printf '1\ntrue\ntrue\n2\n3\nalpha\nb c\ndelta\nalpha!\nb')
+want=$(printf '1\ntrue\ntrue\n2\n3\nalpha\nb c\ndelta\nalpha!\nb\ntrue\ntrue\ntrue\ntrue')
 [ $rc -eq 0 ] && [ "$out" = "$want" ] \
-  && ok "ELF 运行时内建：thread_yield / sleep_ms / args 11 组全过" \
+  && ok "ELF 运行时内建：thread_yield / sleep_ms / args / wall_ms 15 组全过" \
   || bad "ELF 运行时内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
 echo "----------------------------------------"

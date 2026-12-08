@@ -21439,6 +21439,57 @@ fn _bi_tcp_listen6(fc: FnCtx, port: int) -> int {
 ///
 /// 单独成函数为了压 `_lower_builtin` 的帧槽。
 fn _bi_wall_ms(fc: FnCtx) -> int {
+    // v4.237：ELF 侧走 `clock_gettime(CLOCK_REALTIME=0)`。
+    //
+    // 以前这条路无条件发 `CALLIAT I_FILETIME`（Win32 GetSystemTimeAsFileTime），
+    // 而 ELF 的 IAT 表里没有那个槽 —— Linux 上一调 `wall_ms()` 就是
+    // SIGSEGV。v4.236 加的发射期门禁（ELF 上出现 CALLIAT 即编译期报错）
+    // 立刻把它抓了出来，这是**门禁上线后抓到的第一个**。
+    //
+    // `timespec` 是 (tv_sec:8, tv_nsec:8)。**两项都要读**：
+    // `sec*1000 + nsec/1000000`。
+    //
+    // 第一版只读了 `tv_sec` 就 `*1000` 返回，精度只有**整整一秒** ——
+    // 症状是 `wall_ms()` 连续两次调用返回同一个值，`sleep_ms(20)` 之后
+    // 差值仍是 0。这条被夹具 s52 的"增量必须 ≥5ms"当场抓到。
+    //
+    // 注意**不能**写成 `(sec*1000 + nsec) / 1000000`：前一项已是毫秒、
+    // 后一项还是纳秒，量纲错乱。stage-0 的 `__wall_ms` 正是这么写错的
+    // （返回 1796851 而不是 1796748547106），v4.237 一并修掉。
+    if _cur_target() == 1 {
+        let sz = _const_v(fc, 16)
+        _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+        let ts = _vnew(fc)
+        fc.vty.set(ts, TY_INT)
+        _ir_emit(fc, OP_CALLRT, ts, 0, 0, RT_ALLOC)
+        let tsp = _pin(fc, ts)
+        let clk = _const_v(fc, 0)              // CLOCK_REALTIME
+        let z1 = _const_v(fc, 0)
+        _elf_syscall(fc, 228, clk, tsp, z1, _const_v(fc, 0))
+        let sec = _vnew(fc)
+        fc.vty.set(sec, TY_INT)
+        _ir_emit(fc, OP_LOAD, sec, tsp, 0, 8)
+        let thousand = _const_v(fc, 1000)
+        let ms = _vnew(fc)
+        fc.vty.set(ms, TY_INT)
+        _ir_emit(fc, OP_MUL, ms, sec, thousand, 0)
+        // tv_nsec -> 毫秒（截断，与 stage-0 的整除同口径）
+        let eight = _const_v(fc, 8)
+        let nsp = _vnew(fc)
+        fc.vty.set(nsp, TY_INT)
+        _ir_emit(fc, OP_ADD, nsp, tsp, eight, 0)
+        let nsec = _vnew(fc)
+        fc.vty.set(nsec, TY_INT)
+        _ir_emit(fc, OP_LOAD, nsec, nsp, 0, 8)
+        let million = _const_v(fc, 1000000)
+        let nms = _vnew(fc)
+        fc.vty.set(nms, TY_INT)
+        _ir_emit(fc, OP_DIV, nms, nsec, million, 0)
+        let out = _vnew(fc)
+        fc.vty.set(out, TY_INT)
+        _ir_emit(fc, OP_ADD, out, ms, nms, 0)
+        return out
+    }
     let wsz = _vnew(fc)
     fc.vty.set(wsz, TY_INT)
     _ir_emit(fc, OP_CONST, wsz, 0, 0, 8)
