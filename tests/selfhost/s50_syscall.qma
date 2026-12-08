@@ -12,6 +12,7 @@
 //
 // 注意：本夹具不做真实文件读写（避免污染工作区），只用 getpid/write
 // 这类无副作用的调用。
+// qmp:platform elf   ← 本夹具只在 Linux 上可编译（PE 是编译期 fail-fast）
 module s50
 
 fn main() {

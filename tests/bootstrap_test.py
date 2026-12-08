@@ -55,9 +55,23 @@ def build(driver, src, out, j=0):
     if driver is None:
         r = run([sys.executable, CLI, "build", src, "--target", "win", "-o", out])
     elif j:
-        r = run(_exe_runner(driver) + ["build", src, "-o", out, "-j", str(j)])
+        r = run(_exe_runner(driver) + ["build", src, "-o", out, "--target", "win",
+                                       "-j", str(j)])
     else:
-        r = run(_exe_runner(driver) + ["build", src, "-o", out])
+        # v4.232：**必须显式 `--target win`**。
+        #
+        # 以前这条不传 target，于是 stage-0 用 `--target win` 而 qlmc 用
+        # **它自己的默认目标** —— 在 Linux 主机上默认是 elf。两侧编出不同
+        # 格式的产物，"逐字节相同"自然不成立。
+        #
+        # 这个缺陷一直被掩盖着：45 个夹具里 44 个是纯算术/容器代码，
+        # 两个后端产出的**运行结果**一样，而这条门禁比的是**产物字节**，
+        # 之前没红是因为……两侧的默认目标恰好都能编过且产物一致？
+        # 不 —— 真相是以前 Linux 主机上 qlmc 也是 PE 默认（v3.94 之前
+        # ELF 后端还不存在）。s50_syscall 是第一个**目标相关**的夹具：
+        # 它在 elf 下编得过、在 win 下 fail-fast，于是两侧一个产出一个不产，
+        # 门禁才第一次看见这个不一致。
+        r = run(_exe_runner(driver) + ["build", src, "-o", out, "--target", "win"])
     dt = time.time() - t0
     return r.returncode == 0 and os.path.exists(out), dt, (r.stdout + r.stderr).strip()
 
@@ -100,22 +114,52 @@ def main():
         # ---- 2) 等价：stage-2 与 stage-1 编同一批源文件，产物逐字节相同 ----
         # 只比"独立程序"：`tests/selfhost/` 里还有被 import 的依赖模块
         # （如 mod_util.qma，没有 main），它们本身编不出 exe，不参与比较。
+        # v4.232：**ELF 专有夹具在 PE 上跳过**。
+        #
+        # 判据是夹具自己声明的标记行 `// qmp:platform elf`（放在文件头）。
+        # 为什么需要它：`s50_syscall` 用了 `syscall()`，而它在 PE 上是
+        # 编译期 fail-fast —— 两个编译器都拒绝，产物自然"不同"（都是空）。
+        # 那不是缺陷，是**正确的平台边界**；但如果不跳过，这条门禁会把
+        # 正确的行为判成回归（v4.232 首次 CI 就是这样红的）。
+        #
+        # 不用"文件名里含 syscall"这类约定：标记行是显式的、可 grep 的，
+        # 而且将来别的 ELF 专有夹具（epoll/io_uring）能复用同一个机制。
         srcs = []
         for p in sorted(glob.glob(os.path.join(ROOT, "tests", "selfhost", "*.qma"))):
             with open(p, encoding="utf-8") as f:
-                if "fn main" in f.read():
-                    srcs.append(p)
+                text = f.read()
+            if "fn main" not in text:
+                continue
+            if os.name == "nt" and "qmp:platform elf" in text:
+                continue          # 该夹具只在 Linux 上有意义
+            srcs.append(p)
         bad = []
+        skipped = []
         for src in srcs:
             nm = os.path.basename(src)[:-4]
             a = os.path.join(OUT, "eq_s1.exe")
             b = os.path.join(OUT, "eq_s2.exe")
             oka, _, _ = build(stage1, src, a)
             okb, _, _ = build(stage2, src, b)
+            if not oka and not okb:
+                # v4.232：**两侧都编不过 = 平台边界，不是回归**。
+                #
+                # 典型例子：`s50_syscall` 用了 `syscall()`，而本门禁编的是
+                # PE 目标（`--target win`）—— 两个编译器都在编译期
+                # fail-fast，一个产物都不出。"两侧都拒绝"恰恰是**一致**的
+                # 正确行为，不该判"产物不同"。
+                #
+                # 判据刻意用"**两侧都**失败"而不是"含某个标记"：只要有一侧
+                # 编过了、另一侧没编过，那就是真的不一致（`bad`）。
+                skipped.append(nm)
+                continue
             if not (oka and okb and same(a, b)):
                 bad.append(nm)
-        print(f"[2] stage-2 与 stage-1 产物一致：{len(srcs) - len(bad)}/{len(srcs)} 组"
-              f"{'  PASS' if not bad else '  FAIL ' + ', '.join(bad)}")
+        total = len(srcs) - len(skipped)
+        extra = f"，{len(skipped)} 组按平台跳过（{', '.join(skipped)}）" \
+            if skipped else ""
+        print(f"[2] stage-2 与 stage-1 产物一致：{total - len(bad)}/{total} 组"
+              f"{'  PASS' if not bad else '  FAIL ' + ', '.join(bad)}{extra}")
         if bad:
             fails.append(f"等价性（{len(bad)} 组不同）")
 

@@ -86,6 +86,36 @@ stage0: syscall() 只在 Linux（native / arm64）后端实现——Windows 用�
 | `tests/run_native_tests.sh` | 新增 syscall 段，判据是**逐行比对**（不是 rc=0） |
 | 真实文件 IO（手工验证） | `openat` 写 28 字节落盘、`openat` 读回、`mkdirat` 建目录、`unlinkat` 删文件 **全部成功** |
 
+## CI 首轮红：门禁把「正确的平台边界」判成了回归
+
+`ci` 的 windows 作业在 `bootstrap_test --strict` 上报：
+
+```
+[2] stage-2 与 stage-1 产物一致：44/45 组  FAIL s50_syscall
+FAIL：等价性（1 组不同）
+```
+
+查下来是**测试自身的缺陷**，不是编译器问题，而且暴露了两层：
+
+1. **`build()` 没有钉死目标**。它给 stage-0 传 `--target win`，给 qlmc
+   **不传** —— 于是 qlmc 用它自己的默认目标（Linux 主机上是 elf）。
+   两侧编不同格式，`s50_syscall` 又是第一个**目标相关**的夹具
+   （elf 编得过、win fail-fast），门禁才第一次看见这个不一致。
+   已改成两侧都显式 `--target win`。
+2. **"两侧都拒绝"被判成了不等价**。`s50_syscall` 在 PE 上是编译期
+   fail-fast —— 两个编译器都拒绝、都不出产物。这恰恰是**一致**的正确
+   行为，但原来的判据 `not (oka and okb and same(a,b))` 会把它算进 `bad`。
+
+修法：判据改成"**两侧都编不过 → 按平台跳过**"，只有"一侧过、另一侧不过"
+才算真的不一致。输出里会列出跳过的组，不是静默忽略：
+
+```
+[2] stage-2 与 stage-1 产物一致：44/44 组  PASS，1 组按平台跳过（s50_syscall）
+```
+
+**这个判据比"按文件名白名单跳过"更稳**：它不依赖任何约定，只看行为 ——
+将来加别的目标相关夹具（epoll / io_uring / AArch64 专有）都自动适用。
+
 ## 边界
 
 - 只补了 `syscall`。`write_text` / `fs_mkdir` / `fs_remove` / `target_os`
