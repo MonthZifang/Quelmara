@@ -464,6 +464,20 @@ last=$(printf '%s\n' "$out" | tail -1)
   && ok "TCP 发送超时：零窗口短写 + send_to 返回 0 + 正常路径 4 组全过" \
   || bad "TCP 发送超时 rc=$rc [$out]"
 
+# v4.232：`syscall()` 内建（qlmc 侧新增，Linux 裸系统调用）
+#
+# 判据是**逐行比对**：getpid>0、write 返回 3、不存在的路径返回负数、
+# 参数顺序正确（write 的 fd 不被 len 覆盖）。任何一条错都会让输出与
+# 期望不符 —— 比"rc=0 就算过"严格得多，因为 syscall 出错时进程不会崩，
+# 只是返回一个负数。
+$NAT build tests/selfhost/s50_syscall.qma -o build/nat_syscall >/dev/null 2>&1 \
+  && ok "syscall 内建：native 编译通过" || bad "syscall 内建：native 编译失败"
+out=$(timeout 60 ./build/nat_syscall 2>&1); rc=$?
+want=$(printf '1\nok\n3\n1\nabcdef6')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "syscall 内建：getpid / write / 负数返回 / 参数顺序 4 组全过" \
+  || bad "syscall 内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

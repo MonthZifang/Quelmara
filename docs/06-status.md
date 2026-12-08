@@ -6749,3 +6749,25 @@ v4.230 的 bench 作业被棘轮门禁打红，报 `b84_pair_swap` 1.52×→1.79
 
 用 CI 真实数据回放验证：b84 跳过、`b70`(1.60→2.60) 与 `b79`(2.26→3.50)
 仍被拦住。详见 `docs/versions/v4.231/CHANGELOG.md`。
+
+### v4.232：统一核心第一步 —— qlmc 补齐 `syscall()` 内建
+
+盘点两个编译器的内建差集，qlmc 缺 **26 个**；其中 `syscall` 是**连锁的
+地基**：Linux 侧 `@ffi` 是声明期硬失败、静态 ELF 又没有 `PT_INTERP`，
+所以文件 IO（`write_text`/`fs_mkdir`/`fs_remove`）与 qmp 统一安装包
+**只能**通过它实现。
+
+本版给 qlmc 加了 `OP_SYSARG` / `OP_SYSCALL` 两个 opcode 与 `syscall`
+内建（内联发射，零调用开销；参数走帧内暂存区，避开参数寄存器互踩）。
+
+| 验证项 | 结果 |
+|---|---|
+| 真实文件 IO（ELF） | `openat` 写 28 B 落盘 / 读回 / `mkdirat` / `unlinkat` **全部成功** |
+| 新夹具 `s50_syscall` | stage-0 与 qlmc **输出逐字节一致** |
+| 自举不动点 | **PASS**（852480 B，44/44 组） |
+| 差分 | **PASS=142 FAIL=0** |
+
+**四个坑**（详见 `versions/v4.232/CHANGELOG.md`）：`_call_args` 返回的是
+AST 节点 id 不是 vreg；槽号必须加参数序号（否则 6 个参数写进同一槽，
+`write` 的 fd 被 len 覆盖）；槽号不能放 `Ir.dst`（多处 pass 拿它当 vreg
+下标）；发射器要抽成独立函数（`_emit_ir` 帧贴 416 上限）。

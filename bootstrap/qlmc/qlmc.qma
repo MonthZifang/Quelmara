@@ -4375,6 +4375,26 @@ const OP_ALIGN = 88
 /// 坑：漏列一条就是静默删掉活代码）。
 const OP_MEMMOVEN = 89
 
+/// v4.232：`syscall(n, a0..a5)` —— **Linux 裸系统调用**（内联发射，零调用开销）。
+///
+/// 为什么现在才加：`RT_SYSCALL` 运行库例程 v3.94 就写了，但**从来没有发射点**
+/// —— `bn == "syscall"` 这个内建在 qlmc 里根本不存在（stage-0 有）。
+/// 后果：Linux 侧的 `std/fs` 完全做不了（`@ffi` 在 ELF 是声明期硬失败），
+/// 于是 `read_text`/`write_text`/`fs_mkdir` 这些只能走 Win32，Linux 上全缺。
+/// 这是 v4.232「统一核心」要补的第一块地基。
+///
+/// 形态：`OP_SYSCALL` 之前先发一串 `OP_SYSARG`（imm = 第几号参数 0..5），
+/// 最后一条 `OP_SYSCALL` 负责 `syscall` 指令 + 收返回值。
+///
+/// **为什么不走 RT_SYSCALL 运行库**：那条路要多一次 call/ret + 建帧，
+/// 而 syscall 本身只有两条字节。文件 IO 会高频调用它（每个 read/write 一次），
+/// 所以内联。`RT_SYSCALL` 保留不动（别的地方可能用），但内建不发它。
+const OP_SYSCALL = 90
+/// 第 `imm` 号系统调用参数 ← `a`。imm = 0..5 对应
+/// rdi / rsi / rdx / r10 / r8 / r9（**x86-64 Linux 的约定**，注意第 4 个是
+/// r10 而不是 rcx —— rcx 被 `syscall` 指令本身用来存返回地址）。
+const OP_SYSARG = 91
+
 struct Ir {
     op: int
     dst: int
@@ -5124,6 +5144,18 @@ fn _vnew(fc: FnCtx) -> int {
 fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     let i = len(fc.ir)
     fc.ir.push(Ir { op: op, dst: dst, a: a, b: b, imm: imm })
+    // v4.232：**诊断**——`a`/`b` 必须落在 vend 表内。越界说明 lowering
+    // 传了一个非法 vreg（例如把槽号当 vreg 用），这是最容易犯的错。
+    if a > 0 && a >= len(fc.vend) {
+        eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 a=" + a.to_str()
+               + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
+        exit(2)
+    }
+    if b > 0 && b >= len(fc.vend) {
+        eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 b=" + b.to_str()
+               + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
+        exit(2)
+    }
     if a > 0 {
         fc.vend.set(a, i)
     }
@@ -14003,6 +14035,45 @@ fn _emit_bini_peephole(fc: FnCtx, ins: Ir, d: int) -> int {
     return 0
 }
 
+/// v4.232：`syscall` 的两条 IR（`OP_SYSARG` / `OP_SYSCALL`）的发射器。
+///
+/// 为什么单独成函数：`_emit_ir` 的帧贴着 SLOT_TEMP(416) 上限，在里面加
+/// 局部变量会让 qlmc 编不过自己（v3.90 实测"需要 417 个槽"）。
+///
+/// 参数传递走**帧内暂存区**：6 个实参先全部落进 6 个连续槽，再统一装进
+/// 参数寄存器。直接逐个 `_to_reg` 会互相踩 —— 某个实参可能本来就住在
+/// "后面要写的那个参数寄存器"里。
+///
+/// 寄存器约定（x86-64 Linux）：rdi / rsi / rdx / **r10** / r8 / r9。
+/// 注意第 4 个是 r10 而不是 rcx —— `syscall` 指令本身用 rcx 存返回地址。
+fn _emit_syscall(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    if ins.op == OP_SYSARG {
+        // imm = (spill 基址 << 16) | 参数序号 → 实际槽号 = 基址 + 序号。
+        // **必须加序号**：漏掉它会让 6 个参数全写进同一个槽（v4.232 第一版
+        // 就是这个 bug —— `write(1, msg, len)` 的 fd 被 len 覆盖，
+        // 内核看到 fd=20 返回 -EBADF，症状是"只有第一个参数对"）。
+        let slot = (ins.imm >> 16) + (ins.imm & 0xFFFF)
+        _to_reg(fc, RAX, ins.a)
+        _mov_store(code, RBP, _slot_disp(slot), RAX)
+        return
+    }
+    // OP_SYSCALL：从暂存区装参数
+    let base = ins.imm >> 16
+    let num = ins.imm & 0xFFFF
+    _mov_load(code, RDI, RBP, _slot_disp(base))
+    _mov_load(code, RSI, RBP, _slot_disp(base + 1))
+    _mov_load(code, RDX, RBP, _slot_disp(base + 2))
+    _mov_load(code, R10, RBP, _slot_disp(base + 3))
+    _mov_load(code, R8, RBP, _slot_disp(base + 4))
+    _mov_load(code, R9, RBP, _slot_disp(base + 5))
+    _mov_imm(code, RAX, num)              // 调用号
+    _syscall(code)                        // 0F 05
+    if ins.dst > 0 {
+        _store_rax(fc, fc.vloc.get(ins.dst))
+    }
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -14972,6 +15043,22 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _mov_rr(code, R9, RDX)
         let p = _call_rel(code)
         _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
+        return
+    }
+    // v4.232：syscall 的参数搬运。imm = 第几号（0..5）。
+    //
+    // **必须先全部落到栈/暂存再装寄存器**：如果逐个 `_to_reg` 直接写
+    // rdi/rsi/rdx/r10/r8/r9，那么"某个实参本来就在后面要写的寄存器里"
+    // 会被提前踩掉（与 `OP_MEMCPYN` 的注释同一个坑）。
+    //
+    // 做法：先把 6 个值全部压进栈上的暂存区（[rsp+0..rsp+40]），
+    // 再统一装进参数寄存器。syscall 指令本身不改 rsp，所以这段是安全的。
+    if op == OP_SYSARG || op == OP_SYSCALL {
+        // **抽成独立函数**：`_emit_ir` 的帧贴着 SLOT_TEMP(416) 上限，
+        // 在里面加两个局部变量（slot / base / num）就会编不过自己
+        // —— 这正是 v3.90 踩过的坑（"需要 417 个槽"）。同 `_emit_f64` /
+        // `_emit_jcmpi` 的理由。
+        _emit_syscall(fc, ins)
         return
     }
     // v4.227：反向批量拷贝，形状与 OP_MEMCPYN 完全一致，只是目标例程不同。
@@ -18545,6 +18632,80 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
         _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+        return d
+    }
+    // v4.232：`syscall(n, a0..a5)` —— Linux 裸系统调用（内联发射）。
+    //
+    // 语义与 stage-0 完全一致（见 `tools/stage0/qlm_native.py` 的
+    // `name == "syscall"` 分支）：编号必须是**编译期常量**，最多 6 个参数，
+    // 返回内核原样值（负值即 -errno，不置 errno、不抛异常）。
+    //
+    // 只在 ELF 目标可用：Windows 用户态不能直接发 `syscall` 指令，
+    // 编译期 fail-fast 而不是产出一个会崩的可执行文件。
+    if bn == "syscall" {
+        if _cur_target() != 1 {
+            eprint("qlmc: syscall() 只在 Linux（--target elf）后端可用 ——")
+            eprint("       Windows 用户态不能直接发 syscall 指令，要调 Win32 请用 @ffi")
+            exit(2)
+        }
+        let av = _call_args(fc, nd)
+        if len(av) < 1 {
+            eprint("qlmc: syscall(n, a0..a5) 至少需要一个实参（调用号）")
+            exit(2)
+        }
+        if len(av) > 7 {
+            eprint("qlmc: syscall 最多 6 个实参（调用号 + 6 个参数）")
+            exit(2)
+        }
+        // 调用号：必须是**整型字面量**（E_NUM）。不做常量折叠 ——
+        // lowering 阶段还没有 cval 表（那是优化层的），而 syscall 的编号
+        // 本来就该是写死的常量；要求字面量能提前抓出笔误，也避免"折了半天
+        // 折不出来"的模糊诊断。
+        let nv = av.get(0)
+        let nnd = fc.nodes.get(nv)
+        if nnd.op != E_NUM {
+            eprint("qlmc: syscall 的调用号必须是整型字面量（内核在 rax 里读它）")
+            exit(2)
+        }
+        let num = nnd.a
+        // 预留 6 个帧内暂存槽（rdi/rsi/rdx/r10/r8/r9 的落脚点）。
+        //
+        // 为什么必须过栈：6 个实参可能本来住在后面要写的参数寄存器里，
+        // 直接逐个 `_to_reg` 会互相踩。先全落栈、再统一装，顺序就无关了。
+        let spill = _st_units(fc, 6)
+        // **长度先存进变量**：`while k < len(av)` 这种"条件里调 len()"在
+        // qlmc 上会崩（实测：`while` 回跳处 vec index out of bounds）——
+        // 疑似 `len()` 的返回值在循环体里有 vec 操作后被复用错了寄存器。
+        // 存进局部变量后行为正常。
+        let nargs = len(av)
+        let mut k = 1
+        while k < nargs {
+            // **`av` 里是 AST 节点 id，不是 vreg** —— 必须先 `_lower_expr`
+            // 求值。这一步漏掉就是 v4.232 的第一版：直接把节点 id 当 vreg
+            // 发给 OP_SYSARG，`fc.vend.set(a, i)` 立刻越界（实测 a=2 > len=2）。
+            let v = _lower_expr(fc, av.get(k))
+            // **槽号放 imm 高 16 位，不放 dst**：`dst` 在 IR 里的约定是
+            // "vreg 编号"，很多 pass（`_end_local` 的 `fc.vty.get(ins.dst)`、
+            // use/ndef 数组）会拿它当下标 —— 塞槽号（400+）会越界崩。
+            _ir_emit(fc, OP_SYSARG, 0, v, 0, (spill << 16) | (k - 1))
+            k = k + 1
+        }
+        // 缺的参数补 0（内核只看用得到的，但寄存器要填满以免读到垃圾）
+        while k <= 6 {
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | (k - 1))
+            k = k + 1
+        }
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        // imm = (槽号 << 16) | 调用号。调用号必须 < 65536（Linux 最大约 450）。
+        if num < 0 || num > 0xFFFF {
+            eprint("qlmc: syscall 的调用号超出范围（0..65535，得到 " + num.to_str() + "）")
+            exit(2)
+        }
+        _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
         return d
     }
     // v4.227：`mem_move(dst, src, n)` —— 重叠安全的反向批量拷贝。

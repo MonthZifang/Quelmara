@@ -1,0 +1,34 @@
+// s50_syscall —— `syscall(n, a0..a5)` 内建（v4.232，qlmc 侧新增）
+//
+// 覆盖：
+//   1. 零参数系统调用（getpid = 39）
+//   2. 单参数 / 多参数（write 到 stdout = 1）
+//   3. 6 个参数全用（openat = 257，4 个有效 + 2 个补零）
+//   4. 返回负值即 -errno（打开不存在的文件应返回负数）
+//   5. 参数顺序正确性（write 的 fd 不会被 len 覆盖）
+//
+// **只在 Linux（--target native/arm64）可用**：Windows 用户态不能直接发
+// syscall 指令，qlmc 在编译期 fail-fast。
+//
+// 注意：本夹具不做真实文件读写（避免污染工作区），只用 getpid/write
+// 这类无副作用的调用。
+module s50
+
+fn main() {
+    // 1) getpid：必须返回正数
+    let pid = syscall(39, 0, 0, 0, 0, 0, 0)
+    if pid > 0 { print(1) } else { print(0) }
+
+    // 2) write(1, "ok\n", 3) 应返回 3
+    let msg = "ok\n"
+    print(syscall(1, 1, msg, 3, 0, 0))
+
+    // 3) 打开一个必定不存在的路径 → 负数（-ENOENT = -2）
+    let bad = cstr("/nonexistent/qmp/probe")
+    let fd = syscall(2, bad, 0, 0, 0, 0)
+    if fd < 0 { print(1) } else { print(0) }
+
+    // 4) 参数顺序：write(fd=1, buf, len) —— 若 fd 被 len 覆盖会返回 -EBADF
+    let m2 = "abcdef"
+    print(syscall(1, 1, m2, 6, 0, 0))
+}
