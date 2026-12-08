@@ -23325,7 +23325,25 @@ fn _gen_print_bool_elf(ctx: Ctx) {
     //
     // 一次 push 同时解决两件事：对齐（8→0）与"和其余 ELF 例程同形"。
     _b(code, 0x56)                          // push rsi（顺带对齐栈到 16）
-    _cmp_imm0(code, RAX)                    // cmp rax, 0
+    // v4.241：**必须读 RCX，不是 RAX**。
+    //
+    // `OP_PRINT` 的 bool 分支发的是 `_to_reg(fc, RCX, ins.a)` —— 值在 **RCX**。
+    // PE 版 `_gen_print_bool` 读的也正是 RCX。而这里一直读 `RAX`，所以
+    // `print(bool)` 打出来的是 **RAX 里上一次运算的残留值**。
+    //
+    // 为什么这个 bug 藏了这么久：绝大多数情况下 RAX 恰好是 0（或与 bool
+    // 同值），于是 `print(x > 1)` 看起来完全正常。只有在 bool 值前面刚做过
+    // 一次"RAX 非零"的操作时才会暴露 —— 那正是 `map.has()`：
+    //
+    //     mov 0x0(%rax),%r9     ← RAX 此时是 slot 地址（非零）
+    //     ...
+    //     mov %r8,%rcx          ← bool 值进 RCX（被忽略）
+    //     call __print_bool     ← 读的是 RAX = slot 地址 → 恒 true
+    //
+    // 症状因此极具误导性：看起来是 `map.has()` 恒 true、`get`/`len`/`del`
+    // 都正常，而且**只在 ELF 上错**（PE 版读的是 RCX）。v4.240 花了很久
+    // 六个假设全部排除后才定位到"打印函数读错寄存器"。
+    _cmp_imm0(code, RCX)                    // cmp rcx, 0
     let p = _jcc(code, 0x84)                // je -> false
     _addfix(ctx.fixes, p, lf, FK_LAB)
     // true

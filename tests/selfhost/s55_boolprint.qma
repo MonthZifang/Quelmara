@@ -1,0 +1,47 @@
+// s55_boolprint —— `print(bool)` 在 ELF 上的寄存器 bug（v4.241）
+//
+// `OP_PRINT` 的 bool 分支把值放进 **RCX**，而 ELF 的 `__print_bool`
+// 一直读的是 **RAX**（PE 版读的正是 RCX，所以只有 ELF 错）。
+// 绝大多数情况下 RAX 里恰好是 0，于是 `print(x > 1)` 看起来完全正常；
+// 只有在 bool 值之前刚做过一次"RAX 非零"的操作时才会暴露。
+//
+// 本夹具专挑那些会让 RAX 残留非零值的路径，每一组都是"先弄脏 RAX，
+// 再打印一个已知的 bool"。判据是逐行比对 stage-0。
+module s55
+
+struct P { x: int, y: int }
+
+fn side(n: int) -> int {
+    return n * 2
+}
+
+fn main() {
+    // 1. 基线：直接比较
+    print(3 > 1)
+    print(1 > 3)
+
+    // 2. 函数返回值（RAX 里是 n*2 的返回值）
+    print(side(5) == 10)
+    print(side(5) == 11)
+
+    // 3. 取字段（RAX 里是地址）
+    let p = P { x: 7, y: 8 }
+    print(p.x == 7)
+    print(p.x == 9)
+
+    // 4. 字符串比较（RT_STRCMP 的返回值进 RAX）
+    print("abc" < "abd")
+    print("abd" < "abc")
+
+    // 5. map 查询（v4.240 就是在这里暴露的：RAX 里是 slot 地址）
+    let m = map[int]int.new(8)
+    m.set(3, 33)
+    print(m.has(3))
+    print(m.has(4))
+    m.del(3)
+    print(m.has(3))
+
+    // 6. 位运算后（RAX 非零）
+    print((63 & 32) != 0)
+    print((63 & 0) != 0)
+}

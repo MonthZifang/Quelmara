@@ -534,6 +534,20 @@ want=$(printf 'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\
   && ok "字符串比较：字典序 / 前缀 / 等长 / 空串 / 大小写 12 组全过" \
   || bad "字符串比较 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.241：`print(bool)` 在 ELF 上的寄存器 bug
+#
+# OP_PRINT 的 bool 分支把值放进 RCX，而 ELF 的 __print_bool 一直读 RAX
+# （PE 版读的正是 RCX，所以只有 ELF 错）。RAX 里恰好是 0 的时候看起来
+# 完全正常，只有在 bool 之前刚做过"RAX 非零"的操作时才会暴露。
+# 本夹具专挑那些路径：函数返回值 / 取字段 / 字符串比较 / map 查询 / 位运算。
+$NAT build tests/selfhost/s55_boolprint.qma -o build/nat_boolprint >/dev/null 2>&1 \
+  && ok "bool 打印：native 编译通过" || bad "bool 打印：native 编译失败"
+out=$(timeout 60 ./build/nat_boolprint 2>&1); rc=$?
+want=$(printf 'true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "bool 打印：函数返回 / 取字段 / 字符串比较 / map / 位运算 13 组全过" \
+  || bad "bool 打印 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
