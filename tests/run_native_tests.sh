@@ -506,6 +506,21 @@ want=$(printf '1\ntrue\ntrue\n2\n3\nalpha\nb c\ndelta\nalpha!\nb\ntrue\ntrue\ntr
   && ok "ELF 运行时内建：thread_yield / sleep_ms / args / wall_ms 15 组全过" \
   || bad "ELF 运行时内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.239：插值字符串 f"..." 的 qlmc 实现
+#
+# 这个特性在 stage-0 上从 v1.61 就有，但 qlmc 从来没有实现过 ——
+# v4.238 才发现（当时只加了诊断），v4.239 才真正做出来。
+#
+# 判据是**逐行比对**：int/str/f64/bool 四种渲染、段内表达式、
+# {{ }} 转义、空串、多段混排、负数 —— 任何一项错都会让某一行不符。
+$NAT build tests/selfhost/s53_interp.qma -o build/nat_interp >/dev/null 2>&1 \
+  && ok "插值字符串：native 编译通过" || bad "插值字符串：native 编译失败"
+out=$(timeout 60 ./build/nat_interp 2>&1); rc=$?
+want=$(printf 'n=42\ns=hi\nv=1.5\nb=true\n84\n43\n{}\n{42}\n\nplain\na42bhic\nneg=-7\n42hi1.5')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "插值字符串：四种类型 / 段内表达式 / 转义 / 混排 13 组全过" \
+  || bad "插值字符串 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

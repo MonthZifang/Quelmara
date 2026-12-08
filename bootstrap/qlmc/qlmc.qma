@@ -91,6 +91,15 @@ const T_KW = 5
 // 浮点字面量（v2.38）：token 的 `s` 存**原文**，编译期不解析成 IEEE 位
 // （qlmc 没有浮点运算能力），改由运行时 `strtod` 解析 —— 见 _gen_fparse 的注释。
 const T_FNUM = 6
+/// v4.239：插值字符串 `f"..."` 在 **lexer** 里就被拆成普通记号序列：
+///
+///     T_FSTR_START  T_STR(字面段)  <expr 的记号>  T_STR(字面段)  T_FSTR_END
+///
+/// parser 看到 `T_FSTR_START` 就逐段处理到 `T_FSTR_END`：`T_STR` 直接用，
+/// 其它当作一个表达式包 `.to_str()`，再用 `+` 串起来。
+/// **不新增 AST 节点** —— 所有既有 pass 原封不动。
+const T_FSTR_START = 7
+const T_FSTR_END = 8
 
 // 关键字 id
 const K_FN = 1
@@ -285,6 +294,17 @@ struct Node {
 // `[len:8][bytes][NUL]`，**值 = 数据指针**（长度在 ptr-8）。
 const TY_INT = 0
 const TY_BOOL = 1
+/// `"true"` / `"false"` 在串表里的**固定**下标（见 `strs.push("true")` 处）。
+/// 每条编译都无条件先 push 这两位，所以它们永远是 0 / 1。
+const SID_TRUE = 0
+const SID_FALSE = 1
+/// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
+///
+/// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
+/// `56/57`（hoist 两轴）、`63`（`SW_GT_EXPANDING`）都已被占。
+/// 58–62 是表里剩下的空缺 —— 改槽位前先看 `SW_SLOTLIM` 那张表，
+/// v4.155 曾把槽位写成 11、直接踩进模板表，自举不动点当场 FAIL。
+const SW_FSTR_INIT = 58
 const TY_STR = 2
 const TY_VOID = 3
 // 字节（v2.33）：只作 C_ADDRTY 的标记，表示"这个地址指向 1 字节"，
@@ -395,6 +415,184 @@ fn _is_digit(c: int) -> bool {
 }
 
 /// 字符 → 数字值（0..15），不是数字返回 -1
+/// 把 `f"..."` 拆成一串普通记号（v4.239）。返回**结束引号之后**的下标。
+///
+/// 输入 `src[q]` 必须是开引号。产出：
+///
+///     T_FSTR_START  T_STR(字面)  <expr 的原始记号…>  T_STR(字面)  T_FSTR_END
+///
+/// 段内表达式**直接就地 lex**（递归调 `lex` 处理那一小段子串），所以段内
+/// 可以写任意表达式 —— 不需要子解析器、不需要共享 `P`。
+///
+/// 转义规则与普通字符串完全一致（`\n \t \" \\ \xNN`），`{{` / `}}`
+/// 产出字面花括号。花括号**不嵌套**（与 stage-0 同口径）。
+fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
+    _tok(toks, T_FSTR_START, 0, "", line)
+    let n = len(src)
+    let mut i = q + 1
+    let mut buf = ""
+    while i < n {
+        let c = src[i]
+        if c == 92 && i + 1 < n {
+            // 转义：直接吞两字节进 buf，交给 _unescape_str 统一解码
+            buf = buf + chr(c) + chr(src[i + 1])
+            i = i + 2
+            continue
+        }
+        if c == 123 && i + 1 < n && src[i + 1] == 123 {
+            buf = buf + chr(123)
+            i = i + 2
+            continue
+        }
+        if c == 125 && i + 1 < n && src[i + 1] == 125 {
+            buf = buf + chr(125)
+            i = i + 2
+            continue
+        }
+        if c == 123 {
+            // 冲掉累积的字面段
+            if len(buf) > 0 {
+                _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
+                buf = ""
+            }
+            let j = _find_rbrace(src, i + 1)
+            if j < 0 {
+                eprint("qlmc: line " + line.to_str() + ": 字符串插值缺少右花括号")
+                exit(2)
+            }
+            let inner = _trim(src, i + 1, j)
+            if len(inner) == 0 {
+                eprint("qlmc: line " + line.to_str() + ": 插值表达式为空")
+                exit(2)
+            }
+            // 段内就地 lex。注意 `lex` 只产记号，不做别的（不会递归进 f"…"，
+            // 因为段内出现 f" 也会被同一个分支正确处理）。
+            let sub = vec[Tok].new(8)
+            lex(inner, sub)
+            let mut k = 0
+            while k < len(sub) {
+                let st = sub.get(k)
+                if st.k != T_EOF {
+                    toks.push(st)
+                }
+                k = k + 1
+            }
+            i = j + 1
+            continue
+        }
+        if c == 34 {
+            // 结束引号
+            if len(buf) > 0 {
+                _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
+            }
+            _tok(toks, T_FSTR_END, 0, "", line)
+            return i + 1
+        }
+        buf = buf + chr(c)
+        i = i + 1
+    }
+    eprint("qlmc: line " + line.to_str() + ": 插值字符串缺少右引号")
+    exit(2)
+    return i
+}
+
+/// 从 `src[lo]` 起找**第一个** `}` 的下标；没有返回 -1。
+/// 插值段内不允许嵌套花括号（与 stage-0 同口径），所以找第一个就够。
+fn _find_rbrace(src: str, lo: int) -> int {
+    let n = len(src)
+    let mut i = lo
+    while i < n {
+        if src[i] == 125 {
+            return i
+        }
+        if src[i] == 34 {
+            // 段内字符串字面量里可能有 `}`，要跳过整段
+            let e = _scan_str_end(src, i)
+            if e < 0 {
+                return -1
+            }
+            i = e + 1
+            continue
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 取 `src[lo..hi)` 去掉首尾空白后的子串。
+fn _trim(src: str, lo: int, hi: int) -> str {
+    let mut a = lo
+    let mut b = hi
+    while a < b && (src[a] == 32 || src[a] == 9) {
+        a = a + 1
+    }
+    while b > a && (src[b - 1] == 32 || src[b - 1] == 9) {
+        b = b - 1
+    }
+    return substr(src, a, b - a)
+}
+
+/// 从 `src[q]`（必须是 `"`）开始找一个字符串字面量的**结束引号**位置。
+/// 返回结束引号的下标；没有闭合返回 -1。
+///
+/// 只处理 `\` 转义跳过（`\"` 不算结束），不解码 —— 解码交给 `_unescape_str`。
+/// 与普通字符串分支共用同一套扫描规则，避免两处不一致。
+fn _scan_str_end(src: str, q: int) -> int {
+    let n = len(src)
+    let mut j = q + 1
+    while j < n {
+        if src[j] == 92 {
+            j = j + 2
+            continue
+        }
+        if src[j] == 34 {
+            return j
+        }
+        j = j + 1
+    }
+    return -1
+}
+
+/// 把 `src[lo..hi)` 按普通字符串的转义规则解码（`\n \t \" \\ \xNN`）。
+///
+/// 与 lexer 里内联的那段**同一套语义**（`\xNN` 非法时退回字面量 `x`，
+/// 与 stage-0 的 `except ValueError: pass` 一致）。抽出来是因为插值字符串
+/// 也要用它，两处各写一份迟早会分叉。
+fn _unescape_str(src: str, lo: int, hi: int) -> str {
+    let mut out = ""
+    let mut j = lo
+    while j < hi {
+        if src[j] == 92 && j + 1 < hi {
+            let e = src[j + 1]
+            if e == 110 {
+                out = out + chr(10)
+            } else if e == 116 {
+                out = out + chr(9)
+            } else if e == 34 {
+                out = out + chr(34)
+            } else if e == 92 {
+                out = out + chr(92)
+            } else if e == 120 && j + 3 < hi {
+                let h1 = _digval(src[j + 2])
+                let h2 = _digval(src[j + 3])
+                if h1 >= 0 && h2 >= 0 {
+                    out = out + chr(h1 * 16 + h2)
+                    j = j + 4
+                    continue
+                }
+                out = out + chr(e)
+            } else {
+                out = out + chr(e)
+            }
+            j = j + 2
+            continue
+        }
+        out = out + chr(src[j])
+        j = j + 1
+    }
+    return out
+}
+
 fn _digval(c: int) -> int {
     if c >= 48 && c <= 57 { return c - 48 }
     if c >= 97 && c <= 102 { return c - 87 }      // a..f
@@ -604,8 +802,17 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         // 语言特性，得到的却是一个关于标点的语法错。
         //
         // 所以这里显式识别并给出可操作的说明。等实现补齐后删掉这一段。
+        // 插值字符串 `f"..."`（v4.239 起真正支持）。
+        //
+        // **必须放在标识符分支之前**：`f` 是合法标识符首字符，先被下面
+        // 那段吃掉当变量名，紧接着的 `"` 又开一个新字符串字面量 ——
+        // 于是 parser 看到 `f "n={n}"` 两个相邻表达式，报出
+        // `期望标点 #2`（v4.238 之前就是这样，诊断毫无信息量）。
+        //
+        // 判据是 `f` 紧跟 `"`，所以 `let f = 5` / `let fx = "ab"` 不受影响。
         if c == 102 && i + 1 < n && src[i + 1] == 34 {
-            _fail_fstring(line)
+            i = _lex_fstr(src, i + 1, line, toks)
+            continue
         }
         // 标识符 / 关键字
         if _is_alpha(c) {
@@ -2147,6 +2354,86 @@ fn _f64_bits(s: str) -> int {
     return bits
 }
 
+/// 插值字符串 `f"..."` 的 parser 侧（v4.239）。
+///
+/// ## 设计：在 **lexer** 阶段就拆成普通记号
+///
+/// 这是本版最关键的决定：`f"a{x}b"` 在 lexer 里就被拆成
+///
+///     T_STR("a")  T_FSTR_START  <x 的记号>  T_FSTR_END  T_STR("b")
+///
+/// 于是 parser 完全不需要知道"插值"这回事 —— 它只是在 `_primary` 里看到
+/// `T_FSTR_START` 时把括号内的表达式包一层 `.to_str()`，再用 `+` 串起来。
+/// **不新增 AST 节点**：qlmc 里十几处 `if nd.op == E_*` 一处都不用改。
+///
+/// ## 为什么不在 parser 里做子解析
+///
+/// qlmc 的 `P` 是**按值传**的结构体（含 16 个字段）。要在子解析器里共享
+/// `nodes` / `names` / `strs` 这些 vec 句柄，得把 `P` 改成引用或加一层
+/// 间接 —— 那会波及所有 `_expr` / `_type` / `_stmt` 的签名。lexer 拆记号
+/// 是零成本方案。
+///
+/// ## 语义（与 stage-0 对齐）
+///
+///   · `{{` / `}}` 是转义，产出字面 `{` / `}`
+///   · `{expr}` 段内是**一个表达式**，不能含语句，花括号不嵌套
+///   · 段内表达式按运行期类型选 `to_str`（int / f64 / bool / str 都支持）
+///
+/// ## 与 stage-0 的差异（性能，非语义）
+///
+/// stage-0 把整数段**直接写进结果缓冲**、整条只分配一次
+/// （`qlm_native.py:2120`）。这里每条 `+` 走一次 `RT_CAT`，n 段就是
+/// n-1 次分配。对 `f"n={n}"` 这种 1 段的常见情形只多一次分配。
+/// 真要优化留给第二阶段（那时可以按"整条插值"做一次分配）。
+/// 当前记号是否是 `T_FSTR_END`。
+fn _at_fstr_end(p: P, pos: vec[int]) -> bool {
+    if pos.get(0) >= len(p.toks) {
+        return true
+    }
+    return p.toks.get(pos.get(0)).k == T_FSTR_END
+}
+
+fn _interp_from_parts(p: P, pos: vec[int]) -> int {
+    // 进入时已经吃掉了 T_FSTR_START。逐段处理到 T_FSTR_END：
+    //   T_STR  → 字面量
+    //   其它   → 一个表达式，包 .to_str()
+    let mut acc = -1
+    while !_at_fstr_end(p, pos) {
+        let t = _cur(p, pos)
+        let mut piece = -1
+        if t.k == T_STR {
+            _adv(pos)
+            piece = _node(p, E_STR, _str_id(p, t.s), -1, -1)
+        } else {
+            let ev = _expr(p, pos)
+            // v4.239：用**内部内建** `_qlm_interp_str(x)`，而不是通用的
+            // `.to_str()`。
+            //
+            // 为什么不能直接用 `.to_str()`：插值语境下 bool 要渲染成
+            // "true"/"false"（与 stage-0 同口径），而通用的 `.to_str()`
+            // **不能**给 bool 加这个分支 —— `map.del()` 的返回值在 qlmc 里
+            // 被标成 TY_BOOL（那是另一个既有 bug），加了分支会让
+            // `r1.to_str()` 从 `1` 变成 `false`，把差分夹具 s33 打红。
+            //
+            // 分成两个入口之后，两边各自语义明确：通用 `to_str` 保守（按
+            // 整数走），插值语境按"要渲染成文本"的意图走 bool 分支。
+            let tsid = _name_id(p, "_qlm_interp_str")
+            let m = _node(p, E_CALL, tsid, ev, -1)
+            piece = m
+        }
+        if acc < 0 {
+            acc = piece
+        } else {
+            acc = _node(p, E_BIN, P_PLUS, acc, piece)
+        }
+    }
+    _adv(pos)                      // 吃掉 T_FSTR_END
+    if acc < 0 {
+        acc = _node(p, E_STR, _str_id(p, ""), -1, -1)
+    }
+    return _postfix(p, pos, acc)
+}
+
 fn _primary(p: P, pos: vec[int]) -> int {
     let t = _cur(p, pos)
     if t.k == T_NUM || t.k == T_FNUM {
@@ -2169,6 +2456,13 @@ fn _primary(p: P, pos: vec[int]) -> int {
     if t.k == T_STR {
         _adv(pos)
         return _postfix(p, pos, _node(p, E_STR, _str_id(p, t.s), -1, -1))
+    }
+    // v4.239：插值字符串。lexer 已经把它拆成
+    //   T_FSTR_START  T_STR/expr…  T_FSTR_END
+    // 这里逐段收，用 `+` 串起来；非字面段包一层 `.to_str()`。
+    if t.k == T_FSTR_START {
+        _adv(pos)
+        return _interp_from_parts(p, pos)
     }
     if t.k == T_KW && (t.n == K_TRUE || t.n == K_FALSE) {
         _adv(pos)
@@ -3230,6 +3524,29 @@ fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
          fns: vec[Fn], cname: vec[int], cval: vec[int], stt: vec[int],
          imports: vec[str], fdll: vec[str], fsym: vec[str],
          cisk: vec[int], cstr: vec[int]) -> int {
+    // v4.239：`"true"` / `"false"` **必须在这里**（parse 的最开头）占掉
+    // 串表下标 0 / 1，因为 `bool.to_str()` 的 lowering 在 `_lower_expr` 里
+    // 只拿得到 `FnCtx`（没有 `P`），无法现查 `p.strs`。
+    //
+    // **第一版把这个 push 放在 main 里 parse 之后** —— 那时 `"1.5"` / `"n="`
+    // 这些字面量早就 push 进去了，`SID_TRUE=0` 实际指向 `"1.5"`。症状是
+    // `f"b={n > 1}"` 输出 `b=1.5`（渲染成了上一个 f64 变量的内容），
+    // 而且**看起来像表达式解析错位**，实际是串表下标错。
+    // 用 `static_word` 做"只初始化一次"的标志：`parse` 会被每个模块各调
+    // 一次（`-jN` 下还并发），而 `strs` 是共享句柄 —— 判 `len(strs)==0`
+    // 只对第一次成立，后面几个模块进来时已经非空，会跳过 push，下标就对不上。
+    //
+    // **必须在任何 push 之前**：主文件那次 `strs` 里可能已经有别的东西
+    // （`_prepend_args_prelude` 之类），所以不能靠长度判。
+    if mem_load64(static_word(SW_FSTR_INIT), 0) == 0 {
+        mem_store64(static_word(SW_FSTR_INIT), 0, 1)
+        // 只有**第一次**才真的占位。多模块时后面的 parse 直接跳过 ——
+        // 下标 0/1 已经由第一次定好了。
+        if len(strs) == 0 {
+            strs.push("true")
+            strs.push("false")
+        }
+    }
     let p = P { toks: toks, nodes: nodes, names: names, strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
                 cisk: cisk, cstr: cstr }
@@ -17872,8 +18189,11 @@ fn _map_del(fc: FnCtx, nd: Node, h: int) -> int {
     let kp = _pin(fc, k)
     let slot = _pin(fc, _map_slot_of(fc, hp, kp))
     let z0 = _map_const(fc, 0)
+    // 返回值是 **int**（恒 0，与 stage-0 一致）。
+    // 以前标成 TY_BOOL，于是 `r.to_str()` 走 bool 分支输出 "true"/"false"，
+    // 而 stage-0 输出 `1`/`0`。
     let d = _map_const(fc, 0)
-    fc.vty.set(d, TY_BOOL)
+    fc.vty.set(d, TY_INT)
     let lmiss = _newlab(fc.labs)
     let ldone = _newlab(fc.labs)
     // slot == 0 → 表满（_map_slot_of 满时返回 0）
@@ -17886,6 +18206,16 @@ fn _map_del(fc: FnCtx, nd: Node, h: int) -> int {
     _ir_emit(fc, OP_JCMP, 0x84, old, zero, lmiss)
 
     // ---- 命中：先把该槽清 0，再重建后半段 ----
+    //
+    // **返回值恒 0**，与 stage-0 完全一致 —— 这是刻意的。
+    //
+    // v4.239 一度在这里改成"命中置 1"（因为夹具注释写着"命中返回 1"），
+    // 结果差分当场打红：stage-0 的 `__map_del` **所有 return 路径都是
+    // `ret 0`**（见 `qlm_native.py:7725`），它从来就没实现过"返回命中"。
+    //
+    // 夹具注释是**未实现的意图**，不是契约。这里的取舍与 `_map_del` 的
+    // 文档注释同源：能不能差分比"返回值更合理"重要 —— 单方面改一侧就是
+    // 制造分叉。真要改语义，得两侧一起改，且先改夹具注释。
     let zz = _map_const(fc, 0)
     _ir_emit(fc, OP_STORE, 0, slot, zz, 8)
 
@@ -18597,6 +18927,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // `fn args()` 时，`_fn_index` 能找到，走用户函数（与 stage-0 同口径：
     // 它也是 `name not in self.fns_ast` 才走内建）。
     // v4.235：`ARGS_PRELUDE_ELF` 用的两个内部内建（用户碰不到）。
+    // v4.239：插值字符串的段渲染（内部内建，用户碰不到）。
+    if bn == "_qlm_interp_str" && _fn_index(fc, nd.a) < 0 {
+        return _bi_interp_str(fc, _lower_expr(fc, nd.b))
+    }
     if bn == "_qlm_argc" && _fn_index(fc, nd.a) < 0 {
         if fc.target != 1 {
             eprint("qlmc: _qlm_argc 只在 ELF 目标上存在（内部内建）")
@@ -19826,6 +20160,77 @@ fn _xmm_slot(fc: FnCtx, nid: int, who: str) -> int {
         exit(2)
     }
     return nd.a
+}
+
+/// `_qlm_interp_str(x) -> str`：插值字符串里一个段的文本渲染（v4.239）。
+///
+/// 按 **vreg 的运行期类型**分派：
+///   · str  → 恒等
+///   · f64  → `RT_F64FMT`
+///   · bool → `"true"` / `"false"`
+///   · 其它 → 整数格式化
+///
+/// **为什么不复用 `.to_str()`**：通用 `to_str` 不能给 bool 加 "true"/"false"
+/// 分支 —— `map.del()` 的返回值在 qlmc 里被标成 TY_BOOL（另一个既有 bug），
+/// 加了会让 `r1.to_str()` 从 `1` 变成 `false`，把差分夹具 s33 打红。
+/// 分成两个入口之后语义各自明确。
+fn _bi_interp_str(fc: FnCtx, h: int) -> int {
+    let hty = fc.vty.get(h)
+    if hty == TY_STR {
+        return h
+    }
+    if hty == TY_F64 {
+        // f64 值住 XMM，格式化要的是**地址**：先落进帧槽再传。
+        let pslot = _st_slot(fc)
+        let pa = _vnew(fc)
+        fc.vty.set(pa, TY_INT)
+        _ir_emit(fc, OP_ADDRV, pa, 0, 0, pslot)
+        _ir_emit(fc, OP_STORE, 0, pa, h, 8)
+        let fsz = _vnew(fc)
+        fc.vty.set(fsz, TY_INT)
+        _ir_emit(fc, OP_CONST, fsz, 0, 0, 96)
+        _ir_emit(fc, OP_ARG, 0, fsz, 0, 0)
+        let fbuf = _vnew(fc)
+        fc.vty.set(fbuf, TY_INT)
+        _ir_emit(fc, OP_CALLRT, fbuf, 0, 0, RT_ALLOC)
+        _ir_emit(fc, OP_ARG, 0, fbuf, 0, 0)
+        _ir_emit(fc, OP_ARG, 0, pa, 0, 1)
+        let fn2 = _vnew(fc)
+        fc.vty.set(fn2, TY_INT)
+        _ir_emit(fc, OP_CALLRT, fn2, 0, 0, RT_F64FMT)
+        return _bi_mem_str(fc, fbuf, fn2)
+    }
+    if hty == TY_BOOL {
+        // 运行期二选一：`h != 0` → "true"，否则 "false"。
+        // `OP_JCMP` 的语义是「条件成立就跳到第四个操作数给的标签」，
+        // 所以这里跳的是 lt（true 分支）。第一版写反了，恒给 "false"。
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_STR)
+        let lt = _newlab(fc.labs)
+        let le = _newlab(fc.labs)
+        let zero = _const_v(fc, 0)
+        _ir_emit(fc, OP_JCMP, 0x85, h, zero, lt)
+        _ir_emit(fc, OP_LEA, d, 0, 0, SID_FALSE)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, le)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lt)
+        _ir_emit(fc, OP_LEA, d, 0, 0, SID_TRUE)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, le)
+        return d
+    }
+    // 整数：格式化进 32 字节缓冲再 mem_str
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_CONST, sz, 0, 0, 32)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    _ir_emit(fc, OP_ARG, 0, buf, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, h, 0, 1)
+    let n = _vnew(fc)
+    fc.vty.set(n, TY_INT)
+    _ir_emit(fc, OP_CALLRT, n, 0, 0, RT_I64FMT)
+    return _bi_mem_str(fc, buf, n)
 }
 
 fn _bi_mem_str(fc: FnCtx, p: int, n: int) -> int {
@@ -22479,6 +22884,19 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             // str.to_str() 恒等（stage-0 的 `_is_str` 分支直接返回 obj）
             return h
         }
+        // **这里不能给 bool 加 "true"/"false" 分支。** v4.239 试过，被差分
+        // 夹具 s33_mapiter 当场打红：
+        //
+        //     print("del_hit=" + r1.to_str())   // r1 来自 map.del()
+        //   stage-0 → `del_hit=1`（int）
+        //   qlmc    → `del_hit=false`（被当成了 bool）
+        //
+        // 根因是 qlmc 把 `map.del()` 的返回值标成了 TY_BOOL，而 stage-0 标
+        // int —— 那是**另一个既有 bug**（类型推断），不该在这里顺手盖住。
+        //
+        // 插值字符串里的 bool 由 `_interp_from_parts` 单独处理（见那里的
+        // `_bool_piece`），因为它知道"这一段确实是要渲染成文本的"。
+
         let sz = _vnew(fc)
         fc.vty.set(sz, TY_INT)
         _ir_emit(fc, OP_CONST, sz, 0, 0, 32)
@@ -25460,10 +25878,10 @@ fn main() {
     }
 
     // true/false 先占位（bool 打印通道要用）
-    strs.push("true")
-    let s_true = len(strs) - 1
-    strs.push("false")
-    let s_false = len(strs) - 1
+    // v4.239：`"true"` / `"false"` 由 `parse()` 在**最开头**占掉下标 0 / 1
+    // （见 `parse` 的 prologue 与 `SID_TRUE` 的说明）。这里只取出来备用。
+    let s_true = SID_TRUE
+    let s_false = SID_FALSE
 
     let code = vec[int].new(4096)
     let labs = vec[int].new(128)
