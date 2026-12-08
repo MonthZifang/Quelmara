@@ -14107,6 +14107,19 @@ fn _emit_syscall(fc: FnCtx, ins: Ir) {
     }
 }
 
+/// ELF 目标上出现 `OP_CALLIAT` → 编译期 fail-fast（v4.236）。
+///
+/// 抽成独立函数是因为 `_emit_ir` 的帧**贴着 `SLOT_TEMP`(416) 上限** ——
+/// 在里面拼三行 eprint 字符串会多要几个局部变量，自举当场编不过自己。
+/// 这是第七次撞同一个墙（v3.90 / v4.232 / v4.233 / v4.234 / v4.235 ×2 / 本版）。
+fn _fail_iat_on_elf(slot: int) {
+    eprint("qlmc: 内部错误：ELF 目标上出现了 IAT 调用（槽 " +
+           slot.to_str() + " = " + _iat_name(slot) + "）")
+    eprint("  这通常意味着某个内建缺少 `if fc.target == 1` 的 ELF 分支。")
+    eprint("  见 docs/07-gaps.md §4 与 docs/versions/v4.235/CHANGELOG.md。")
+    exit(2)
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -14932,6 +14945,24 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_CALLIAT {
+        // v4.236：**ELF 目标上出现 CALLIAT 就是编译期错误**。
+        //
+        // ELF 后端没有 IAT 表（`FK_IAT` 的回填只在 PE 路径上有值），
+        // 所以 `_target_of(FK_IAT)` 在 ELF 上会返回 0 —— `call [rip+0]`
+        // 跳到文件头，进程当场 SIGSEGV。而 lowering 里几十个内建是
+        // "无条件发 CALLIAT"，只有真正按 target 分叉的才安全。
+        //
+        // v4.232–v4.235 一共抓到 6 个漏网的（syscall / write_text /
+        // fs_mkdir / fs_remove / file_exists / read_text / thread_yield /
+        // sleep_ms / args）。每一次的症状都是"编译期说能编、运行期直接崩"，
+        // 而且要到 Linux 上真跑才发现。
+        //
+        // 把判据前移到**发射期**：只要 ELF 目标上还留着一条 CALLIAT，
+        // 编译立刻失败并报出是哪个 IAT 槽 —— 比运行期 SIGSEGV 好查一个数量级。
+        // 这条**不会误报**：ELF 侧本来就不该有任何 IAT 调用。
+        if fc.target == 1 {
+            _fail_iat_on_elf(ins.imm)
+        }
         let p = _call_rip(code)
         _addfix(fc.fixes, p, ins.imm, FK_IAT)
         if ins.dst > 0 {

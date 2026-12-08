@@ -165,6 +165,24 @@ v3.25 去核实，那句话**不成立**，分三步：
 
 夹具 `tests/t176_slot0_share.qma` 钉住这个语义。
 
+### 4.2b ✅ 已加门禁（v4.236）：ELF 目标上的 IAT 调用
+
+"Linux 上能编、跑起来 SIGSEGV"这一类内建，v4.232–v4.235 一共修了 9 个
+（`syscall` / `write_text` / `fs_mkdir` / `fs_remove` / `file_exists` /
+`read_text` / `thread_yield` / `sleep_ms` / `args`）。病根完全一样：
+lowering 无条件发 `OP_CALLIAT <Win32 IAT 槽>`，而 ELF 没有 IAT 表 ——
+`_target_of(FK_IAT)` 返回 0，`call [rip+0]` 跳到文件头。
+
+v4.236 在发射期加了判据：**ELF 目标上出现 CALLIAT 直接编译期失败**，
+并点名槽位与符号名。这不会误报 —— IAT 是 PE 的机制，ELF 用裸 `syscall`
+或 `FK_RT`，"ELF 上出现 CALLIAT"是结构性的不可能。
+
+**这条门禁不覆盖的另一类**：内建在 ELF 上发的是**合法的** `OP_CALLRT`，
+但那个运行库例程的 ELF 版语义与 PE 版不同（v4.224 的 `now_ns` 就是：
+PE 用 QPC 两段式，ELF 用 rdtsc + 校准）。那种差异发射期看不出来，
+只能靠差分测试。**所以新增内建时"必须同时加 ELF 夹具"是一条纪律，
+不是可选项。**
+
 ### 4.3 `read_text` 的 1 MiB 上限（两侧一致，**未修**）
 
 `read_text(path)` 的缓冲**固定 1 MiB、单次 `read`**，超过部分被截断，
