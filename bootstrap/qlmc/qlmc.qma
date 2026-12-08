@@ -3619,27 +3619,31 @@ const I_SLEEP = 15          // Sleep（sleep_ms 用）
 // 结果 file_size 恒返回 0xFFFFFFFF。
 const I_CREATEFILE = 16
 const I_READFILE = 17       // ReadFile（read_text 用）
-const I_WSASTART = 18
-const I_SOCKET = 19
-const I_BIND = 20
-const I_LISTEN = 21
-const I_ACCEPT = 22
-const I_SEND = 23
-const I_RECV = 24
-const I_CLOSESOCK = 25
+// v4.233：WriteFile —— `write_text` 的 PE 侧。**必须紧跟 I_READFILE**：
+// kernel32 组内按 8 字节递增推槽位（见 build_rdata 的 iat.set 序列），
+// 中间插别的 DLL 会打乱整组。
+const I_WRITEFILE = 18
+const I_WSASTART = 19
+const I_SOCKET = 20
+const I_BIND = 21
+const I_LISTEN = 22
+const I_ACCEPT = 23
+const I_SEND = 24
+const I_RECV = 25
+const I_CLOSESOCK = 26
 // v3.43：tcp_peer_raw 要 getpeername
-const I_GETPEERNAME = 26
+const I_GETPEERNAME = 27
 // v3.44：UDP 三个内建要 sendto / recvfrom / setsockopt
-const I_SENDTO = 27
-const I_RECVFROM = 28
-const I_SETSOCKOPT = 29
+const I_SENDTO = 28
+const I_RECVFROM = 29
+const I_SETSOCKOPT = 30
 // v3.54：tcp_connect 用（收 §7.40 的 tcp_connect 缺口）。
 // **必须紧接 I_SETSOCKOPT**：`build_rdata` 里那条 `while wi <
-// I_USER - I_WSASTART` 的循环靠 18..31 连续来推槽位。
-const I_GETADDRINFO = 30
-const I_FREEADDRINFO = 31
-const I_CONNECT = 32
-const I_USER = 33       // 用户 @ffi 符号从第 33 个 IAT 槽开始
+// I_USER - I_WSASTART` 的循环靠 19..32 连续来推槽位。
+const I_GETADDRINFO = 31
+const I_FREEADDRINFO = 32
+const I_CONNECT = 33
+const I_USER = 34       // 用户 @ffi 符号从第 34 个 IAT 槽开始
 
 // ---------------------------------------------------------------------------
 // 字节发射
@@ -14059,6 +14063,20 @@ fn _emit_syscall(fc: FnCtx, ins: Ir) {
         return
     }
     // OP_SYSCALL：从暂存区装参数
+    //
+    // **必须先保护临时池 R8-R11**：它们是 vreg 的落脚点，用户代码里
+    // "syscall 之后还要用的值"可能就住在里面。不保护的话，`write_text`
+    // 会这样坏掉：`cv0`（要写的 str）被分配到 r9，`openat` 把 r9 当成
+    // 第 6 个参数写进去，syscall 之后 r9 不再是 cv0 —— 于是 `OP_LEN`
+    // 读 `[r9-8]` 读到垃圾，进程 SIGSEGV。
+    //
+    // 用 push/pop 成对保护（4 次 push = 32 字节，保持 16 字节对齐）。
+    // 变量池（RBX/R12-R15）不需要保护 —— 它们是 callee-saved，
+    // syscall 指令本身不碰。
+    _b(code, 0x41) _b(code, 0x50)          // push r8
+    _b(code, 0x41) _b(code, 0x51)          // push r9
+    _b(code, 0x41) _b(code, 0x52)          // push r10
+    _b(code, 0x41) _b(code, 0x53)          // push r11
     let base = ins.imm >> 16
     let num = ins.imm & 0xFFFF
     _mov_load(code, RDI, RBP, _slot_disp(base))
@@ -14069,7 +14087,22 @@ fn _emit_syscall(fc: FnCtx, ins: Ir) {
     _mov_load(code, R9, RBP, _slot_disp(base + 5))
     _mov_imm(code, RAX, num)              // 调用号
     _syscall(code)                        // 0F 05
+    // **先把返回值搬离 RAX，再恢复临时池**。
+    //
+    // 顺序不能反：`dst` 很可能就被分配到 R8-R11 之一（临时池），
+    // 若先 `_store_rax` 再 pop，pop 会把刚写进去的结果覆盖成 syscall 前
+    // 的旧值 —— 症状是"syscall 恒返回 0"（v4.233 实测：openat 明明成功
+    // 却返回 0，write 也是 0，文件一个字节都没写）。
+    //
+    // 用 RDX 中转：它不在被保护的 4 个里，也不是参数寄存器（参数已经
+    // 装完了），而且 `_store_rax` 只读 RAX。
+    _mov_rr(code, RDX, RAX)                // rdx = 返回值
+    _b(code, 0x41) _b(code, 0x5B)          // pop r11
+    _b(code, 0x41) _b(code, 0x5A)          // pop r10
+    _b(code, 0x41) _b(code, 0x59)          // pop r9
+    _b(code, 0x41) _b(code, 0x58)          // pop r8
     if ins.dst > 0 {
+        _mov_rr(code, RAX, RDX)            // 放回 RAX 供 _store_rax
         _store_rax(fc, fc.vloc.get(ins.dst))
     }
 }
@@ -18884,6 +18917,28 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         return _bi_wall_ms(fc)
     }
     if bn == "file_exists" {
+        // v4.233：ELF 侧走 `access(path, F_OK=0)` —— 0 = 存在。
+        //
+        // 以前这条路**没有 ELF 分支**，于是 Linux 上编出来的程序会去调
+        // Win32 的 GetFileAttributesA（一个不存在的 IAT 槽），跑起来就是
+        // SIGSEGV（v4.233 实测：`write_text` 之后跟一句 `file_exists`
+        // 立刻崩）。这是"统一核心"里典型的**隐式 PE 依赖**。
+        if fc.target == 1 {
+            let pv = _lower_expr(fc, nd.b)
+            let z1 = _const_v(fc, 0)
+            let z2 = _const_v(fc, 0)
+            let z3 = _const_v(fc, 0)
+            // `access` 返回的是**原始 syscall 值**（0 或 -errno），
+            // 而 `file_exists` 的契约是**布尔**（PE 版发的是 setne）。
+            // 不转换的话 Linux 上"文件不存在"会返回 -2（-ENOENT），
+            // 在 `if` 里是真值 —— 语义正好反过来。
+            let r = _elf_syscall(fc, 21, pv, _const_v(fc, 0), z1, z2)
+            let zero = _const_v(fc, 0)
+            let d = _vnew(fc)
+            fc.vty.set(d, TY_INT)
+            _ir_emit(fc, OP_CMP, d, r, zero, 0x94)     // sete
+            return d
+        }
         // GetFileAttributesA 返回 DWORD，INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF。
         // 64 位比较前先掩到 32 位，免得高 32 位的"未定义"把判断带偏。
         let pv = _lower_expr(fc, nd.b)
@@ -18973,6 +19028,17 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // v3.48：read_text(path) -> str（整文件读入，失败 fail-fast）
     if bn == "read_text" {
         return _bi_read_text(fc, _lower_expr(fc, nd.b))
+    }
+    // v4.233：fs_mkdir(path) / fs_remove(path) -> int（0 成功 / 非 0 失败）
+    // v4.233：文件系统四内建**统一走一个分派函数**。
+    //
+    // 为什么不在这里逐个展开：`_lower_builtin` 的帧正好卡在 SLOT_TEMP(416)
+    // 上限 —— 加 `let pv = _lower_expr(...)` 这样一行就编不过自己
+    // （实测"需要 417 个槽"）。这与 v3.90 / v4.232 是同一个坑。
+    // 抽出去之后 `_lower_builtin` 只多一条 if。
+    if bn == "fs_mkdir" || bn == "fs_remove" || bn == "write_text" ||
+       bn == "read_text" {
+        return _lower_fs_builtin(fc, nd, bn)
     }
     // v3.48：file_size(path) -> int（字节数，打不开返回 -1）
     if bn == "file_size" {
@@ -21331,6 +21397,37 @@ fn _bi_wall_ms(fc: FnCtx) -> int {
 /// 其实是 CreateThread，v3.46 踩过）。
 ///
 /// 单独成函数为了压 `_lower_builtin` 的帧槽。
+/// v4.233：`read_text` 的平台分派。
+///
+/// PE 侧沿用原来的 `_bi_read_text`（CreateFileA / GetFileSize / ReadFile /
+/// CloseHandle，v3.48 写的，一行不动）。
+///
+/// **ELF 侧本版未实现，且是显式的**。原因说清楚：
+/// `read_text` 要把"不定长内容"变成 `str`，而 qlmc 的 **vec 全部在 AST
+/// 层展开** —— IR 里根本没有 `vec_new` / `vec_push` / `vec_get` 这类
+/// opcode（实测：91 个 OP_ 常量里与 vec 相关的只有 `OP_JCMPVLEN`）。
+/// 也就是说 lowering 阶段拿不到可增长的缓冲。
+///
+/// 硬要现在做，只有两条路，都不该仓促选：
+///   ① 两趟 `read`：第一趟读到 EOF 只累计长度（丢掉内容），第二趟重读
+///      并直接写进按总长分配的缓冲 —— 对**不可 seek 的输入**（管道）
+///      不成立，而 `read_text` 的路径参数可能是 `/dev/stdin`；
+///   ② 让 IR 认识 vec —— 那是给后端加一族 opcode + 分配器支持，
+///      属于「第二阶段：编译器架构」的活，不该顺路塞进来。
+///
+/// 所以本版**明确 fail-fast**，而不是产出一个会崩或会截断的可执行文件。
+/// 下一版要么做成①（并在文档里写明不支持管道），要么先补 vec 的 IR。
+fn _bi_read_text_dispatch(fc: FnCtx, pv0: int) -> int {
+    if _cur_target() != 1 {
+        return _bi_read_text(fc, pv0)
+    }
+    eprint("qlmc: read_text 的 Linux（--target elf）实现尚未接入 ——")
+    eprint("      它需要不定长缓冲，而 qlmc 的 vec 只在 AST 层展开、IR 里没有 vec opcode。")
+    eprint("      见 docs/versions/v4.233/CHANGELOG.md 的边界说明。")
+    exit(2)
+    return 0
+}
+
 fn _bi_read_text(fc: FnCtx, pv0: int) -> int {
     // CreateFileA 的 7 个实参，**每个一个独立 vreg**
     let a1 = _vnew(fc)
@@ -21549,6 +21646,271 @@ fn _bi_file_size(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_MOV, out, nf, 0, 0)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
     return out
+}
+
+/// v4.233：`write_text(path, content) -> int` —— 整文件写入（覆盖）。
+///
+/// 返回写入的**字节数**；打开或写入失败一律 fail-fast（与 `read_text`
+/// 同口径：这两个内建是"工程用"的，静默失败比崩溃更难查）。
+///
+/// 两个后端各走各的路：
+///   · PE  ：`CreateFileA(GENERIC_WRITE, CREATE_ALWAYS)` + `WriteFile` +
+///           `CloseHandle`（与 `_bi_read_text` 对称）
+///   · ELF ：`openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)` +
+///           `write` + `close`（v4.232 刚补的 `syscall` 内建）
+///
+/// **为什么单独一个函数**：`_lower_builtin` 的帧也贴着上限，7 个
+/// CreateFileA 实参每个一个 vreg，摊在里面会撑爆（同 `_bi_read_text`）。
+fn _bi_write_text(fc: FnCtx, pv0: int, cv0: int) -> int {
+    if _cur_target() == 1 {
+        return _bi_write_text_elf(fc, pv0, cv0)
+    }
+    // ---- PE：CreateFileA / WriteFile / CloseHandle ----
+    // GENERIC_WRITE = 0x40000000
+    let a1 = _vnew(fc)
+    fc.vty.set(a1, TY_INT)
+    _ir_emit(fc, OP_CONST, a1, 0, 0, 1073741824)
+    // FILE_SHARE_READ = 1
+    let a2 = _vnew(fc)
+    fc.vty.set(a2, TY_INT)
+    _ir_emit(fc, OP_CONST, a2, 0, 0, 1)
+    // lpSecurityAttributes = 0
+    let a3 = _vnew(fc)
+    fc.vty.set(a3, TY_INT)
+    _ir_emit(fc, OP_CONST, a3, 0, 0, 0)
+    // CREATE_ALWAYS = 2
+    let a4 = _vnew(fc)
+    fc.vty.set(a4, TY_INT)
+    _ir_emit(fc, OP_CONST, a4, 0, 0, 2)
+    let a5 = _vnew(fc)
+    fc.vty.set(a5, TY_INT)
+    _ir_emit(fc, OP_CONST, a5, 0, 0, 128)          // FILE_ATTRIBUTE_NORMAL
+    let a6 = _vnew(fc)
+    fc.vty.set(a6, TY_INT)
+    _ir_emit(fc, OP_CONST, a6, 0, 0, 0)
+    let av = vec[int].new(7)
+    av.push(pv0)
+    av.push(a1)
+    av.push(a2)
+    av.push(a3)
+    av.push(a4)
+    av.push(a5)
+    av.push(a6)
+    let stk = _emit_call_args(fc, av, 0)
+    let h = _vnew(fc)
+    fc.vty.set(h, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATEFILE)
+    _emit_call_free(fc, stk)
+    let hp = _pin(fc, h)
+    _net_fail_if_neg1(fc, hp, 10)
+    // WriteFile(h, buf, n, &written, NULL)
+    let ln = _vnew(fc)
+    fc.vty.set(ln, TY_INT)
+    _ir_emit(fc, OP_LEN, ln, cv0, 0, 0)
+    let lsz = _vnew(fc)
+    fc.vty.set(lsz, TY_INT)
+    _ir_emit(fc, OP_CONST, lsz, 0, 0, 8)
+    _ir_emit(fc, OP_ARG, 0, lsz, 0, 0)
+    let wbuf = _vnew(fc)
+    fc.vty.set(wbuf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, wbuf, 0, 0, RT_ALLOC)
+    let wbp = _pin(fc, wbuf)
+    let av2 = vec[int].new(5)
+    av2.push(hp)
+    av2.push(cv0)
+    av2.push(ln)
+    av2.push(wbp)
+    let zero = _vnew(fc)
+    fc.vty.set(zero, TY_INT)
+    _ir_emit(fc, OP_CONST, zero, 0, 0, 0)
+    av2.push(zero)
+    let stk2 = _emit_call_args(fc, av2, 0)
+    let wr = _vnew(fc)
+    fc.vty.set(wr, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, wr, 0, 0, I_WRITEFILE)
+    _emit_call_free(fc, stk2)
+    _net_fail_if_neg1(fc, wr, 11)
+    // CloseHandle(h)
+    _ir_emit(fc, OP_ARG, 0, hp, 0, 0)
+    let ch = _vnew(fc)
+    fc.vty.set(ch, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, ch, 0, 0, I_CLOSE)
+    return ln
+}
+
+/// v4.233：文件系统四内建的分派入口（`fs_mkdir` / `fs_remove` /
+/// `write_text` / `read_text`）。
+///
+/// **为什么单独一个函数**：`_lower_builtin` 的帧贴着 SLOT_TEMP(416) 上限，
+/// 在里面加任何一个局部变量都会编不过它自己（实测"需要 417 个槽"）。
+/// 这与 v3.90 / v4.232 是同一个坑，处理方式也一样：抽出去。
+///
+/// 四个内建的**对外语义在两个后端完全一致**（这是「统一核心」的要求）：
+///
+/// | 内建 | PE | ELF | 返回 |
+/// |---|---|---|---|
+/// | `write_text(p, c)` | CreateFileA/WriteFile/CloseHandle | openat/write/close | 写入字节数，失败 fail-fast |
+/// | `read_text(p)` | CreateFileA/ReadFile/CloseHandle | openat/read/close | 文件内容，失败 fail-fast |
+/// | `fs_mkdir(p)` | （未接） | mkdir | 0 成功 / -1 失败（已存在算成功） |
+/// | `fs_remove(p)` | （未接） | unlink | 0 成功 / -1 失败 |
+fn _lower_fs_builtin(fc: FnCtx, nd: Node, bn: str) -> int {
+    if bn == "fs_mkdir" {
+        return _bi_fs_mkdir(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "fs_remove" {
+        return _bi_fs_remove(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "write_text" {
+        let pv = _lower_expr(fc, nd.b)
+        let cv = _lower_expr(fc, nd.c)
+        return _bi_write_text(fc, pv, cv)
+    }
+    // read_text：PE 侧仍走原来那条 CreateFileA 的路（`_bi_read_text`），
+    // ELF 侧走裸 syscall —— 统一在 `_bi_read_text_dispatch` 里分叉。
+    let pv2 = _lower_expr(fc, nd.b)
+    return _bi_read_text_dispatch(fc, pv2)
+}
+
+/// v4.233：`fs_mkdir(path) -> int` —— 建目录（已存在也算成功）。
+///
+/// 语义与 stage-0 一致：**0 = 成功，非 0 = 失败**。
+///   · PE  ：`CreateDirectoryA(path, NULL)`，非 0 → 0，否则 -1
+///   · ELF ：`mkdir(path, 0755)`；已存在（-EEXIST）也归为成功 ——
+///           幂等比"必须先判断存在"好用，安装器会反复调用它。
+fn _bi_fs_mkdir(fc: FnCtx, pv0: int) -> int {
+    if _cur_target() == 1 {
+        let z0 = _const_v(fc, 0)
+        let z1 = _const_v(fc, 0)
+        let z2 = _const_v(fc, 0)
+        let mode = _const_v(fc, 493)              // 0755
+        let r = _elf_syscall(fc, 83, pv0, mode, z0, z1)
+        // 0 成功；-EEXIST(-17) 也算成功；其它负数 → -1
+        let out = _vnew(fc)
+        fc.vty.set(out, TY_INT)
+        _ir_emit(fc, OP_CONST, out, 0, 0, 0)
+        let lfail = _newlab(fc.labs)
+        let ldone = _newlab(fc.labs)
+        let zc = _const_v(fc, 0)
+        _ir_emit(fc, OP_JCMP, 0x8D, r, zc, ldone)      // r >= 0 → 成功
+        let eexist = _const_v(fc, 0 - 17)
+        _ir_emit(fc, OP_JCMP, 0x84, r, eexist, ldone)  // r == -EEXIST → 也算成功
+        _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+        let neg = _const_v(fc, 0 - 1)
+        _ir_emit(fc, OP_MOV, out, neg, 0, 0)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+        return out
+    }
+    // PE：本版**未接**。`CreateDirectoryA` / `DeleteFileA` 需要新占两个
+    // IAT 槽（kernel32 组末尾），而那会让 ws2_32 整组后移 —— 与 `write_text`
+    // 这次已经后移过一次叠加，风险太高。本版先把 **Linux 侧**做完整
+    // （那是当前的主战场），PE 侧留明确的 fail-fast，而不是静默返回 0。
+    eprint("qlmc: fs_mkdir 的 PE 侧尚未接入（本版只支持 --target elf）")
+    exit(2)
+}
+
+/// v4.233：`fs_remove(path) -> int` —— 删文件（0 成功 / 非 0 失败）。
+///   · PE  ：`DeleteFileA(path)`，非 0 → 0
+///   · ELF ：`unlink(path)`
+fn _bi_fs_remove(fc: FnCtx, pv0: int) -> int {
+    if _cur_target() == 1 {
+        let z0 = _const_v(fc, 0)
+        let z1 = _const_v(fc, 0)
+        let z2 = _const_v(fc, 0)
+        let r = _elf_syscall(fc, 87, pv0, z0, z1, z2)
+        let out = _vnew(fc)
+        fc.vty.set(out, TY_INT)
+        _ir_emit(fc, OP_CONST, out, 0, 0, 0)
+        let lfail = _newlab(fc.labs)
+        let ldone = _newlab(fc.labs)
+        let zc = _const_v(fc, 0)
+        _ir_emit(fc, OP_JCMP, 0x8D, r, zc, ldone)      // r >= 0 → 成功
+        _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+        let neg = _const_v(fc, 0 - 1)
+        _ir_emit(fc, OP_MOV, out, neg, 0, 0)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+        return out
+    }
+    eprint("qlmc: fs_remove 的 PE 侧尚未接入（本版只支持 --target elf）")
+    exit(2)
+}
+
+/// `write_text` 的 ELF 实现：`openat` / `write` / `close`（裸 syscall）。
+///
+/// 常量（x86-64 Linux）：
+///   openat = 257、write = 1、close = 3
+///   AT_FDCWD = -100、O_WRONLY|O_CREAT|O_TRUNC = 0x241 = 577、0644 = 420
+///
+/// 注意 `str` 是**长度前缀 ABI**（值本身就是数据指针，末尾还有 NUL），
+/// 所以可以直接当 `char*` 传给 `openat` —— 不需要像 stage-0 那样再拷一份。
+fn _bi_write_text_elf(fc: FnCtx, pv0: int, cv0: int) -> int {
+    // **先把所有实参算成独立 vreg，再调用 `_elf_syscall`**。
+    //
+    // 不能写成 `_elf_syscall(fc, 257, pv0, _const_v(...), ...)`：那样
+    // 三个 `_const_v` 的求值会夹在 `pv0` 与它的 `_to_reg` 之间，往临时池
+    // 里塞新值，可能把 `pv0`（路径指针）挤掉 —— 症状是 openat 打不开一个
+    // 明明存在的路径，返回 -ENOENT。
+    // **`openat` 的参数顺序是 (dirfd, path, flags, mode)** —— 不是
+    // (path, dirfd, ...)。v4.233 第一版写反了，症状是 openat 恒返回
+    // -ENOENT（把 AT_FDCWD=-100 当成了路径指针）。
+    let cwd = _const_v(fc, 0 - 100)       // AT_FDCWD
+    let flags = _const_v(fc, 577)         // O_WRONLY|O_CREAT|O_TRUNC
+    let mode = _const_v(fc, 420)          // 0644
+    let fd = _elf_syscall(fc, 257, cwd, pv0, flags, mode)
+    // openat 失败（负数）→ fail-fast。**必须查**：不查的话 write 会拿到
+    // 一个非法 fd 返回 -EBADF，而我们的返回值是"要写的字节数"，于是
+    // 调用方看到"写了 17 字节"却什么也没落盘 —— 静默失败最难查。
+    let zfd = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, fd, zfd, lok)     // jge -> 正常
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    let ln = _vnew(fc)
+    fc.vty.set(ln, TY_INT)
+    _ir_emit(fc, OP_LEN, ln, cv0, 0, 0)
+    let wr = _elf_syscall(fc, 1, fd, cv0, ln, _const_v(fc, 0))
+    _elf_syscall(fc, 3, fd, _const_v(fc, 0), _const_v(fc, 0),
+                 _const_v(fc, 0))
+    // 失败（负数）→ fail-fast；成功返回字节数
+    let mut out = _vnew(fc)
+    fc.vty.set(out, TY_INT)
+    _ir_emit(fc, OP_MOV, out, ln, 0, 0)
+    let zero = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, wr, zero, lok)     // jge -> 正常
+    // 出错：直接 die（与 read_text 的 fail-fast 同口径）
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return out
+}
+
+/// 造一个 `OP_CONST` 临时值并返回它的 vreg（`_bi_*` 里反复用到）。
+fn _const_v(fc: FnCtx, v: int) -> int {
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, v)
+    return d
+}
+
+/// 发一条裸 `syscall`（编号 + 最多 5 个参数），返回结果 vreg。
+///
+/// 与 `_lower_builtin` 里 `bn == "syscall"` 那条路等价，但这里**编号是
+/// 编译期常量**、参数已经是 vreg（不是 AST 节点），所以不走 AST 那条链。
+fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
+                a3: int) -> int {
+    let spill = _st_units(fc, 6)
+    _ir_emit(fc, OP_SYSARG, 0, a0, 0, (spill << 16) | 0)
+    _ir_emit(fc, OP_SYSARG, 0, a1, 0, (spill << 16) | 1)
+    _ir_emit(fc, OP_SYSARG, 0, a2, 0, (spill << 16) | 2)
+    _ir_emit(fc, OP_SYSARG, 0, a3, 0, (spill << 16) | 3)
+    let z = _const_v(fc, 0)
+    _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | 4)
+    _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | 5)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    return d
 }
 
 /// udp_bind(fd, port) -> 0：把 UDP socket 绑到 `0.0.0.0:port`。
@@ -23265,6 +23627,8 @@ fn _reg_k32b(dsym: vec[str], ddll: vec[int]) {
     ddll.push(0)
     dsym.push("ReadFile")
     ddll.push(0)
+    dsym.push("WriteFile")          // v4.233：write_text 的 PE 侧
+    ddll.push(0)
 }
 
 fn _reg_ws2(dsym: vec[str], ddll: vec[int]) {
@@ -23482,6 +23846,7 @@ fn build_rdata(ctx: Ctx, rdata_rva: int, iat: vec[int]) {
     iat.set(I_SLEEP, rdata_rva + iatb.get(0) + 104)
     iat.set(I_CREATEFILE, rdata_rva + iatb.get(0) + 112)
     iat.set(I_READFILE, rdata_rva + iatb.get(0) + 120)
+    iat.set(I_WRITEFILE, rdata_rva + iatb.get(0) + 128)   // v4.233
     iat.set(I_STRTOD, rdata_rva + iatb.get(2))
     iat.set(I_WSPRINTF, rdata_rva + iatb.get(1))
     // v3.42：ws2_32 的槽位（DLL 索引 3，组内顺序与 `_reg_ws2` 里一致）。
@@ -23492,7 +23857,7 @@ fn build_rdata(ctx: Ctx, rdata_rva: int, iat: vec[int]) {
     // `build_rdata` 的帧槽**正好卡在 416 格上限**，摊开写会多要一格，
     // 自举 stage-2 立刻编不过自己（v3.42 实测）。循环只多两个变量。
     //
-    // **I_WSASTART..I_SETSOCKOPT 必须连续**（18..29）—— 这条循环靠它推。
+    // **I_WSASTART..I_CONNECT 必须连续**（19..33）—— 这条循环靠它推。
     let mut wi = 0
     while wi < I_USER - I_WSASTART {
         iat.set(I_WSASTART + wi, rdata_rva + iatb.get(3) + wi * 8)

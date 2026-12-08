@@ -6771,3 +6771,30 @@ v4.230 的 bench 作业被棘轮门禁打红，报 `b84_pair_swap` 1.52×→1.79
 AST 节点 id 不是 vreg；槽号必须加参数序号（否则 6 个参数写进同一槽，
 `write` 的 fd 被 len 覆盖）；槽号不能放 `Ir.dst`（多处 pass 拿它当 vreg
 下标）；发射器要抽成独立函数（`_emit_ir` 帧贴 416 上限）。
+
+### v4.233：统一核心第二步 —— Linux 文件系统内建 + 修掉 stage-0 三个既有 bug
+
+`write_text` / `fs_mkdir` / `fs_remove` / `file_exists` 以前**只有 PE 实现**
+（走 Win32），Linux 上编译出来的程序一调就 SIGSEGV。本版给 qlmc 补了 ELF
+实现（裸 syscall），并修出 stage-0 的 3 个既有 bug：
+
+| # | bug | 症状 |
+|---|---|---|
+| 1 | `fs_mkdir`/`fs_remove` 的 POSIX 分支用未定义的 `d` | `UnboundLocalError` |
+| 2 | `file_exists` 同上 | 同一个异常 |
+| 3 | `access` 参数顺序错（传了 `-100` 当路径） | **`file_exists` 永远返回 0** |
+
+**这三个 bug 以前从未被触发**，因为 Linux 上没有夹具覆盖这几个内建。
+
+语义对齐：`fs_mkdir` 改幂等（`-EEXIST` 也算成功），与
+`02-language.md` §7.4 的约定和 qlmc 侧一致。
+
+| 项 | 结果 |
+|---|---|
+| 新夹具 `s51_fs`（9 组） | stage-0 与 qlmc **输出逐字节一致** |
+| 自举不动点 | **PASS**（868352 B，44/44 组，2 组按平台跳过） |
+| 差分 | **PASS=142 FAIL=0** |
+
+**边界**：`read_text` 的 ELF 侧显式 fail-fast —— 它需要不定长缓冲，而
+qlmc 的 vec 全部在 AST 层展开、IR 里没有 vec opcode。详见
+`versions/v4.233/CHANGELOG.md`。

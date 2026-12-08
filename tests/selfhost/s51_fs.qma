@@ -1,0 +1,36 @@
+// s51_fs —— 文件系统内建的 ELF 实现（v4.233）
+//
+// 覆盖 write_text / fs_mkdir / fs_remove / file_exists 在 Linux 上的行为。
+// 这几个内建以前**只有 PE 实现**（走 Win32），Linux 上编译出来的程序一调
+// 就 SIGSEGV —— 那是「统一核心」里最典型的隐式 PE 依赖。
+//
+// 判据是**逐行比对**（不是 rc=0）：fs 操作失败时进程不崩，只返回负数，
+// 所以必须看具体值。
+//
+// 本夹具只写 /tmp 下的临时路径，跑完自己清掉，不污染工作区。
+// qmp:platform elf   ← 只在 Linux 上可编译（PE 侧 fs_mkdir/fs_remove 未接）
+module s51
+
+fn main() {
+    // 1) 建目录：首次成功，重复建也算成功（幂等）
+    let d = "/tmp/qlm_s51_dir"
+    print(fs_mkdir(d))
+    print(fs_mkdir(d))
+
+    // 2) 写文件：返回写入字节数
+    print(write_text("/tmp/qlm_s51_a.txt", "hello"))
+    print(file_exists("/tmp/qlm_s51_a.txt"))
+
+    // 3) 覆盖写：新长度覆盖旧内容
+    print(write_text("/tmp/qlm_s51_a.txt", "overwritten!!"))
+
+    // 4) 不存在的文件：file_exists 必须返回 0（而不是 -ENOENT 的 -2）
+    print(file_exists("/tmp/qlm_s51_none_zzz.txt"))
+
+    // 5) 删文件：首次 0，再删 -1
+    print(fs_remove("/tmp/qlm_s51_a.txt"))
+    print(fs_remove("/tmp/qlm_s51_a.txt"))
+
+    // 6) 删完再查：0
+    print(file_exists("/tmp/qlm_s51_a.txt"))
+}

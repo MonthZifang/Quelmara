@@ -972,7 +972,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `sleep_ms(n)` | 睡眠 |
 | `read_text(path)` / `write_text(path, s)` | 文本读写 |
 | `file_exists(path)` / `file_size(path)` | 文件查询 |
-| `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（mkdir 幂等） |
+| `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（**mkdir 幂等**：已存在也返回 0）。v4.233 起 `fs_mkdir`/`fs_remove` 在 Linux（native/arm64）上也可用；`fs_remove` 只删文件 |
 | `read_asset(name)` | 读 `[src].asset` 根下的资源（编译期嵌入） |
 
 ### 7.5 网络

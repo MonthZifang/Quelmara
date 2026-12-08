@@ -478,6 +478,19 @@ want=$(printf '1\nok\n3\n1\nabcdef6')
   && ok "syscall 内建：getpid / write / 负数返回 / 参数顺序 4 组全过" \
   || bad "syscall 内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.233：文件系统内建的 ELF 实现（write_text / fs_mkdir / fs_remove /
+# file_exists）。这些以前**只有 PE 实现**，Linux 上一调就 SIGSEGV。
+#
+# 判据是**逐行比对**：fs 操作失败时进程不崩、只返回负数，所以
+# "rc=0 就算过"会让所有失败路径静默通过。
+$NAT build tests/selfhost/s51_fs.qma -o build/nat_fs >/dev/null 2>&1 \
+  && ok "文件系统内建：native 编译通过" || bad "文件系统内建：native 编译失败"
+out=$(timeout 60 ./build/nat_fs 2>&1); rc=$?
+want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "文件系统内建：mkdir 幂等 / write / 覆盖 / exists / remove 9 组全过" \
+  || bad "文件系统内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

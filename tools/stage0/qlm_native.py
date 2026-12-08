@@ -3781,8 +3781,18 @@ class Lower:
                 d = fn.new_v()
                 fn.emit("cmpset", "ne", d, sx, ("imm", -1))
                 return d
+            # v4.233 修两处：
+            #   ① `d` 要先 new_v（POSIX 分支原来直接用，Linux 上抛
+            #      UnboundLocalError）；
+            #   ② **参数顺序错了** —— `access(2)` 的签名是
+            #      `access(pathname, mode)`，两个参数。原来把 `-100`
+            #      （那是 `*at` 系的 AT_FDCWD）当成第一个参数传进去，
+            #      于是内核拿 -100 当路径指针 → 恒返回 -EFAULT ≠ 0
+            #      → `file_exists` **永远返回 0**。
+            #      这条 bug 从来没被发现，因为 Linux 上没有夹具覆盖它。
+            d = fn.new_v()
             fn.emit("syscall", d, self.sc["access"],
-                    [("imm", -100), pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
+                    [pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
             z = fn.new_v()
             fn.emit("cmpset", "e", z, d, ("imm", 0))
             return z
@@ -3806,13 +3816,32 @@ class Lower:
                     r = fn.new_v()
                     fn.emit("bin", "sub", r, ok, ("imm", 1))
                     return r
+                # v4.233 修：这里原来直接用 `d`，但 `d` 只在上面的
+                # Windows 分支里 new_v 过 —— POSIX 分支会抛
+                # UnboundLocalError（`cannot access local variable 'd'`）。
+                # 也就是说 stage-0 的 `fs_mkdir` 在 Linux 上**从来没跑通过**，
+                # 只是一直没有夹具覆盖它。
+                d = fn.new_v()
                 fn.emit("syscall", d, self.sc["mkdir"],
                         [pa, ("imm", 493), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
-                # POSIX：0 成功 / -1 失败——非 0 的 -1 保留、0 保留
+                # v4.233：**幂等语义**（与 `docs/02-language.md` §7.4 的
+                # "mkdir 幂等"一致，也与 qlmc 侧对齐）。
+                #
+                # 原来这里是"0 成功、其它一律 -1"，于是**重复建同一目录**
+                # 会被判失败（-EEXIST）。安装器/服务启动时反复调用
+                # `fs_mkdir` 是常态，把"已存在"当失败会让调用方不得不先
+                # `file_exists` 再建 —— 那反而是 TOCTOU。
+                #
+                # 新语义：0 成功；-EEXIST(-17) 也算成功；其它负数 → -1。
                 z = fn.new_v()
-                fn.emit("cmpset", "e", z, d, ("imm", 0))
+                fn.emit("cmpset", "e", z, d, ("imm", 0))          # d == 0
+                ee = fn.new_v()
+                fn.emit("cmpset", "e", ee, d, ("imm", -17))       # d == -EEXIST
+                okv = fn.new_v()
+                fn.emit("bin", "or", okv, z, ee)                  # 任一成立即成功
+                # okv=1 → 0（成功）；okv=0 → -1（失败）
                 r = fn.new_v()
-                fn.emit("bin", "sub", r, z, ("imm", 1))
+                fn.emit("bin", "sub", r, okv, ("imm", 1))
                 return r
             if name == "fs_remove":
                 if self.platform == "windows":
@@ -3823,6 +3852,8 @@ class Lower:
                     r = fn.new_v()
                     fn.emit("bin", "sub", r, ok, ("imm", 1))
                     return r
+                # v4.233 修：同 fs_mkdir —— `d` 在 POSIX 分支也要先 new_v。
+                d = fn.new_v()
                 fn.emit("syscall", d, self.sc["unlink"],
                         [pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
                 z = fn.new_v()
