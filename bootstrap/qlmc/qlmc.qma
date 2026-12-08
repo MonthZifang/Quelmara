@@ -5036,7 +5036,11 @@ const RT_NOWN = 34
 /// 重叠时会把还没读的源数据先覆盖掉（实测校验和从 1 变成别的值）。
 /// 所以单独加一个从末尾往前的版本，语义与 C 的 `memmove` 一致。
 const RT_MEMMOVE = 35
-const RT_COUNT = 36      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v4.240：`str` 的字典序比较（返回 -1 / 0 / 1）。stage-0 从 v1.66 起就有
+/// `str` 的 `<` `<=` `>` `>=`（按字节字典序），qlmc 一直只支持 `+` 与
+/// `==`/`!=` —— 这是"文档说支持、qlmc 没实现"的又一处。
+const RT_STRCMP = 36
+const RT_COUNT = 37      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -6387,7 +6391,32 @@ fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
             }
             return TY_BOOL
         }
-        eprint("qlmc: 字符串只支持 + 与 == / !=")
+        // v4.240：`<` `<=` `>` `>=` 按**字节字典序**（stage-0 从 v1.66 起
+        // 就支持，qlmc 一直没有 —— 写 `"abc" < "abd"` 会报"只支持 + 与
+        // == / !="，而文档 `02-language.md` §4.5 明确写着 str 满足 `Ord`）。
+        //
+        // 实现：先 `RT_STRCMP` 拿 -1/0/1，再与 0 比较。
+        // **不能**复用 `RT_EQ`：它只回"等/不等"，丢掉"哪个更小"的信息。
+        if op == P_LT || op == P_LE || op == P_GT || op == P_GE {
+            let cv = _vnew(fc)
+            fc.vty.set(cv, TY_INT)
+            _ir_emit(fc, OP_ARG, 0, l, 0, 0)
+            _ir_emit(fc, OP_ARG, 0, r, 0, 1)
+            _ir_emit(fc, OP_CALLRT, cv, 0, 0, RT_STRCMP)
+            let zero = _const_v(fc, 0)
+            // `OP_CMP` 的 imm 是 **setcc** 编码（0x90..0x9F），不是 jcc：
+            //   setl=0x9C  setle=0x9E  setg=0x9F  setge=0x9D
+            // 第一版按 jcc 写成 0x8C/0x8E/0x8F/0x8D，被发射器的断言当场挡住
+            // （"OP_CMPI 的条件码必须是 setcc"）—— 这条断言是 v3.79 加的，
+            // 目的正是防这种混淆。
+            let mut cc = 0x9C
+            if op == P_LE { cc = 0x9E }
+            if op == P_GT { cc = 0x9F }
+            if op == P_GE { cc = 0x9D }
+            _ir_emit(fc, OP_CMP, dst, cv, zero, cc)
+            return TY_BOOL
+        }
+        eprint("qlmc: 字符串只支持 + / == / != / < / <= / > / >=")
         exit(2)
     }
     if op == P_PLUS {
@@ -18190,8 +18219,12 @@ fn _map_del(fc: FnCtx, nd: Node, h: int) -> int {
     let slot = _pin(fc, _map_slot_of(fc, hp, kp))
     let z0 = _map_const(fc, 0)
     // 返回值是 **int**（恒 0，与 stage-0 一致）。
-    // 以前标成 TY_BOOL，于是 `r.to_str()` 走 bool 分支输出 "true"/"false"，
-    // 而 stage-0 输出 `1`/`0`。
+    //
+    // 以前标成 `TY_BOOL` —— 那是错的：`map.del()` 返回的是"命中与否"的
+    // 整数值，stage-0 的 `__map_del` 也确实按 int 处理。标成 bool 的直接
+    // 后果是 v4.239 加插值字符串时，`.to_str()` 一度想按 bool 渲染成
+    // "true"/"false"，把 `del_hit=` 从 `0` 变成 `false` 打红了差分夹具
+    // `s33_mapiter`。类型标注对齐之后这类下游歧义不再存在。
     let d = _map_const(fc, 0)
     fc.vty.set(d, TY_INT)
     let lmiss = _newlab(fc.labs)
@@ -24051,6 +24084,113 @@ fn _gen_str_cat(ctx: Ctx) {
 }
 
 /// __str_eq(rcx = a, rdx = b) -> rax (1/0)
+/// `__strcmp(rcx = a, rdx = b)`：按**无符号字节**字典序比较，返回
+/// `-1` / `0` / `1`。
+///
+/// stage-0 从 v1.66 起就支持 `str` 的 `<` `<=` `>` `>=`（`__str_cmp`），
+/// 而 qlmc 一直只认 `+` 与 `==`/`!=` —— 写 `"abc" < "abd"` 会报
+/// "字符串只支持 + 与 == / !="。这是"文档说支持、qlmc 没实现"的又一处
+/// （v4.240 修）。
+///
+/// 语义与 stage-0 的 `__str_cmp` 逐字节对齐：
+///   1. 逐字节比；首个不同字节就返回 -1 / 1（**无符号**比较）
+///   2. 前缀相同时，短的那个更小
+///   3. 完全相同返回 0
+///
+/// 与 `RT_EQ` 的区别：那个只回"等/不等"，且先比长度再逐字节 —— 拿来
+/// 做字典序会丢掉"哪个更小"的信息。所以另开一个例程，不去改 `RT_EQ`
+/// （它被 `==` 与 map 的键比较用着，改语义风险太大）。
+fn _gen_strcmp(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
+    ctx.rt_pos.set(RT_STRCMP, len(code))
+    let ltop = _newlab(labs)
+    let ldiff = _newlab(labs)
+    let lgt = _newlab(labs)
+    let llt = _newlab(labs)
+    let leq = _newlab(labs)
+    let lzero = _newlab(labs)
+    let lend = _newlab(labs)
+    // **先把 b 的指针搬到 r11**：下面要用 `edx` 装字节值，直接 `movzx edx`
+    // 会把 `rdx`（b 的指针）覆掉 —— 第二次迭代 base 就变成垃圾，SIGSEGV。
+    // `RT_MEMCMP` 之所以没这个坑，是因为它用 `r10d` 装字节值。
+    _mov_rr(code, R11, RDX)
+    _len_of(code, R8, RCX)                 // r8 = len(a)
+    _len_of(code, R9, RDX)                 // r9 = len(b)
+    _b(code, 0x45)                         // xor r10d, r10d（i = 0）
+    _b(code, 0x31)
+    _b(code, 0xD2)
+    _setlab(labs, code, ltop)
+    // i >= len(a) → 比长度
+    _b(code, 0x4D)                         // cmp r10, r8
+    _b(code, 0x39)
+    _b(code, 0xC2)
+    let p0 = _jcc(code, 0x83)              // jae .eq
+    _addfix(ctx.fixes, p0, leq, 1)
+    // i >= len(b) → a 更长 → a > b
+    _b(code, 0x4D)                         // cmp r10, r9
+    _b(code, 0x39)
+    _b(code, 0xCA)
+    let p1 = _jcc(code, 0x83)              // jae .gt
+    _addfix(ctx.fixes, p1, lgt, 1)
+    // al = a[i]; dl = b[i]
+    _b(code, 0x42)                         // movzx eax, byte [rcx + r10]
+    _b(code, 0x0F)
+    _b(code, 0xB6)
+    _b(code, 0x04)
+    _b(code, 0x11)                         // SIB: scale=1, index=r10, base=rcx
+    // **REX 必须是 0x43**：base=r11 要 REX.B=1，index=r10 要 REX.X=1。
+    // 第一版写成 0x42（只设了 X），于是 base 被编码成 `rbx` —— `rdx` 的
+    // 第 4 位丢失，读到的是未定义寄存器指向的内存，SIGSEGV。
+    _b(code, 0x43)                         // movzx edx, byte [r11 + r10]
+    _b(code, 0x0F)
+    _b(code, 0xB6)
+    _b(code, 0x14)
+    _b(code, 0x13)                         // SIB: scale=1, index=r10, base=r11
+    _alu_rr(code, 0x39, RAX, RDX)          // cmp eax, edx（无符号）
+    let p2 = _jcc(code, 0x85)              // jne .diff
+    _addfix(ctx.fixes, p2, ldiff, 1)
+    _b(code, 0x49)                         // inc r10
+    _b(code, 0xFF)
+    _b(code, 0xC2)
+    let p3 = _jmp(code)
+    _addfix(ctx.fixes, p3, ltop, 1)
+    // ---- .diff：首个不同字节，按无符号定方向 ----
+    _setlab(labs, code, ldiff)
+    let p4 = _jcc(code, 0x82)              // jb .lt（eax < edx）
+    _addfix(ctx.fixes, p4, llt, 1)
+    _setlab(labs, code, lgt)
+    _mov_imm(code, RAX, 1)
+    let p5 = _jmp(code)
+    _addfix(ctx.fixes, p5, lend, 1)
+    _setlab(labs, code, llt)
+    _mov_imm(code, RAX, -1)
+    let p6 = _jmp(code)
+    _addfix(ctx.fixes, p6, lend, 1)
+    // ---- .eq：走到这里说明至少一方耗尽 ----
+    _setlab(labs, code, leq)
+    // len(a) == len(b) → 0；len(a) > len(b) → 1（前缀更长者更大）
+    //
+    // **等长时必须显式把 RAX 置 0**：走到这里 RAX 里是上一次的字节值
+    // （循环里 `movzx eax, byte [...]` 留下的），直接跳 lend 会让
+    // `"abc" <= "abc"` 拿到一个非零值 —— 实测返回 false。
+    _b(code, 0x4D)                         // cmp r8, r9
+    _b(code, 0x39)
+    _b(code, 0xC8)
+    let p7 = _jcc(code, 0x84)              // je .zero
+    _addfix(ctx.fixes, p7, lzero, 1)
+    let p8 = _jcc(code, 0x87)              // ja .one
+    _addfix(ctx.fixes, p8, lgt, 1)
+    _mov_imm(code, RAX, -1)
+    let p9 = _jmp(code)
+    _addfix(ctx.fixes, p9, lend, 1)
+    // 等长：显式清零。这个标签必须在 `.eq` 之后、`lend` 之前。
+    _setlab(labs, code, lzero)
+    _mov_imm(code, RAX, 0)
+    _setlab(labs, code, lend)
+    _ret(code)
+}
+
 fn _gen_str_eq(ctx: Ctx) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
@@ -26067,6 +26207,7 @@ _gen_memcmp(ctx)
     // 加在 `_gen_memcpy` 之后时，实测 b9_json 从 12.26 ms 退化到 14.13 ms
     // （+15%，纯代码布局效应，b9 根本不用 mem_move）。放末尾后 b9 恢复。
     _gen_memmove(ctx)
+    _gen_strcmp(ctx)
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----
     //

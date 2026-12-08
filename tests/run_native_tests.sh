@@ -521,6 +521,19 @@ want=$(printf 'n=42\ns=hi\nv=1.5\nb=true\n84\n43\n{}\n{42}\n\nplain\na42bhic\nne
   && ok "插值字符串：四种类型 / 段内表达式 / 转义 / 混排 13 组全过" \
   || bad "插值字符串 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.240：字符串字典序比较（< <= > >=）
+#
+# `str` 从 v1.66 起满足 Ord（按字节字典序），stage-0 一直支持，qlmc 只认
+# `+` 与 `==`/`!=` —— 写 `"abc" < "abd"` 会报错。判据是逐行比对：
+# 首个不同字节 / 前缀短的小 / 完全相同 / 空串 / 大小写按字节 六类。
+$NAT build tests/selfhost/s54_strcmp.qma -o build/nat_strcmp >/dev/null 2>&1 \
+  && ok "字符串比较：native 编译通过" || bad "字符串比较：native 编译失败"
+out=$(timeout 60 ./build/nat_strcmp 2>&1); rc=$?
+want=$(printf 'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "字符串比较：字典序 / 前缀 / 等长 / 空串 / 大小写 12 组全过" \
+  || bad "字符串比较 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
