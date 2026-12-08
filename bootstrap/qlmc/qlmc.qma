@@ -468,6 +468,19 @@ fn _tok(toks: vec[Tok], k: int, n: int, s: str, line: int) {
 
 /// 词法：把源码切成记号表。只认 S1 的记号集；不认识的字符直接 fail-fast
 /// （静默跳过 = 后面报一堆莫名其妙的语法错）。
+/// qlmc 尚未实现插值字符串 `f"..."` —— 遇到就给出可操作的诊断（v4.238）。
+///
+/// 抽成独立函数是为了不给 `lex` 加局部变量：`lex` 的帧也接近上限，
+/// 而这段有三个 eprint 字面量。与 `_fail_iat_on_elf` 同一手法。
+fn _fail_fstring(line: int) {
+    eprint("qlmc: line " + line.to_str() + ": 插值字符串 f\"...\" 尚未在 qlmc 上实现")
+    eprint("  它是语言特性（docs/02-language.md「插值字符串」，v1.61），")
+    eprint("  stage-0 支持、qlmc 还没有。绕过办法：")
+    eprint("    print(\"n=\" + n.to_str())      // 手工拼接")
+    eprint("  或改用 stage-0：python3 tools/stage0/qlm_cli.py build ...")
+    exit(2)
+}
+
 fn lex(src: str, toks: vec[Tok]) -> int {
     let n = len(src)
     let mut i = 0
@@ -581,6 +594,18 @@ fn lex(src: str, toks: vec[Tok]) -> int {
             }
             _tok(toks, T_NUM, v, "", line)
             continue
+        }
+        // 插值字符串 `f"..."`（v1.61 的语言特性，**qlmc 侧尚未实现**）。
+        //
+        // **必须放在标识符分支之前**：`f` 是合法标识符首字符，先被下面
+        // 那段吃掉当变量名，紧接着的 `"` 又开一个新字符串字面量 ——
+        // 于是 parser 看到 `f "n={n}"` 两个相邻表达式，报出
+        // `期望标点 #2`。那个诊断对用户毫无信息量：他写的是完全合法的
+        // 语言特性，得到的却是一个关于标点的语法错。
+        //
+        // 所以这里显式识别并给出可操作的说明。等实现补齐后删掉这一段。
+        if c == 102 && i + 1 < n && src[i + 1] == 34 {
+            _fail_fstring(line)
         }
         // 标识符 / 关键字
         if _is_alpha(c) {
