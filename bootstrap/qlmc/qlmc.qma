@@ -19256,6 +19256,21 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         _ir_emit(fc, OP_CONST, d, 0, 0, 1)
         return d
     }
+    // v4.234：target_os() -> int（**编译期常量**：1 = Linux / 2 = Windows）
+    //
+    // 这是 `syscall` 的配套。为什么必须有它：同一份源码要调不同 OS 的
+    // 系统调用（或不同的库实现），而 Quelmara **没有条件编译** ——
+    // `if target_os() == 1 { ... }` 的比较会在编译期折叠，于是
+    // "只要运行期不走错分支"就够了。
+    //
+    // 注意它**救不了**"这段代码在这个目标上根本编不过"：
+    // `@ffi` 在 ELF 上是声明期硬失败、`syscall` 在 PE 上是声明期硬失败，
+    // 那种情况仍然要拆文件（见 `docs/02-language.md` §7.6 的说明）。
+    //
+    // stage-0 侧 v3.19 就有了，qlmc 一直缺 —— 本版补齐，**两侧语义一致**。
+    if bn == "target_os" {
+        return _bi_target_os(fc)
+    }
     // v3.38：mem_diff(p1, p2, n) -> int（首个不同字节的下标，全等返回 n）
     if bn == "mem_diff" {
         let p1 = _lower_expr(fc, nd.b)
@@ -21736,6 +21751,22 @@ fn _bi_write_text(fc: FnCtx, pv0: int, cv0: int) -> int {
     fc.vty.set(ch, TY_INT)
     _ir_emit(fc, OP_CALLIAT, ch, 0, 0, I_CLOSE)
     return ln
+}
+
+/// v4.234：`target_os()` —— 编译期常量：1 = Linux / 2 = Windows。
+///
+/// 单独成函数的原因同 `_lower_fs_builtin`：`_lower_builtin` 的帧贴着
+/// SLOT_TEMP(416) 上限，在里面加 `let d` / `let osv` 就编不过自己。
+fn _bi_target_os(fc: FnCtx) -> int {
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    // fc.target：0 = PE / 1 = ELF / 2 = Mach-O
+    let mut osv = 2                          // 默认按 Windows
+    if fc.target == 1 {
+        osv = 1                              // Linux
+    }
+    _ir_emit(fc, OP_CONST, d, 0, 0, osv)
+    return d
 }
 
 /// v4.233：文件系统四内建的分派入口（`fs_mkdir` / `fs_remove` /
