@@ -70,6 +70,24 @@ def build(src, out):
     return blob, cfg
 
 
+def exe_runner(exe):
+    """在非 Windows 上跑 PE 必须显式走 wine（v4.235）。
+
+    以前 `case_qlmc_aggeq` 直接 `subprocess.run([qlmc, ...])`，在 Linux 上
+    会抛 `OSError: [Errno 8] Exec format error` —— 整个主回归**当场崩在
+    那条**，后面 300 多项一条都跑不到。CI 的 Linux job 不跑这个脚本，
+    所以这个洞一直没被暴露。
+
+    与 `tests/qlmc_test.py` / `tests/bootstrap_test.py` 里的同名函数同口径。
+    """
+    if IS_WIN:
+        return [exe]
+    wine = shutil.which("wine")
+    if wine is None:
+        return None
+    return [wine, exe]
+
+
 def run(exe, timeout=120, args=None):
     if not IS_WIN:
         return None
@@ -257,7 +275,11 @@ def case_qlmc_aggeq():
         return
     out = os.path.join(ROOT, "build", "win_qlmc_aggeq.exe")
     src = os.path.join(ROOT, "tests", "selfhost", "s42_aggeq.qma")
-    r = subprocess.run([qlmc, "build", src, "-o", out],
+    runner = exe_runner(qlmc)
+    if runner is None:
+        skip("聚合判等：非 Windows 且无 wine，跳过")
+        return
+    r = subprocess.run(runner + ["build", src, "-o", out],
                        cwd=ROOT, capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         bad(f"聚合判等：qlmc 编译失败 {(r.stdout or '')[-300:]}")

@@ -17243,7 +17243,14 @@ const STATICW_BSS_OFF = 32       // 静态字区在 .bss 里的偏移
 //   [CLOCK_BSS_OFF + 0] = ns/tick 的 32.32 定点比例（0 = 还没校准）
 //   [CLOCK_BSS_OFF + 8] = 校准时刻的 rdtsc 值
 const CLOCK_BSS_OFF = 32 + STATIC_SLOTS * 8
-const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 16   // 游标/锁/基址/上限 + 静态字区 + 时钟校准区
+// v4.235：`args()` 的 ELF 侧要拿到内核在 `_start` 栈顶给的 (argc, argv)。
+// `_gen_entry_elf` 在**调 main 之前**先把这两个值存进这里，之后
+// `_qlm_args_elf()` 直接从 bss 读 —— 不需要 clog/单例，也不需要给入口
+// 加寄存器传递。两个 8 字节槽跟在时钟校准区之后。
+const ARGC_BSS_OFF = CLOCK_BSS_OFF + 16
+const ARGV_BSS_OFF = ARGC_BSS_OFF + 8
+// 游标/锁/基址/上限 + 静态字区 + 时钟校准区 + (argc, argv)
+const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 16 + 16
 
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
@@ -18533,6 +18540,21 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 判断条件里的 `_fn_index(fc, nd.a) < 0` 很关键：用户自己定义了
     // `fn args()` 时，`_fn_index` 能找到，走用户函数（与 stage-0 同口径：
     // 它也是 `name not in self.fns_ast` 才走内建）。
+    // v4.235：`ARGS_PRELUDE_ELF` 用的两个内部内建（用户碰不到）。
+    if bn == "_qlm_argc" && _fn_index(fc, nd.a) < 0 {
+        if fc.target != 1 {
+            eprint("qlmc: _qlm_argc 只在 ELF 目标上存在（内部内建）")
+            exit(2)
+        }
+        return _bi_argc_elf(fc)
+    }
+    if bn == "_qlm_argv_at" && _fn_index(fc, nd.a) < 0 {
+        if fc.target != 1 {
+            eprint("qlmc: _qlm_argv_at 只在 ELF 目标上存在（内部内建）")
+            exit(2)
+        }
+        return _bi_argv_at_elf(fc, _lower_expr(fc, nd.b))
+    }
     if bn == "args" && _fn_index(fc, nd.a) < 0 {
         if nd.b >= 0 {
             eprint("qlmc: args() 不接受实参")
@@ -18541,9 +18563,13 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         // 按名字查 `_qlm_args_impl` 的函数序号（`_name_id` 要 P，
         // 这里只有 FnCtx，所以直接扫 `fc.names` —— 与 `_name_id_ro` 同构）
         let mut aimpl = -1
+        let mut want = "_qlm_args_impl"
+        if fc.target == 1 {
+            want = "_qlm_args_elf"
+        }
         let mut ni = 0
         while ni < len(fc.names) {
-            if fc.names.get(ni) == "_qlm_args_impl" {
+            if fc.names.get(ni) == want {
                 aimpl = ni
             }
             ni = ni + 1
@@ -18904,6 +18930,12 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // thread_yield 是"让别的线程先跑"（µs 级、会切上下文）。
     // `std/net/reactor` 的退避等待靠它把 CPU 还回去。
     if bn == "thread_yield" {
+        // v4.235：ELF 侧走 `sched_yield`(24) 裸 syscall —— 以前这条路
+        // 无条件发 `CALLIAT I_YIELD`（Win32 SwitchToThread），而 ELF 的
+        // IAT 表里根本没有那个槽，跑起来就是 SIGSEGV。
+        if fc.target == 1 {
+            return _bi_thread_yield_elf(fc)
+        }
         let yret = _vnew(fc)
         fc.vty.set(yret, TY_INT)
         _ir_emit(fc, OP_CALLIAT, yret, 0, 0, I_YIELD)
@@ -19025,12 +19057,8 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     if bn == "tcp_peer_raw" {
         return _bi_tcp_peer_raw(fc, _lower_expr(fc, nd.b))
     }
-    // v3.48：read_text(path) -> str（整文件读入，失败 fail-fast）
-    if bn == "read_text" {
-        return _bi_read_text(fc, _lower_expr(fc, nd.b))
-    }
-    // v4.233：fs_mkdir(path) / fs_remove(path) -> int（0 成功 / 非 0 失败）
-    // v4.233：文件系统四内建**统一走一个分派函数**。
+    // v4.233：文件系统四内建（fs_mkdir / fs_remove / write_text / read_text）
+    // **统一走一个分派函数**。
     //
     // 为什么不在这里逐个展开：`_lower_builtin` 的帧正好卡在 SLOT_TEMP(416)
     // 上限 —— 加 `let pv = _lower_expr(...)` 这样一行就编不过自己
@@ -19083,6 +19111,13 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // sleep 是"至少等这么久"。`std/sync` 的退避等待用它。
     if bn == "sleep_ms" {
         let ms = _lower_expr(fc, nd.b)
+        // v4.235：ELF 侧走 `nanosleep`(35)。参数是一个 `timespec`
+        // （tv_sec:8 + tv_nsec:8），所以要在堆上开 16 字节再填。
+        // 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的
+        // IAT 表里没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
+        if fc.target == 1 {
+            return _bi_sleep_ms_elf(fc, ms)
+        }
         _ir_emit(fc, OP_ARG, 0, ms, 0, 0)
         let sr = _vnew(fc)
         fc.vty.set(sr, TY_INT)
@@ -21436,11 +21471,77 @@ fn _bi_read_text_dispatch(fc: FnCtx, pv0: int) -> int {
     if _cur_target() != 1 {
         return _bi_read_text(fc, pv0)
     }
-    eprint("qlmc: read_text 的 Linux（--target elf）实现尚未接入 ——")
-    eprint("      它需要不定长缓冲，而 qlmc 的 vec 只在 AST 层展开、IR 里没有 vec opcode。")
-    eprint("      见 docs/versions/v4.233/CHANGELOG.md 的边界说明。")
-    exit(2)
-    return 0
+    return _bi_read_text_elf(fc, pv0)
+}
+
+/// `read_text(path) -> str` 的 ELF 实现：`openat` / `read` / `close`（裸 syscall）。
+///
+/// 常量（x86-64 Linux）：openat = 257、read = 0、close = 3；
+/// AT_FDCWD = -100、O_RDONLY = 0。
+///
+/// **缓冲策略与 stage-0 完全一致**：固定 1 MiB，**单次 `read`**。
+/// v4.233 曾以为这里必须"两趟扫描"（先量长度再读）或给 IR 加 vec 一族
+/// opcode，其实不必 —— stage-0 的 POSIX 分支从 v3.x 起就是固定缓冲单次读，
+/// 语义上限是 **1 MiB**，超过部分被截断（见 `docs/07-gaps.md` §4.3）。
+/// 统一核心要的是"两侧行为一样"，所以这里**照抄 stage-0 的口径**，
+/// 而不是顺手做成更好的（那会让差分测试在 >1 MiB 的文件上分叉）。
+///
+/// 缓冲布局与 PE 侧一致：`[len:8][bytes][NUL]`，返回值是**数据指针**
+/// （即 `buf + 8`），所以 `OP_LEN` 读 `[p - 8]` 正好拿到长度。
+fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
+    // openat(AT_FDCWD, path, O_RDONLY, 0)
+    let cwd = _const_v(fc, 0 - 100)
+    let ronly = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let fd = _elf_syscall(fc, 257, cwd, pv0, ronly, z1)
+    // 打不开 → fail-fast（读不到文件是调用方的 bug，不是可恢复结果）
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let zc = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, fd, zc, lok)      // fd >= 0 → 正常
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    // buf = alloc(1 MiB + 9)；数据从 buf + 8 开始
+    let nbytes = _const_v(fc, 1048585)            // 1048576 + 9
+    _ir_emit(fc, OP_ARG, 0, nbytes, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    // read(fd, dp, 1 MiB)
+    let ncap = _const_v(fc, 1048576)
+    let got = _elf_syscall(fc, 0, fd, dpp, ncap, _const_v(fc, 0))
+    // 读失败 → fail-fast
+    let lf2 = _newlab(fc.labs)
+    let lo2 = _newlab(fc.labs)
+    let z2 = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, got, z2, lo2)     // got >= 0 → 正常
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lf2)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lf2)
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lo2)
+    // close(fd)
+    _elf_syscall(fc, 3, fd, _const_v(fc, 0), _const_v(fc, 0),
+                 _const_v(fc, 0))
+    // 长度头 + 末尾 NUL
+    let gotp = _pin(fc, got)
+    _ir_emit(fc, OP_STORE, 0, bufp, gotp, 8)
+    let endp = _vnew(fc)
+    fc.vty.set(endp, TY_INT)
+    _ir_emit(fc, OP_ADD, endp, dpp, gotp, 0)
+    let zz = _const_v(fc, 0)
+    _ir_emit(fc, OP_STORE8, 0, endp, zz, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
 }
 
 fn _bi_read_text(fc: FnCtx, pv0: int) -> int {
@@ -21800,6 +21901,107 @@ fn _lower_fs_builtin(fc: FnCtx, nd: Node, bn: str) -> int {
     // ELF 侧走裸 syscall —— 统一在 `_bi_read_text_dispatch` 里分叉。
     let pv2 = _lower_expr(fc, nd.b)
     return _bi_read_text_dispatch(fc, pv2)
+}
+
+/// `_qlm_argc() -> int`：ELF 侧读 bss 里的 argc（入口存进去的）。
+///
+/// **只给 `ARGS_PRELUDE_ELF` 用**，不在公开内建表里。PE 侧不存在这个
+/// 名字，写进用户源码会在 ELF 上编过、PE 上编不过 —— 但那正是我们想要的
+/// 边界（预置代码本身按 target 选，用户碰不到）。
+fn _bi_argc_elf(fc: FnCtx) -> int {
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, a, 0, 0, ARGC_BSS_OFF)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, a, 0, 8)
+    return d
+}
+
+/// `_qlm_argv_at(i) -> int`：ELF 侧取 `argv[i]` 的 `char*`。
+///
+/// `argv` 本身是一个 `char**`，所以第 i 项是 `[[ARGV_BSS_OFF]] + i*8`。
+/// 取指针用 `OP_LOAD`，加偏移用 `shl 3` + `add`。
+fn _bi_argv_at_elf(fc: FnCtx, iv: int) -> int {
+    let av = _vnew(fc)
+    fc.vty.set(av, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, av, 0, 0, ARGV_BSS_OFF)
+    let base = _vnew(fc)
+    fc.vty.set(base, TY_INT)
+    _ir_emit(fc, OP_LOAD, base, av, 0, 8)
+    // i*8 用 `shl 3`（`OP_ADDRXN` 的 imm 是比例系数，传 8 才对；
+    // 但指针数组固定是 8 字节，直接移位更短也更清楚）
+    let three = _const_v(fc, 3)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_SHL, off, iv, three, 0)
+    let p = _vnew(fc)
+    fc.vty.set(p, TY_INT)
+    _ir_emit(fc, OP_ADD, p, base, off, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, p, 0, 8)
+    return d
+}
+
+/// `thread_yield() -> int` 的 ELF 实现：`sched_yield`(24) 裸 syscall。
+///
+/// v4.235 之前这条路无条件发 `CALLIAT I_YIELD`（Win32 SwitchToThread），
+/// 而 ELF 后端的 IAT 表里根本没有那个槽 —— Linux 上编出来的程序一调
+/// 就是 SIGSEGV。返回值恒 0（sched_yield 的返回值对调用方无意义）。
+fn _bi_thread_yield_elf(fc: FnCtx) -> int {
+    let z0 = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    _elf_syscall(fc, 24, z0, z1, z2, _const_v(fc, 0))
+    let yz = _vnew(fc)
+    fc.vty.set(yz, TY_INT)
+    _ir_emit(fc, OP_CONST, yz, 0, 0, 0)
+    return yz
+}
+
+/// `sleep_ms(n)` 的 ELF 实现：`nanosleep`(35)。
+///
+/// 参数是一个 `timespec`（`tv_sec:8` + `tv_nsec:8`），在堆上开 16 字节再填。
+/// 分毫秒时用 `/1000` 与 `%1000`：**除数是常量 1000，会走魔数乘法**
+/// （v2.48 的 `OP_DIV` 常量优化），不是一条真 `div`。
+///
+/// 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的 IAT 表里
+/// 没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
+fn _bi_sleep_ms_elf(fc: FnCtx, ms: int) -> int {
+    let msp = _pin(fc, ms)
+    let sz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let ts = _vnew(fc)
+    fc.vty.set(ts, TY_INT)
+    _ir_emit(fc, OP_CALLRT, ts, 0, 0, RT_ALLOC)
+    let tsp = _pin(fc, ts)
+    let thousand = _const_v(fc, 1000)
+    let secs = _vnew(fc)
+    fc.vty.set(secs, TY_INT)
+    _ir_emit(fc, OP_DIV, secs, msp, thousand, 0)
+    let secsp = _pin(fc, secs)
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_MOD, rem, msp, thousand, 0)
+    let remp = _pin(fc, rem)
+    let million = _const_v(fc, 1000000)
+    let nsec = _vnew(fc)
+    fc.vty.set(nsec, TY_INT)
+    _ir_emit(fc, OP_MUL, nsec, remp, million, 0)
+    _ir_emit(fc, OP_STORE, 0, tsp, secsp, 8)
+    let eight = _const_v(fc, 8)
+    let nsp = _vnew(fc)
+    fc.vty.set(nsp, TY_INT)
+    _ir_emit(fc, OP_ADD, nsp, tsp, eight, 0)
+    _ir_emit(fc, OP_STORE, 0, nsp, nsec, 8)
+    let z0 = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    _elf_syscall(fc, 35, tsp, z0, z1, _const_v(fc, 0))
+    let sd = _vnew(fc)
+    fc.vty.set(sd, TY_INT)
+    _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
+    return sd
 }
 
 /// v4.233：`fs_mkdir(path) -> int` —— 建目录（已存在也算成功）。
@@ -22465,12 +22667,48 @@ fn _elf_write(code: vec[int], fd: int, buf_reg: int, len_reg: int) {
 }
 
 /// 入口：调 main，把返回值交给 exit_group。
+/// `mov [rip + bss + off], src` —— **RIP 相对**写 bss 槽。
+///
+/// 不能用 `mov [disp32], rax`（`48 89 04 25 <disp32>`，绝对寻址）：
+/// `FK_BSS` 的回填口径是 `target - (pos + 4)`，那是 **RIP 相对**的
+/// 相对量。两者混用会写到一个完全无关的地址上 —— v4.235 第一版就是
+/// 这样，症状是 ELF 程序**在入口就崩**，连 `print("a")` 都不输出。
+fn _mov_bss_store(ctx: Ctx, off: int, src: int) {
+    let code: vec[int] = ctx.code
+    _rex2(code, 1, src, 5)
+    _b(code, 0x89)
+    _b(code, 0x05)                          // ModRM: mod=00 reg=src rm=101 (rip)
+    let f = len(code)
+    _w32(code, 0)
+    _addfix(ctx.fixes, f, off, FK_BSS)
+}
+
 fn _gen_entry_elf(ctx: Ctx) {
     let code: vec[int] = ctx.code
     if ctx.is_lib == 1 {
         _ret(code)
         return
     }
+    // v4.235：Linux 启动 ABI —— `_start` 处 `rsp` 指向 argc，`rsp+8` 起是
+    // argv[]（以 NULL 结尾），再往后是 envp[]。
+    //
+    // **必须在 `sub rsp` 之前读**，之后 rsp 就变了。两个值存进 bss，
+    // 供 `args()` 的 ELF 实现（`_qlm_args_elf`）在任意时刻取用。
+    // 写 bss 用 `_mov_bss_store`（RIP 相对 + `FK_BSS`），与 `OP_BSSADDR`
+    // 同一套重定位口径。
+    _mov_load32(code, RAX, RSP, 0)         // eax = [rsp] = argc（零扩展）
+    _mov_bss_store(ctx, ARGC_BSS_OFF, RAX)
+    // **argv 是 `rsp + 8` 这个地址本身，不是 `[rsp+8]`。**
+    //
+    // 内核的启动栈布局是 `argc | argv[0] | argv[1] | … | NULL | envp…`，
+    // 所以 `argv`（`char**`）等于 `rsp + 8`；`[rsp+8]` 是 `argv[0]`，
+    // 也就是程序名那个 `char*`。
+    //
+    // v4.235 第一版写成 `_mov_load(RAX, RSP, 8)`（多解了一层），
+    // 于是 `args()[0]` 拿到的是**程序名头 8 个字节的内容**当指针用 ——
+    // 症状是打印出一个像 `/tmp/t_a` 的整数，随后解引用就 SIGSEGV。
+    _lea_rm(code, RAX, RSP, 8)
+    _mov_bss_store(ctx, ARGV_BSS_OFF, RAX)
     _sub_rsp(code, 0x28)
     let p = _call_rel(code)
     _addfix(ctx.fixes, p, -1, 0)           // id -1 = main
@@ -24690,6 +24928,24 @@ fn _is_blank(c: int) -> bool {
 /// 定义 `fn args()` 也不撞（那时 `_fn_index` 能找到，走用户函数）。
 const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> vec[str] {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out\n}\n"
 
+/// ELF 侧的 `args()` 预置实现（v4.235）。
+///
+/// 与 `ARGS_PRELUDE`（PE）只差**取命令行那一步**：
+///   · PE  ：`GetCommandLineA()` 拿一整行，跳过 argv[0]，按空白/引号自己切分；
+///   · ELF ：内核在 `_start` 栈顶已经给了 (argc, argv)，入口把它存进 bss
+///           （`ARGC_BSS_OFF` / `ARGV_BSS_OFF`，见 `_gen_entry_elf`）。
+///           这里直接按 `argc` 遍历 `argv[1..]` —— **不需要再切分**，
+///           引号和空白内核已经处理好了。
+///
+/// 返回值口径与 PE 侧一致：**跳过 argv[0]**（程序名）。
+/// 所以 `prog a b` 两边都返回长度 2 的 `["a", "b"]`。
+///
+/// 为什么用 `_qlm_argc()` / `_qlm_argv_at(i)` 两个内建，而不是让预置代码
+/// 直接读 bss：`.bss` 的地址只有 `OP_BSSADDR` 能算，而那是编译器内部
+/// opcode，用户源码写不出来。做成内建正好 —— 它们不是给用户用的，
+/// 名字带 `_qlm_` 前缀，也不在 `docs/02-language.md` 的内建表里。
+const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> vec[str] {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out\n}\n"
+
 /// 把预置源码 lex 出来的 token **前置**拼进目标流（v3.56）。
 ///
 /// 做法是"存旧 → 清空 → 先填预置、再填旧"：`vec` 是共享句柄，
@@ -24699,7 +24955,13 @@ const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdli
 /// 旧流的 `T_EOF` 留在最后 —— `parse` 靠它收尾。
 fn _prepend_args_prelude(toks: vec[Tok]) {
     let pre = vec[Tok].new(256)
-    lex(ARGS_PRELUDE, pre)
+    // v4.235：按 target 选预置实现。ELF 侧内核已经切好 argv，不需要
+    // 再解析一整行命令行（那在 Linux 上根本没有 GetCommandLineA 可调）。
+    if _cur_target() == 1 {
+        lex(ARGS_PRELUDE_ELF, pre)
+    } else {
+        lex(ARGS_PRELUDE, pre)
+    }
     let old = vec[Tok].new(256)
     let mut i = 0
     while i < len(toks) {

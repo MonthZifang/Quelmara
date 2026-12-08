@@ -33,4 +33,25 @@ fn main() {
 
     // 6) 删完再查：0
     print(file_exists("/tmp/qlm_s51_a.txt"))
+
+    // 7) read_text 的 ELF 实现（v4.235）：写进去再原样读回来
+    let rp = "/tmp/qlm_s51_r.txt"
+    write_text(rp, "roundtrip")
+    let t = read_text(rp)
+    print(len(t))                 // 9
+    print(t == "roundtrip")       // true
+    print(t)                      // roundtrip
+
+    // 8) 空文件：长度 0，内容空串
+    write_text(rp, "")
+    let e = read_text(rp)
+    print(len(e))                 // 0
+    print(e == "")                // true
+
+    // 9) 读回来的内容能参与字符串运算（不是只有长度对）
+    write_text(rp, "abc")
+    let u = read_text(rp)
+    print(substr(u, 1, 2))        // bc
+    print(u + "!")                // abc!
+    fs_remove(rp)
 }

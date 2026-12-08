@@ -6823,3 +6823,38 @@ qlmc 的 vec 全部在 AST 层展开、IR 里没有 vec opcode。详见
 **边界**：`target_os()` 只帮"选对常量"。`@ffi` 在 ELF 上、`syscall` 在 PE
 上都是**声明期硬失败**，那种情况仍然要拆文件（见 `02-language.md` §7.6）。
 Mach-O 路径返回 2（qlmc 只产 PE/ELF）。
+
+### v4.235：统一核心第四步 —— 收掉 Linux 侧最后四个"隐式 PE 依赖"
+
+`07-gaps.md` §5 记着一条债：`thread_yield`/`sleep_ms`/`read_text`/`args`
+在 ELF 后端 segfault。四个内建同一个病根 —— **lowering 无条件发
+`OP_CALLIAT <Win32 IAT 槽>`，而 ELF 的 IAT 表里没有那些槽**。
+不是"不支持"，是编译期说能编、运行期直接崩，属于最坏的一种平台差异。
+
+| 内建 | 以前（ELF） | 现在（ELF） |
+|---|---|---|
+| `read_text` | SIGSEGV（`CreateFileA`） | `openat` / `read` / `close` |
+| `thread_yield` | SIGSEGV（`SwitchToThread`） | `sched_yield`(24) |
+| `sleep_ms` | SIGSEGV（`Sleep`） | `nanosleep`(35) + `timespec` |
+| `args` | SIGSEGV（`GetCommandLineA`） | 内核给的 `argc` / `argv` |
+
+**`read_text` 照抄 stage-0 的口径**（固定 1 MiB 缓冲 + 单次 `read`）。
+v4.233 那版以为必须"两趟扫描"或给 IR 加 `vec` 一族 opcode —— 其实不必，
+stage-0 从 v3.x 起就有 1 MiB 上限，两侧本来就该一致。教训：
+**统一核心的第一步是去读另一侧的实现，而不是先想"正确的做法是什么"。**
+
+顺带修了一个死代码 bug：v4.233 写的 `_bi_read_text_dispatch` 从来没被调用
+过 —— `_lower_builtin` 里更早有一条 `if bn == "read_text"` 把它拦走了。
+
+| 项 | 结果 |
+|---|---|
+| `s51_fs`（扩到 16 组，含 `read_text` 往返/空文件/字符串运算） | 两侧**逐行一致** |
+| 新夹具 `s52_rtelf`（11 组） | 两侧**逐行一致** |
+| `run_native_tests.sh` | **PASS=134 FAIL=0** |
+| 差分 | **PASS=142 FAIL=0** |
+| 自举不动点 | **PASS**（876544 B，45/45 组，2 组跳过） |
+
+**两个坑**：① `mov [disp32], rax` 是绝对寻址，而 `FK_BSS` 按 RIP 相对回填
+—— 混用会让 ELF 程序在入口就崩，连第一行都不输出；② `argv` 是 `rsp+8`
+这个地址本身，不是 `[rsp+8]`（后者是 `argv[0]`）—— 多解一层会把程序名的
+前 8 个字节当指针用。详见 `versions/v4.235/CHANGELOG.md`。

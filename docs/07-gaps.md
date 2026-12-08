@@ -165,6 +165,22 @@ v3.25 去核实，那句话**不成立**，分三步：
 
 夹具 `tests/t176_slot0_share.qma` 钉住这个语义。
 
+### 4.3 `read_text` 的 1 MiB 上限（两侧一致，**未修**）
+
+`read_text(path)` 的缓冲**固定 1 MiB、单次 `read`**，超过部分被截断，
+不报错。stage-0 的 POSIX 分支从 v3.x 起就是这个口径，qlmc 的 ELF 侧
+v4.235 照抄同一口径 —— **两侧一致**是统一核心的硬要求，所以没有顺手
+做成"更好"（那会让差分测试在 >1 MiB 的文件上分叉）。
+
+要真修，得让 IR 认识 vec（`vec_new` / `vec_push` / `vec_get` 一族
+opcode + 分配器支持），或者做"两趟读"（先量长度再读）。后者对
+**不可 seek 的输入**（管道、`/dev/stdin`）不成立，而 `read_text` 的
+路径参数完全可能是 `/dev/stdin`。两条路都属于「第二阶段：编译器架构」，
+不该顺路塞进来。
+
+**实际影响**：静态站点、配置、源码、JSON 资源都在 1 MiB 以内；
+真需要读大文件用 `file_size` + `mem_alloc` + `syscall(0, ...)` 自己读。
+
 ## 5. 性能专项
 
 按"赢回幅度 / 成本"排序：
@@ -180,7 +196,7 @@ v3.25 去核实，那句话**不成立**，分三步：
 | **SSE2 自动向量化（b61/b48/b52 的 ISA 例外）** | ⚠️ **v4.226 评估：收益上界 1.7–2.0×，但成本与风险不匹配，暂不做**。本机实测（`-fno-tree-vectorize` 对照）：`b61` qlmc/标量C = **1.03**、`b48` = **1.00**、`b52` = **1.26** —— 差距确实**全部**来自 gcc 的 AVX2 自动向量化，qlmc 的标量代码与 gcc 标量版同速。上界：`b61` 1.98×、`b48` 1.68×、`b52` 2.12× | **为什么暂不做**：① qlmc 的优化层**没有循环信息**（`_opt_*` 只在"降级后、分配前"跑，设计上明确排除需要支配关系/循环信息的 pass，见 §4 优化层注释）；② 现成的 `@simd` 只认**四种固定语句形状**（`acc += a[i]` / `acc += a[i]*b[i]`，int/f64 各一），文档 §8.2 明写"不是向量化器"，且**只接受定长数组 `[N]T`，不接受 `vec`** —— 而三个基准用的都是 `vec.get()`；③ 真正做 pass 要新增"识别循环 + 证明无别名 + 生成向量循环 + 标量尾"四件事，而 §5 已记录 LICM 两次实现都因**插入机制不安全**而撤回（`b28` SIGSEGV），同一套插入机制正是向量化要复用的。**重启条件**：先有可靠的循环识别与插入机制（`_licm_inv2` 那条的重启条件），再谈向量化 |
 
 | **`_licm_inv2` 恒返回 0 → LICM 是个死 pass** | ⚠️ **v4.174 发现但未启用**（见下）。`_opt_licm` 在流水线里（v2.59 起"默认开启"），但它对每个候选都要求 `_licm_inv2(...) == 1`，而那个函数**只有失败分支返回 0，走到末尾（= 判据全过）也是 `return 0`** —— 于是一条也提不出去。不崩、不报警、不动 IR，所以自举/差分/覆盖率全部照常 PASS | **不能简单把末尾改成 `return 1`**：v4.174 实测那样改之后 `b28_matrix` 直接 **SIGSEGV**（exit 139）。说明这套保守判据虽然"证明了不变"，但**插入机制**（`_ir_insert` + 手工改 `vstart/vend`）在嵌套循环/多处使用下仍然不安全 —— 这与 §5 里 LICM 那行记的"两次实现都撤回"是同一类问题。**重启条件**：先把插入机制写成"冻结扫描区间 + 重算全部区间"（而不是边扫边插），并配一个 `b28/b11/b1_int/b9_json` 四项的 checksum 门禁 |
-| **统一核心（`std/ucore.qma`）✅ v4.86** | 用户只调 `ucore_sum(...)` 一个入口，运行时把全部核当一个核用。本机 4 核效率 **0.72–0.74**；同机 C+pthread 对照只有 **0.60**（Quelmara 更高） | 0.8 达不到是**硬件属性**：Celeron J1900 是 4 个共享 1 MB L2 的 Silvermont 核，同频集算时前端与 L2 带宽就是瓶颈。夹具断言诚实版本 `eff(usable) >= 0.8`（usable = 曲线里仍 ≥0.8 的最大 nw，本机 2–3）。**边界**：区间 kernel 必须**可加分解**（`k(lo,m)+k(m,hi)==k(lo,hi)`），滚动哈希/LCG 不满足 → 用 `ucore_map_sum` 逐元素接口。另记：qlmc 无 `parfor`/`cores()`/`syscall` 内建；`thread_yield`/`sleep_ms`/`read_text`/`args` 在 ELF 后端 segfault（走 Win32 IAT） |
+| **统一核心（`std/ucore.qma`）✅ v4.86** | 用户只调 `ucore_sum(...)` 一个入口，运行时把全部核当一个核用。本机 4 核效率 **0.72–0.74**；同机 C+pthread 对照只有 **0.60**（Quelmara 更高） | 0.8 达不到是**硬件属性**：Celeron J1900 是 4 个共享 1 MB L2 的 Silvermont 核，同频集算时前端与 L2 带宽就是瓶颈。夹具断言诚实版本 `eff(usable) >= 0.8`（usable = 曲线里仍 ≥0.8 的最大 nw，本机 2–3）。**边界**：区间 kernel 必须**可加分解**（`k(lo,m)+k(m,hi)==k(lo,hi)`），滚动哈希/LCG 不满足 → 用 `ucore_map_sum` 逐元素接口。另记：qlmc 无 `parfor`/`cores()`/`syscall` 内建；~~`thread_yield`/`sleep_ms`/`read_text`/`args` 在 ELF 后端 segfault（走 Win32 IAT）~~ ✅ **v4.235 全部收掉**：`read_text` → `openat/read/close`；`thread_yield` → `sched_yield`；`sleep_ms` → `nanosleep`；`args` → 内核给的 `argc`/`argv`。病根是 lowering 无条件发 `OP_CALLIAT <Win32 IAT 槽>`，而 ELF 的 IAT 表里没有那些槽 —— 见 `06-status.md` 的 v4.235 段与 `versions/v4.235/CHANGELOG.md` |
 | ~~接收侧 O(n²) 字符串拼接~~ | ✅ **v3.09 已做**：六个接收函数改缓冲区累积，4 MB / 4 KB 分块从 `heap_limit_mb exceeded` 变成 **75 ms**，4 MB / 64 KB **191 → 80 ms（2.4×）**。数字见 `06-status.md` §3.64 | 不是算法改造，是「别每轮复制已累计的全部数据」。**v3.07 在发送侧修过同一个坑**（`str_ptr` 零拷贝），当时接收侧没跟上——`t164` 用 64 KB 分块掩盖了它。教训：**验证 O(n²) 要用最坏形状（最小分块 + 最大负载），不是默认形状** |
 | ~~HTTP 客户端接收 O(n²)~~ | ✅ **v3.12 已做**：`std/httpc_net` 的接收循环是**两层** O(n²)（每轮 `buf + part` + 每轮整段 `httpc_parse_response`），`_dechunk` 还有第三层（逐块 `body + slice`）。2 MB 响应即 `heap_limit_mb exceeded`；改后可扩容缓冲 + 头块只解析一次 + 增量 chunk 状态机，**2 MB 28 ms / 8 MB 45 ms**，1 MB→8 MB 线性。数字见 `06-status.md` §3.66 | 与 v3.09 同一个坑，`std/net` 修完**没有横向扫一遍同形状**。教训：修完一类缺陷要 grep 整个 `std/` 找 `x = x + part`（本次就是这么找到的）。**另一个教训**：第一版增量状态机把 `pos` 当"下一个 size 行起点"，跨 recv 边界的大块会重复搬——7 字节的老用例全绿也看不出来。**验证增量状态机要用跨边界的形状** |
 | ~~`std/tls_net` 的两处 O(n²) 残党~~ | ❌ **v3.16 实测：不值得动**（`build/probe_tls_recv.qma`） | `tls_recv_exact` 的 `out = out + part`（第 40 行）与 `tls_connect` 的 `buf = buf + hdr + body`（第 74 行）。复刻同一形状实测：16 KB → **0 ms**、64 KB → **0 ms**、128 KB → **0 ms**、256 KB → **2 ms**。262 KB 已经是 TLS 的最坏情况（记录上限 16 KB+256、握手最多 16 轮），**2 ms 完全可接受**。形状确实是同一个，谁把记录上限或握手轮数调大才会踩 —— 那时再收口（把 v3.12 的 `_bappend` 抽成 `std/mem` 的公共工具复用） |

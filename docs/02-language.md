@@ -859,7 +859,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `print(x)` | 输出 + 换行，接受 int/str/f64/bool |
 | `eprint(x)` | 输出到 stderr |
 | `exit(code)` | 退出进程。`code` 可以是字面量也可以是**运行期值**（v2.13 修：此前 vreg 号被当立即数，`exit(变量)` 静默退 0，见 `07-gaps.md` §7.16） |
-| `args()` / `arg(i)` | 命令行参数（`args()[0]` 起） |
+| `args()` / `arg(i)` | 命令行参数（`args()[0]` 起，**不含程序名**）。v4.235 起 Linux 侧也可用：内核给的 `argc`/`argv` 直接取，不再自己切分命令行 —— 所以带空格的参数在两侧都保持完整 |
 | `cores()` | 物理核数 |
 | `assert(cond, msg)` | 失败 → stderr + 退出码 1 |
 
@@ -969,8 +969,8 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `now_ns()` | 单调纳秒（墙钟时间，含等待）。**ELF 后端 v4.224 起用 rdtsc + 一次性校准**（约 25 ns/对），PE 用 QPC；首次调用会花约 2 ms 校准，校准不在任何 `t1-t0` 计时区里 |
 | `cpu_ns()` | **进程累计 CPU 时间**纳秒（内核+用户态）；与 `now_ns` 的比值就是"这段时间有多少在真跑" |
 | `wall_ms()` | 墙钟 Unix epoch 毫秒 |
-| `sleep_ms(n)` | 睡眠 |
-| `read_text(path)` / `write_text(path, s)` | 文本读写 |
+| `sleep_ms(n)` | 睡眠。v4.235 起 Linux 侧走 `nanosleep`（以前无条件调 Win32 `Sleep`，ELF 上 SIGSEGV） |
+| `read_text(path)` / `write_text(path, s)` | 文本读写。v4.235 起 `read_text` 在 Linux（native/arm64）上也可用。**上限 1 MiB**：缓冲固定 1 MiB、单次 `read`，超过部分被**截断**（不报错）。这是 stage-0 从 v3.x 起就有的口径，两侧一致（见 `07-gaps.md` §4.3） |
 | `file_exists(path)` / `file_size(path)` | 文件查询 |
 | `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（**mkdir 幂等**：已存在也返回 0）。v4.233 起 `fs_mkdir`/`fs_remove` 在 Linux（native/arm64）上也可用；`fs_remove` 只删文件 |
 | `read_asset(name)` | 读 `[src].asset` 根下的资源（编译期嵌入） |

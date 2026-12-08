@@ -1,0 +1,47 @@
+// s52_rtelf —— ELF 侧的三个"隐式 PE 依赖"内建（v4.235）
+//
+// `thread_yield` / `sleep_ms` / `args` 以前在 qlmc 的 ELF 后端上**无条件**
+// 发 `CALLIAT <Win32 IAT 槽>` —— 而 ELF 的 IAT 表里根本没有那些槽，
+// Linux 上编译出来的程序一调就是 SIGSEGV。
+//
+// 本夹具钉住三件事：
+//   1) 三个内建都能跑（不崩）；
+//   2) `args()` 跳过 argv[0]、保留带空格的单个参数；
+//   3) `sleep_ms` 真的等了（用 `now_ns` 量，不是只看不崩）。
+//
+// 判据是**逐行比对**（不是 rc=0）：崩也是非 0 退出，但输出会缺行。
+//
+// `args()` 的内容依赖命令行，所以 run_native_tests.sh 传固定参数：
+//   ./s52_rtelf.elf alpha "b c" delta
+// qmp:platform elf
+module s52
+
+fn main() {
+    // 1) thread_yield：连调三次不能崩
+    thread_yield()
+    thread_yield()
+    thread_yield()
+    print(1)
+
+    // 2) sleep_ms：量真实耗时（下限 10 ms，上界放宽到 2 s 防跑飞）
+    let t0 = now_ns()
+    sleep_ms(10)
+    let dt = (now_ns() - t0) / 1000000
+    print(dt >= 10)
+    print(dt < 2000)
+
+    // 3) sleep_ms(0) 立刻返回
+    sleep_ms(0)
+    print(2)
+
+    // 4) args()：跳过 argv[0]，只留真参数
+    let a = args()
+    print(len(a))          // 3
+    print(a[0])            // alpha
+    print(a[1])            // b c   ← 带空格的单个参数
+    print(a[2])            // delta
+
+    // 5) 参数能参与字符串运算（不是只有长度对）
+    print(a[0] + "!")      // alpha!
+    print(substr(a[1], 0, 1))   // b
+}

@@ -486,10 +486,25 @@ want=$(printf '1\nok\n3\n1\nabcdef6')
 $NAT build tests/selfhost/s51_fs.qma -o build/nat_fs >/dev/null 2>&1 \
   && ok "文件系统内建：native 编译通过" || bad "文件系统内建：native 编译失败"
 out=$(timeout 60 ./build/nat_fs 2>&1); rc=$?
-want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0')
+want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0\n9\ntrue\nroundtrip\n0\ntrue\nbc\nabc!')
 [ $rc -eq 0 ] && [ "$out" = "$want" ] \
-  && ok "文件系统内建：mkdir 幂等 / write / 覆盖 / exists / remove 9 组全过" \
+  && ok "文件系统内建：mkdir 幂等 / write / 覆盖 / exists / remove / read_text 16 组全过" \
   || bad "文件系统内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
+# v4.235：ELF 侧三个"隐式 PE 依赖"内建（thread_yield / sleep_ms / args）
+#
+# 这三个以前在 qlmc 的 ELF 后端上**无条件**发 `CALLIAT <Win32 IAT 槽>`，
+# 而 ELF 的 IAT 表里没有那些槽 —— Linux 上编译出来的程序一调就 SIGSEGV。
+#
+# 判据是**逐行比对**且**传固定命令行**：`args()` 的内容依赖参数，
+# 所以要钉住「跳过 argv[0]」和「带空格的单个参数不被拆开」两件事。
+$NAT build tests/selfhost/s52_rtelf.qma -o build/nat_rtelf >/dev/null 2>&1 \
+  && ok "ELF 运行时内建：native 编译通过" || bad "ELF 运行时内建：native 编译失败"
+out=$(timeout 60 ./build/nat_rtelf alpha "b c" delta 2>&1); rc=$?
+want=$(printf '1\ntrue\ntrue\n2\n3\nalpha\nb c\ndelta\nalpha!\nb')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "ELF 运行时内建：thread_yield / sleep_ms / args 11 组全过" \
+  || bad "ELF 运行时内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
