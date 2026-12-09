@@ -1,0 +1,42 @@
+// s59_f64coerce —— `let x: f64 = <int 表达式>`（v4.246）
+//
+// 声明是 f64、但右边整个在 int 域求值时，以前 `_lower_into` 直接落到
+// `_lower_into_raw`，把变量的**声明类型 f64 覆盖成 int**：
+//   · `E_VAR` 分支 → `vty.set(dst, TY_INT)`
+//   · `E_BIN` 分支 → `_emit_bin` 只看操作数类型（两个都是 int），返回 TY_INT
+//
+// 值其实算对了（`7` 的位模式解出来确实是 `7.0`），但变量类型变成 int，
+// `print(g)` 按整数打印 —— 实测输出 `4619567317775286272`。
+// **静默错误值，比崩溃危险。**
+module s59
+
+fn main() {
+    // 1. int 变量直接赋给 f64
+    let a = 7
+    let b: f64 = a
+    print(b)
+
+    // 2. 两个 int 相加赋给 f64
+    let c: f64 = a + 1
+    print(c)
+
+    // 3. 两个 int 相乘
+    let d: f64 = a * 2
+    print(d)
+
+    // 4. 字面量 int
+    let e: f64 = 7
+    print(e)
+
+    // 5. 声明 f64，右边本来就是 f64（不该重复转换）
+    let f: f64 = 1.5
+    print(f)
+
+    // 6. 转换后参与 f64 运算
+    let g: f64 = a
+    print(g / 2.0)
+
+    // 7. 负数
+    let h: f64 = 0 - a
+    print(h)
+}

@@ -7952,6 +7952,31 @@ fn _lower_into(fc: FnCtx, nid: int, dst: int) {
     // 之后再看 `vty` 就晚了 —— 截断会整个失效（v3.91 第一版实测：
     // `let a: u8 = 300` 打 300 而不是 44）。
     let dty = fc.vdecl.get(dst)
+    // v4.246：**声明是 `f64`、但右边整个在 int 域求值**时必须显式转换。
+    //
+    // `let g: f64 = n`（n 是 int）与 `let d: f64 = b + 1`（两个 int 相加）
+    // 都走这里。以前直接落到 `_lower_into_raw`：
+    //   · `E_VAR` / 默认分支 → `fc.vty.set(dst, TY_INT)`，把变量的**声明
+    //     类型 f64 覆盖成 int**；
+    //   · `E_BIN` 分支 → `_emit_bin` 只看**操作数**类型（两个都是 int），
+    //     走加法路径返回 TY_INT，同样把 dst 改成 int。
+    // 结果：值其实算对了（`7` 的位模式解出来确实是 `7.0`），但变量类型
+    // 变成 int，`print(g)` 按整数打印 —— 实测输出 `4619567317775286272`。
+    // **静默错误值**，比崩溃危险。
+    //
+    // 修法：声明是 f64 就先求值，再按需 `OP_ITOF` 转成 f64 写进 dst。
+    if dty == TY_F64 {
+        let t = _lower_expr(fc, nid)
+        let et = fc.vty.get(t)
+        if et == TY_F64 {
+            _ir_emit(fc, OP_MOV, dst, t, 0, 0)
+        } else {
+            let cv = _to_f64(fc, t)
+            _ir_emit(fc, OP_MOV, dst, cv, 0, 0)
+        }
+        fc.vty.set(dst, TY_F64)
+        return
+    }
     _lower_into_raw(fc, nid, dst)
     let bits = _ty_narrow_bits(dty)
     if bits > 0 {

@@ -588,6 +588,18 @@ want=$(printf '42\n42\n31\n7\n40')
   && ok "闭包返回值：块尾表达式 / 显式 return / 多语句 / void / 块尾调用 5 组全过" \
   || bad "闭包返回值 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.246：`let x: f64 = <int 表达式>` 的类型强制
+#
+# 声明是 f64、右边整个在 int 域求值时，以前变量的声明类型被覆盖成 int，
+# 值算对了但 print 按整数打印位模式（实测 4619567317775286272）。
+$NAT build tests/selfhost/s59_f64coerce.qma -o build/nat_f64coerce >/dev/null 2>&1 \
+  && ok "f64 强制转换：native 编译通过" || bad "f64 强制转换：native 编译失败"
+out=$(timeout 60 ./build/nat_f64coerce 2>&1); rc=$?
+want=$(printf '7\n8\n14\n7\n1.5\n3.5\n-7')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "f64 强制转换：变量 / 加法 / 乘法 / 字面量 / 已是 f64 / 运算 / 负数 7 组全过" \
+  || bad "f64 强制转换 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
