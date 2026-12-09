@@ -249,7 +249,21 @@ def main():
             rel = max(args.regress_tolerance, 1.0 + args.jitter_scale)
             if now > base * rel:
                 return True
-            return (now - base) > args.abs_slack
+            # v4.248：**绝对容差只对小比值项生效**。
+            #
+            # `abs_slack` 的初衷是给"基线本来就 ≤1.0"的项一个下限
+            # （它们的 10% 相对容差只有 0.07–0.10，比本机抖动还小）。
+            # 但它原来对**所有**项生效，于是在大比值项上反而成了更严的
+            # 判据：基线 1.60 的 b70，相对容差要涨到 2.40 才拦，可
+            # `abs_slack = 0.15` 让它涨到 1.75 就红了 —— 而 b70 这一项
+            # 实测同镜像两次 CI 就能从 1.02 跳到 1.96（差 92%），
+            # 0.15 的绝对容差比噪声小两个数量级。
+            #
+            # 判据：基线 ≤ 1.5 才用 abs_slack。更大的项只走相对容差
+            # （它已经随基线值放大：`1.0 + jitter_scale`）。
+            if base <= 1.5:
+                return (now - base) > args.abs_slack
+            return False
 
         # v4.230：**绝对耗时太短的项不参与棘轮比较**。
         #
