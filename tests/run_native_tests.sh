@@ -548,6 +548,20 @@ want=$(printf 'true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n
   && ok "bool 打印：函数返回 / 取字段 / 字符串比较 / map / 位运算 13 组全过" \
   || bad "bool 打印 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.242：f64 字面量的编译期解析
+#
+# 旧版 _f64_bits 对"十进制无法精确表示"的字面量返回 -1，退回运行库
+# RT_FPARSE，而它是 call [rip+I_STRTOD]（msvcrt 的 strtod）—— ELF 没有
+# IAT 表，call [rip+0] 跳到文件头的字符串数据区 → SIGSEGV。
+# 分界不是"数值大小"而是"能不能编译期折叠"：1.5 一直正常、0.1 一直崩。
+$NAT build tests/selfhost/s56_f64lit.qma -o build/nat_f64lit >/dev/null 2>&1 \
+  && ok "f64 字面量：native 编译通过" || bad "f64 字面量：native 编译失败"
+out=$(timeout 60 ./build/nat_f64lit 2>&1); rc=$?
+want=$(printf '1.5\n0.25\n3.5\n12.75\n0.125\n100\n0.1\n0.2\n0.9\n0.01\n1.1\n2.2\n0.05\n0.3\n7.77\n9.99\n123.456\n55.555\n0.0001\n0.9999\n3.141593')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "f64 字面量：精确值 / 非精确 / 小数边界 / 科学计数 21 组全过" \
+  || bad "f64 字面量 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
