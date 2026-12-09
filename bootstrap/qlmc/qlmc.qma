@@ -1835,6 +1835,55 @@ fn _collect_stmt_names(p: P, head: int, out: vec[int]) {
     }
 }
 
+/// 收集循环体里所有 **`x += ...` 形态**的变量名 id（v4.244）。
+///
+/// `+=` 在解析期就被展开成 `S_ASSIGN(x, E_BIN(P_PLUS, E_VAR(x), rhs))`，
+/// 原始的 `+=` 记号已经丢了 —— 但那个**形状**是唯一的，据此反推即可。
+///
+/// 只认"整个 `+=` 赋值的左操作数就是 x 本身"这一种形态（`p.nodes.get(nd.b).b`
+/// 是 `rhs`，`.c` 必须是 `E_VAR(x)`）。`x = y + 1` 这种普通赋值不匹配。
+///
+/// 用途：`parfor` 的**隐式归约**（`02-language.md` 第 755 行写着
+/// "归约算子目前只认 `+=`"，stage-0 也是这么实现的）。qlmc 之前只认
+/// 显式的 `reduce x` 子句，同一份源码在两边一个编不过 —— 见 07-gaps §4.7。
+fn _collect_pluseq(p: P, head: int, out: vec[int]) {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = p.nodes.get(cur)
+        if nd.op == S_ASSIGN && nd.b >= 0 {
+            let b = p.nodes.get(nd.b)
+            if b.op == E_BIN && b.a == P_PLUS {
+                let l = p.nodes.get(b.b)
+                if l.op == E_VAR && l.a == nd.a {
+                    if _vec_has_i(out, nd.a) == 0 { out.push(nd.a) }
+                }
+            }
+        }
+        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
+           nd.op == S_FOREACH || nd.op == S_PARFOR {
+            _collect_pluseq(p, nd.n, out)
+        }
+        cur = nd.nx
+    }
+}
+
+/// 收集循环体里**声明**的局部变量（`let`），用来把"归约变量"与
+/// "循环体自己的临时变量"区分开。
+fn _collect_let_names(p: P, head: int, out: vec[int]) {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = p.nodes.get(cur)
+        if nd.op == S_LET {
+            if _vec_has_i(out, nd.a) == 0 { out.push(nd.a) }
+        }
+        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
+           nd.op == S_FOREACH || nd.op == S_PARFOR {
+            _collect_let_names(p, nd.n, out)
+        }
+        cur = nd.nx
+    }
+}
+
 fn _vec_has_i(v: vec[int], x: int) -> int {
     let n = len(v)
     let mut i = 0
@@ -1871,12 +1920,21 @@ fn _p_is_fn_name(p: P, nid: int) -> int {
 fn _parfor_check_captures(p: P, pos: vec[int], loopname: int, red: int, body: int) {
     let mut fv = vec[int].new(8)
     _collect_stmt_names(p, body, fv)
+    // v4.244：**循环体自己 `let` 出来的变量不算外部引用**。
+    //
+    // 以前没有这一步，`parfor i in 0..5 { let d = i * 2  t += d }` 会把
+    // `d` 判成"外部变量"而拒绝 —— 而 stage-0 是正常编译的（输出 20）。
+    // 这是隐式 `+=` 归约落地时才暴露出来的，因为在此之前这种写法
+    // 根本走不到这里（早被 `red < 0` 那条挡住了）。
+    let mut lets = vec[int].new(4)
+    _collect_let_names(p, body, lets)
     let mut q = 0
     while q < len(fv) {
         let nmv = fv.get(q)
         let mut isfree = 1
         if nmv == loopname { isfree = 0 }
         if red >= 0 && nmv == red { isfree = 0 }
+        if _vec_has_i(lets, nmv) == 1 { isfree = 0 }
         if _p_is_fn_name(p, nmv) == 1 { isfree = 0 }
         if isfree == 1 {
             _fail(p, pos, "parfor 的循环体不能引用外部变量 `"
@@ -2899,6 +2957,32 @@ fn _stmt(p: P, pos: vec[int]) -> int {
             red = _name_id(p, ra.s)
         }
         let body = _block(p, pos)
+        // v4.244：**隐式 `+=` 归约**。
+        //
+        // `02-language.md` 第 755 / 1191 行写着「归约算子目前只认 `+=`」，
+        // stage-0 也是这么实现的（`parfor i in 0..n { total += i }`）。
+        // 而 qlmc 之前只认显式的 `reduce total` 子句 —— 同一份源码在两边
+        // 一个编得过、一个编不过。v4.244 让 qlmc 也接受隐式形态。
+        //
+        // 检测方法与 stage-0 同构：找出循环体里所有 `x += ...` 的变量，
+        // 排除循环体**自己声明**的局部变量，剩下的就是归约变量。
+        // 只支持**一个**归约变量（多变量归约在 stage-0 里也没实现，
+        // 它只取 `sorted(...)` 的第一个之外的会报错）。
+        if red < 0 {
+            let mut peq = vec[int].new(4)
+            _collect_pluseq(p, body, peq)
+            let mut lets = vec[int].new(4)
+            _collect_let_names(p, body, lets)
+            let loopnid = _name_id(p, nm.s)
+            let mut r = 0
+            while r < len(peq) {
+                let cand = peq.get(r)
+                if cand != loopnid && _vec_has_i(lets, cand) == 0 {
+                    red = cand
+                }
+                r = r + 1
+            }
+        }
         // v4.100：先给"引用了外部变量"一个明确诊断（而不是降低期的
         // 模糊"未定义变量"）。
         _parfor_check_captures(p, pos, _name_id(p, nm.s), red, body)

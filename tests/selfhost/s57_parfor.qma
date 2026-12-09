@@ -1,0 +1,58 @@
+// s57_parfor —— parfor 的隐式 `+=` 归约（v4.244）
+//
+// `02-language.md` 第 755 / 1191 行写着「归约算子目前只认 `+=`」，
+// stage-0 也是这么实现的。而 qlmc 之前**只认显式的 `reduce x` 子句** ——
+// 同一份源码在两边一个编得过、一个编不过：
+//
+//   parfor i in 0..10 { total += i }          // stage-0 ✅ / qlmc ❌
+//   parfor i in 0..10 reduce total { ... }    // stage-0 ❌ / qlmc ✅
+//
+// v4.244 让 qlmc 也接受隐式形态（`reduce` 子句保留为兼容写法）。
+//
+// 判据是**逐行比对** stage-0。
+module s57
+
+fn main() {
+    // 1. 基本归约
+    let mut s = 0
+    parfor i in 0..10 {
+        s += i
+    }
+    print(s)
+
+    // 2. 循环体自己的 let（不能被判成"外部引用"）
+    let mut t = 0
+    parfor i in 0..5 {
+        let d = i * 2
+        t += d
+    }
+    print(t)
+
+    // 3. 归约表达式更复杂
+    let mut u = 0
+    parfor i in 1..5 {
+        u += i * i
+    }
+    print(u)
+
+    // 4. 普通 for 不受影响
+    let mut v = 0
+    for i in 0..5 {
+        v += i
+    }
+    print(v)
+
+    // 5. 空区间（0 次迭代）
+    let mut w = 0
+    parfor i in 0..0 {
+        w += i
+    }
+    print(w)
+
+    // 6. 单元素区间
+    let mut z = 0
+    parfor i in 7..8 {
+        z += i
+    }
+    print(z)
+}

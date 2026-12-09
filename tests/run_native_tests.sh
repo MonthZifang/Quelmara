@@ -562,6 +562,19 @@ want=$(printf '1.5\n0.25\n3.5\n12.75\n0.125\n100\n0.1\n0.2\n0.9\n0.01\n1.1\n2.2\
   && ok "f64 字面量：精确值 / 非精确 / 小数边界 / 大指数 / 负指数 26 组全过" \
   || bad "f64 字面量 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.244：parfor 的隐式 `+=` 归约
+#
+# 02-language.md 写着「归约算子目前只认 +=」，stage-0 也是这么实现的，
+# 而 qlmc 之前只认显式的 `reduce x` 子句 —— 同一份源码两边一个编得过、
+# 一个编不过。v4.244 让 qlmc 也接受隐式形态。
+$NAT build tests/selfhost/s57_parfor.qma -o build/nat_parfor >/dev/null 2>&1 \
+  && ok "parfor 归约：native 编译通过" || bad "parfor 归约：native 编译失败"
+out=$(timeout 60 ./build/nat_parfor 2>&1); rc=$?
+want=$(printf '45\n20\n30\n10\n0\n7')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "parfor 归约：基本 / 体内 let / 复杂表达式 / for / 空区间 / 单元素 6 组全过" \
+  || bad "parfor 归约 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
