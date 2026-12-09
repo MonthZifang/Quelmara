@@ -557,9 +557,9 @@ want=$(printf 'true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n
 $NAT build tests/selfhost/s56_f64lit.qma -o build/nat_f64lit >/dev/null 2>&1 \
   && ok "f64 字面量：native 编译通过" || bad "f64 字面量：native 编译失败"
 out=$(timeout 60 ./build/nat_f64lit 2>&1); rc=$?
-want=$(printf '1.5\n0.25\n3.5\n12.75\n0.125\n100\n0.1\n0.2\n0.9\n0.01\n1.1\n2.2\n0.05\n0.3\n7.77\n9.99\n123.456\n55.555\n0.0001\n0.9999\n3.141593')
+want=$(printf '1.5\n0.25\n3.5\n12.75\n0.125\n100\n0.1\n0.2\n0.9\n0.01\n1.1\n2.2\n0.05\n0.3\n7.77\n9.99\n123.456\n55.555\n0.0001\n0.9999\n3.141593\n100000\n10000000000\n1e+20\n0.00001\n0.0025')
 [ $rc -eq 0 ] && [ "$out" = "$want" ] \
-  && ok "f64 字面量：精确值 / 非精确 / 小数边界 / 科学计数 21 组全过" \
+  && ok "f64 字面量：精确值 / 非精确 / 小数边界 / 大指数 / 负指数 26 组全过" \
   || bad "f64 字面量 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
 echo "----------------------------------------"
