@@ -131,6 +131,36 @@ qlmc 覆盖 std/: 69 / 70
 
 已记入 `07-gaps.md` §4.6。
 
+## CI 红了：`read_text` 的 1 MiB 上限被撞爆
+
+推送后 CI 的 linux job 在"自举对拍"那步失败：
+
+```
+[FAIL] bootstrap/qlmc/qlmc.qma: oracle 157233 行 / lexer 157154 行 rc=0
+       第 157153 行：want 'NAME|exit|26395'  got 'NAME|exi|26395'
+```
+
+**`exit` 变成了 `exi`。** 二分定位到就是本版引入的（v4.241 及以前全过），
+但本地跑 qlmc 自举、差分、不动点、native、覆盖率**全部正常** ——
+只有 `lexdiff` 这一个诊断工具红。
+
+根因：`bootstrap/qlmc/qlmc.qma` 在本版增加了 125 行后，从 1 MiB 以下涨到
+**1048907 字节 —— 超出 331 字节**。而 `qlm_lex`（lexdiff 的对拍工具）
+用 `read_text` 读源码，**读到 1 MiB 处就 EOF**。截断点正好落在
+`exit(2)` 中间，于是 `exit` 变成 `exi`。
+
+这是 `07-gaps.md` §4.3 记录的 `read_text` 固定缓冲上限**第一次真正咬人**。
+
+**为什么差点被放过**：编译器本身完全正常，只有诊断工具红，很容易判成
+"工具的问题"。实际是真实的容量墙。
+
+修法：两侧同步提到 **4 MiB**（`qlmc` 的 `_bi_read_text_elf` 与 stage-0 的
+`__read_text` POSIX 分支）。根治仍需让 IR 认识 `vec` 或做两趟读，
+都属于第二阶段。
+
+**判据**：以后 `lexdiff` 报"某个 token 少一两个字符"，第一反应应该是
+**怀疑 `read_text` 截断**，而不是查词法器。
+
 ## 一条更普适的教训
 
 **v4.236 的门禁只覆盖 IR 层的 `OP_CALLIAT`，抓不到手写机器码里的 IAT 调用。**

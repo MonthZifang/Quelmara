@@ -263,21 +263,37 @@ print(1.5)     // 两侧一直正常
 将来若要补，应该在 `_addfix(..., FK_IAT)` 处判 `ctx.target == 1` ——
 那才是所有 IAT 引用的唯一入口。
 
-### 4.3 `read_text` 的 1 MiB 上限（两侧一致，**未修**）
+### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 
-`read_text(path)` 的缓冲**固定 1 MiB、单次 `read`**，超过部分被截断，
-不报错。stage-0 的 POSIX 分支从 v3.x 起就是这个口径，qlmc 的 ELF 侧
-v4.235 照抄同一口径 —— **两侧一致**是统一核心的硬要求，所以没有顺手
-做成"更好"（那会让差分测试在 >1 MiB 的文件上分叉）。
+`read_text(path)` 的缓冲是**固定大小、单次 `read`**，超过部分被截断、不报错。
+两侧同口径（stage-0 的 POSIX 分支与 qlmc 的 ELF 分支都这样）。
 
-要真修，得让 IR 认识 vec（`vec_new` / `vec_push` / `vec_get` 一族
-opcode + 分配器支持），或者做"两趟读"（先量长度再读）。后者对
-**不可 seek 的输入**（管道、`/dev/stdin`）不成立，而 `read_text` 的
-路径参数完全可能是 `/dev/stdin`。两条路都属于「第二阶段：编译器架构」，
-不该顺路塞进来。
+**v4.242 它第一次真正咬人**：给 `bootstrap/qlmc/qlmc.qma` 加了 125 行后，
+文件从 1 MiB 以下涨到 **1048907 字节 —— 超出 331 字节**。
 
-**实际影响**：静态站点、配置、源码、JSON 资源都在 1 MiB 以内；
-真需要读大文件用 `file_size` + `mem_alloc` + `syscall(0, ...)` 自己读。
+症状极其隐蔽：
+
+```
+[FAIL] bootstrap/qlmc/qlmc.qma: oracle 157233 行 / lexer 157154 行
+       第 157153 行：want 'NAME|exit|26395'  got 'NAME|exi|26395'
+```
+
+`qlm_lex`（lexdiff 的对拍工具）用 `read_text` 读源码，读到 1 MiB 处就 EOF，
+而截断点正好落在 `exit(2)` 中间 —— 于是 `exit` 变成 `exi`。
+
+**最麻烦的地方**：编译器本身**完全正常**（自举、差分 142/0、不动点 49/49、
+native 142/0、覆盖率 70/70 全过），只有 `lexdiff` 这一个诊断工具红。
+很容易误判成"工具的问题"而放过 —— 实际是真实的容量墙。
+
+**已提到 4 MiB**（两侧同步：`qlmc` 的 `_bi_read_text_elf` 与 stage-0 的
+`__read_text` POSIX 分支）。
+
+**仍未根治**：这仍是固定上限。真要无限读，得让 IR 认识 `vec`
+（`vec_new` / `vec_push` 一族 opcode），或做"两趟读"——后者对不可 seek 的
+输入（管道、`/dev/stdin`）不成立。两条路都属于第二阶段。
+
+**实用判据**：`bootstrap/qlmc/qlmc.qma` 现在 1048907 字节，离 4 MiB 还有
+3 倍余量。若将来再撞上限，第一反应应该是**怀疑 read_text**，而不是查词法器。
 
 ## 5. 性能专项
 

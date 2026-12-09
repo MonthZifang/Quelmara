@@ -8150,9 +8150,12 @@ class Lower:
                        [("imm", -100), p, ("imm", 0), ("imm", 0)])
                 f.emit("cmpset", "l", b, fd, ("imm", 0))
                 f.emit("jnz", b, l_fail)
-                cap = ("imm", 1 << 20)
+                # v4.242：1 MiB → 4 MiB（与 qlmc 侧同口径）。
+                # `bootstrap/qlmc/qlmc.qma` 已涨到 1048907 字节，超 1 MiB。
+                # 上限记在 docs/07-gaps.md §4.3。
+                cap = ("imm", 4 << 20)
                 buf = f.new_v()
-                f.emit("call", buf, "__alloc", [("imm", (1 << 20) + 9)])
+                f.emit("call", buf, "__alloc", [("imm", (4 << 20) + 9)])
                 rbuf = f.new_v()
                 f.emit("bin", "add", rbuf, buf, ("imm", 8))
                 got = f.new_v()

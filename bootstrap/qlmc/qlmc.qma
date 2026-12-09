@@ -22173,8 +22173,20 @@ fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
     _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
-    // buf = alloc(1 MiB + 9)；数据从 buf + 8 开始
-    let nbytes = _const_v(fc, 1048585)            // 1048576 + 9
+    // buf = alloc(4 MiB + 9)；数据从 buf + 8 开始
+    //
+    // v4.242：1 MiB → **4 MiB**。`read_text` 的固定缓冲上限（07-gaps §4.3）
+    // 第一次真正咬人：v4.242 给 `bootstrap/qlmc/qlmc.qma` 加了 125 行后，
+    // 文件从 1048576 以下涨到 **1048907 字节 —— 超出 331 字节**。
+    //
+    // 症状极其隐蔽：`qlm_lex`（lexdiff 的对拍工具）用 `read_text` 读源码，
+    // 读到 1 MiB 处就 EOF。而截断点正好落在 `exit(2)` 中间 ——
+    // 于是 token 流末尾是 `NAME|exi` 而不是 `NAME|exit`，差分报
+    // "want 'NAME|exit' got 'NAME|exi'"。
+    //
+    // 更麻烦的是**编译器本身完全正常**（qlmc 自举、差分、不动点全过），
+    // 只有这一个诊断工具红 —— 很容易被误判成"工具的问题"而放过。
+    let nbytes = _const_v(fc, 4194313)            // 4194304 + 9
     _ir_emit(fc, OP_ARG, 0, nbytes, 0, 0)
     let buf = _vnew(fc)
     fc.vty.set(buf, TY_INT)
@@ -22185,8 +22197,8 @@ fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     fc.vty.set(dp, TY_INT)
     _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
     let dpp = _pin(fc, dp)
-    // read(fd, dp, 1 MiB)
-    let ncap = _const_v(fc, 1048576)
+    // read(fd, dp, 4 MiB)
+    let ncap = _const_v(fc, 4194304)
     let got = _elf_syscall(fc, 0, fd, dpp, ncap, _const_v(fc, 0))
     // 读失败 → fail-fast
     let lf2 = _newlab(fc.labs)

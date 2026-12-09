@@ -7164,3 +7164,36 @@ IAT 调用。将来要补应该在 `_addfix(..., FK_IAT)` 处判 `ctx.target == 
 帧预算：`C_F64K0=141` + `40*3 = 261`，离 `SLOT_TEMP=416` 还有 155 格。
 **不该继续往上加**：正解是让相同位模式的常量共享一格（`std/math.qma` 里
 大量重复的 `2.0`/`0.5`），那是独立优化。
+
+### v4.242 补充：CI 红了 —— `read_text` 的 1 MiB 上限被撞爆
+
+推送后 CI 的 linux job 在"自举对拍"那步失败：
+
+```
+[FAIL] bootstrap/qlmc/qlmc.qma: oracle 157233 行 / lexer 157154 行
+       第 157153 行：want 'NAME|exit|26395'  got 'NAME|exi|26395'
+```
+
+**`exit` 变成 `exi`。** 二分确认是本版引入的，但本地 qlmc 自举、差分、
+不动点、native、覆盖率**全部正常**，只有 `lexdiff` 一个诊断工具红。
+
+根因：`bootstrap/qlmc/qlmc.qma` 本版增加 125 行后涨到 **1048907 字节，
+超出 1 MiB 331 字节**。`qlm_lex` 用 `read_text` 读源码，**读到 1 MiB 就 EOF**，
+截断点正好落在 `exit(2)` 中间。
+
+这是 `07-gaps.md` §4.3 记录的 `read_text` 固定缓冲上限**第一次真正咬人**。
+
+**为什么差点被放过**：编译器本身完全正常，只有诊断工具红，很容易判成
+"工具的问题"。实际是真实容量墙。
+
+修法：两侧同步提到 **4 MiB**。根治仍需让 IR 认识 `vec` 或做两趟读（第二阶段）。
+
+**判据**：以后 `lexdiff` 报"某个 token 少一两个字符"，第一反应应该是
+**怀疑 `read_text` 截断**，而不是查词法器。
+
+| 对拍 | 结果 |
+|---|---|
+| lexdiff | **PASS=402 FAIL=0** |
+| parsediff | **PASS=307 FAIL=0** |
+| irdiff | **PASS=132 FAIL=0**（SKIP=115） |
+| emitdiff | **PASS=10 FAIL=0** |
