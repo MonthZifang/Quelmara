@@ -510,6 +510,36 @@ let s = v[1..3]
 真要统一，正确顺序是：先改文档说明 `vec` 切片是否属于语言的一部分，
 再让两个编译器跟上。已记在这里，留给后续决策。
 
+### 4.13 ✅ 已修（v4.247）：`assert` 失败时 SIGSEGV（第 11 个隐式 PE 依赖）
+
+```quelmara
+assert(1 == 2, "should fail")
+```
+
+| | stdout | stderr | 退出码 |
+|---|---|---|---|
+| stage-0 | `1` `2` | `assert failed: should fail\n` | **1** |
+| qlmc（修前） | `1` `2` | `should fail` | **139（SIGSEGV）** |
+
+**根因**：`RT_DIE` 是**手写机器码**里无条件调 Win32
+（`GetStdHandle` / `WriteFile` / `ExitProcess`），没有按 target 分叉。
+ELF 没有 IAT 表，三个槽回填成 0 → `call [rip+0]` → SIGSEGV。
+
+**症状极具误导性**：消息**能正常打出来**，紧接着才崩 —— 看起来像
+"打完消息之后出的问题"，而不是"这个例程在 ELF 上不存在"。
+
+**v4.236 的门禁抓不到**：那条判 IR 层的 `OP_CALLIAT`，这里是手写机器码
+里的 `_addfix(..., I_GETSTD, FK_IAT)`。这是第 11 个同类。
+
+**修法**：`RT_DIE` 加 ELF 分支（裸 `write` + `exit_group(1)`）；
+lowering 里用 `RT_CAT` 拼上 `assert failed: ` 前缀（串表下标固定为
+`SID_ASSERT_PRE = 2`，在 `parse` prologue 里占位）；PE/ELF **两侧**都补
+消息后的换行；无消息时补 `(no message)`。
+
+**为什么值得单独一版**：它是「统一核心」里最难发现的一类 ——
+只在错误路径触发、症状指向错误位置、门禁覆盖不到。修完之后「ELF 上
+不会有 IAT 调用」这条**在运行库例程里也成立**了（此前只在 IR 层被保证）。
+
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 
 `read_text(path)` 的缓冲是**固定大小、单次 `read`**，超过部分被截断、不报错。

@@ -7373,3 +7373,46 @@ f64→int 隐式截断），两边一致，按「先对齐再讨论」不动。
    §6.3 只写了「str 切片是拷贝，**数组/切片**是零拷贝视图」，没提 `vec` ——
    是 qlmc 单方面放宽的语义。**实际影响为零**（全代码库 grep 不到用法），
    按「先对齐再讨论」不改任何一侧。
+
+### v4.247：`assert` 失败时 SIGSEGV（第 11 个隐式 PE 依赖）
+
+```quelmara
+assert(1 == 2, "should fail")
+```
+
+| | stdout | stderr | 退出码 |
+|---|---|---|---|
+| stage-0 | `1` `2` | `assert failed: should fail\n` | **1** |
+| qlmc（修前） | `1` `2` | `should fail` | **139（SIGSEGV）** |
+
+而 `02-language.md` §7 和 `07-gaps.md` 都写着「失败 → stderr 消息 + 退出码 1」。
+
+**根因**：`RT_DIE` 是**手写机器码**里无条件调 Win32
+（`GetStdHandle` / `WriteFile` / `ExitProcess`），没有按 target 分叉。ELF
+没有 IAT 表 → 三槽回填 0 → `call [rip+0]` → SIGSEGV。
+
+**症状极具误导性**：消息**能正常打出来**，紧接着才崩 —— 看起来像"打完
+消息之后出的问题"，而不是"这个例程在 ELF 上不存在"。
+
+**v4.236 的门禁抓不到**：那条判 IR 层的 `OP_CALLIAT`，这里是手写机器码
+里的 `_addfix(..., I_GETSTD, FK_IAT)`。第 11 个同类。
+
+**四处修改**：① `RT_DIE` 加 ELF 分支（裸 `write` + `exit_group(1)`）；
+② lowering 里用 `RT_CAT` 拼上 `assert failed: ` 前缀（串表下标固定
+`SID_ASSERT_PRE = 2`，在 `parse` prologue 占位）；③ PE/ELF **两侧**都补
+消息后的换行；④ 无消息时补 `(no message)`。
+
+| 项 | 结果 |
+|---|---|
+| `assert(cond, "boom")` ELF | stdout `1`、stderr 逐字节一致、rc **1** |
+| 同上 PE | 逐字节一致 |
+| `assert(cond)` 无消息 | `assert failed: (no message)\n`，两侧一致 |
+| 新夹具 `s60_assert` | 故意失败，判退出码 + stderr + stdout 截断 |
+| `run_native_tests.sh` | **PASS=150 FAIL=0** |
+| 差分 | **PASS=142 FAIL=0** |
+| 自举不动点 | **PASS**（900608 B，52/52 组） |
+| 覆盖率 | **70/70** |
+
+**为什么值得单独一版**：只在错误路径触发、症状指向错误位置、门禁覆盖不到
+—— 三个特征叠在一起是最难发现的一类。修完之后「ELF 上不会有 IAT 调用」
+这条**在运行库例程里也成立**了（此前只在 IR 层被保证）。

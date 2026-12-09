@@ -1,0 +1,31 @@
+// s60_assert —— `assert` 失败的 stderr 格式与退出码（v4.247）
+//
+// 发现过程：测 `assert` 失败路径时，qlmc 的退出码是 **139（SIGSEGV）**，
+// 而 `02-language.md` / `07-gaps.md` 都写着「失败 → stderr 消息 + 退出码 1」。
+//
+// 根因：`RT_DIE` 是**手写机器码**里无条件调 Win32
+// （GetStdHandle / WriteFile / ExitProcess），没有按 target 分叉 ——
+// ELF 没有 IAT 表，回填成 0 → `call [rip+0]` → 跳到文件头 → SIGSEGV。
+// 症状极具误导性：**消息能正常打出来**（说明 RT_DIE 跑到了），
+// 紧接着才崩，所以看起来像"打完消息之后出的问题"。
+//
+// 这是第 11 个"隐式 PE 依赖"。v4.236 的发射期门禁抓不到 ——
+// 那条判的是 IR 层的 `OP_CALLIAT`，这里是手写机器码里的 `FK_IAT`。
+//
+// 顺带修了两处格式差异：
+//   1. 缺 `assert failed: ` 前缀（stage-0 有）
+//   2. 缺消息后的换行
+//
+// 判据：本夹具**故意让 assert 失败**，所以退出码必须是 1、stderr 必须是
+// 那两行之一。run_native_tests.sh 检退出码与 stderr 内容，不看 rc=0。
+// qmp:platform elf
+module s60
+
+fn main() {
+    // 跑到这里说明前面都正常
+    print(1)
+    // 带消息的失败
+    assert(1 == 2, "boom")
+    // 到不了这里
+    print(2)
+}

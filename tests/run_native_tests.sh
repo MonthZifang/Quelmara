@@ -600,6 +600,26 @@ want=$(printf '7\n8\n14\n7\n1.5\n3.5\n-7')
   && ok "f64 强制转换：变量 / 加法 / 乘法 / 字面量 / 已是 f64 / 运算 / 负数 7 组全过" \
   || bad "f64 强制转换 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.247：`assert` 失败的 stderr 格式与退出码
+#
+# 发现过程：qlmc 的 assert 失败退出码是 139（SIGSEGV），而文档写着「失败 →
+# stderr 消息 + 退出码 1」。根因是 RT_DIE 手写机器码里无条件调 Win32
+# （GetStdHandle/WriteFile/ExitProcess），没有按 target 分叉。症状极具
+# 误导性：**消息能正常打出来**，紧接着才崩。
+#
+# 判据：本夹具故意让 assert 失败，所以**不能看 rc=0** —— 要查
+#   · rc == 1
+#   · stderr 逐字节等于 `assert failed: boom` + 换行
+#   · stdout 只有 `1`（`print(2)` 不该执行）
+$NAT build tests/selfhost/s60_assert.qma -o build/nat_assert >/dev/null 2>&1 \
+  && ok "assert 失败：native 编译通过" || bad "assert 失败：native 编译失败"
+aout=$(timeout 60 ./build/nat_assert 2>/dev/null); arc=$?
+aerr=$(timeout 60 ./build/nat_assert 2>&1 >/dev/null)
+awant_err=$(printf 'assert failed: boom')
+[ $arc -eq 1 ] && [ "$aout" = "1" ] && [ "$aerr" = "$awant_err" ] \
+  && ok "assert 失败：退出码 1 + stderr 格式 + stdout 截断 3 项全过" \
+  || bad "assert 失败 rc=$arc out=[$aout] err=[$aerr]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

@@ -298,6 +298,11 @@ const TY_BOOL = 1
 /// 每条编译都无条件先 push 这两位，所以它们永远是 0 / 1。
 const SID_TRUE = 0
 const SID_FALSE = 1
+/// `"assert failed: "` 的固定串表下标（v4.247）。
+/// 在 `parse` 的 prologue 里紧跟 `"false"` 之后 push，所以恒为 2。
+const SID_ASSERT_PRE = 2
+/// `"assert failed: (no message)"` 的固定下标（v4.247），紧跟 SID_ASSERT_PRE。
+const SID_ASSERT_NOMSG = 3
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -3779,6 +3784,13 @@ fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
         if len(strs) == 0 {
             strs.push("true")
             strs.push("false")
+            // v4.247：`assert` 失败消息的前缀（与 stage-0 同口径）。
+            // 放在这里是为了**固定下标** —— lowering 期只有 `FnCtx`、
+            // 没有 `P`，查不到 `p.strs`（与 SID_TRUE / SID_FALSE 同一手法）。
+            strs.push("assert failed: ")
+            // `assert(cond)`（无消息）时 stage-0 打的就是这一整条
+            // （`qlm_native.py:4322`）。
+            strs.push("assert failed: (no message)")
         }
     }
     let p = P { toks: toks, nodes: nodes, names: names, strs: strs, fns: fns,
@@ -7171,13 +7183,38 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 m = _lower_expr(fc, nd.c)
             }
             if m > 0 && fc.vty.get(m) == TY_STR {
-                _ir_emit(fc, OP_ARG, 0, m, 0, 0)
+                // v4.247：**拼上 stage-0 口径的前缀** `"assert failed: "`。
+                //
+                // stage-0 的 `__assert_fail` 打的是
+                //   `assert failed: <msg>\n`
+                // （`qlm_native.py:4322`）。而 qlmc 直接把用户消息丢给
+                // `RT_DIE`，输出只有 `<msg>`、没有前缀也没有换行 ——
+                // 实测两侧 stderr 分别是 `assert failed: should fail\n`
+                // 和 `should fail`。
+                //
+                // 用 `RT_CAT` 拼：前缀是编译期常量（走 `OP_LEA`），
+                // 运行时只多一次字符串拼接 —— assert 失败路径本来就
+                // 立刻退出，这点开销无所谓。
+                let pre = _vnew(fc)
+                fc.vty.set(pre, TY_STR)
+                _ir_emit(fc, OP_LEA, pre, 0, 0, SID_ASSERT_PRE)
+                let full = _vnew(fc)
+                fc.vty.set(full, TY_STR)
+                _ir_emit(fc, OP_ARG, 0, pre, 0, 0)
+                _ir_emit(fc, OP_ARG, 0, m, 0, 1)
+                _ir_emit(fc, OP_CALLRT, full, 0, 0, RT_CAT)
+                _ir_emit(fc, OP_ARG, 0, full, 0, 0)
                 _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_DIE)
             } else {
-                // 没有消息就只退 1（与 stage-0 的退出码一致，不去碰空指针）
-                let one = _vnew(fc)
-                _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-                _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+                // v4.247：无消息时 stage-0 打的是 `assert failed: (no message)`，
+                // 而 qlmc 原来什么都不打、直接退 1。两侧 stderr 不一致。
+                // 这里补上同一条消息（前缀 + "(no message)" 已经是一条完整
+                // 常量，直接复用 `SID_ASSERT_NOMSG`）。
+                let nm = _vnew(fc)
+                fc.vty.set(nm, TY_STR)
+                _ir_emit(fc, OP_LEA, nm, 0, 0, SID_ASSERT_NOMSG)
+                _ir_emit(fc, OP_ARG, 0, nm, 0, 0)
+                _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_DIE)
             }
             _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
             let d = _vnew(fc)
@@ -24130,6 +24167,52 @@ fn _gen_print_str(ctx: Ctx) {
 fn _gen_die(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_DIE, len(code))
+    // v4.247：**ELF 侧必须走裸 syscall**。
+    //
+    // 这个例程原来是**无条件**调 Win32（GetStdHandle / WriteFile / ExitProcess），
+    // 没有按 target 分叉 —— ELF 没有 IAT 表，回填成 0 → `call [rip+0]` →
+    // 跳到文件头 → SIGSEGV。
+    //
+    // 症状极具误导性：`assert(cond, "msg")` 失败时**消息能正常打出来**
+    // （说明 RT_DIE 确实跑到了），紧接着进程 SIGSEGV，退出码是 **139**
+    // 而不是约定的 **1**。`02-language.md` §7 和 `07-gaps.md` 都写着
+    // "失败 → stderr 消息 + 退出码 1"。
+    //
+    // 这是第 11 个"隐式 PE 依赖"。v4.236 的发射期门禁抓不到它 ——
+    // 那条门禁判的是 IR 层的 `OP_CALLIAT`，而这里是**手写机器码**里的
+    // `_addfix(..., I_GETSTD, FK_IAT)`。
+    if ctx.target == 1 {
+        // write(2, msg, len) 然后 exit_group(1)。
+        let cb = ctx.code
+        _b(cb, 0x56)                       // push rsi
+        _b(cb, 0x57)                       // push rdi
+        _sub_rsp(cb, 0x28)
+        _mov_rr(cb, RSI, RCX)              // rsi = msg
+        _len_of(cb, RDX, RCX)              // rdx = len
+        _mov_imm(cb, RDI, 2)               // fd = stderr
+        _mov_imm(cb, RAX, SYS_WRITE)
+        _syscall(cb)
+        // 补换行：stage-0 的 `__assert_fail` 打的是
+        //   `fprintf(stderr, "assert failed: %s\n", msg)`
+        // （`qlm.py:5788`），所以消息后面必须有一个 `\n`。
+        // 少了它，两侧 stderr 的字节数就不一致（实测 stage-0 是
+        // `assert failed: should fail\n`、qlmc 是 `assert failed: should fail`）。
+        let at2 = len(cb) + 3
+        _lea_rip(cb, RSI, 0)
+        _addfix(ctx.fixes, at2, -3, 2)     // id -3 = 换行字节（与 RT_PSTR 同）
+        _mov_imm(cb, RDI, 2)
+        _mov_imm(cb, RDX, 1)
+        _mov_imm(cb, RAX, SYS_WRITE)
+        _syscall(cb)
+        _add_rsp(cb, 0x28)
+        _b(cb, 0x5F)                       // pop rdi
+        _b(cb, 0x5E)                       // pop rsi
+        _mov_imm(cb, RAX, SYS_EXIT_GROUP)
+        _mov_imm(cb, RDI, 1)               // exit code = 1（与 stage-0 一致）
+        _syscall(cb)
+        _ret(cb)
+        return
+    }
     _sub_rsp(code, 0x68)
     _mov_rsp_store(code, 0x28, RCX)
     _mov_imm(code, RCX, -12)
@@ -24143,6 +24226,20 @@ fn _gen_die(ctx: Ctx) {
     _mov_rsp_imm32(code, 0x20, 0)
     let c2 = _call_rip(code)
     _addfix(ctx.fixes, c2, I_WRITE, 3)
+    // v4.247：**补换行**。stage-0 的 `__assert_fail` 是
+    //   `fprintf(stderr, "assert failed: %s\n", msg)`
+    // （`qlm.py:5788`），消息后面必须有一个 `\n`。PE 侧原来少了它，
+    // 实测 stderr 是 `assert failed: should fail`（无换行），
+    // 与 stage-0 差一个字节。
+    _mov_rsp_load(code, RCX, 0x30)         // 恢复 stderr 句柄
+    let at2 = len(code) + 3
+    _lea_rip(code, RDX, 0)
+    _addfix(ctx.fixes, at2, -3, 2)         // id -3 = 换行字节
+    _mov_imm(code, R8, 1)
+    _lea_rsp(code, R9, 0x50)
+    _mov_rsp_imm32(code, 0x20, 0)
+    let c3b = _call_rip(code)
+    _addfix(ctx.fixes, c3b, I_WRITE, 3)
     _mov_imm(code, RCX, 1)
     let c3 = _call_rip(code)
     _addfix(ctx.fixes, c3, I_EXIT, 3)
