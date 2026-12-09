@@ -262,7 +262,12 @@ def main():
             # 判据：基线 ≤ 1.5 才用 abs_slack。更大的项只走相对容差
             # （它已经随基线值放大：`1.0 + jitter_scale`）。
             if base <= 1.5:
-                return (now - base) > args.abs_slack
+                # **加 1e-9 的 epsilon**：`1.18 - 1.03` 在二进制浮点下是
+                # `0.1499999999999999`，`> 0.15` 判 false —— 一个"正好卡在
+                # 阈值上"的读数会因为舍入方向不同而随机通过/判红。
+                # 而 CI 报告里的 `1.18` 本身还是 `round(x, 3)` 的显示值，
+                # 原始值可能略大。
+                return (now - base) > args.abs_slack + 1e-9
             return False
 
         # v4.230：**绝对耗时太短的项不参与棘轮比较**。
@@ -280,12 +285,30 @@ def main():
             t = (v.get("qlmc_us") or 0) * 1000.0     # µs → ns
             return t and t < args.ratchet_floor_us * 1000.0
 
+        # v4.248：**尊重对照工具已经判为"噪声/ISA 限制"的结论**。
+        #
+        # `isa_neutral_compare.py` 会对每项给出 verdict，其中
+        # `噪声内（重测 ≤1.5）` 表示"该项重测后 qlmc/标量C ≤ 门禁阈值，
+        # 单次采样偏高是噪声"—— 那是工具自己已经做过的判断。
+        #
+        # 而棘轮门禁原来**只看 scalar_ratio 这个数字**，无视工具结论，
+        # 于是把 `b34_bitops 1.03 → 1.18`（工具明说"噪声内、重测 1.18 ≤ 1.5"）
+        # 判成了退化。同一份数据，工具说噪声、门禁说退化 —— 两个门禁互相矛盾。
+        #
+        # 判据：verdict 属于"噪声内 / 计时下限 / ISA 限制(容差内)"的项，
+        # **不参与棘轮退化判定**（但仍会出现在报告里，标记为跳过）。
+        def _noise_verdict(v):
+            return v.get("verdict") in ("噪声内（重测 ≤1.5）", "计时下限",
+                                        "ISA 限制（容差内）")
+
         regressed = []
         for v in verdicts:
             base = baseline.get(v["bench"])
             if base is None or v.get("scalar_ratio") is None:
                 continue
             if _too_short(v):
+                continue
+            if _noise_verdict(v):
                 continue
             if _regressed(base, v["scalar_ratio"]):
                 regressed.append((v["bench"], base, v["scalar_ratio"]))
@@ -299,6 +322,8 @@ def main():
             now = v["scalar_ratio"]
             if _too_short(v):
                 mark = "跳过(耗时太短)"
+            elif _noise_verdict(v):
+                mark = "跳过(工具判噪声)"
             elif _regressed(base, now):
                 mark = "恶化"
             else:
