@@ -1189,7 +1189,7 @@ print(area_of(Sq { n: 4 }).to_str())              // 静态可判定处直接调
 |---|---|---|
 | `spawn` / `join` | Linux raw `clone()` + `wait4()`；Windows `CreateThread` | 工作线程栈 512 KB；**AArch64 未接** |
 | `parfor` | 按核数切块 + 共享内存归约 | 归约算子只认 `+=` |
-| `chan[T]` | 有界 MPMC + 自旋锁（抢不到就 `thread_yield`） | `select` 声明序优先，无随机化；AArch64 未接 |
+| `chan[T]` | 有界 MPMC + 自旋锁（抢不到就 `thread_yield`） | `select` 声明序优先，无随机化；AArch64 未接。**⚠️ 仅 stage-0 支持 —— qlmc 侧完全未实现（v4.245 实测：`chan[int].open(4)` 报"期望表达式"）。见 `07-gaps.md` §4.8** |
 | `arena { }` | bump 指针回卷 | 整块回收，无单对象释放 |
 | `atomic_*` / `mem_xchg` | x86 `lock` 前缀；A64 `LDAXR`/`STLXR` 重试 | 双后端已通（§7.3） |
 | `mem_load_acq` / `mem_store_rel` | x86 普通 `mov`（TSO）；A64 `LDAR`/`STLR` | 双后端已通 |

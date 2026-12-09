@@ -2699,6 +2699,10 @@ fn _primary(p: P, pos: vec[int]) -> int {
         }
         let lname = _name_id(p, "__lambda_" + len(p.fns).to_str())
         let body = _block(p, pos)
+        // v4.245：闭包的块尾表达式即返回值（见 `_tail_expr_to_return`）。
+        if rt != TY_VOID {
+            _tail_expr_to_return(p, body)
+        }
         let fi = len(p.fns)
         p.stt.set(FMOD_BASE + len(p.fns), _cur_mod())
         p.fns.push(Fn { name: lname, np: np, pbase: pbase,
@@ -3185,6 +3189,32 @@ fn _stmt(p: P, pos: vec[int]) -> int {
 }
 
 /// 块：解析成一条 nx 链，返回链头（空块返回 -1）
+/// 把语句链**最后一条** `S_EXPR` 改成 `S_RETURN`（v4.245）。
+///
+/// `02-language.md` §6.5 的闭包规则写着：
+///   > 返回值 | `-> T` 非 void 时**块尾表达式即返回值**；显式 `return` 等价
+///
+/// 而 qlmc 的闭包合成只是 `p.fns.push(Fn { body: body, ... })`，块尾的
+/// `S_EXPR` 被当成普通表达式语句丢掉，函数默认 `return 0`。
+/// 实测 `fn(x: int) -> int { x * 2 }` 调用返回 0，而 stage-0 返回 42。
+///
+/// **只对闭包生效**：普通具名函数的 `{ x * 2 }` 在两侧都返回 0
+/// （实测确认），不能顺手把语义扩大 —— 那会改变既有代码的行为。
+fn _tail_expr_to_return(p: P, head: int) {
+    if head < 0 { return }
+    let mut cur = head
+    let mut last = head
+    while cur >= 0 {
+        last = cur
+        cur = p.nodes.get(cur).nx
+    }
+    let nd = p.nodes.get(last)
+    if nd.op == S_EXPR && nd.a >= 0 {
+        p.nodes.set(last, Node { op: S_RETURN, a: nd.a, b: -1, c: -1, n: -1,
+                                 slot: 0, ty: 0, nx: -1 })
+    }
+}
+
 fn _block(p: P, pos: vec[int]) -> int {
     _eat_p(p, pos, P_LBRACE)
     let mut head = -1

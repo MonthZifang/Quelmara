@@ -1,0 +1,43 @@
+// s58_closure —— 闭包的块尾表达式返回值（v4.245）
+//
+// `02-language.md` §6.5 写着：
+//   > 返回值 | `-> T` 非 void 时**块尾表达式即返回值**；显式 `return` 等价
+//
+// 而 qlmc 的闭包合成只是把 body 挂上去，块尾的 `S_EXPR` 被当成普通表达式
+// 语句丢掉，函数默认 `return 0`：
+//   fn(x: int) -> int { x * 2 }    → qlmc 返回 0，stage-0 返回 42
+//
+// 这是 v4.245 发现的「文档说支持、qlmc 没实现」的又一处。
+//
+// **只对闭包生效**：普通具名函数的 `{ x * 2 }` 在两侧都返回 0，
+// 不能顺手扩大语义（那会改变既有代码的行为）。
+module s58
+
+fn main() {
+    // 1. 块尾表达式（核心用例）
+    let f = fn(x: int) -> int { x * 2 }
+    print(f(21))
+
+    // 2. 显式 return（本来就能用，防回归）
+    let g = fn(x: int) -> int { return x + 1 }
+    print(g(41))
+
+    // 3. 多语句 + 块尾表达式
+    let h = fn(x: int) -> int {
+        let y = x * 3
+        y + 1
+    }
+    print(h(10))
+
+    // 4. void 闭包（不该被改成 return）
+    let v = fn(x: int) { print(x) }
+    v(7)
+
+    // 5. 块尾是函数调用
+    let c = fn(x: int) -> int { double(x) }
+    print(c(20))
+}
+
+fn double(n: int) -> int {
+    return n * 2
+}

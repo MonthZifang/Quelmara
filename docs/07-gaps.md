@@ -338,6 +338,86 @@ worker 合成时下标比调用方小，见 `_parfor_check_captures` 的注释�
 **边界**：只支持一个归约变量（多变量时取最后一个，stage-0 那边也只处理一个）。
 AArch64 上 `parfor` 仍未接（第三阶段）。
 
+### 4.8 🟠 未实现：`chan[T]` / `select` 在 qlmc 上**完全缺失**
+
+```quelmara
+let ch = chan[int].open(4)
+ch.send(1)
+print(ch.recv())
+```
+
+| | 结果 |
+|---|---|
+| stage-0 | ✅ 正常（输出 1） |
+| qlmc | ❌ `qlmc: line 3: 期望表达式` |
+
+**qlmc 里 `chan` 只是一个关键字**（`K_CHAN = 30`，`_kw_id` 里一行），
+parse 阶段没有任何分支处理它 —— `grep chan bootstrap/qlmc/qlmc.qma`
+只有 5 处命中，全是关键字定义。
+
+文档（`02-language.md` §6.2）把 `chan[T]` 的 `send`/`recv`/`close`
+列在内建方法表里，`07-gaps.md` §1 也标着 ✅ —— 但**从来没标注"仅 stage-0"**。
+这与 v4.238 的插值字符串是同一类：**文档说支持、qlmc 没实现**。
+
+v4.245 已在 `02-language.md` 加上明确标注，避免用户误判。
+
+**影响面**：`tests/t15_chan.qma` / `t25_chan_close.qma` / `t26_select.qma` /
+`bench/chan_bench.qma` 等都用 chan，但它们走 stage-0 或 PE 路径，
+**不影响自举链**（`bootstrap/parser/qlm_parse.qma` 里的 `chan` 只是字符串
+格式化，不是真用法）。
+
+**实现规模**（评估后暂不做，需独立规划）：
+
+| 环节 | 要做什么 |
+|---|---|
+| lexer | `chan` 已是关键字，无需改 |
+| parser | `chan[T].open(n)` 的类型参数 + `.open` 方法；`ch.send/recv/close` |
+| 类型系统 | 新类型码 `TY_CHAN`（含元素类型编码），与 `TY_VEC`/`TY_MAP` 同构 |
+| 运行库 | 有界环形缓冲 + 自旋锁 + `thread_yield`（stage-0 的 `__chan_*` 可参考） |
+| `select` | 多臂就绪选择，声明序优先 |
+
+这是**一个完整的语言特性**，规模接近插值字符串（v4.239）的好几倍 ——
+后者只需 lexer 拆记号 + 复用已有的 `+`，而 chan 要新增类型码、运行库例程
+和 `select` 语法。**不该顺手塞进"统一核心"的某个小版本里**。
+
+**务实建议**：先让文档诚实（v4.245 已做），把实现排到第二阶段
+（编译器架构稳定之后）或第三阶段（跨平台并发）。
+
+### 4.9 ✅ 已修（v4.245）：闭包的块尾表达式返回值
+
+```quelmara
+let f = fn(x: int) -> int { x * 2 }
+print(f(21))      // stage-0 ✅ 42 / qlmc ❌ 0（v4.245 前）
+```
+
+**不是崩溃，是静默错误值** —— 程序能跑、结果错，这类最危险。
+
+`02-language.md` §6.5 写着「`-> T` 非 void 时**块尾表达式即返回值**」，
+而 qlmc 的闭包合成只是把 `body` 挂上去，块尾的 `S_EXPR` 被当普通语句
+丢掉，函数走完默认 `return 0`。反汇编出来就是 `xor r8d,r8d; mov r8,rax; ret`，
+形参 `x` 存进 `%rbx` 之后完全没用上。
+
+修法：闭包合成时若返回类型非 `void`，把语句链最后一条 `S_EXPR` 改写成
+`S_RETURN`（`_tail_expr_to_return`）。显式 `return` 原样保留，两种写法等价。
+
+**为什么不顺手改普通函数**：实测普通具名函数的 `fn f(x) -> int { x * 2 }`
+在**两侧都返回 0**（一致）。文档那条规则写在「闭包」小节里，只约束闭包。
+扩大到普通函数是语义变更，不是「统一核心」，得单独提案。
+
+#### 仍未实现：闭包**捕获**外部变量
+
+```quelmara
+let base = 100
+let g = fn(x: int) -> int { x + base }    // qlmc: 未定义变量 base
+```
+
+stage-0 输出 `101`。文档 §6.5 完整描述了捕获语义（按值快照、堆上环境、
+可逃逸），qlmc 的 `E_CLOSURE` lowering 注释里也写着「本版没有捕获，
+env 恒为 0」—— 这是**已知未实现**，不是新发现。
+
+规模：要改环境分配、闭包调用的 `env` 传参（文档说 env 占第 1 个形参
+寄存器，因此最多 5 个普通形参走寄存器）、以及捕获变量的类型推断。
+
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 
 `read_text(path)` 的缓冲是**固定大小、单次 `read`**，超过部分被截断、不报错。

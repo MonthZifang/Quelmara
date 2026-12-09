@@ -575,6 +575,19 @@ want=$(printf '45\n20\n30\n10\n0\n7')
   && ok "parfor 归约：基本 / 体内 let / 复杂表达式 / for / 空区间 / 单元素 6 组全过" \
   || bad "parfor 归约 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.245：闭包的块尾表达式返回值
+#
+# 02-language.md §6.5 写着「-> T 非 void 时块尾表达式即返回值」，而 qlmc
+# 的闭包合成只是把 body 挂上去，块尾 S_EXPR 被丢掉、默认 return 0：
+#   fn(x: int) -> int { x * 2 }    -> qlmc 返回 0，stage-0 返回 42
+$NAT build tests/selfhost/s58_closure.qma -o build/nat_closure >/dev/null 2>&1 \
+  && ok "闭包返回值：native 编译通过" || bad "闭包返回值：native 编译失败"
+out=$(timeout 60 ./build/nat_closure 2>&1); rc=$?
+want=$(printf '42\n42\n31\n7\n40')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "闭包返回值：块尾表达式 / 显式 return / 多语句 / void / 块尾调用 5 组全过" \
+  || bad "闭包返回值 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]
