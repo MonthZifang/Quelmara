@@ -7416,3 +7416,40 @@ assert(1 == 2, "should fail")
 **为什么值得单独一版**：只在错误路径触发、症状指向错误位置、门禁覆盖不到
 —— 三个特征叠在一起是最难发现的一类。修完之后「ELF 上不会有 IAT 调用」
 这条**在运行库例程里也成立**了（此前只在 IR 层被保证）。
+
+### v4.248：`RT_EPRINT` 的 ELF 实现**写好了却从来没接上**
+
+v4.247 修完 `assert` 的 `RT_DIE` 之后，顺手验了另一条 fail-fast：
+
+```quelmara
+print(to_int("abc"))
+  stage-0: rc=1, stderr "quelmara: str.to_int() invalid decimal input (fail-fast)"
+  qlmc:    rc=139 (SIGSEGV), stderr 空
+```
+
+**两层 bug 叠在一起**：
+
+1. `_gen_str_to_int` 的失败路径无条件 `_addfix(..., I_EXIT, FK_IAT)` ——
+   ELF 无 IAT → `call [rip+0]` → SIGSEGV（与 v4.247 同病根）。
+2. **`_gen_eprint_str_elf`（v3.94 就写好的裸 `write` 版）定义了、但从来
+   没被任何地方调用** —— 注册处无条件调 PE 版。于是 `RT_EPRINT` 在 ELF 上
+   指向 PE 实现 → 同样 `call [rip+0]`。
+
+**为什么比前面 11 个都隐蔽**：前面那些是「实现缺失」（一眼能看出
+`if fc.target == 1` 那行不在）；这一个是「**实现存在、忘了接线**」——
+`_gen_eprint_str_elf` 的长度、结构、注释都完整，不查"谁调用了它"就发现不了。
+
+| 项 | 结果 |
+|---|---|
+| `to_int("abc")` ELF | rc **1**，stdout `1`，stderr 逐字节一致 |
+| `to_int("abc")` PE | 不受影响 |
+| `assert(cond, "msg")` | 仍 rc=1、stderr 一致（v4.247 成果保持） |
+| 新夹具 `s61_str2int` | 故意失败，判退出码 + stderr + stdout 截断 |
+| `run_native_tests.sh` | **PASS=152 FAIL=0** |
+| 差分 | **PASS=142 FAIL=0** |
+| 自举不动点 | **PASS**（901120 B，53/53 组） |
+| 覆盖率 | **70/70** |
+
+**可复用的检查方法**：`grep "^fn _gen_.*_elf"` 列出所有 ELF 版例程定义，
+再逐个查调用点。v4.248 之后全部都有。这类"忘接线"值得进 CI，但需要能判断
+"函数定义与调用点"的静态分析（grep 不可靠 —— 注释里也会出现名字）。

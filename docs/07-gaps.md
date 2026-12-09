@@ -540,6 +540,35 @@ lowering 里用 `RT_CAT` 拼上 `assert failed: ` 前缀（串表下标固定为
 只在错误路径触发、症状指向错误位置、门禁覆盖不到。修完之后「ELF 上
 不会有 IAT 调用」这条**在运行库例程里也成立**了（此前只在 IR 层被保证）。
 
+### 4.14 ✅ 已修（v4.248）：`RT_EPRINT` 的 ELF 实现**写好了却从来没接上**
+
+```quelmara
+print(to_int("abc"))
+```
+
+| | stdout | stderr | 退出码 |
+|---|---|---|---|
+| stage-0 | `1` | `quelmara: str.to_int() invalid decimal input (fail-fast)\n` | **1** |
+| qlmc（修前） | `1` | （空） | **139（SIGSEGV）** |
+
+**两层 bug 叠在一起**：
+
+1. `_gen_str_to_int` 的失败路径无条件 `_addfix(..., I_EXIT, FK_IAT)` ——
+   ELF 无 IAT → `call [rip+0]` → SIGSEGV（与 v4.247 的 `RT_DIE` 同病根）。
+2. **`_gen_eprint_str_elf`（v3.94 就写好的裸 `write` 版）定义了、
+   但从来没被任何地方调用** —— 注册处无条件调 PE 版 `_gen_eprint_str`。
+   于是 `RT_EPRINT` 在 ELF 上指向 PE 实现 → 同样 `call [rip+0]`。
+
+**为什么比前面 11 个都隐蔽**：前面那些是「实现缺失」（一眼能看出
+`if fc.target == 1` 那个 if 不在）；这一个是「**实现存在、忘了接线**」——
+`_gen_eprint_str_elf` 的长度、结构、注释都完整，不查"谁调用了它"就发现不了。
+
+**可复用的检查方法**：`grep "^fn _gen_.*_elf"` 列出所有 ELF 版例程定义，
+再逐个查是否有调用点。v4.248 之后全部都有。
+
+**这类"忘接线"值得进 CI**，但需要一个能判断"函数定义与调用点"的静态分析
+—— `grep` 不可靠（注释里也会出现名字）。留给后续做门禁时参考。
+
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 
 `read_text(path)` 的缓冲是**固定大小、单次 `read`**，超过部分被截断、不报错。

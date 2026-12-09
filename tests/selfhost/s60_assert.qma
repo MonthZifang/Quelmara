@@ -29,3 +29,12 @@ fn main() {
     // 到不了这里
     print(2)
 }
+
+// ---- v4.248 追加：to_int 的 fail-fast 也走 RT_EPRINT ----
+//
+// 同一版还发现 `RT_EPRINT` 的 ELF 实现（`_gen_eprint_str_elf`）
+// **早就写好了却从来没被接上** —— 注册处无条件调 PE 版。于是 ELF 上任何
+// 走 RT_EPRINT 的路径都 `call [rip+0]` → SIGSEGV。`to_int("abc")` 的
+// 失败路径正是其中之一（rc=139 而不是 1，且**不打任何消息**）。
+//
+// 这条在 `s61_str2int` 里单独覆盖。

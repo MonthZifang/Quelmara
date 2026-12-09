@@ -620,6 +620,22 @@ awant_err=$(printf 'assert failed: boom')
   && ok "assert 失败：退出码 1 + stderr 格式 + stdout 截断 3 项全过" \
   || bad "assert 失败 rc=$arc out=[$aout] err=[$aerr]"
 
+# v4.248：`to_int` 非法输入的 fail-fast
+#
+# 两层 bug 叠在一起：① `_gen_str_to_int` 的失败路径无条件发
+# `call [rip+I_EXIT]`（ELF 无 IAT → SIGSEGV）；② `RT_EPRINT` 的 ELF 实现
+# 早就写好了却从来没被接上（注册处无条件调 PE 版）。
+#
+# 判据：故意失败，**不能看 rc=0** —— 要查 rc==1 + stderr 格式 + stdout 截断。
+$NAT build tests/selfhost/s61_str2int.qma -o build/nat_str2int >/dev/null 2>&1 \
+  && ok "to_int 失败：native 编译通过" || bad "to_int 失败：native 编译失败"
+sout=$(timeout 60 ./build/nat_str2int 2>/dev/null); src=$?
+serr=$(timeout 60 ./build/nat_str2int 2>&1 >/dev/null)
+swant=$(printf 'quelmara: str.to_int() invalid decimal input (fail-fast)')
+[ $src -eq 1 ] && [ "$sout" = "1" ] && [ "$serr" = "$swant" ] \
+  && ok "to_int 失败：退出码 1 + stderr 格式 + stdout 截断 3 项全过" \
+  || bad "to_int 失败 rc=$src out=[$sout] err=[$serr]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

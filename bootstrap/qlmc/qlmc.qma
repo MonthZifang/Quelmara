@@ -303,6 +303,8 @@ const SID_FALSE = 1
 const SID_ASSERT_PRE = 2
 /// `"assert failed: (no message)"` 的固定下标（v4.247），紧跟 SID_ASSERT_PRE。
 const SID_ASSERT_NOMSG = 3
+/// `to_int` 非法输入的消息（v4.248），紧跟 SID_ASSERT_NOMSG。
+const SID_STR2INT_FAIL = 4
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -3791,6 +3793,9 @@ fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
             // `assert(cond)`（无消息）时 stage-0 打的就是这一整条
             // （`qlm_native.py:4322`）。
             strs.push("assert failed: (no message)")
+            // v4.248：`to_int` 非法输入的消息（与 stage-0 的
+            // `qlm_native.py:9445` 同一条，去掉末尾换行 —— RT_EPRINT 会补）。
+            strs.push("quelmara: str.to_int() invalid decimal input (fail-fast)")
         }
     }
     let p = P { toks: toks, nodes: nodes, names: names, strs: strs, fns: fns,
@@ -17693,6 +17698,32 @@ fn _gen_str_to_int(ctx: Ctx) {
     _b(code, 0x5D)                             // pop rbp
     _ret(code)
     _setlab(labs, code, lfail)
+    // v4.248：**ELF 侧走 `exit_group`，不能发 `call [rip+I_EXIT]`**。
+    //
+    // 与 v4.247 的 `RT_DIE` 是同一个病根：这里原来无条件
+    // `_addfix(..., I_EXIT, FK_IAT)`，而 ELF 没有 IAT 表 → 回填 0 →
+    // `call [rip+0]` → 跳到文件头 → SIGSEGV。
+    //
+    // 症状同样误导：`to_int("abc")` 的**错误消息能正常打出来**
+    // （那部分走 `RT_EPRINT`，早已有 ELF 分支），紧接着才崩，退出码 139
+    // 而不是约定的 1。
+    if ctx.target == 1 {
+        // 先打错误消息（与 stage-0 同一条），再退 1。
+        //
+        // 消息文本**不带 `\n`**：`RT_EPRINT` 自己会补一个换行
+        // （见 `_gen_eprint_str_elf` 里第二段 `write`）。
+        // stage-0 那句是 `"quelmara: str.to_int() invalid decimal input (fail-fast)\n"`
+        // （`qlm_native.py:9445`），去掉换行正好对齐。
+        let at = len(code) + 3
+        _lea_rip(code, RCX, 0)
+        _addfix(ctx.fixes, at, SID_STR2INT_FAIL, FK_STR)
+        _call_rt(ctx, RT_EPRINT)
+        _mov_imm(code, RAX, SYS_EXIT_GROUP)
+        _mov_imm(code, RDI, 1)
+        _syscall(code)
+        _ret(code)
+        return
+    }
     _b(code, 0xB9)                             // mov ecx, 1
     _w32(code, 1)
     let p9 = _call_rip(code)                   // ExitProcess(1)
@@ -26523,7 +26554,25 @@ fn main() {
     if tgt == 1 {
         _gen_spawn_elf_caller(ctx)              // v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）
     }
-    _gen_eprint_str(ctx)
+    // v4.248：**`RT_EPRINT` 必须按 target 分叉**。
+    //
+    // 这里原来无条件调 `_gen_eprint_str`（PE 版，走
+    // `GetStdHandle` + `WriteFile`），而 `_gen_eprint_str_elf` 虽然
+    // **早就写好了**（v3.94，裸 `write` syscall），却**从来没被接上** ——
+    // 定义了但没人调。
+    //
+    // 后果：ELF 上任何走 `RT_EPRINT` 的路径都会 `call [rip+0]` → SIGSEGV。
+    // 实测 `to_int("abc")` 的 fail-fast 崩溃（rc=139）就是这个原因 ——
+    // 它的失败路径要用 `RT_EPRINT` 打错误消息。
+    //
+    // 这是第 12 个"隐式 PE 依赖"，而且比前面那些更隐蔽：
+    // **ELF 实现明明存在，只是忘了接线**。v4.236 的发射期门禁同样抓不到
+    // （判的是 `OP_CALLIAT`，而这里是运行库例程的注册顺序问题）。
+    if tgt == 1 {
+        _gen_eprint_str_elf(ctx)
+    } else {
+        _gen_eprint_str(ctx)
+    }
     _gen_memchr(ctx)
 _gen_memdiff(ctx)
 _gen_memxchg(ctx)

@@ -1,0 +1,29 @@
+// s61_str2int —— `to_int` 非法输入的 fail-fast（v4.248）
+//
+// 症状：qlmc 在 ELF 上 rc=139（SIGSEGV）且**不打任何消息**；
+// stage-0 是干净退 1、stderr 打 `quelmara: str.to_int() invalid decimal input (fail-fast)`。
+//
+// 根因是两层叠在一起：
+//   1. `_gen_str_to_int` 的失败路径无条件 `_addfix(..., I_EXIT, FK_IAT)` ——
+//      ELF 没有 IAT 表 → `call [rip+0]` → SIGSEGV。
+//   2. `RT_EPRINT` 的 ELF 实现（`_gen_eprint_str_elf`）**早就写好了却从来
+//      没被接上** —— 注册处无条件调 PE 版。所以即使修了第 1 条，
+//      打消息那一步仍然崩。
+//
+// 第 2 条是第 12 个"隐式 PE 依赖"，且比前面那些更隐蔽：
+// **ELF 实现明明存在，只是忘了接线**。
+//
+// 判据：本夹具故意让 to_int 失败，所以**不能看 rc=0** —— 要查
+//   · rc == 1
+//   · stderr 逐字节等于 stage-0 那条消息
+//   · stdout 只有 `1`（后面的 print 不该执行）
+// qmp:platform elf
+module s61
+
+fn main() {
+    print(1)
+    // 非法十进制输入 → fail-fast
+    print(to_int("abc"))
+    // 到不了这里
+    print(2)
+}
