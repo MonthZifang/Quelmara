@@ -786,7 +786,7 @@ return expr
 | `vec[T]` | `push` `pop` `get` `set` `len` `clear` |
 | `map[K]V` | `set` `get` `del` `has`（长度用 `len(m)`；**没有** `clear`，清空请新建） |
 | `chan[T]` | `send` `recv` `close` |
-| `int` / `f64` | `to_str` `to_int` |
+| `int` / `bool` / `f64` | `to_str` `to_int`（三者都支持；`int`/`bool` 的 `to_int` 是**恒等**、不改变静态类型，`f64` 按向零截断转 `int`） |
 | `option[T]` | 构造 `option[int].some(x)` / `.none()`；T 可为具名 struct/enum（v1.38）；解构走 `match Option.Some/None` |
 | `result[T,E]` | 构造 `result[int,str].ok(x)` / `.err(e)`；T/E 可为具名 struct/enum（v1.38，errno+上下文可装入 Err）；解构走 `match Result.Ok/Err` |
 | 任务句柄 | `join` |

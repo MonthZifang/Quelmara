@@ -268,6 +268,14 @@ CASES = [
     # 12 正好是第 1 个模板的起始槽，会覆盖它的 name id。
     # 这个夹具**用满 12 个模板**，任何越界都会让输出偏离 66。
     ("sw_slots", "tests/selfhost/s49_swslots.qma"),
+    # v4.251：**f64 常量槽跨函数泄漏**（静默错误值）。`_fc_reset` 漏清
+    # `C_F64K_N`，上一个函数登记的 `串 id → 帧槽号` 残留，同字面量命中
+    # 旧槽号 —— 读成本函数的局部变量。夹具刻意让 4 个函数共用同一批
+    # 字面量，基线在 11 行里错 8 行（且错值看着像正常浮点）。
+    ("f64const_slot", "tests/selfhost/s66_f64const_slot.qma"),
+    # v4.251：`f64.to_int()` 方法形式（stage-0 缺）+ 一元负号 f64
+    # 的类型推断（qlmc 缺）。两条都是"另一侧能编、这一侧编不过"。
+    ("f64_toint", "tests/selfhost/s65_f64_toint.qma"),
 ]
 
 npass = 0

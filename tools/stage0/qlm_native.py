@@ -1903,6 +1903,20 @@ class Lower:
                 d = fn.new_v()
                 fn.emit("call", d, "__str_to_int", [obj])
                 return d
+            if e[2] == "to_int":
+                # v4.251：f64.to_int() —— `02-language.md` §6.2 的表里
+                # `int`/`f64` 都列了 `to_int`，函数形式 `to_int(x)` 也
+                # 一直支持（下方 lower_call 的 to_int 分支），只有**方法
+                # 形式**漏了 f64 —— qlmc 两侧都有，stage-0 只认 str，
+                # 于是 `x.to_int()` 在 qlmc 上编得过、stage-0 编不过。
+                # 截断方向与 qlmc / C 一致：cvttsd2si 向零截断。
+                if e[3]:
+                    raise SyntaxError(".to_int() 不接受实参")
+                wf = self._float_of(fn, obj)
+                if wf is None:
+                    # 非浮点（int/bool/聚合）—— 恒等转换，与 `to_int(x)` 一致
+                    return self.conv_to(fn, obj, None, None)
+                return self.conv_to(fn, obj, wf, None)
             # 用户方法（impl Type : Interface 落成的 Type__method）：
             # 接收者静态类型已知 -> 直接调用，零开销。动态分发未实现，
             # 见 docs/GAPS.md §2「interface」。

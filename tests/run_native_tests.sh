@@ -703,6 +703,31 @@ bf_case t "$(printf '98')" \
 bf_case v "$(printf '1\n7')" \
   'quelmara: vec index out of bounds (fail-fast)' 'vec 下标'
 
+# v4.251：三处 f64 缺口（常量槽跨函数泄漏 / 一元类型推断 / to_int 方法形式）
+#
+# ① s66：`_fc_reset` 漏清 `C_F64K_N`，上一个函数的 f64 常量槽登记残留，
+#    同一字面量在不同函数里命中旧槽号 → 读到本帧局部变量。**静默错误值**
+#    （-1.5 * 2.0 给 -2.25，且是个合法浮点）。夹具让 4 个函数共用同一批
+#    字面量；基线在 11 行里错 8 行。
+# ② s65：stage-0 的 `.to_int()` 方法形式缺 f64 路径；qlmc 的 int/bool
+#    方法形式被拒（文档 §6.2 的方法表把 to_int 列在 int/f64 行）。
+#    非浮点接收者恒等返回、不改静态类型（bool.to_int() 仍是 bool）。
+$NAT build tests/selfhost/s66_f64const_slot.qma -o build/nat_f64cslot >/dev/null 2>&1 \
+  && ok "f64 常量槽隔离：native 编译通过" || bad "f64 常量槽隔离：native 编译失败"
+out=$(timeout 60 ./build/nat_f64cslot 2>&1); rc=$?
+want=$(printf '%s\n' -3 -4.5 -6 -0.75 0.5 2 0.0625 -0.75 -4.5 -6.75 4)
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "f64 常量槽隔离：跨函数同字面量 11 行全过" \
+  || bad "f64 常量槽隔离 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
+$NAT build tests/selfhost/s65_f64_toint.qma -o build/nat_f64toint >/dev/null 2>&1 \
+  && ok "f64.to_int 方法形式：native 编译通过" || bad "f64.to_int 方法形式：native 编译失败"
+out=$(timeout 60 ./build/nat_f64toint 2>&1); rc=$?
+want=$(printf '%s\n' 3 -3 -1 -3 -1 true 0 -1000000000000000000 7 7 true 7 10 hit3)
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "f64.to_int 方法形式：向零截断 / 一元负号 / int·bool 恒等 14 行全过" \
+  || bad "f64.to_int 方法形式 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

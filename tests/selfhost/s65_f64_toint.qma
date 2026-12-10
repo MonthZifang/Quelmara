@@ -1,0 +1,56 @@
+// s65_f64_toint —— `f64.to_int()` 方法形式 + 一元负号 f64 的类型推断（v4.251）
+//
+// 两个独立缺口，都是"另一侧能编、这一侧编不过"的分叉：
+//
+// 1) **stage-0 缺 `f64.to_int()` 的方法形式**。
+//    `02-language.md` §6.2 的转换表里 `int`/`f64` 都列了 `to_int`，
+//    函数形式 `to_int(x)` 一直支持，qm 侧 qlmc 也支持 `x.to_int()`，
+//    只有 stage-0 的 `_lower_method` 只认 str 接收者 —— 于是同一个源文件
+//    在 qlmc 上编得过、在 stage-0 上编不过。截断方向两侧一致：向零截断
+//    （cvttsd2si / OP_FTOI）。
+//
+// 2) **qlmc 缺一元负号的类型推断**。
+//    `_ty_of_expr` 以前没有 E_UN 分支，一元表达式一律落到末尾
+//    `return TY_INT`。于是 `let n = -1.5` 把变量推成 int —— 值是 f64、
+//    标注是 int，后续 `n.to_int()` 报"只用于 str / f64"、`n * 2.0` 走
+//    整数乘。lowering 里的一元负号本身是对的（按 vty 判 f64 走 FNEG），
+//    所以只有**类型推断**这一处错。
+module s65
+
+fn main() {
+    // 1. f64 -> int 向零截断
+    let x = 3.9
+    print(x.to_int().to_str())
+    let y = -3.9
+    print(y.to_int().to_str())
+
+    // 2. 一元负号赋给无标注变量，类型必须是 f64
+    let n = -1.5
+    print(n.to_int().to_str())          // -1（向零截断）
+    print((n * 2.0).to_str())           // -3
+    print((n + 0.5).to_str())           // -1
+    print((n < 0.0).to_str())           // true
+
+    // 3. 负号在字面量上直接调用（括号形式，优先级安全）
+    print((-0.9999).to_int().to_str())  // 0
+    print((-1.0e18).to_int().to_str())  // -1000000000000000000
+
+    // 5. 非浮点的 `.to_int()` 是**恒等**（v4.251：qlmc 以前对 int 报错，
+    //    而 stage-0 与文档 §6.2 的方法表都支持）。
+    //    "恒等"的准确含义：**原值原类型返回**，不改静态类型 ——
+    //    所以 int 拿 int（7）、bool 拿 bool（链式 .to_str() 给 "true"
+    //    而不是 "1"）。这是 stage-0 `conv_to(..., None, None)` 的行为，
+    //    qlmc 对齐它。
+    let a = 7
+    print(a.to_int().to_str())          // 7
+    print(a.to_int().to_int().to_str()) // 7（链式）
+    let t = true
+    print(t.to_int().to_str())          // true（bool 恒等，不是 "1"）
+    print(to_int(a).to_str())           // 7（函数形式，两侧都支持）
+
+    // 6. 嵌套在表达式 / 条件里
+    print((x.to_int() + a).to_str())    // 10
+    if x.to_int() == 3 {
+        print("hit3")
+    }
+}

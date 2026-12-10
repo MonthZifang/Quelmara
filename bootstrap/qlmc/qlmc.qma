@@ -5958,6 +5958,20 @@ fn _fc_reset(fc: FnCtx) {
     fc.cells.set(C_ST, 0)
     _cell_set(fc, C_FNUM_NF, 0)
     _cell_set(fc, C_FNUM_NC, 0)
+    // v4.251：**每个函数必须清空 f64 常量槽表**。
+    //
+    // `_f64k_*`（v2.56）把"编译期可精确表示的 f64 字面量"登记成
+    // `串 id → 帧槽号`，序言里写一次位模式，之后运算直接用内存操作数。
+    // 但这里以前漏了 `C_F64K_N` —— FnCtx 是**跨函数复用**的（`_new_fc` 一次、
+    // 每个函数 `_fc_reset`），于是上一个函数的入口残留到下一个：
+    //   `fn half(x: f64) -> f64 { return x / 2.0 }`
+    //   `fn main() { let a = -1.5  print((a * 2.0)) }`
+    // main 里 `2.0` 的串 id 与 half 里同一个（串表全局去重），
+    // `_f64k_get` 于是命中 half 登记的槽号 —— 而那个槽号在 main 的帧里
+    // 是变量 `a` 的位置，读出来是 **-1.5**，`-1.5 * 1.5 = -2.25`。
+    // 更要命的是它只在"两处出现同一字面量"时发作，且值看着像正常浮点，
+    // 是典型的静默错误值。清零计数即可（`_f64k_get` 按 `i < n` 遍历）。
+    _cell_set(fc, C_F64K_N, 0)
     fc.cells.set(C_NV, 0)
     fc.cells.set(C_EP, 0)
     fc.cells.set(C_LD, 0)
@@ -8264,6 +8278,29 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
     }
     if nd.op == E_STR {
         return TY_STR
+    }
+    if nd.op == E_UN {
+        // v4.251：**一元运算的类型推断**。
+        //
+        // 这里以前没有 E_UN 分支，一元表达式一律落到末尾的 `return TY_INT`。
+        // 后果是 `let n = -1.5` 把变量推成 int —— `let` 无标注时按初值推类型
+        // （`_lower_stmt` 的 `_ty_of_expr`），类型一错，后续 `n.to_int()` 就
+        // 报"只用于 str / f64"、`n + 0.5` 走整数加。而 lowering 里的一元
+        // 负号本身是对的（`_lower_expr` 的 E_UN 分支按 `vty` 判 f64 走 FNEG），
+        // 所以**只有类型推断这一处**是错的：值是 f64、标注是 int。
+        //
+        // 判据与 `_lower_expr` 一致：子表达式可能为 f64 且运算符是 `-`
+        // 就返回 f64；`!` 产生 bool；其余（`~`）是 int。
+        if nd.a == P_MINUS {
+            if _ty_maybe_f64(fc, nd.b) {
+                return TY_F64
+            }
+            return TY_INT
+        }
+        if nd.a == P_TILDE {
+            return TY_INT
+        }
+        return TY_BOOL
     }
     if nd.op == E_CALL {
         let fi = _fn_index(fc, nd.a)
@@ -23666,8 +23703,23 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             _ir_emit(fc, OP_FTOI, d, h, 0, 0)  // v2.47：内联 cvttsd2si
             return d
         }
+        if hty == TY_INT || hty == TY_BOOL {
+            // v4.251：**非浮点的 `.to_int()` 是恒等转换**，与函数形式
+            // `to_int(x)` 和 stage-0 一致（stage-0 对非浮点接收者走
+            // `conv_to(fn, obj, None, None)` 直接返回原值）。
+            // 以前这里落到下面的 str 分支才报错，于是 `a.to_int()` 在
+            // int 变量上 stage-0 编得过、qlmc 编不过 —— 而文档 §6.2 的
+            // 方法表把 `to_int` 列在 `int` / `f64` 行里，qlmc 等于违反了
+            // 自己的规范。"恒等"=原值原类型返回：bool 仍是 bool，所以
+            // `true.to_int().to_str()` 得 "true"（不是 "1"）。
+            if nd.c >= 0 {
+                eprint("qlmc: to_int() 不接受实参")
+                exit(2)
+            }
+            return h
+        }
         if hty != TY_STR {
-            eprint("qlmc: to_int() 只用于 str / f64")
+            eprint("qlmc: to_int() 只用于 str / f64 / int / bool")
             exit(2)
         }
         if nd.c >= 0 {
