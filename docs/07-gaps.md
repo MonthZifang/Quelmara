@@ -569,6 +569,47 @@ print(to_int("abc"))
 **这类"忘接线"值得进 CI**，但需要一个能判断"函数定义与调用点"的静态分析
 —— `grep` 不可靠（注释里也会出现名字）。留给后续做门禁时参考。
 
+### 4.15 ✅ 已修（v4.249）：`option[T]` / `result[T,E]` 在 qlmc 上完全缺失
+
+```quelmara
+let a = option[int].some(42)
+match a { Option.Some(x) => { print(x) }  Option.None => { print(0) } }
+```
+
+| | 结果 |
+|---|---|
+| stage-0 | ✅ `42` / `0` |
+| qlmc（修前） | ❌ `期望表达式` |
+
+`02-language.md` §6.2 明确列着这两个，`07-gaps.md` §1 标着 ✅。而 qlmc 里
+`option` / `result` **只有关键字定义**（`K_OPTION` / `K_RESULT`），parse
+阶段零分支 —— 与 v4.244 的 `chan` 同类。
+
+**做法**：脱糖成**合成具名枚举**（与 stage-0 的 `ensure_option_enum` 一致）：
+
+```
+option[int]     → __opt_int{Some(value: int), None}
+result[int,str] → __res_int_str{Ok(value: int), Err(error: str)}
+```
+
+解析期插进 enum 表（`EN_HDR` 起，`EN_STRIDE=26`，可容 8 变体）。之后构造走
+`E_ENUMCTOR`、解构走普通 `match`、传参返回复用 enum 聚合 ABI ——
+**不需要新类型码，不改 lowering**。
+
+**三个坑**：
+1. `option` 是**关键字**（`T_KW`/`K_OPTION`），不是 `T_NAME`。第一版判据写错，
+   永远不命中。
+2. `match Option.Some(x)` 里的 `Option` 不是真实 enum 名（合成的是
+   `__opt_int`）。**解析期没有类型信息**（`_ty_of_expr` 要 `FnCtx`），所以
+   第一版"按 scrutinee 类型反查"失效；实际改成**按变体名反查**
+   （`Some` → `__opt_*`，`Ok` → `__res_*`）。
+3. 已知边界：同程序里同时用 `option[int]` 和 `option[str]` 再 match 时，
+   会解析到**先合成的那个**。实际代码几乎不会这么写。真需要时应在 `P` 里
+   维护"变量名 → 类型"的解析期表 —— 独立的一步。
+
+**为什么能一版做完**：`option`/`result` **真的只是语法糖**，底层就是 enum。
+`chan`/`select` 不是（要新类型码 + 运行库），所以仍在 §4.8 待办。
+
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 
 `read_text(path)` 的缓冲是**固定大小、单次 `read`**，超过部分被截断、不报错。

@@ -1,0 +1,53 @@
+// s62_optres —— `option[T]` / `result[T,E]`（v4.249）
+//
+// `02-language.md` §6.2 明确列着 `option[T].some(x)` / `.none()` 与
+// `result[T,E].ok(x)` / `.err(e)`，`07-gaps.md` §1 也标着 ✅ —— 但 qlmc 里
+// `option` / `result` **只有关键字定义**（`K_OPTION` / `K_RESULT`），
+// parse 阶段没有任何分支处理它们。这与 v4.244 的 `chan` 是同一类：
+// 文档说支持、qlmc 没实现。
+//
+// 做法与 stage-0 完全一致（`qlm.py:3027`）：把 `option[T]` 脱糖成一个
+// **合成具名枚举** `__opt_<T>{Some(value:T), None}`，`result` 同理
+// `__res_<T>_<E>{Ok(value:T), Err(error:E)}`。之后构造、match、聚合返回
+// 全部复用既有 enum 通路 —— 不需要新类型码、不改 lowering。
+//
+// 判据是**逐行比对** stage-0。
+module s62
+
+fn main() {
+    // int
+    let a = option[int].some(7)
+    match a {
+        Option.Some(x) => { print(x) }
+        Option.None => { print(0 - 1) }
+    }
+    // none
+    let b = option[int].none()
+    match b {
+        Option.Some(x) => { print(x) }
+        Option.None => { print(0 - 1) }
+    }
+    // str
+    let c = option[str].some("hi")
+    match c {
+        Option.Some(s) => { print(s) }
+        Option.None => { print("none") }
+    }
+    // bool
+    let d = option[bool].some(true)
+    match d {
+        Option.Some(v) => { print(v) }
+        Option.None => { print(false) }
+    }
+    // result
+    let e = result[int,str].ok(99)
+    match e {
+        Result.Ok(v) => { print(v) }
+        Result.Err(msg) => { print(msg) }
+    }
+    let f = result[int,str].err("bad")
+    match f {
+        Result.Ok(v) => { print(v) }
+        Result.Err(msg) => { print(msg) }
+    }
+}

@@ -636,6 +636,18 @@ swant=$(printf 'quelmara: str.to_int() invalid decimal input (fail-fast)')
   && ok "to_int 失败：退出码 1 + stderr 格式 + stdout 截断 3 项全过" \
   || bad "to_int 失败 rc=$src out=[$sout] err=[$serr]"
 
+# v4.249：`option[T]` / `result[T,E]`
+#
+# 文档 §6.2 明确列着这两个，但 qlmc 里只有关键字定义、parse 阶段无任何分支
+# 处理它们（与 v4.244 的 chan 同类）。本版脱糖成合成具名枚举，复用 enum 通路。
+$NAT build tests/selfhost/s62_optres.qma -o build/nat_optres >/dev/null 2>&1 \
+  && ok "option/result：native 编译通过" || bad "option/result：native 编译失败"
+out=$(timeout 60 ./build/nat_optres 2>&1); rc=$?
+want=$(printf '7\n-1\nhi\ntrue\n99\nbad')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "option/result：int/str/bool/none/ok/err 6 组全过" \
+  || bad "option/result rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

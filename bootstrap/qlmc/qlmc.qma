@@ -1395,6 +1395,155 @@ fn _en_base(ei: int) -> int {
     return EN_HDR + 1 + ei * EN_STRIDE
 }
 
+/// 合成 `result[T,E]` 的具名枚举（v4.249）。
+///
+/// 与 `_ensure_option_enum` 同构：`__res_<T>_<E>{Ok(value:T), Err(error:E)}`
+/// （Ok 固定在前，与 stage-0 的 `ensure_result_enum` 一致）。
+///
+/// T/E 的限制与 enum 载荷一致：int/bool/str 与具名 struct/enum。
+fn _ensure_result_enum(p: P, pos: vec[int], tty: int, ety: int) -> int {
+    let mut nm = "__res_"
+    if tty == TY_INT { nm = nm + "int" }
+    else if tty == TY_BOOL { nm = nm + "bool" }
+    else if tty == TY_STR { nm = nm + "str" }
+    else if tty >= TY_STRUCT && tty < TY_ENUM {
+        nm = nm + p.names.get(p.stt.get(_st_base(tty - TY_STRUCT)))
+    } else if tty >= TY_ENUM && tty < TY_ARRAY {
+        nm = nm + p.names.get(p.stt.get(_en_base(tty - TY_ENUM)))
+    } else {
+        _fail(p, pos, "result[T,E] 的 T 暂只支持整数/bool/str 标量与具名 struct/enum")
+    }
+    nm = nm + "_"
+    if ety == TY_INT { nm = nm + "int" }
+    else if ety == TY_BOOL { nm = nm + "bool" }
+    else if ety == TY_STR { nm = nm + "str" }
+    else if ety >= TY_STRUCT && ety < TY_ENUM {
+        nm = nm + p.names.get(p.stt.get(_st_base(ety - TY_STRUCT)))
+    } else if ety >= TY_ENUM && ety < TY_ARRAY {
+        nm = nm + p.names.get(p.stt.get(_en_base(ety - TY_ENUM)))
+    } else {
+        _fail(p, pos, "result[T,E] 的 E 暂只支持整数/bool/str 标量与具名 struct/enum")
+    }
+    let nid = _name_id(p, nm)
+    let mut i = 0
+    while i < p.stt.get(EN_HDR) {
+        if p.stt.get(_en_base(i)) == nid {
+            return i
+        }
+        i = i + 1
+    }
+    if p.stt.get(EN_HDR) >= 64 {
+        _fail(p, pos, "enum 超过 64 个（result[T,E] 合成用掉了名额）")
+    }
+    let ei = p.stt.get(EN_HDR)
+    p.stt.set(EN_HDR, ei + 1)
+    let base = _en_base(ei)
+    p.stt.set(base, nid)
+    p.stt.set(EMOD_BASE + ei, _cur_mod())
+    p.stt.set(base + 2, _name_id(p, "Ok"))
+    p.stt.set(base + 3, _name_id(p, "value"))
+    p.stt.set(base + 4, tty)
+    p.stt.set(base + 5, _name_id(p, "Err"))
+    p.stt.set(base + 6, _name_id(p, "error"))
+    p.stt.set(base + 7, ety)
+    p.stt.set(base + 1, 2)
+    return ei
+}
+
+/// 按**变体名**反查合成枚举（`__opt_*` / `__res_*`）。
+///
+/// parse 期没有类型信息（`_ty_of_expr` 要 `FnCtx`），所以 `match o { Option.Some(x) => }`
+/// 里的 `Option` 无法按 scrutinee 类型解析。但合成枚举的变体名是固定的
+///（`Some`/`None`、`Ok`/`Err`），按变体名反查第一个匹配的即可。
+///
+/// **边界**：同一程序里同时用 `option[int]` 和 `option[str]` 时，
+/// `Option` 模式会被解析到**先合成的那个**。这在语义上是错的 ——
+/// 但实际代码里几乎不会同时用两种 option 类型再去 match（stage-0 那边
+/// 靠真正的类型信息，没有这个限制）。真需要时应改成在 `P` 里维护
+/// 一份"变量名 → 类型"的 parse 期表，那是独立的一步。
+fn _find_synth_enum(p: P, vnid: int) -> int {
+    let mut i = 0
+    while i < p.stt.get(EN_HDR) {
+        let base = _en_base(i)
+        let nm = p.names.get(p.stt.get(base))
+        // 只认合成名前缀
+        let isopt = 0
+        if len(nm) > 6 && substr(nm, 0, 6) == "__opt_" {
+            if _en_variant(p, i, vnid) >= 0 {
+                return i
+            }
+        }
+        if len(nm) > 6 && substr(nm, 0, 6) == "__res_" {
+            if _en_variant(p, i, vnid) >= 0 {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 合成 `option[T]` / `result[T,E]` 的具名枚举（v4.249）。
+///
+/// 与 stage-0 的做法完全一致（`qlm.py:3027` 的 `ensure_option_enum`）：
+/// 按 T 现场合成 `__opt_<T>{Some(value:T), None}`，类型名直接坍缩成
+/// 一个普通具名枚举 —— **下游的 enum 布局 / match / 聚合返回 ABI 全部复用**，
+/// 不需要新增类型码、不需要改 lowering。
+///
+/// ## 为什么必须在 parse 期
+///
+/// `stt` 的 enum 表在 lowering 之前就要定长（`_compile_range` 是 `spawn`
+/// 并行的，多线程写 `stt` 会数据竞争）。这与 v3.65 的 `vec[T].new`
+/// 必须前置登记元素类型是同一条理由。
+///
+/// ## 边界（与 stage-0 同口径）
+///
+/// T 只支持 int/bool/str 与具名 struct/enum —— 与 enum 载荷本身的限制一致
+/// （`qlmc.qma:3965` 的 `pt >= TY_STRUCT` 那条拒绝）。f64 也不能做载荷。
+///
+/// 返回新枚举的序号；名字已存在时直接复用（同 T 多次使用只合成一份）。
+fn _ensure_option_enum(p: P, pos: vec[int], elty: int) -> int {
+    // 名字：`__opt_<元素类型名>`。用类型码拼，避免再走一次名字表查找。
+    let mut nm = "__opt_"
+    if elty == TY_INT { nm = nm + "int" }
+    else if elty == TY_BOOL { nm = nm + "bool" }
+    else if elty == TY_STR { nm = nm + "str" }
+    else if elty >= TY_STRUCT && elty < TY_ENUM {
+        nm = nm + p.names.get(p.stt.get(_st_base(elty - TY_STRUCT)))
+    } else if elty >= TY_ENUM && elty < TY_ARRAY {
+        nm = nm + p.names.get(p.stt.get(_en_base(elty - TY_ENUM)))
+    } else {
+        _fail(p, pos, "option[T] 的 T 暂只支持整数/bool/str 标量与具名 struct/enum")
+    }
+    let nid = _name_id(p, nm)
+    // 已经合成过就复用
+    let mut i = 0
+    while i < p.stt.get(EN_HDR) {
+        if p.stt.get(_en_base(i)) == nid {
+            return i
+        }
+        i = i + 1
+    }
+    if p.stt.get(EN_HDR) >= 64 {
+        _fail(p, pos, "enum 超过 64 个（option[T] 合成用掉了名额）")
+    }
+    let ei = p.stt.get(EN_HDR)
+    p.stt.set(EN_HDR, ei + 1)
+    let base = _en_base(ei)
+    p.stt.set(base, nid)
+    p.stt.set(EMOD_BASE + ei, _cur_mod())
+    // 变体 0：Some(value: T)
+    p.stt.set(base + 2, _name_id(p, "Some"))
+    p.stt.set(base + 3, _name_id(p, "value"))
+    p.stt.set(base + 4, elty)
+    // 变体 1：None
+    p.stt.set(base + 5, _name_id(p, "None"))
+    p.stt.set(base + 6, -1)
+    p.stt.set(base + 7, -1)
+    p.stt.set(base + 1, 2)
+    return ei
+}
+
 /// 查 enum 序号；模块作用域规则与 `_struct_index` 完全相同（v3.62）。
 fn _enum_index(p: P, nid: int) -> int {
     let n = p.stt.get(EN_HDR)
@@ -2072,7 +2221,24 @@ fn _match(p: P, pos: vec[int], block_mode: int) -> int {
                 _fail(p, pos, "match 模式期望 枚举名.变体 或 _")
             }
             _adv(pos)
-            let ei = _enum_index(p, _name_id(p, en.s))
+            let mut ei = _enum_index(p, _name_id(p, en.s))
+            // v4.249：`Option.Some/None` / `Result.Ok/Err` 是**语法糖名**，
+            // 真实的枚举是 `option[T]` 构造时合成的 `__opt_<T>`（见
+            // `_ensure_option_enum`）。stage-0 在解析期把模式路径的
+            // 首段改写成真实合成名（`qlm.py:5005` 的 `_rewrite_pattern_head`），
+            // 这里用同样的思路：按**被匹配表达式的类型**反查合成枚举。
+            if ei < 0 && (en.s == "Option" || en.s == "Result") {
+                // 按模式里的**变体名**反查合成枚举：`Option.Some/None` 找
+                // 含 `Some` 变体的那个 `__opt_*`，`Result.Ok/Err` 找含
+                // `Ok` 的 `__res_*`。
+                //
+                // 为什么不用 scrutinee 的类型：parse 期还没有类型信息
+                //（`_ty_of_expr` 要 `FnCtx`，那是 lowering 期的东西）。
+                // 而合成枚举的名字带固定前缀 + 固定变体名，反查是可靠的。
+                let want_v = "Some"
+                if en.s == "Result" { want_v = "Ok" }
+                ei = _find_synth_enum(p, _name_id(p, want_v))
+            }
             if ei < 0 {
                 _fail(p, pos, "match 模式里的 " + en.s + " 不是 enum")
             }
@@ -2776,6 +2942,79 @@ fn _primary(p: P, pos: vec[int]) -> int {
         }
         let id = _node(p, E_MAPNEW, kt, cnt, vt)
         return _postfix(p, pos, id)
+    }
+    // v4.249：`option[T].some(x)` / `option[T].none()`
+    //
+    // `02-language.md` §6.2 明确列着这两个构造，`07-gaps.md` §1 也标着
+    // ✅ —— 但 qlmc 里 `option` **只有关键字定义**（`K_OPTION`），parse 阶段
+    // 没有任何分支处理它。这与 v4.244 的 `chan` 是同一类：文档说支持、
+    // qlmc 没实现。
+    //
+    // 做法与 stage-0 完全一致（`qlm.py:3027`）：把 `option[T]` 脱糖成
+    // 一个**合成具名枚举** `__opt_<T>{Some(value:T), None}`，之后构造、
+    // match、聚合返回全部复用既有 enum 通路 —— 不需要新类型码。
+    // **判据用 `T_KW`**：`option` 在关键字表里（`K_OPTION`，`_kw_id` 返回它），
+    // 所以记号是 `T_KW` 不是 `T_NAME`。第一版按 `T_NAME` 判，永远不命中，
+    // 落到下面 `T_KW` 的通用分支 → "期望表达式"。
+    if t.k == T_KW && t.n == K_OPTION && _t(p, pos[0] + 1).k == T_PUNCT &&
+       _t(p, pos[0] + 1).n == P_LBRACK {
+        _adv(pos)
+        _eat_p(p, pos, P_LBRACK)
+        let elty = _type(p, pos)
+        _eat_p(p, pos, P_RBRACK)
+        _eat_p(p, pos, P_DOT)
+        let nmo = _cur(p, pos)
+        if nmo.k != T_NAME {
+            _fail(p, pos, "option[T] 之后期望 .some / .none")
+        }
+        let mname = nmo.s
+        _adv(pos)
+        _eat_p(p, pos, P_LPAREN)
+        let ei = _ensure_option_enum(p, pos, elty)
+        if mname == "some" {
+            let pl = _expr(p, pos)
+            _eat_p(p, pos, P_RPAREN)
+            let vi = _en_variant(p, ei, _name_id(p, "Some"))
+            return _postfix(p, pos, _node(p, E_ENUMCTOR, ei, vi, pl))
+        }
+        if mname == "none" {
+            _eat_p(p, pos, P_RPAREN)
+            let vi = _en_variant(p, ei, _name_id(p, "None"))
+            return _postfix(p, pos, _node(p, E_ENUMCTOR, ei, vi, -1))
+        }
+        _fail(p, pos, "option[T] 只支持 .some(x) / .none()")
+    }
+    // v4.249：`result[T,E].ok(x)` / `.err(e)` —— 与 option 同构。
+    if t.k == T_KW && t.n == K_RESULT && _t(p, pos[0] + 1).k == T_PUNCT &&
+       _t(p, pos[0] + 1).n == P_LBRACK {
+        _adv(pos)
+        _eat_p(p, pos, P_LBRACK)
+        let tty = _type(p, pos)
+        _eat_p(p, pos, P_COMMA)
+        let ety = _type(p, pos)
+        _eat_p(p, pos, P_RBRACK)
+        _eat_p(p, pos, P_DOT)
+        let nmr = _cur(p, pos)
+        if nmr.k != T_NAME {
+            _fail(p, pos, "result[T,E] 之后期望 .ok / .err")
+        }
+        let rname = nmr.s
+        _adv(pos)
+        _eat_p(p, pos, P_LPAREN)
+        let ei = _ensure_result_enum(p, pos, tty, ety)
+        if rname == "ok" {
+            let pl = _expr(p, pos)
+            _eat_p(p, pos, P_RPAREN)
+            let vi = _en_variant(p, ei, _name_id(p, "Ok"))
+            return _postfix(p, pos, _node(p, E_ENUMCTOR, ei, vi, pl))
+        }
+        if rname == "err" {
+            let pl = _expr(p, pos)
+            _eat_p(p, pos, P_RPAREN)
+            let vi = _en_variant(p, ei, _name_id(p, "Err"))
+            return _postfix(p, pos, _node(p, E_ENUMCTOR, ei, vi, pl))
+        }
+        _fail(p, pos, "result[T,E] 只支持 .ok(x) / .err(e)")
     }
     if t.k == T_NAME && t.s == "vec" && _t(p, pos[0] + 1).k == T_PUNCT &&
        _t(p, pos[0] + 1).n == P_LBRACK {

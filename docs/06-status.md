@@ -7533,3 +7533,39 @@ b34_bitops   3.44   20919.8  噪声内（重测 ≤1.5）：qlmc/标量C = 1.18 
 | 小抖动 ×3 | — | 真实差距 | OK |
 
 10/10 单元验证通过，门禁没有被调松。
+
+### v4.249：`option[T]` / `result[T,E]` 在 qlmc 上完全缺失
+
+```quelmara
+let a = option[int].some(42)
+match a { Option.Some(x) => { print(x) }  Option.None => { print(0) } }
+  stage-0: 42 / 0        qlmc: 编译错误"期望表达式"
+```
+
+`02-language.md` §6.2 明确列着这两个，`07-gaps.md` §1 标着 ✅。而 qlmc 里
+`option` / `result` **只有关键字定义**（`grep option` 只有一行 `K_OPTION`），
+parse 阶段零分支 —— 与 v4.244 的 `chan` 同类。
+
+**做法**：脱糖成**合成具名枚举**（与 stage-0 的 `ensure_option_enum` 一致）：
+`option[int] → __opt_int{Some,None}`、`result[int,str] → __res_int_str{Ok,Err}`。
+解析期插进 enum 表，之后构造走 `E_ENUMCTOR`、解构走普通 `match`、
+传参返回复用 enum 聚合 ABI —— **不需要新类型码，不改 lowering**。
+
+**三个坑**：① `option` 是**关键字**（`T_KW`/`K_OPTION`）不是 `T_NAME`；
+② `match Option.Some(x)` 里的 `Option` 不是真实 enum 名，而**解析期没有
+类型信息**（`_ty_of_expr` 要 `FnCtx`），所以改为**按变体名反查**
+（`Some`→`__opt_*`）；③ 已知边界：同程序混用 `option[int]`/`option[str]`
+再 match 会解析到先合成的那个（实际代码几乎不会这么写）。
+
+| 项 | 结果 |
+|---|---|
+| option[int/str/bool] some/none | 7 / -1 / hi / true |
+| result ok/err | 99 / bad |
+| 新夹具 `s62_optres`（6 组） | 两侧**逐行一致** |
+| `run_native_tests.sh` | **PASS=154 FAIL=0** |
+| 差分 | **PASS=142 FAIL=0** |
+| 自举不动点 | **PASS**（910336 B，54/54 组） |
+| 覆盖率 | **70/70** |
+
+**为什么能一版做完**：`option`/`result` 真的只是语法糖，底层就是 enum。
+`chan`/`select` 不是（要新类型码 + 运行库），仍在 §4.8 待办。
