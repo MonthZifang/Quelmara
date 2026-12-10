@@ -161,7 +161,7 @@ def main():
     else:
         bad("v4 收发不对")
 
-    if "v4_timeout_empty=1" in p.stdout:
+    if "v4_timeout_empty=true" in p.stdout:
         ok("tcp_recv_to 对端不发时返回空串（不挂死）")
     else:
         bad("tcp_recv_to 超时语义不对")

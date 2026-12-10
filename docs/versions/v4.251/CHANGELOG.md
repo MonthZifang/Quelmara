@@ -135,3 +135,65 @@ v4.250 的 qlmc 重编，再跑：
   就静默串味。`C_F64K_N` 是第 **2** 个这类 bug（第 1 个是 v4.250 的
   `I_USER` 参与槽位循环）。
 - 插值字符串的性能（stage-0 一次分配 vs qlmc n-1 次 `RT_CAT`）留给第二阶段。
+
+## 追加：让 Windows CI 全绿时挖出的第四处分叉 + 三处测试/基础设施
+
+推送后发现 `windows` job 红，追日志（v4.250 起就红，一直在 `Windows PE 回归`
+这步失败）。逐个定位是四个独立问题，其中**第一个又是真·语义分叉**——正好是
+本阶段要找的东西。
+
+### 缺陷 4：解释器把 `true` / `false` **字面量**算成 int（真分叉）
+
+`tests/interp_test.py` 的 t151 第 11/12 行：解释执行给 `1` / `0`，编译执行
+给 `true` / `false`。这是两个真相来源的直接冲突，也是本阶段最该抓的一类。
+
+根因在 `bootstrap/interp/qlm_interp.qma` 的求值器：
+
+```qma
+if nd.k == E_BOOL {
+    return v_int(nd.n)      // ← 错：造了个 K_INT 的 Val
+}
+```
+
+`print_val` 对 `K_BOOL` 会打 `true`/`false`，但对 `K_INT` 打数字。于是
+`print(true)` 走 K_INT 分支打 `1`；而 `print(1 < 2)` 因为比较走 `v_cmp`
+→ `v_bool`，打的是 `true`。**同一个 bool 语义，两条来路两种渲染**。
+规范（`02-language.md` §print / §Show）要求 bool 一律 `true`/`false`。
+
+修法：`return v_bool(nd.n != 0)`。`as_int` 对 `K_BOOL` 已返回 `v.i`，
+所以 `true == 1`、算术里当 0/1 用都不受影响——只改了"这个字面量是个 bool"
+这一事实，而它本来就是。
+
+### 三处测试 / 基础设施的过时期望（不是编译器 bug）
+
+这三处都是 v4.241 把 bool 的 `to_str` 从 `1/0` 改成规范要求的
+`true/false` 时，**测试侧没跟着改**。它们在 Linux job 不跑（Windows-only），
+所以长期潜伏：
+
+1. **`tests/run_win_tests.py` t77_cli**：`expect` 数组里第 5/6 项还写
+   `"1" / "0"`，而 `cli_has(...).to_str()` 现在给 `true/false`（夹具自身的
+   `assert` 一直是过的，只是外层硬编码期望过时）。改 `"true" / "false"`。
+
+2. **`tests/tcp_connect_e2e_test.py`**：t198 的
+   `(len(empty) == 0).to_str()` 现在给 `true`，断言还找 `v4_timeout_empty=1`。
+   改找 `=true`。（失败分支打印的是字面量 `=0`，不会误判成通过。）
+
+3. **`bench/speed/run.py` 的 `_peak_ws` 未定义**：v4.113 的坏重构把
+   `_peak_ws` 的函数体误接在 `_bounds_enabled_for` 的 `return False` 之后
+   （成了不可达代码），还丢了 `def` 头。于是 Windows 上
+   `run_once(sample_mem=True)` 的内存采样线程调 `_peak_ws` 抛 NameError，
+   `test_speed_run` 的一个用例红。本地 Linux 永远看不到（只在
+   `IS_WIN and sample_mem` 分支）。修法：把那截不可达代码恢复成独立的
+   `_peak_ws(handle)` 函数，放回 `_bounds_enabled_for` 之前。
+
+### 验证（Windows 相关用 wine 本地预演）
+
+| 项 | 结果 |
+|---|---|
+| `tests/interp_test.py` | **PASS=12 FAIL=0**（修前 11/1，t151 红） |
+| `tests/test_speed_run.py`（本地） | 25 tests OK；`import run` 见 `_peak_ws` 已定义 |
+| t77 用 wine 实跑输出 | 第 5/6 行 = `true` / `false`，与规范一致 |
+| t198 重编 | 编译通过（3 处修复均为测试/基础设施，不动编译器） |
+
+> 说明：这三处只改测试/bench 的期望与缺失函数，**不改代码生成**，
+> 所以不自举、不影响前面 137 行描述的 f64 修复的不动点结论。

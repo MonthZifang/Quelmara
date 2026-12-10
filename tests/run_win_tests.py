@@ -1485,7 +1485,7 @@ def main():
     else:
         rc, stdout, stderr = r
         lines = stdout.decode().splitlines()
-        expect = ["8", "qm", "8080", "9000", "1", "0", "7", "1",
+        expect = ["8", "qm", "8080", "9000", "true", "false", "7", "1",
                   "file1.txt", "a b", "--name=qm", "", "ok t77_cli"]
         if lines == expect:
             ok("cli: 计数/取值/短名/布尔/默认值/位置参数 全部正确")

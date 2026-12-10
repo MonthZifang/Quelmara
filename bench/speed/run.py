@@ -440,6 +440,24 @@ def bounds_check_from_toml():
     return None
 
 
+def _peak_ws(handle):
+    """采样一次进程峰值工作集（字节）。非 Windows 返回 0（不假装有数）。
+
+    v4.251：v4.113 的坏重构把本函数体误接在 `_bounds_enabled_for` 的
+    `return False` 之后（不可达），且丢了 `def` 头 —— 于是 `run_once`
+    的 Windows 内存采样线程调用 `_peak_ws` 时抛 NameError。只在
+    `IS_WIN and sample_mem` 时触发，本地 Linux 永远看不到。
+    """
+    if not IS_WIN:
+        return 0
+    pmc = PROCESS_MEMORY_COUNTERS()
+    pmc.cb = ctypes.sizeof(pmc)
+    if ctypes.windll.psapi.GetProcessMemoryInfo(
+            handle, ctypes.byref(pmc), pmc.cb):
+        return int(pmc.PeakWorkingSetSize)
+    return 0
+
+
 def _bounds_enabled_for(bench_id):
     """这个基准要不要**保留**越界检查？v4.179 起由配置决定。
 
@@ -462,14 +480,6 @@ def _bounds_enabled_for(bench_id):
     if ov == "off":
         return False
     return False
-    if not IS_WIN:
-        return 0
-    pmc = PROCESS_MEMORY_COUNTERS()
-    pmc.cb = ctypes.sizeof(pmc)
-    if ctypes.windll.psapi.GetProcessMemoryInfo(
-            handle, ctypes.byref(pmc), pmc.cb):
-        return int(pmc.PeakWorkingSetSize)
-    return 0
 
 
 DEFAULT_TIMEOUT = 120.0

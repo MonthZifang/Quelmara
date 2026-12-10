@@ -1801,7 +1801,13 @@ fn ev(st: St, n: int) -> Val {
         return v_str(st.strs.get(nd.n))
     }
     if nd.k == E_BOOL {
-        return v_int(nd.n)
+        // v4.251：`true` / `false` **字面量**必须产出 K_BOOL 而非 K_INT。
+        // 以前这里是 `return v_int(nd.n)` —— 于是 `print(true)` 走 K_INT
+        // 分支打 `1`，而 `print(1 < 2)`（比较走 v_cmp → K_BOOL）打 `true`。
+        // 编译器（qlmc）两侧都打 `true`/`false`，解释器就分叉了：
+        // 同一份 t151 第 11/12 行解释给 1/0、编译给 true/false。
+        // 规范（02-language.md §print）要求 bool 打印 true/false。
+        return v_bool(nd.n != 0)
     }
     if nd.k == E_VAR {
         let sl = lookup(st, nd.n)
