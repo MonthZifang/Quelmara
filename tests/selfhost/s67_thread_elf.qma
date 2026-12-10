@@ -1,0 +1,132 @@
+// s67_thread_elf —— **ELF 原生 `thread_start`**（v4.252，能力分叉）
+//
+// 病因：`_bi_thread_start` 一直无条件发 `CreateThread`（`OP_CALLIAT I_CREATE`）。
+//   这是 Windows-only 的内建槽：v4.236 的**发射期门禁**规定"ELF 目标上出现
+//   任何 `OP_CALLIAT` 即编译期报错并点名槽位"。所以 `thread_start` 在 ELF 上
+//   从来编不出来 —— stage-0 能编（它走 `clone`），qlmc 编不出，两侧分叉。
+//
+// 为什么以前的夹具没抓到：t197 只在 PE 上跑（`qlmc_test` 那条链路），
+//   ELF 侧没有 `thread_start` 用例。`elf_diff.py` 扫到的 `s32_thread`
+//   被归类成"ELF 结构不支持"而 SKIP —— SKIP 掩盖了"qlmc 缺能力"。
+//
+// 修法：`fc.target == 1` 时复用 `spawn` 已走通的 `RT_SPAWN_ELF`
+//   （clone(CLONE_THREAD)+futex 蹦床），块布局与 PE 侧一致：
+//   [0]=返回值 [8]=入口 [16]=n [24]=done [32..]=实参。
+//
+// 本夹具钉四件事，且**逐字节可复现**（不靠调度巧合）：
+//   1. `thread_start` 返回非 0 句柄（clone 成功）；
+//   2. 线程真的收到**各自的** arg（8 个线程各传一个不同指针，写回自己那份）；
+//   3. 多个线程**并发**写同一块内存的不同槽、不串写（求和 = 恰好那份）；
+//   4. 可以**重复**调用（第二批仍正确）。
+//
+// 反例（为什么不用 static_word 计数）：t197 那种"多线程 `+1` 到同一格"
+//   本身是数据竞争，正确性只能靠原子操作，而两条编译器目前都不为
+//   `mem_store64` 生成原子序列 —— 换夹具比掩盖问题好。这里每个线程只写
+//   自己独占的 16 字节槽，**共享但不相交**，无竞赛、结果确定。
+//
+// 同步用"轮询到条件成立 + 上限防死循环"，**不是**固定次数 `thread_yield()`
+//   （固定次数等于赌调度，见 t197 的注释）。
+
+import std.core
+
+// 每线程独占槽（16 字节）：[+0]=自己的下标（主线程预填） [+8]=结果（线程写）
+fn worker(argp: int) -> int {
+    let idx = mem_load64(argp, 0)
+    mem_store64(argp, 1, idx * 3)
+    return 0
+}
+
+fn main() {
+    let n = 8
+    // new(0)+push：stage-0 的 `new(n)` 会残留 n 个元素，push 到 2n 才够 2n 个字
+    let buf = vec[int].new(0)
+    let mut i = 0
+    while i < 2 * n {
+        buf.push(-1)
+        i = i + 1
+    }
+    // 数据区基址：**所有 push 完成后再取**（push 可能搬家重分配）
+    let base = mem_load64(buf, 0)
+    let mut k = 0
+    while k < n {
+        mem_store64(base, 2 * k, k)          // 预填下标
+        k = k + 1
+    }
+
+    // 1. 起 8 个线程，各传一个不同指针
+    let hs = vec[int].new(0)
+    let mut j = 0
+    while j < n {
+        hs.push(thread_start(worker, base + 16 * j))
+        j = j + 1
+    }
+    let mut z = 0
+    while z < n {
+        assert(hs.get(z) != 0, "thread_start 返回非 0 句柄")
+        z = z + 1
+    }
+    print("handles=ok")
+
+    // 2. 轮询到全部结果写回（上限只是防死循环）
+    let mut sp = 0
+    let mut got = 0
+    while sp < 400000 {
+        got = 0
+        let mut a = 0
+        while a < n {
+            if mem_load64(base, 2 * a + 1) == a * 3 {
+                got = got + 1
+            }
+            a = a + 1
+        }
+        if got == n {
+            sp = 400000
+        } else {
+            sp = sp + 1
+            thread_yield()
+        }
+    }
+    print("filled=" + got.to_str())          // 8
+
+    // 3. 求和：3*(0+1+..+7) = 84 —— 任一线程串写/漏跑都会偏离
+    let mut acc = 0
+    let mut r = 0
+    while r < n {
+        acc = acc + mem_load64(base, 2 * r + 1)
+        r = r + 1
+    }
+    print("acc=" + acc.to_str())             // 84
+
+    // 4. 再来一批，确认可重复调用
+    let mut w = 0
+    while w < n {
+        mem_store64(base, 2 * w + 1, -1)
+        w = w + 1
+    }
+    let mut v = 0
+    while v < 4 {
+        thread_start(worker, base + 16 * v)
+        v = v + 1
+    }
+    let mut sp2 = 0
+    let mut got2 = 0
+    while sp2 < 400000 {
+        got2 = 0
+        let mut b = 0
+        while b < 4 {
+            if mem_load64(base, 2 * b + 1) == b * 3 {
+                got2 = got2 + 1
+            }
+            b = b + 1
+        }
+        if got2 == 4 {
+            sp2 = 400000
+        } else {
+            sp2 = sp2 + 1
+            thread_yield()
+        }
+    }
+    print("second=" + got2.to_str())         // 4
+
+    print("done")
+}

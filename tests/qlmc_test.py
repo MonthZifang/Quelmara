@@ -276,6 +276,11 @@ CASES = [
     # v4.251：`f64.to_int()` 方法形式（stage-0 缺）+ 一元负号 f64
     # 的类型推断（qlmc 缺）。两条都是"另一侧能编、这一侧编不过"。
     ("f64_toint", "tests/selfhost/s65_f64_toint.qma"),
+    # v4.252：`thread_start` 在 ELF 上缺原生实现（`_bi_thread_start`
+    # 无条件发 CreateThread → 撞 v4.236 发射期门禁）。8 个线程各写自己
+    # 独占的 16 字节槽（共享不相交、无竞赛），钉句柄/arg 传递/不串写/
+    # 可重复调用四件事，逐字节可复现。
+    ("thread_elf", "tests/selfhost/s67_thread_elf.qma"),
 ]
 
 npass = 0

@@ -79,7 +79,7 @@
 | 平台 | 状态 | 前置 |
 |---|---|---|
 | Windows PE32+ | ✅ 主平台 | — |
-| **qlmc → ELF64** | ✅ **v3.94** | qlmc 以前**只能产 PE**，所以 CI 的 ubuntu job 里 `quelmara` 列一直是空的（只能跑 `quelmara0` = stage-0）。v3.94 加了自研 ELF64 后端（`build_elf` + 6 个 syscall 版运行库例程），`qlmc build x.qma --target elf` 产出可直接 `execve` 的静态可执行文件。**边界**：`spawn`/`join` 仍走 `CreateThread`、`@ffi`/文件/网络仍是 Windows API —— 纯计算的基准不受影响，线程类与 I/O 类待补 |
+| **qlmc → ELF64** | ✅ **v3.94** | qlmc 以前**只能产 PE**，所以 CI 的 ubuntu job 里 `quelmara` 列一直是空的（只能跑 `quelmara0` = stage-0）。v3.94 加了自研 ELF64 后端（`build_elf` + 6 个 syscall 版运行库例程），`qlmc build x.qma --target elf` 产出可直接 `execve` 的静态可执行文件。**边界**：~~`spawn`/`join` 仍走 `CreateThread`~~ ✅ **v4.252** 起 `spawn`/`join` 与 `thread_start` 在 ELF 上走原生 `clone(CLONE_THREAD)` + futex 蹦床（`RT_SPAWN_ELF`），不再撞 v4.236 的 IAT 门禁；`@ffi`/文件/网络仍是 Windows API —— I/O 类待补 |
 | Linux ELF64 | ✅ 构建级（CI 执行） | ~~**`tcp_*` 内建没有 Linux 实现**~~ ✅ **v2.92**：`tcp_listen/accept/send/recv/close` 本来就有 raw syscall 路径，缺的只有 `tcp_connect`（派发里一句无条件的 windows 检查 + 运行库里一个提前 `return` 跳过了后续生成器）。现在 Linux 上 `listen/accept/send/recv/connect` 全链路可用，`tests/run_native_tests.sh [24]` 有真 socket 自环。**边界**：只支持 IPv4 点分字面量，域名显式 fail-fast（Linux resolver 要 dlopen nsswitch 插件，与"无 libc"定位冲突）；`tcp_listen6` 仍 Windows-only。**v3.15 曾把 `std/sync` 钉死在 PE**（`WaitOnAddress` 的 `@ffi` 直接写进模块），**v3.16 已恢复**：park 搬到 `std/park`（只编 PE），`std/sync` 回到零 `@ffi` + 注入式，native/arm64 重新可编、CI 的 `[7]` 段（`t122_syncport` 跑 A64 模拟器）恢复绿。**v3.18 补上 `syscall(n,...)` 用户内建**（`02-language.md` 内建表），Linux 侧终于能自己发系统调用；真做 futex 只剩"编号架构相关 + 无条件编译"这一条障碍（§5） |
 | Linux io_uring | ✅ | 5.1+ 内核 |
 | AArch64 | 🟡 模拟器执行级 | 需补 chan/map/spawn/SHA（**atomic/acquire-release 已接**，v1.98）；~~vtable~~ ✅ v1.97（`tests/a64_iface_test.py` 执行级 7 用例） |
@@ -609,6 +609,33 @@ result[int,str] → __res_int_str{Ok(value: int), Err(error: str)}
 
 **为什么能一版做完**：`option`/`result` **真的只是语法糖**，底层就是 enum。
 `chan`/`select` 不是（要新类型码 + 运行库），所以仍在 §4.8 待办。
+
+### 4.15b ✅ 已修（v4.252）：`thread_start` 在 ELF 目标上编不出
+
+`_bi_thread_start` 无条件发 `CreateThread`（`OP_CALLIAT I_CREATE`），在
+`--target elf` 上撞 v4.236 的发射期门禁（"ELF 目标上出现了 IAT 调用，
+槽 4 = CreateThread"）。于是 `s32_thread` / `thread_arg` 两侧分叉：
+**stage-0 能编、qlmc 编不出**——正是 §4.2b 结尾那条纪律要防的形态
+（新增内建没配 ELF 夹具，静默漂移到门禁才暴露）。
+
+修法沿用 `spawn` 已经走通的 `RT_SPAWN_ELF`（`clone(CLONE_THREAD)` + futex
+蹦床）：`fc.target == 1` 时不再发 `CreateThread`，而是把入口+实参按块布局
+（`[0]`返回值 `[8]`入口 `[16]n` `[24]done` `[32..]`实参）填好，先清 `[24]`
+再 `OP_CALLRT RT_SPAWN_ELF`，返回其句柄。`thread_start` 无 `join` 语义，
+`done` 只为让蹦床收尾一致。
+
+夹具 `tests/selfhost/s67_thread_elf.qma`（新）：8 个线程各写**独占**的 16
+字节槽（不相交、无数据竞争，结果确定），钉三件事——句柄非 0、`arg` 正确
+传递（`acc=84` = Σ(11..17)）、可重复调用（第二批 4 个）。注册进
+`tests/qlmc_test.py` 的 `CASES`（PE 逐字节对拍），并自动进入
+`tests/elf_diff.py`（ELF 逐字节对拍，两侧都产 ELF 且跑通）。
+
+**注意（独立、未修）**：**stage-0 的 ELF `thread_start` 本身不可靠**——
+`spawn_child` 收尾发的是裸 `exit(60)`，`CLONE_THREAD`（`CLONE_FLAGS=0x511`）
+下子线程退出会直接终止**整个进程组**，不等兄弟线程。8 次实测：`t197` 在
+stage-0 ELF 上 8/8 全败、`s_thread_arg` 7/8 败，而 qlmc ELF 侧均 0/8 失败。
+这是 stage-0 的既有缺陷，与 v4.252（只改 qlmc）无关，故 `elf_diff.py` 里
+跨 `t197` / `s_thread_arg` 的 ELF 对拍目前会 FAIL——属 stage-0 待办，不在本版范围。
 
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 

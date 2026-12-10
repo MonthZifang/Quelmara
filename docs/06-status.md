@@ -7717,3 +7717,32 @@ lowering 里的一元负号本身是对的（按 `vty` 判 f64 走 `OP_FNEG`）�
 | stage-2 与 stage-1 产物一致 | **60/60 组**（1 组按平台跳过） |
 | `qlmc_test.py` | **PASS=146 FAIL=0** |
 | 覆盖率 | **70/70** |
+
+### v4.252：`thread_start` 的 ELF 分叉 —— qlmc 在 `--target elf` 上根本编不出
+
+`_bi_thread_start` 无条件发 `CreateThread`（`OP_CALLIAT I_CREATE`），在
+`--target elf` 上撞 v4.236 的发射期门禁（"ELF 目标上出现了 IAT 调用，
+槽 4 = CreateThread"）。两侧分叉：**stage-0 `--target native` 能编，qlmc
+`--target elf` 编不出**——§4.2b 那条"新增内建必须配 ELF 夹具"的纪律被漏了。
+
+用 `git HEAD` 旧源重编的旧 qlmc 实测确实编不出 `tests/t197_qlmc_thread.qma`
+（`--target elf` → 内部错误，槽 4 = CreateThread）；本版新 qlmc 编出 8564 字节、
+连跑 3/3 输出正确。修法：`fc.target == 1` 时改走 `spawn` 已走通的
+`RT_SPAWN_ELF`（`clone(CLONE_THREAD)` + futex 蹦床），块布局
+`[0]返回 [8]入口 [16]n [24]done [32..]实参`，先清 `[24]` 再 `OP_CALLRT`。
+PE 路径逐字节不变。新夹具 `tests/selfhost/s67_thread_elf.qma`（8 线程各写
+独占 16B 槽，无数据竞争，钉句柄非 0 / arg 正确 / 可重复调用）。
+
+**遗留（独立、未修）**：**stage-0 的 ELF `thread_start` 不可靠**——`spawn_child`
+收尾发裸 `exit(60)`，`CLONE_THREAD`（`CLONE_FLAGS=0x511`）下会终止整个进程组。
+8 次实测：`t197` 在 stage-0 ELF 上 8/8 全败、`s_thread_arg` 7/8 败（qlmc ELF 侧
+均 0/8 失败）；故 `elf_diff.py` 跨 `t197`/`s_thread_arg` 的 ELF 对拍目前 FAIL
+（差异来自 stage-0 侧），属 stage-0 待办，不在本版范围。
+
+| 项 | 结果 |
+|---|---|
+| `check_docs.py` | **PASS** |
+| `bootstrap_test.py --strict` 不动点 stage-2 == stage-3 | **PASS** |
+| stage-2 与 stage-1 产物一致 | **61/61 组**（1 组按平台跳过） |
+| `qlmc_test.py` | **PASS=148 FAIL=0** |
+| 覆盖率 | **70/70** |

@@ -22076,6 +22076,30 @@ fn _bi_thread_start(fc: FnCtx, fv: int, av: int) -> int {
     fc.vty.set(a3, TY_INT)
     _ir_emit(fc, OP_ADDRF, a3, bp, 0, 32)
     _ir_emit(fc, OP_STORE, 0, a3, av, 8)
+    if fc.target == 1 {
+        // v4.252：**ELF 原生 thread_start**。以前这里无条件发 `CreateThread`
+        // （OP_CALLIAT I_CREATE），在 ELF 目标上没有 IAT 表 → 撞 v4.236 的
+        // 发射期门禁（"ELF 目标上出现了 IAT 调用（槽 4 = CreateThread）"），
+        // 于是 `s32_thread` / `thread_arg` 两侧分叉：stage-0 能编，qlmc 编不出。
+        //
+        // 复用 `spawn` 已经走通的 `RT_SPAWN_ELF`（clone+CLONE_THREAD+futex）
+        // 蹦床：它把 bp 交给子线程、子线程再 `call RT_SPAWN` 跑用户函数。
+        // 块布局与本函数前面填的一致：[0]=返回值 [8]=入口 [16]=n [24]=done
+        // [32..]=实参。thread_start 没有 join 语义，done 只为让 RT_SPAWN
+        // 收尾时一致地置位（bump 分配器不保证归零，先显式清一下）。
+        let zd2 = _vnew(fc)
+        fc.vty.set(zd2, TY_INT)
+        _ir_emit(fc, OP_CONST, zd2, 0, 0, 0)
+        let ad2 = _vnew(fc)
+        fc.vty.set(ad2, TY_INT)
+        _ir_emit(fc, OP_ADDRF, ad2, bp, 0, 24)
+        _ir_emit(fc, OP_STORE, 0, ad2, zd2, 8)
+        _ir_emit(fc, OP_ARG, 0, bp, 0, 0)
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_SPAWN_ELF)
+        return d
+    }
     // CreateThread(0, 0, &__spawn_entry, blk, 0, 0)：后两个实参走栈
     let entry = _vnew(fc)
     fc.vty.set(entry, TY_INT)
