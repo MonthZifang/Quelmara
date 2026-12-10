@@ -16203,10 +16203,10 @@ fn _emit_ir(fc: FnCtx, i: int) {
 /// 为什么需要它（v3.49）：`irdump` 原来只显示编号，而 v3.46 的
 /// `file_size` 崩溃正是把 `I_CREATE(4)` 当成 `CreateFileA` 用了 ——
 /// 它其实是 `CreateThread`。**有名字显示就不会再犯这个错。**
-const IAT_NAME_N = 33
+const IAT_NAME_N = 34
 
 fn _iat_names_str() -> str {
-    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect"
+    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WriteFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect"
 }
 
 /// 取第 n 个 IAT 符号名（越界或用户 @ffi 返回空串）。

@@ -3821,6 +3821,46 @@ wine build/qlmc.exe build <同一文件> --target elf -o /tmp/b
 修的方向**应当是把 qlmc 改成 slice**（native 是差分基准），
 而不是反过来改 native。
 
+### 7.53 ✅ 已修（v4.250）：IAT 名字表少一项，ws2_32 整组错位
+
+**结论先行**：`_iat_names_str` 只有 33 项，而内置槽总数 `I_USER = 34`。
+v4.233 给 `write_text` 加 PE 侧时新增 `I_WRITEFILE = 18`，却忘了往名字表里
+插 `"WriteFile"`，于是槽 18 显示成 `WSAStartup`，19..33 整组错位一位，
+槽 33（`connect`）越界成空串。
+
+**为什么差分测试抓不到**：这张表**只喂诊断文本**，不参与代码生成：
+
+* `irdump` 的 `imm=N(名字)` 显示（`qlmc.qma:16297`）；
+* v4.236 ELF 门禁 `_fail_iat_on_elf` 的点名（`qlmc.qma:15119`）。
+
+后者是重灾区 —— 门禁的全部价值是**准确指出哪个槽漏了 ELF 分支**，
+报错槽位就功亏一篑。这与 v3.46 同类：当年把 `I_CREATE(4)` 当成
+`CreateFileA`（其实是 `CreateThread`），因 dump 只显示编号耗掉 40 轮；
+v3.49 加名字表就是为了防这个。**名字表自己失准，那层防护就空了。**
+
+**修法**：名字表插 `"WriteFile"`（`ReadFile` 之后，与 `_reg_k32b` 的
+push 顺序一致），`IAT_NAME_N` 33 → 34。
+
+**新增门禁**（`tests/irdump_test.py::check_iat_names`，四条静态不变量）：
+
+1. 名字表项数 == `IAT_NAME_N`；
+2. **名字表项数 == `I_USER`** —— 这条最直接抓住原 bug（33 vs 34）；
+3. `I_*` 常量在 `0..I_USER-1` 上稠密无空槽、无两常量占同槽；
+4. 密集区内每个名字非空。
+
+**判据踩过的坑**：第一版加了"名字表禁止重复"，把正确的表判红 ——
+`WriteFile` 本来就出现两次：槽 1 的 `I_WRITE`（`print` 用）和槽 18 的
+`I_WRITEFILE`（`write_text` 用）是两个不同的 IAT 项、同一个符号名。
+**判据要贴实现，不能凭直觉。**
+
+**顺带修的**：`irdump_test.py` 原来直接 `subprocess.run([QLMC, ...])`，
+在 Linux 上 exec PE 报 `Exec format error` —— 这测试**从来没在 Linux
+跑过**，新加检查才会一直不执行。补 `_exe_runner`（Linux 走 wine，
+`binfmt_misc` 的 `MZ` handler 会重复 `argv[0]`）。
+
+**反向验证**：名字表改回 33 项 / `IAT_NAME_N` 改回 33 → 报
+`名字表 33 项，但内置槽共 I_USER=34 个`；恢复 → 全绿。
+
 ## 8. 推进顺序（2026-10-22 调整）平台相关（§4）**暂停**；TLS 信任链（根证书库 / P-384 / SHA-384）也停在 v1.27 的进度。
 当前顺序：
 

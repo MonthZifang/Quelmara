@@ -67,9 +67,14 @@ fn main() {
     }
     print("skip2=" + sk.to_str())         // 4
 
-    // ---- 5. del：命中返回 1、未命中返回 0 ----
+    // ---- 5. del：返回值**恒 0**（不是"命中与否"的布尔）----
+    //
+    // 这里原来注释写"命中返回 1、未命中返回 0"，是错的：stage-0 的
+    // `__map_del`（qlm_native.py:7743）两条路径都 `ret 0`，qlmc 的
+    // `_map_del`（qlmc.qma:18873）也刻意为 0 且类型标 TY_INT。
+    // 注释与实现不符会让审阅者以为有缺陷（v4.250 实际排查时就绕了一圈）。
     let r1 = m.del(2)
-    print("del_hit=" + r1.to_str())       // 1
+    print("del_hit=" + r1.to_str())       // 0
     let r2 = m.del(99)
     print("del_miss=" + r2.to_str())      // 0
 
