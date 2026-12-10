@@ -89,7 +89,9 @@ fail-fast"）。所以保留串是**两条**（`SID_BOUNDS_FAIL` / `SID_VEC_FAIL
 | `run_native_tests.sh` | **PASS=161 FAIL=0** |
 | `irdump_test.py` | **PASS=8 FAIL=0**（新增 IAT 名字对齐检查）|
 | `qlmc_test.py` 差分 | **PASS=142 FAIL=0** |
-| `bootstrap_test.py` 不动点 | **PASS**（1025024 B，57/57 组） |
+| `bootstrap_test.py` 不动点 | **PASS**（1031168 B，58/58 组） |
+| `fs_mkdir` / `fs_remove` PE 侧 | 幂等 / 成功 / 删不存在返 -1，6 项实测全对 |
+| `run_win_tests.py`（Linux 上跑） | PASS=99 FAIL=1 —— 唯一 FAIL 是 `encoding_diag_test.py` 直接 spawn PE 报 `Exec format error`，**既有环境限制**（该套件 CI 只在 windows-latest 跑）；与本次改动无关 |
 
 `tests/one_diff.py` 是本版新加的一键差分工具：单夹具秒级回路，
 配合 CI 里几分钟的整套差分使用。
@@ -165,6 +167,67 @@ Linux 上跑过**，新加的检查才会一直不执行。补了与 `bootstrap_
 
 反向验证：把名字表改回 33 项、`IAT_NAME_N` 改回 33，检查当场报
 `名字表 33 项，但内置槽共 I_USER=34 个`；恢复后 `PASS=8 FAIL=0`。
+
+## 又一处：`I_USER` 参与槽位循环，追加槽位会静默覆盖
+
+给 `fs_mkdir` / `fs_remove` 补 PE 侧时撞上的，比 IAT 名字表更凶 ——
+**编译通过、运行期跳到地址 0**。
+
+`build_rdata` 里 ws2_32 的槽位填充是：
+
+```
+while wi < I_USER - I_WSASTART {
+    iat.set(I_WSASTART + wi, rdata_rva + iatb.get(3) + wi * 8)
+}
+```
+
+`I_WSASTART = 19`、原 `I_USER = 34` → 循环 15 次，正好覆盖 `I_WSASTART..I_CONNECT`
+（19..33）。**它是"碰巧"对的**：式子写的是"从 I_WSASTART 到内置槽末尾"，
+之所以等于 ws2 槽数，只是因为当年 `I_USER` 恰好是 `I_CONNECT+1`。
+
+本次在 ws2 组之后追加 `I_CREATEDIR = 34` / `I_DELETEFILE = 35`、`I_USER` 抬到
+36 之后，这个循环变成跑 17 次，把 34/35 两个新槽**覆盖成 ws2 组越界地址**。
+症状：`iat[34]` 实测 0x22E0（rdata 里紧接 ILT 的空洞区），运行期
+`call [rip+0x7d3]` 读到 0 → `page fault on execute access to 0x0`。
+
+**排查过程本身值得记**：`irdump` 显示 `CALLIAT imm=34(CreateDirectoryA)`
+一切正常，导入表也正确（ILT/IAT 都有 CreateDirectoryA），只有反汇编能看到
+call 目标指向一个非 IAT 的地址。最后靠临时加一条 `dumpiat` 命令把
+`iat[34]` 打出来才对上 —— **静态检查（irdump / objdump -p）都看不出
+"运行时表被后续代码覆盖"这类问题**。
+
+### 修法
+
+引入 `I_WSA_N = I_CONNECT - I_WSASTART + 1`，槽位循环改用它：
+
+```
+while wi < I_WSA_N { ... }
+```
+
+这样"ws2 组有多少槽"与"内置槽总数"解耦，以后再往末尾追加内置槽不会
+反过来影响 ws2 的填充次数。
+
+### 为什么要追加到 ws2 之后而不是插在 kernel32 组里
+
+kernel32 组的 IAT 偏移在 `iat.set` 里是**写死**的（`+0/+8/.../+128`）。
+在 `I_WRITEFILE(18)` 之后插两个槽，`WSAStartup..connect` 整组后移，
+15 行 `iat.set` 全要跟着改。追加到末尾只需加两行，且组内偏移
+（136/144）连续。代价就是上面那个循环陷阱 —— 已用 `I_WSA_N` 拆掉。
+
+### `fs_mkdir` 的 PE 幂等语义
+
+`docs/02-language.md` 写明 "mkdir 幂等：已存在也返回 0"，ELF 侧靠
+`-EEXIST(-17)` 判定。PE 侧 `CreateDirectoryA` 在"已存在"时返回 0（失败），
+不区分原因。
+
+不新增 `GetLastError` 槽，改用已有的 `GetFileAttributesA`：
+
+* `CreateDirectoryA` 非 0 → 建成，返 0；
+* 否则 `GetFileAttributesA`：**不是** `INVALID_FILE_ATTRIBUTES(-1)` → 路径
+  已存在 → 返 0；是 -1 → 真失败 → 返 -1。
+
+语义比"只认已存在的目录"略宽（同名文件也返 0），但 ELF 侧的 `-EEXIST`
+同样不区分目录/文件，两侧一致。
 
 ## 剩余的同类
 

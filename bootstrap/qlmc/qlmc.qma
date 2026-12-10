@@ -4531,7 +4531,27 @@ const I_SETSOCKOPT = 30
 const I_GETADDRINFO = 31
 const I_FREEADDRINFO = 32
 const I_CONNECT = 33
-const I_USER = 34       // 用户 @ffi 符号从第 34 个 IAT 槽开始
+// v4.250：`fs_mkdir` / `fs_remove` 的 PE 侧（v4.233 只做了 ELF）。
+//
+// **追加在 ws2_32 组之后（34/35），不插在 ws2_32 之前** —— 那条
+// `while wi < I_USER - I_WSASTART` 的循环是按 19..32 连续推槽位的，
+// 在 I_WRITEFILE(18) 之后插会让整组后移。追加到末尾则 `I_WSASTART..I_CONNECT`
+// 区间不变，`I_USER` 从 34 顺移到 36，4 处引用全是符号，无需改任何推算。
+const I_CREATEDIR = 34
+const I_DELETEFILE = 35
+const I_USER = 36       // 用户 @ffi 符号从第 36 个 IAT 槽开始
+
+// v4.250：ws2_32 组的**槽数**（I_WSASTART..I_CONNECT = 19..33 共 15 个）。
+//
+// 原来 `build_rdata` 的 ws2 槽位循环写的是 `while wi < I_USER - I_WSASTART`
+// —— 那等于"从 I_WSASTART 到内置槽末尾的全长"。当年 I_USER 恰好等于
+// I_CONNECT+1，这个式子**碰巧**等于 ws2 槽数；本次在 ws2 之后追加
+// I_CREATEDIR/I_DELETEFILE 把 I_USER 抬到 36，循环就多跑 2 次、把
+// 这两个新槽**覆盖成 ws2 组越界地址**（实测 iat[34] 被写成 0x22E0，
+// 运行期 `call [rip+...]` 直接跳 0 → 进程崩）。
+//
+// 单独定义一个常量，槽位循环就不再依赖 I_USER 的取值。
+const I_WSA_N = I_CONNECT - I_WSASTART + 1   // 15
 
 // ---------------------------------------------------------------------------
 // 字节发射
@@ -16203,10 +16223,10 @@ fn _emit_ir(fc: FnCtx, i: int) {
 /// 为什么需要它（v3.49）：`irdump` 原来只显示编号，而 v3.46 的
 /// `file_size` 崩溃正是把 `I_CREATE(4)` 当成 `CreateFileA` 用了 ——
 /// 它其实是 `CreateThread`。**有名字显示就不会再犯这个错。**
-const IAT_NAME_N = 34
+const IAT_NAME_N = 36
 
 fn _iat_names_str() -> str {
-    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WriteFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect"
+    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WriteFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect,CreateDirectoryA,DeleteFileA"
 }
 
 /// 取第 n 个 IAT 符号名（越界或用户 @ffi 返回空串）。
@@ -23302,12 +23322,56 @@ fn _bi_fs_mkdir(fc: FnCtx, pv0: int) -> int {
         _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
         return out
     }
-    // PE：本版**未接**。`CreateDirectoryA` / `DeleteFileA` 需要新占两个
-    // IAT 槽（kernel32 组末尾），而那会让 ws2_32 整组后移 —— 与 `write_text`
-    // 这次已经后移过一次叠加，风险太高。本版先把 **Linux 侧**做完整
-    // （那是当前的主战场），PE 侧留明确的 fail-fast，而不是静默返回 0。
-    eprint("qlmc: fs_mkdir 的 PE 侧尚未接入（本版只支持 --target elf）")
-    exit(2)
+    // ---- PE：CreateDirectoryA + （失败时）GetFileAttributesA ----
+    //
+    // **幂等语义与 ELF 侧一致**（`docs/02-language.md` 第 986 行：
+    // "mkdir 幂等：已存在也返回 0"）。`CreateDirectoryA` 在"已存在"时
+    // 返回 0（失败）而不告诉我们原因 —— 要区分"已存在"与"真失败"
+    // （父目录不存在 / 无权限 / 路径非法），得靠 `GetLastError`。
+    //
+    // 这里**不新增 GetLastError 槽**，改用已有的 `GetFileAttributesA`：
+    //   · CreateDirectoryA 非 0          → 建成了，返 0
+    //   · 否则 GetFileAttributesA(p)
+    //       != INVALID_FILE_ATTRIBUTES  → 路径已存在（目录或文件）→ 返 0
+    //       == INVALID_FILE_ATTRIBUTES  → 真失败 → 返 -1
+    //
+    // 语义比"严格只认已存在的目录"略宽（同名的**文件**也会返 0），
+    // 但调用方对 fs_mkdir 的期待就是"这个路径现在可用"，且 ELF 侧
+    // 的 `-EEXIST` 同样不区分已存在的是目录还是文件 —— 两侧一致。
+    let nul = _const_v(fc, 0)
+    let av = vec[int].new(2)
+    av.push(pv0)
+    av.push(nul)
+    let stk = _emit_call_args(fc, av, 0)
+    let h = _vnew(fc)
+    fc.vty.set(h, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATEDIR)
+    _emit_call_free(fc, stk)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_INT)
+    _ir_emit(fc, OP_CONST, out, 0, 0, 0)
+    let lfail = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    // CreateDirectoryA 非 0 → 成功，直接返 0
+    _ir_emit(fc, OP_JNZ, 0, h, 0, ldone)
+    // ---- 失败：用 GetFileAttributesA 区分"已存在"与"真失败" ----
+    let av2 = vec[int].new(1)
+    av2.push(pv0)
+    let stk2 = _emit_call_args(fc, av2, 0)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, a, 0, 0, I_FILEATTR)
+    _emit_call_free(fc, stk2)
+    // INVALID_FILE_ATTRIBUTES = -1 → 真失败
+    let neg1 = _const_v(fc, 0 - 1)
+    _ir_emit(fc, OP_JCMP, 0x84, a, neg1, lfail)
+    // 路径已存在 → 幂等成功，返 0（out 已是 0）
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    let neg = _const_v(fc, 0 - 1)
+    _ir_emit(fc, OP_MOV, out, neg, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    return out
 }
 
 /// v4.233：`fs_remove(path) -> int` —— 删文件（0 成功 / 非 0 失败）。
@@ -23333,8 +23397,27 @@ fn _bi_fs_remove(fc: FnCtx, pv0: int) -> int {
         _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
         return out
     }
-    eprint("qlmc: fs_remove 的 PE 侧尚未接入（本版只支持 --target elf）")
-    exit(2)
+    // ---- PE：DeleteFileA(path) ----
+    // 非 0 → 删掉了，返 0；0 → 失败（不存在 / 是目录 / 无权限），返 -1。
+    // ELF 侧的 `unlink` 同样只删文件（目录要 `rmdir`，未做）—— 两侧一致。
+    let av = vec[int].new(1)
+    av.push(pv0)
+    let stk = _emit_call_args(fc, av, 0)
+    let ok = _vnew(fc)
+    fc.vty.set(ok, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, ok, 0, 0, I_DELETEFILE)
+    _emit_call_free(fc, stk)
+    // ok != 0 → 1，否则 0（`OP_CMP` 的 imm 是 **setcc** 码 = jcc + 0x10）
+    let z = _const_v(fc, 0)
+    let nzv = _vnew(fc)
+    fc.vty.set(nzv, TY_INT)
+    _ir_emit(fc, OP_CMP, nzv, ok, z, _cmp_cc(P_NE) + 0x10)
+    // nzv(1/0) - 1 → 0 / -1
+    let one = _const_v(fc, 1)
+    let res = _vnew(fc)
+    fc.vty.set(res, TY_INT)
+    _ir_emit(fc, OP_SUB, res, nzv, one, 0)
+    return res
 }
 
 /// `write_text` 的 ELF 实现：`openat` / `write` / `close`（裸 syscall）。
@@ -25377,6 +25460,13 @@ fn _reg_k32b(dsym: vec[str], ddll: vec[int]) {
     ddll.push(0)
     dsym.push("WriteFile")          // v4.233：write_text 的 PE 侧
     ddll.push(0)
+    // v4.250：fs_mkdir / fs_remove 的 PE 侧。**必须追加在组末尾** ——
+    // kernel32 组内的 IAT 偏移由 `iat.set(...+136/+144)` 写死，
+    // 插在中间会让后面所有偏移整体错位。
+    dsym.push("CreateDirectoryA")
+    ddll.push(0)
+    dsym.push("DeleteFileA")
+    ddll.push(0)
 }
 
 fn _reg_ws2(dsym: vec[str], ddll: vec[int]) {
@@ -25595,6 +25685,8 @@ fn build_rdata(ctx: Ctx, rdata_rva: int, iat: vec[int]) {
     iat.set(I_CREATEFILE, rdata_rva + iatb.get(0) + 112)
     iat.set(I_READFILE, rdata_rva + iatb.get(0) + 120)
     iat.set(I_WRITEFILE, rdata_rva + iatb.get(0) + 128)   // v4.233
+    iat.set(I_CREATEDIR, rdata_rva + iatb.get(0) + 136)   // v4.250
+    iat.set(I_DELETEFILE, rdata_rva + iatb.get(0) + 144)  // v4.250
     iat.set(I_STRTOD, rdata_rva + iatb.get(2))
     iat.set(I_WSPRINTF, rdata_rva + iatb.get(1))
     // v3.42：ws2_32 的槽位（DLL 索引 3，组内顺序与 `_reg_ws2` 里一致）。
@@ -25607,7 +25699,7 @@ fn build_rdata(ctx: Ctx, rdata_rva: int, iat: vec[int]) {
     //
     // **I_WSASTART..I_CONNECT 必须连续**（19..33）—— 这条循环靠它推。
     let mut wi = 0
-    while wi < I_USER - I_WSASTART {
+    while wi < I_WSA_N {
         iat.set(I_WSASTART + wi, rdata_rva + iatb.get(3) + wi * 8)
         wi = wi + 1
     }

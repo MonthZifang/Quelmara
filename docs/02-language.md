@@ -983,7 +983,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `sleep_ms(n)` | 睡眠。v4.235 起 Linux 侧走 `nanosleep`（以前无条件调 Win32 `Sleep`，ELF 上 SIGSEGV） |
 | `read_text(path)` / `write_text(path, s)` | 文本读写。v4.235 起 `read_text` 在 Linux（native/arm64）上也可用。**上限 1 MiB**：缓冲固定 1 MiB、单次 `read`，超过部分被**截断**（不报错）。这是 stage-0 从 v3.x 起就有的口径，两侧一致（见 `07-gaps.md` §4.3） |
 | `file_exists(path)` / `file_size(path)` | 文件查询 |
-| `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（**mkdir 幂等**：已存在也返回 0）。v4.233 起 `fs_mkdir`/`fs_remove` 在 Linux（native/arm64）上也可用；`fs_remove` 只删文件 |
+| `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（**mkdir 幂等**：已存在也返回 0）。v4.233 起 `fs_mkdir`/`fs_remove` 在 Linux（native/arm64）上也可用；v4.250 起 qlmc 的 **PE 侧**也接上（`CreateDirectoryA` / `DeleteFileA`），两个后端语义一致；`fs_remove` 只删文件 |
 | `read_asset(name)` | 读 `[src].asset` 根下的资源（编译期嵌入） |
 
 ### 7.5 网络

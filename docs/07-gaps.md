@@ -3861,6 +3861,48 @@ push 顺序一致），`IAT_NAME_N` 33 → 34。
 **反向验证**：名字表改回 33 项 / `IAT_NAME_N` 改回 33 → 报
 `名字表 33 项，但内置槽共 I_USER=34 个`；恢复 → 全绿。
 
+### 7.54 ✅ 已修（v4.250）：`I_USER` 参与槽位循环，追加内置槽会静默覆盖
+
+给 `fs_mkdir` / `fs_remove` 补 PE 侧时撞上的。**比 7.53 凶**：编译通过、
+`irdump` 正常、导入表正常，运行期直接 `page fault on execute access to 0x0`。
+
+`build_rdata` 里 ws2_32 的槽位填充写的是：
+
+```
+while wi < I_USER - I_WSASTART {
+    iat.set(I_WSASTART + wi, rdata_rva + iatb.get(3) + wi * 8)
+}
+```
+
+`I_WSASTART = 19`、原 `I_USER = 34` → 跑 15 次，正好覆盖 19..33。
+**这是巧合**：式子表达的是"从 I_WSASTART 到内置槽末尾的总长"，恰好
+等于 ws2 槽数只因为当年 `I_USER == I_CONNECT + 1`。
+
+在 ws2 组之后追加 `I_CREATEDIR = 34` / `I_DELETEFILE = 35`、`I_USER` 抬到 36
+后，循环跑 17 次，把 34/35 **覆盖成 ws2 组的越界地址**。实测 `iat[34]`
+= 0x22E0（紧接 ILT 的空洞区），运行期 `call [rip+0x7d3]` 读 0 → 崩。
+
+**为什么静态检查都看不出来**：`irdump` 显示 `CALLIAT imm=34(CreateDirectoryA)`
+正确，`objdump -p` 的导入表也正确（ILT/IAT 都有 CreateDirectoryA、DeleteFileA）。
+被覆盖的是**运行时填表阶段**的结果，只有反汇编 call 目标或临时把
+`iat.get(34)` 打出来才能发现。本次是加了一条临时 `dumpiat` 命令才定位到。
+
+**修法**：加 `const I_WSA_N = I_CONNECT - I_WSASTART + 1`，循环改用它。
+"ws2 组有多少槽"与"内置槽总数"从此解耦。
+
+**纪律**（与 7.53 同类，值得并进 7.44 那条不能贴标题的日志）：
+`I_USER` 只应表达"内置槽总数"，**不该出现在任何"遍历某个组"的循环里**。
+
+**`fs_mkdir` 的 PE 幂等语义**：`02-language.md` 写明 mkdir 幂等，ELF 侧靠
+`-EEXIST` 判。PE 侧 `CreateDirectoryA` 在已存在时返回 0 不区分原因，
+不新增 `GetLastError` 槽，改用已有 `GetFileAttributesA`：
+`CreateDirectoryA` 非 0 → 0；否则 `GetFileAttributesA != -1` → 已存在 → 0；
+`== -1` → -1。语义比"只认已存在的目录"略宽（同名文件也返 0），
+但 ELF 的 `-EEXIST` 同样不区分目录/文件，两侧一致。
+
+**验证**：`fs_mkdir` 幂等 / `fs_remove` 成功 / 删不存在返 -1 六项实测全对。
+全套回归结果见 `versions/v4.250/CHANGELOG.md` 的验证表。
+
 ## 8. 推进顺序（2026-10-22 调整）平台相关（§4）**暂停**；TLS 信任链（根证书库 / P-384 / SHA-384）也停在 v1.27 的进度。
 当前顺序：
 

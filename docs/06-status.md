@@ -7635,3 +7635,30 @@ v4.236 ELF 门禁的点名），不影响代码生成，所以任何差分测试
 | `irdump_test.py` | **PASS=8 FAIL=0**（新增 IAT 名字对齐静态检查） |
 | 反向验证（改回 33 项） | 当场报 `名字表 33 项，但内置槽共 I_USER=34 个` |
 | 覆盖率 | **70/70** |
+
+**再补一处（v4.250，与上面三处独立）：`I_USER` 参与了"遍历某个组"的循环**
+
+给 `fs_mkdir` / `fs_remove` 补 PE 侧时撞上的，症状是**编译通过、运行期
+跳到地址 0**。`build_rdata` 的 ws2_32 槽位填充写的是
+`while wi < I_USER - I_WSASTART`：原 `I_USER = 34`、`I_WSASTART = 19`
+恰好跑 15 次覆盖 19..33，**是巧合**（只因当年 `I_USER == I_CONNECT + 1`）。
+在 ws2 组之后追加 `I_CREATEDIR = 34` / `I_DELETEFILE = 35`、`I_USER` 抬到
+36 后，循环跑 17 次，把两个新槽覆盖成 ws2 组越界地址（实测 `iat[34]`
+= 0x22E0）→ `call [rip+...]` 读 0 → 崩。
+
+静态检查全看不出来：`irdump` 显示 `CALLIAT imm=34(CreateDirectoryA)` 正确，
+`objdump -p` 导入表也正确；被覆盖的是**运行时填表结果**。靠临时把
+`iat[34]` 打出来才定位。修法是加 `I_WSA_N = I_CONNECT - I_WSASTART + 1`，
+循环改用它，与 `I_USER` 解耦（详见 `07-gaps.md` §7.54）。
+
+`fs_mkdir` 的 PE 幂等语义用 `CreateDirectoryA` + `GetFileAttributesA`
+区分"已存在"与"真失败"，不新增 `GetLastError` 槽；与 ELF 侧 `-EEXIST`
+口径一致。
+
+| 项 | 结果 |
+|---|---|
+| `fs_mkdir` 幂等（连续两次） | 0 / 0 |
+| `write_text` + `file_size` | 5 / 5 |
+| `fs_remove` 存在 / 不存在 | 0 / -1 |
+| `bootstrap_test.py --strict` 不动点 | **PASS**（1031168 B，58/58 组） |
+| 覆盖率 | **70/70** |
