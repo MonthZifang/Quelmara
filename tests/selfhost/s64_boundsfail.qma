@@ -1,0 +1,82 @@
+// s64_boundsfail —— 四条边界检查的**冷路径**必须是 fail-fast，不是静默退
+// 或自旋（v4.250）
+//
+// 背景：v4.42 为省体积把 `_vec_check` 的冷路径改成 `JMP 自己` 的自旋死循环，
+// 注释理由是"正确程序不会越界，死循环比 EXIT 更安全（不写脏内存）"。
+// 这个判断是错的，有两条独立硬伤：
+//
+//   1) **与 stage-0 分叉**。native 后端越界一律"打诊断 + exit(1)"：
+//      `__bounds_fail` 打 `index out of bounds`，
+//      `__vec_fail` 打 `vec index out of bounds`（见 qlm_native.py:6953/7787）。
+//      qlmc 挂死在同一行，退出码是超时而不是 1 —— 逐行差分报 DIVERGE。
+//
+//   2) **调试黑洞**。越界是用户程序错误，最需要看到诊断；死循环给出的是
+//      100% CPU 与零输出。实测 s52_rtelf 无参运行时 `args()` 为空、`a[0]`
+//      越界，qlmc 静默挂死（`timeout 20` 都杀不掉）。
+//
+// 本夹具把四条冷路径**分别**钉住。每条都在子进程里跑、只看它自己的
+// stderr 与退出码 —— 因为越界会立刻结束进程，同一次运行只能验一条。
+// 驱动脚本见 tests/run_native_tests.sh 的 "bounds fail-fast" 段。
+//
+// qmp:platform elf
+module s64
+
+// 这四条函数各自是一份独立的"越界样本"。驱动脚本用**命令行参数**
+// （这里读 args() 的长度）决定跑哪一条 —— 一次编译、四次运行。
+//
+//   ./s64_boundsfail e      → 定长数组越界  → index out of bounds
+//   ./s64_boundsfail s      → 切片越界      → index out of bounds
+//   ./s64_boundsfail t      → str 下标越界  → index out of bounds
+//   ./s64_boundsfail v      → vec 下标越界  → vec index out of bounds
+
+fn arr_oob() -> int {
+    let a: [4]int = [1, 2, 3, 4]
+    // 下标 1 合法（先打一行，证明不是"整个函数都没跑"）
+    print(a[1])
+    // 下标 9 越界
+    return a[9]
+}
+
+fn slice_oob() -> int {
+    let base = [1, 2, 3]
+    let v = base[0..2]
+    print(len(v))
+    return v[5]
+}
+
+fn str_oob() -> int {
+    let s = "abc"
+    print(s[1])
+    return s[9]
+}
+
+fn vec_oob() -> int {
+    let a = vec[int].new(2)
+    a.push(7)
+    print(len(a))
+    print(a[0])
+    return a[5]
+}
+
+fn main() {
+    let av = args()
+    // 无参时默认跑 vec 那条（s52 的历史形状）
+    if len(av) == 0 {
+        print(vec_oob())
+        return
+    }
+    let which = av[0]
+    if which == "e" {
+        print(arr_oob())
+        return
+    }
+    if which == "s" {
+        print(slice_oob())
+        return
+    }
+    if which == "t" {
+        print(str_oob())
+        return
+    }
+    print(vec_oob())
+}

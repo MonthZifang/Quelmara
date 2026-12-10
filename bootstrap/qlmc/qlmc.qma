@@ -305,6 +305,26 @@ const SID_ASSERT_PRE = 2
 const SID_ASSERT_NOMSG = 3
 /// `to_int` 非法输入的消息（v4.248），紧跟 SID_ASSERT_NOMSG。
 const SID_STR2INT_FAIL = 4
+/// **下标**越界的消息（v4.250）。
+///
+/// 是**第 5 条**保留串，紧跟 `SID_STR2INT_FAIL`。对齐 stage-0 的
+/// `__bounds_fail`（`qlm_native.py:6953`，下标的通用检查），去掉末尾换行
+/// （RT_EPRINT 会补）。
+///
+/// **只给"非 vec"的四类边界检查用**：定长数组 `[N]T`、切片
+/// `[lo..hi]`、str 下标、以及 `arg(i)`。native 后端里它们走
+/// `__bounds_fail`（`qlm_native.py:6953`）。
+///
+/// **与 `SID_VEC_FAIL` 是两条消息，不能合并**：vec 下标在 native 后端
+/// 被降级成 `.get(i)`（`qlm_native.py:1706`），落进 `__vec_fail`；
+/// 实测 `t_oob` 把 vec 的这条也写成 `index out of bounds`，
+/// 逐行差分立即报 DIVERGE。
+const SID_BOUNDS_FAIL = 5
+/// **vec 运行时方法**越界的消息（v4.250）。
+///
+/// 第 6 条保留串。对齐 stage-0 的 `__vec_fail`
+/// （`qlm_native.py:7787`），去掉末尾换行。
+const SID_VEC_FAIL = 6
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1834,6 +1854,39 @@ fn _fold(p: P, pos: vec[int], nid: int) -> int {
     return 0
 }
 
+/// 占位固定的保留串（v4.250）：`SID_TRUE` / `SID_FALSE` / assert 前缀 /
+/// `to_int` 错误消息。
+///
+/// **必须在任何 push 之前**：`_prescan_consts` 会把 `const S = "..."` 的
+/// 串先塞进来，若那时再判"表为空"就晚了。所以由 `build` 在 `strs`
+/// 刚分配时直接调用，不与模块数、`-jN` 并发挂钩。
+///
+/// 顺序**不可调换**：下标由 `SID_*` 常量固定，lowering 期只有 `FnCtx`、
+/// 没有 `P`，查不到 `p.strs`，只能靠这几个常量回指。
+fn _seed_reserved_strs(strs: vec[str]) {
+    strs.push("true")                                        // SID_TRUE  = 0
+    strs.push("false")                                       // SID_FALSE = 1
+    // v4.247：`assert` 失败消息的前缀（与 stage-0 同口径）。
+    strs.push("assert failed: ")
+    // `assert(cond)`（无消息）时 stage-0 打的就是这一整条
+    // （`qlm_native.py:4322`）。
+    strs.push("assert failed: (no message)")
+    // v4.248：`to_int` 非法输入的消息（与 stage-0 的
+    // `qlm_native.py:9445` 同一条，去掉末尾换行 —— RT_EPRINT 会补）。
+    strs.push("quelmara: str.to_int() invalid decimal input (fail-fast)")
+    // v4.250：下标越界（对齐 stage-0 的 `__bounds_fail`）。
+    //
+    // **为什么需要它**：`_vec_check` 的冷路径原来是 `JMP 自己` 的自旋死循环
+    // （注释写着"比 EXIT 更安全"）。那是错的：越界是**用户程序错误**，
+    // 正确行为是像 stage-0 一样打诊断并退 1，而不是让进程挂死在 100% CPU。
+    // 实测 `s52_rtelf` 在无参运行时 `args()` 为空、`a[0]` 越界，
+    // stage-0 打 "index out of bounds" 退 1，qlmc 的 ELF **静默挂死**
+    // （`timeout 20` 都杀不掉），是两侧真实分叉，也是调试黑洞。
+    strs.push("quelmara: index out of bounds (fail-fast)")
+    // vec 运行时方法（`.get()` / `.set()`）越界（对齐 stage-0 的 `__vec_fail`）。
+    strs.push("quelmara: vec index out of bounds (fail-fast)")
+}
+
 fn _str_id(p: P, s: str) -> int {
     let mut i = 0
     while i < len(p.strs) {
@@ -2112,6 +2165,23 @@ fn _node(p: P, op: int, a: int, b: int, c: int) -> int {
 }
 
 // 表达式：优先级爬升。|| -> && -> 相等 -> 关系 -> 加减 -> 乘除模 -> 一元 -> 基本
+/// bool 字面量的节点（v4.250）。
+///
+/// `true` / `false` 原来直接建 `E_NUM`（值 1/0），`ty` 沿用 `_node` 的默认
+/// `TY_INT` —— 于是 `print(true)` 走了**整数通道**，打 `1` 而不是 `true`
+/// （stage-0 打 `true`）。类型标注错会一路影响下游：`f"b={b}"` 打 `b=1`、
+/// `.to_str()` 也走整数路径。
+///
+/// 不新增 `E_*` op（`E_NUM` 的 lowering 已经按 `nd.ty` 设类型，够用），
+/// 只把 `ty` 补成 `TY_BOOL`。这样 `print` / `to_str` / 插值全部自动走对。
+fn _node_bool(p: P, v: int) -> int {
+    let id = _node(p, E_NUM, v, -1, -1)
+    let nd = p.nodes.get(id)
+    p.nodes.set(id, Node { op: nd.op, a: nd.a, b: nd.b, c: nd.c, n: nd.n,
+                           slot: nd.slot, ty: TY_BOOL, nx: nd.nx })
+    return id
+}
+
 fn _set_nx(p: P, id: int, nx: int) {
     let nd = p.nodes.get(id)
     p.nodes.set(id, Node { op: nd.op, a: nd.a, b: nd.b, c: nd.c, n: nd.n,
@@ -2821,7 +2891,7 @@ fn _primary(p: P, pos: vec[int]) -> int {
         if t.n == K_TRUE {
             v = 1
         }
-        return _postfix(p, pos, _node(p, E_NUM, v, -1, -1))
+        return _postfix(p, pos, _node_bool(p, v))
     }
     if t.k == T_KW && t.n == K_SPAWN {
         // spawn f(args) -> 任务句柄（v2.32）。只认"函数名 + 实参列表"，
@@ -4016,27 +4086,13 @@ fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
     // 一次（`-jN` 下还并发），而 `strs` 是共享句柄 —— 判 `len(strs)==0`
     // 只对第一次成立，后面几个模块进来时已经非空，会跳过 push，下标就对不上。
     //
-    // **必须在任何 push 之前**：主文件那次 `strs` 里可能已经有别的东西
-    // （`_prepend_args_prelude` 之类），所以不能靠长度判。
-    if mem_load64(static_word(SW_FSTR_INIT), 0) == 0 {
-        mem_store64(static_word(SW_FSTR_INIT), 0, 1)
-        // 只有**第一次**才真的占位。多模块时后面的 parse 直接跳过 ——
-        // 下标 0/1 已经由第一次定好了。
-        if len(strs) == 0 {
-            strs.push("true")
-            strs.push("false")
-            // v4.247：`assert` 失败消息的前缀（与 stage-0 同口径）。
-            // 放在这里是为了**固定下标** —— lowering 期只有 `FnCtx`、
-            // 没有 `P`，查不到 `p.strs`（与 SID_TRUE / SID_FALSE 同一手法）。
-            strs.push("assert failed: ")
-            // `assert(cond)`（无消息）时 stage-0 打的就是这一整条
-            // （`qlm_native.py:4322`）。
-            strs.push("assert failed: (no message)")
-            // v4.248：`to_int` 非法输入的消息（与 stage-0 的
-            // `qlm_native.py:9445` 同一条，去掉末尾换行 —— RT_EPRINT 会补）。
-            strs.push("quelmara: str.to_int() invalid decimal input (fail-fast)")
-        }
-    }
+    // **v4.250：保留串的占位已移到 `build` 里 `strs` 一创建就做**
+    // （见那里的 `_seed_reserved_strs`）。这里不再 push —— 原实现靠
+    // `len(strs) == 0` 判"第一次"，但 `_prescan_consts` 会**先于** parse
+    // 把 `const S = "..."` 的串 push 进去，于是这条判断为假、五个保留串
+    // 一个都没占位：`SID_TRUE=0` 指向了用户的字符串，`SID_FALSE=1` 直接
+    // 越界 —— 症状是 `const S = "hi"` 一写就让**编译器自己**崩在
+    // "vec index out of bounds"。
     let p = P { toks: toks, nodes: nodes, names: names, strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
                 cisk: cisk, cstr: cstr }
@@ -7148,10 +7204,8 @@ fn _addr_index(fc: FnCtx, base_nid: int, ix_nid: int) -> int {
             // 比"jae lfail + jmp lok"少一条跳转 —— 字符串下标的热路径上省一条。
             _ir_emit(fc, OP_JCMPSTR, 0x82, iv, sv, lok)  // cmp i, [s-8]; jb → 跳过
             _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
-            let one = _vnew(fc)
-            fc.vty.set(one, TY_INT)
-            _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-            _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+            // v4.250：同 `_vec_check`，静默 exit 升级成带诊断的 fail-fast。
+            _bounds_fail_ir(fc, SID_BOUNDS_FAIL)
             _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
         }
         let a = _vnew(fc)
@@ -7164,7 +7218,7 @@ fn _addr_index(fc: FnCtx, base_nid: int, ix_nid: int) -> int {
     if bty0 >= TY_VEC && bty0 < TY_MAP {
         let h = _lower_expr(fc, base_nid)
         let i = _lower_expr(fc, ix_nid)
-        _vec_check(fc, h, i)
+        _vec_check(fc, h, i, 1)   // 下标访问：a[i]（native 降级同 .get）
         let et0 = _vtypes_elem(fc.stt, bty0)
         fc.cells.set(C_ADDRTY, et0)
         let data = _vec_field(fc, h, 0)
@@ -7232,8 +7286,10 @@ fn _arr_check(fc: FnCtx, i: int, n: int) {
     // 条件反过来写：`jb lok` 直接跳过死路（与 _slice_check 同一手法）
     _ir_emit(fc, OP_JCMP, 0x82, i, nv, lok)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
-    let one = _map_const(fc, 1)
-    _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+    // v4.250：与 `_vec_check` 同一处修正 —— 静默 `exit(1)` 升级成
+    // "打诊断 + 退 1"。stage-0 的 native 后端里定长数组走 `__bounds_fail`
+    // （`qlm_native.py:6953`），消息就是 `index out of bounds`。
+    _bounds_fail_ir(fc, SID_BOUNDS_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
@@ -18379,8 +18435,9 @@ fn _slice_check(fc: FnCtx, i: int, n: int) {
     // 条件反过来写：`jb lok` 直接跳过死路（v2.46）
     _ir_emit(fc, OP_JCMP, 0x82, i, n, lok)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
-    let one = _map_const(fc, 1)
-    _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+    // v4.250：同 `_vec_check`，静默 exit 升级成带诊断的 fail-fast。
+    // native 后端里切片也走 `__bounds_fail`，消息同为 `index out of bounds`。
+    _bounds_fail_ir(fc, SID_BOUNDS_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
@@ -19035,20 +19092,73 @@ fn _vec_field(fc: FnCtx, h: int, off: int) -> int {
     return d
 }
 
-/// 越界就 exit(1)：`jb` 是**无符号**比较，负数下标也会被拦下
-fn _vec_check(fc: FnCtx, h: int, i: int) {
+/// 越界冷路径的公共形状（v4.250）：打一条保留消息到 stderr，再 `exit(1)`。
+///
+/// 四条边界检查（vec 下标 / 定长数组 / 切片 / str 下标）的冷路径
+/// 从这里发同一组 IR，避免四处各写一遍、以后又漂移。
+/// 热路径一条指令都不经过这个函数。
+fn _bounds_fail_ir(fc: FnCtx, sid: int) {
+    let msgv = _vnew(fc)
+    fc.vty.set(msgv, TY_STR)
+    _ir_emit(fc, OP_LEA, msgv, 0, 0, sid)
+    // 实参走 `OP_ARG`（`OP_CALLRT` 的 `a` 字段不读参数）；
+    // `RT_EPRINT` 会自己在消息后补换行，所以保留串不带 `\n`。
+    _ir_emit(fc, OP_ARG, 0, msgv, 0, 0)
+    _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
+    let one = _map_const(fc, 1)
+    _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+}
+
+/// 越界就 fail-fast（打诊断 + exit(1)）：`jb` 是**无符号**比较，
+/// 负数下标也会被拦下。
+///
+/// **vec 的两类调用都发 `SID_VEC_FAIL`**，因为 native 后端把 vec 下标
+/// **降级成 `.get(i)`**（`qlm_native.py:1706` 的注释写明"降级同 .get(i)：
+/// __vec_get 自带越界 fail-fast"），两条路径最后都落进 `__vec_fail`
+/// 的 `"quelmara: vec index out of bounds"`。
+///
+/// `sub` 因此只在**诊断语义**上有意义（1 = 源码里写的是 `a[i]`，
+/// 0 = 写的是 `.get()/.set()`）。消息仍然同一条 —— 与 `_arr_check` /
+/// `_slice_check` / str 下标用的 `SID_BOUNDS_FAIL` 区分开才是关键：
+/// 那三条在 native 后端走 `__bounds_fail`（`"index out of bounds"`），
+/// vec 下标走 `__vec_fail`（`"vec index out of bounds"`）。实测 `t_oob`
+/// 合并这两条消息会让逐行差分报 DIVERGE。
+fn _vec_check(fc: FnCtx, h: int, i: int, sub: int) {
     // v4.46：`[build] bounds_check = false` 时整段省掉（每元素省 2 条 cmp+jcc）。
     if _no_bounds() == 1 {
         return
     }
     let lfail = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
-    // v4.42：**精简冷路径**——原来是 CONST+EXIT 两条，现在用 JMP 自旋一条。
-    // 热路径不变（JCMPVLEN + LAB ok），冷路径从 4 条降到 2 条。
-    // 自旋在越界时死循环（正确程序不会越界），比 EXIT 更安全（不写脏内存）。
-    _ir_emit(fc, OP_JCMPVLEN, 0x82, i, h, lok)  // cmp i, [h+8]; jb → 跳过
+    // 热路径：`cmp i, [h+8]; jb → 跳过`（一条 `OP_JCMPVLEN`）。
+    _ir_emit(fc, OP_JCMPVLEN, 0x82, i, h, lok)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
-    _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)   // 自旋：越界就死循环
+    // v4.250：**冷路径从"JMP 自旋死循环"改成 fail-fast（打诊断 + 退 1）**。
+    //
+    // 原来这里是 `OP_JMP` 跳回自己（v4.42 为了省体积），注释理由是
+    // "自旋在越界时死循环（正确程序不会越界），比 EXIT 更安全（不写脏内存）"。
+    // 这个判断是**错的**，有两条独立的硬伤：
+    //
+    //   1) **与 stage-0 分叉**。stage-0 的 `__vec_fail`
+    //      （`qlm_native.py:7787`）打
+    //      `"quelmara: vec index out of bounds (fail-fast)` 到 stderr、
+    //      `exit(1)`。qlmc 挂死在同一行，退出码是超时而不是 1。
+    //      逐行差分测试直接报 DIVERGE。
+    //
+    //   2) **调试黑洞**。越界是用户程序错误，最需要看到诊断；死循环给出的是
+    //      100% CPU 与零输出，得挂 gdb 才看得见。实测 `s52_rtelf` 无参运行
+    //      时 `args()` 为空、`a[0]` 越界，qlmc 静默挂死（`timeout 20` 都杀不掉），
+    //      而 stage-0 当场打印"index out of bounds"退 1 —— 定位成本差了几个数量级。
+    //
+    // 冷路径仍在函数体外（`RT_EPRINT` 是 `CALL`，只出现在这条死路上，
+    // 热路径一条指令没变），所以原来的体积/性能顾虑不存在：
+    // `OP_CALLRT` + `OP_EXIT` 一共 2 条 IR，与原先的自旋 JMP 同量级。
+    //
+    // `RT_EPRINT` 会自己在消息后补换行，所以保留串里**不带** `\n`
+    // （见 `_seed_reserved_strs` 的 SID_VEC_FAIL）。
+    // 见函数头：vec 下标 / .get() / .set() 都是 `SID_VEC_FAIL`；
+    // `sub` 只用于将来区分诊断渠道，当前不影响消息。
+    _bounds_fail_ir(fc, SID_VEC_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
@@ -20804,10 +20914,10 @@ fn _xmm_slot(fc: FnCtx, nid: int, who: str) -> int {
 ///   · bool → `"true"` / `"false"`
 ///   · 其它 → 整数格式化
 ///
-/// **为什么不复用 `.to_str()`**：通用 `to_str` 不能给 bool 加 "true"/"false"
-/// 分支 —— `map.del()` 的返回值在 qlmc 里被标成 TY_BOOL（另一个既有 bug），
-/// 加了会让 `r1.to_str()` 从 `1` 变成 `false`，把差分夹具 s33 打红。
-/// 分成两个入口之后语义各自明确。
+/// v4.250：**通用 `.to_str()` 现在也走这里**（bool 分支）。原注释说
+/// "不能给 to_str 加 bool 分支，因为 map.del() 被标成 TY_BOOL" —— 那个
+/// 类型标注 bug 后来已在 `_map_del` 里修掉，注释没跟着改。两个入口现在
+/// 共用同一套渲染，`true.to_str()` 与 `f"b={true}"` 口径一致。
 fn _bi_interp_str(fc: FnCtx, h: int) -> int {
     let hty = fc.vty.get(h)
     if hty == TY_STR {
@@ -23540,8 +23650,21 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         // 根因是 qlmc 把 `map.del()` 的返回值标成了 TY_BOOL，而 stage-0 标
         // int —— 那是**另一个既有 bug**（类型推断），不该在这里顺手盖住。
         //
-        // 插值字符串里的 bool 由 `_interp_from_parts` 单独处理（见那里的
-        // `_bool_piece`），因为它知道"这一段确实是要渲染成文本的"。
+        //
+        // v4.250：**这条注释已过期，bool 分支补上了**。
+        //
+        // 当时不给 bool 加分支的理由是"`map.del()` 在 qlmc 里被标成
+        // TY_BOOL，加了会把 `del_hit=1` 变成 `del_hit=false`"。但那个类型
+        // 标注 bug **后来在 `_map_del` 里已经修掉了**（`fc.vty.set(d, TY_INT)`），
+        // 而这条注释没跟着改，于是 `true.to_str()` 一直返回 `1`：
+        //
+        //     print(true.to_str())   stage-0 → "true"    qlmc → "1"
+        //
+        // 与插值字符串的 `_bi_interp_str` 用**同一套**渲染即可（那边已验证
+        // 过 SID_TRUE/SID_FALSE 的下标与跳转方向）。
+        if hty == TY_BOOL {
+            return _bi_interp_str(fc, h)
+        }
 
         let sz = _vnew(fc)
         fc.vty.set(sz, TY_INT)
@@ -23651,7 +23774,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             exit(2)
         }
         let i = _lower_expr(fc, nd.c)
-        _vec_check(fc, h, i)
+        _vec_check(fc, h, i, 0)   // .get()：运行时方法
         let data = _vec_field(fc, h, 0)
         let addr = _vec_elem_addr(fc, data, i, stride)
         let d = _vnew(fc)
@@ -23742,7 +23865,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
                      (nb << 1) | _ty_narrow_signed(et))
             x = tv
         }
-        _vec_check(fc, h, i)
+        _vec_check(fc, h, i, 0)   // .set()：运行时方法
         let data = _vec_field(fc, h, 0)
         let addr = _vec_elem_addr(fc, data, i, stride)
         if eagg {
@@ -26553,6 +26676,17 @@ fn main() {
     let nodes = vec[Node].new(256)
     let names = vec[str].new(32)
     let strs = vec[str].new(16)
+    // v4.250：**保留串必须在这里占位**，不能等到 `parse`。
+    //
+    // 原来的位置在 `parse` 开头，且用 `len(strs) == 0` 判"是不是第一次"。
+    // 但 `_prescan_consts` 在 parse **之前**就跑，`const S = "hi"` 会把
+    // `"hi"` 顶到下标 0 —— 于是那条判断为假，`SID_TRUE=0 / SID_FALSE=1`
+    // 指向用户的串，`SID_FALSE` 甚至越界。症状是**编译器自身**崩在
+    // "vec index out of bounds"，而源码看起来完全正常。
+    //
+    // 现在无条件占位（`strs` 刚 new 出来，必为空），位置比任何 prescan
+    // 都早，与模块数 / `-jN` 并发都无关。
+    _seed_reserved_strs(strs)
     let fns = vec[Fn].new(8)
     let cname = vec[int].new(8)
     let cval = vec[int].new(8)

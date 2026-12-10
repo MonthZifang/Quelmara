@@ -7569,3 +7569,52 @@ parse 阶段零分支 —— 与 v4.244 的 `chan` 同类。
 
 **为什么能一版做完**：`option`/`result` 真的只是语法糖，底层就是 enum。
 `chan`/`select` 不是（要新类型码 + 运行库），仍在 §4.8 待办。
+
+### v4.250：越界检查的冷路径是自旋死循环，而 stage-0 是 fail-fast
+
+```quelmara
+fn main() { let s = "abc"; print(s[1]); print(s[9]) }
+  stage-0: 98 / stderr «index out of bounds» / rc=1
+  qlmc  : 98 / （无输出）挂死      / rc=124（超时）
+```
+
+`_vec_check` 的冷路径在 v4.42 被改成 `OP_JMP` 跳回自己，注释理由是
+"自旋在越界时死循环（正确程序不会越界），比 EXIT 更安全（不写脏内存）"。
+**这个判断是错的**，有两条独立硬伤：
+
+1. **与 stage-0 分叉**。native 后端越界一律"打诊断 + `exit(1)`"：
+   `__bounds_fail` 打 `index out of bounds`、`__vec_fail` 打
+   `vec index out of bounds`。qlmc 挂死在同一行，退出码是超时而不是 1 ——
+   逐行差分直接报 DIVERGE。
+2. **调试黑洞**。越界是**用户程序错误**，最需要看到诊断；死循环给出的是
+   100% CPU 与零输出。实测 `s52_rtelf` 无参运行时 `args()` 为空、`a[0]`
+   越界，qlmc 静默挂死（`timeout 20` 都杀不掉）。
+
+**做法**：抽出 `_bounds_fail_ir`（`OP_LEA` 取保留串 + `OP_ARG` +
+`OP_CALLRT RT_EPRINT` + `OP_EXIT 1`），四条冷路径共用：
+vec 下标 / 定长数组 / 切片 / str 下标。**热路径一条指令没变** ——
+冷路径本来就在函数体外，`RT_EPRINT` 是 `CALL`，只出现在死路上。
+
+**一个必须留意的分工**：消息有两条不是啰嗦。native 后端把 **vec 下标
+降级成 `.get(i)`**（`qlm_native.py:1706`），落进 `__vec_fail`
+（`vec index out of bounds`）；定长数组 / 切片 / str 下标走
+`__bounds_fail`（`index out of bounds`）。第一版把两条合并，`t_oob`
+立刻报 DIVERGE。
+
+| 项 | 结果 |
+|---|---|
+| 定长数组下标越界 | `index out of bounds` + rc=1 |
+| 切片下标越界 | `index out of bounds` + rc=1 |
+| str 下标越界 | `index out of bounds` + rc=1 |
+| vec 下标越界 | `vec index out of bounds` + rc=1 |
+| `s52_rtelf`（原挂死） | 两侧**逐行一致**（rc=1） |
+| 新夹具 `s64_boundsfail`（4 组） | 两侧**逐行一致** |
+| `run_native_tests.sh` | **PASS=161 FAIL=0** |
+| 差分 | **PASS=142 FAIL=0** |
+| 自举不动点 | **PASS**（1025024 B，57/57 组） |
+
+**顺带发现的真分叉（未修，已登记）**：native 后端的 `args()` 返回
+**切片** `[]str`（`qlm_native.py:1163` 的 `lower_args` → `make_slice`），
+qlmc 把它硬编码成 **`vec[str]`**（`qlmc.qma:1337`）。两者只在越界消息上
+可见（slice 走 `__bounds_fail`、vec 走 `__vec_fail`），但类型语义不同。
+改成 slice 会牵动 qlmc 的类型预登记与自举链，留作独立条目。

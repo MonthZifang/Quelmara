@@ -2717,6 +2717,10 @@ class Lower:
                 return ("imm", 0)
             d = fn.new_v()
             fn.emit("call", d, name, vals)
+            # v4.250：与普通调用同口径 —— 返回 bool 要标 bool，
+            # 否则 `print(spawn f(x).join())` 会打 1 而不是 true。
+            if ret == ("named", "bool"):
+                return self._mark_bool(fn, d)
             return d
         if self.arch != "x86_64":
             raise SyntaxError("spawn（并行）目前仅支持 x86_64 后端")
@@ -4577,6 +4581,20 @@ class Lower:
         fn.emit("call", d, name, args)
         if ret == ("named", "str"):
             return self._mark_str(fn, d)
+        # v4.250：**函数返回 bool 时返回值 vreg 必须打 bool 标记**。
+        #
+        # 原来这里只标了 str / f64 / map / vec / rc / slice / 聚合，漏了
+        # bool。后果是 `print(f(x))` 里 f 返回 bool 时，调用方拿到的是
+        # 裸 int，`print` 走 `__print_i64` 打 `1`，与语言规范
+        # （02-language.md: `bool.to_str()` → `"true"`/`"false"`）冲突：
+        #
+        #     fn id_b(b: bool) -> bool { return b }
+        #     print(id_b(true))    // 修前 "1"，修后 "true"
+        #
+        # 也是 qlmc 与 stage-0 的**真实分叉**：qlmc 从 `-> bool` 返回类型
+        # 推出 TY_BOOL，一直打 "true"；stage-0 打 "1"，两边对不上。
+        if ret == ("named", "bool"):
+            return self._mark_bool(fn, d)
         rw = self._ty_float_w(ret) if ret and ret[0] == "named" else None
         if rw:
             return self._mark_float(fn, d, rw)

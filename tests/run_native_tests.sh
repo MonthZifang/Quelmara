@@ -648,6 +648,61 @@ want=$(printf '7\n-1\nhi\ntrue\n99\nbad')
   && ok "option/result：int/str/bool/none/ok/err 6 组全过" \
   || bad "option/result rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+# v4.250：**字符串 const**（`const S = "..."`）
+#
+# v3.50 就实现了字符串 const，但一直没有夹具。v4.250 修掉一个由此暴露的真
+# bug：`_prescan_consts` 在 `parse` **之前**跑，`const S = "hi"` 会把 "hi"
+# 顶到串表下标 0；而 `parse` 开头的保留串占位用 `len(strs) == 0` 判断
+# "是不是第一次" —— 此时为假，五个保留串一个都没占位。`SID_TRUE=0` 指向
+# 了 "hi"，`SID_FALSE=1` 直接越界，**编译器自己**崩在 vec 越界上。
+#
+# 判据是逐行比对：字符串 const 能编能跑，且插值串里的 `bool.to_str()`
+# 仍拿到真正的 "true"/"false"（SID_TRUE 依赖）。
+$NAT build tests/selfhost/s63_strconst.qma -o build/nat_strconst >/dev/null 2>&1 \
+  && ok "字符串 const：native 编译通过" || bad "字符串 const：native 编译失败"
+out=$(timeout 60 ./build/nat_strconst 2>&1); rc=$?
+want=$(printf 'hello\nworld\nhello world\n[hello]\n0\n1\ntrue\nfalse\nb=true\n42\ntrue\nfalse\ntrue\nfalse\nfalse\nt2=false\ntrue\nfalse')
+[ $rc -eq 0 ] && [ "$out" = "$want" ] \
+  && ok "字符串 const：const / 长度 / 拼接 / 插值 / bool 保留串 18 行全过" \
+  || bad "字符串 const rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
+
+# v4.250：四条边界检查的冷路径必须 fail-fast（不是静默退 / 自旋死循环）
+#
+# v4.42 为省体积把 `_vec_check` 的冷路径改成了 `JMP 自己` 的自旋死循环；
+# v4.250 发现它与 native 后端真实分叉（native 打诊断 + exit(1)，qlmc 挂死），
+# 且是调试黑洞。本段把**四条**冷路径分别钉住：
+#
+#   e = 定长数组下标  → "index out of bounds"
+#   s = 切片下标      → "index out of bounds"
+#   t = str 下标      → "index out of bounds"
+#   v = vec 下标      → "vec index out of bounds"
+#
+# 消息分两条不是啰嗦：native 后端里 vec 下标**降级成 `.get(i)`**
+# （qlm_native.py:1706），落进 `__vec_fail`；其余三条走 `__bounds_fail`。
+# 合并这两条消息会让逐行差分立刻报 DIVERGE（本夹具第一版就踩到过）。
+#
+# 判据不能用 `rc=0`：越界本来就该退 1。要逐条查 **rc==1 + stdout 前缀 +
+# stderr 全文** —— stdout 前缀证明"跑到越界点之前的那几行确实执行了"。
+$NAT build tests/selfhost/s64_boundsfail.qma -o build/nat_boundsfail >/dev/null 2>&1 \
+  && ok "边界 fail-fast：native 编译通过" || bad "边界 fail-fast：native 编译失败"
+bf_case() {  # $1=模式字母 $2=期望 stdout $3=期望 stderr 标签 $4=说明
+  bo=$(timeout 20 ./build/nat_boundsfail "$1" 2>/dev/null); brc=$?
+  be=$(timeout 20 ./build/nat_boundsfail "$1" 2>&1 >/dev/null)
+  if [ $brc -eq 1 ] && [ "$bo" = "$2" ] && [ "$be" = "$3" ]; then
+    ok "边界 fail-fast：$4（rc=1 + stdout + stderr）"
+  else
+    bad "边界 fail-fast：$4 rc=$brc out=[$bo] err=[$be]"
+  fi
+}
+bf_case e "$(printf '2')" \
+  'quelmara: index out of bounds (fail-fast)' '定长数组下标'
+bf_case s "$(printf '2')" \
+  'quelmara: index out of bounds (fail-fast)' '切片下标'
+bf_case t "$(printf '98')" \
+  'quelmara: index out of bounds (fail-fast)' 'str 下标'
+bf_case v "$(printf '1\n7')" \
+  'quelmara: vec index out of bounds (fail-fast)' 'vec 下标'
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

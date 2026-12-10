@@ -3751,6 +3751,76 @@ $ git log -S_opt_flag_loop --oneline -- bootstrap/qlmc/qlmc.qma
 `if/else` + 字符串下标这个组合，s47 补上了。
 
 
+### 7.51 ✅ 已修（v4.250）：越界冷路径是自旋死循环，stage-0 是 fail-fast
+
+**结论先行**：v4.42 为了省体积，把 `_vec_check` 的冷路径从
+`CONST+EXIT` 两条压成 `JMP 自己` 一条，注释写的是
+
+> 自旋在越界时死循环（正确程序不会越界），比 EXIT 更安全（不写脏内存）。
+
+这个判断**两条硬伤**：
+
+1. **与 stage-0 分叉**。native 后端越界一律"打诊断 + `exit(1)`"。
+   qlmc 挂死在同一行，退出码是超时（124）而不是 1 ——
+   `tests/one_diff.py` 直接报 DIVERGE。
+2. **调试黑洞**。越界是用户程序错误，最需要看到诊断；死循环给出
+   100% CPU 与零输出。实测 `s52_rtelf` 无参运行时 `args()` 为空、
+   `a[0]` 越界，qlmc 挂死（`timeout 20` 都杀不掉），定位得挂 gdb。
+
+**"不能写脏内存"这个顾虑不存在**：冷路径在越界分支的最前面，
+`exit(1)` 之前没有任何内存写。原注释把"不写脏内存"和"死循环"绑在
+一起，但真正提供这层保护的只是"越界就停"，停的方式不影响。
+
+**做法**：把"打诊断 + 退 1"抽成 `_bounds_fail_ir`，四条冷路径共用
+（vec 下标 / 定长数组 / 切片 / str 下标）。热路径一条指令没变：
+冷路径本来就在函数体外，`RT_EPRINT` 是 `CALL`，只出现在死路上。
+
+**踩过的坑（值得记）**：消息有**两条**，第一版合并成一条就翻车：
+
+* `__bounds_fail`（`qlm_native.py:6953`）→ `index out of bounds`
+  ——服务定长数组 / 切片 / str 下标 / `arg(i)`；
+* `__vec_fail`（`qlm_native.py:7787`）→ `vec index out of bounds`
+  ——服务 **vec 下标**（因为 native 把 `a[i]` 降级成 `.get(i)`，
+  见 `qlm_native.py:1706`）与 `.get()`/`.set()`。
+
+`t_oob`（`vec[int][5]`）用合并版立刻报 DIVERGE，改成两条后 IDENTICAL。
+
+**回归覆盖**：新夹具 `tests/selfhost/s64_boundsfail.qma`（4 组，一次编译、
+四次运行验四条路径），已登记进 `tests/run_native_tests.sh`。
+判据必须查 **rc==1 + stdout 前缀 + stderr 全文** —— 越界本来就该退 1，
+`rc=0` 是把 bug 当绿的写法。
+
+**顺带发现但未修**：native 后端的 `args()` 返回**切片 `[]str`**，
+qlmc 硬编码成 **`vec[str]`**。见下一条（§7.52）。
+
+
+### 7.52 🟡 待修（v4.250 登记）：`args()` 的返回类型两侧不一致
+
+| 后端 | `args()` 返回 | 依据 |
+|---|---|---|
+| stage-0 native | **切片 `[]str`** | `qlm_native.py:1163` `lower_args` → `make_slice(fn, ptr, cnt, elem="str")` |
+| qlmc | **`vec[str]`** | `qlmc.qma:1337` 注释"`args()` 内建返回 `vec[str]`"，且有专门的 `_vtypes_str` 预登记 |
+
+**为什么现在才看见**：两者在 `len()` / `args()[i]` / 迭代上**行为一致**，
+只有越界消息不同（切片走 `__bounds_fail`、vec 走 `__vec_fail`）——
+v4.250 修 fail-fast 时才暴露。
+
+**为什么不顺手改**：把 qlmc 的 `args()` 改成 slice 会牵动
+`_vtypes_str` 那套"parse 期预登记 vec[str] 元素类型"的机制
+（slice 不需要，但删掉预登记会波及自举链的其他类型推导），
+属于**类型系统改动**而不是收分叉。单独评估更稳妥。
+
+**复核方式**：
+```
+# native
+python3 tools/stage0/qlm_native.py build <任意用 args() 的程序> -o /tmp/a
+# qlmc
+wine build/qlmc.exe build <同一文件> --target elf -o /tmp/b
+# 越界消息应分别是 "index out of bounds" / "vec index out of bounds"
+```
+修的方向**应当是把 qlmc 改成 slice**（native 是差分基准），
+而不是反过来改 native。
+
 ## 8. 推进顺序（2026-10-22 调整）平台相关（§4）**暂停**；TLS 信任链（根证书库 / P-384 / SHA-384）也停在 v1.27 的进度。
 当前顺序：
 

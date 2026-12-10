@@ -1,0 +1,64 @@
+// s63_strconst —— `const S = "..."` 字符串常量（v4.250）
+//
+// v3.50 就实现了字符串 const（引用处替换成 `E_STR`，等价于每处写字面量），
+// 但**一直没有夹具**。v4.250 修掉一个由此暴露的真 bug：
+//
+//   `_prescan_consts` 在 `parse` **之前**跑，`const S = "hi"` 会把 `"hi"`
+//   顶到串表下标 0；而 `parse` 开头的保留串占位（true/false/assert 前缀/
+//   to_int 错误消息）用 `len(strs) == 0` 判"是不是第一次" —— 此时为假，
+//   **五个保留串一个都没占位**。`SID_TRUE=0` 指向了 `"hi"`，
+//   `SID_FALSE=1` 直接越界。症状是**编译器自己**崩在
+//   "vec index out of bounds"，源码看起来完全正常。
+//
+// 修法是把占位提到 `build` 里 `strs` 一分配就做（`_seed_reserved_strs`），
+// 比任何 prescan 都早。本夹具同时守住：①字符串 const 能编能跑；
+// ②插值串里的 `bool.to_str()` 仍拿到真正的 "true"/"false"（SID_TRUE 依赖）。
+module s63
+
+const GREETING = "hello"
+const NAME: str = "world"
+const EMPTY = ""
+
+fn main() {
+    // 直接引用
+    print(GREETING)
+    print(NAME)
+    // 作为函数实参、参与拼接
+    print(GREETING + " " + NAME)
+    // 与字面量混用
+    print("[" + GREETING + "]")
+    // 空串
+    print(len(EMPTY))
+    // 字符串 const 参与比较
+    if GREETING == "hello" {
+        print(1)
+    } else {
+        print(0)
+    }
+    // **关键**：SID_TRUE / SID_FALSE 必须仍指向 "true"/"false"。
+    // 修前这里会打印出 "hello" 或越界崩溃。
+    print(true)
+    print(false)
+    let b = true
+    print(f"b={b}")
+    // to_str()
+    print(42.to_str())
+    // **bool 字面量的类型标注**（v4.250 修）：`true` 原来建成 `E_NUM`
+    // 且 `ty` 是默认的 `TY_INT`，于是 `print(true)` 打 `1`。这里把
+    // 所有依赖"字面量是 bool"的下游都钉住。
+    print(true.to_str())
+    print(false.to_str())
+    print(1 < 2)
+    print(2 < 1)
+    let t2 = true && false
+    print(t2)
+    print(f"t2={t2}")
+    print(id_b(true))
+    print(id_b(false))
+}
+
+/// bool 传参 / 返回值：类型标注错会让实参按 int 传（值相同，但
+/// `.to_str()` 与 `print` 在具名函数里也会走错通道）。
+fn id_b(b: bool) -> bool {
+    return b
+}
