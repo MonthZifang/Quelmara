@@ -7746,3 +7746,42 @@ PE 路径逐字节不变。新夹具 `tests/selfhost/s67_thread_elf.qma`（8 线
 | stage-2 与 stage-1 产物一致 | **61/61 组**（1 组按平台跳过） |
 | `qlmc_test.py` | **PASS=148 FAIL=0** |
 | 覆盖率 | **70/70** |
+
+### v4.253：stage-0 ELF `thread_start` —— 标志用错 + 句柄丢失（两个独立缺陷）
+
+v4.252 把 stage-0 的 ELF `thread_start` 缺陷记成「`spawn_child` 收尾裸 `exit(60)`
+在 `CLONE_THREAD` 下终止整个进程组」——**归因错了**。`exit(2)` 在 Linux 上只结束
+调用线程，`exit_group(231)` 才终止线程组，`spawn_child` 发的 `exit` 本身没问题。
+
+实测拆成两个**互相独立**的缺陷（缺一不可修好）：
+
+**① 标志用错**：`thread_start` 用的是 `CLONE_FLAGS = 0x511`（`VM|FS|FILES|SIGCHLD`，
+**无** `CLONE_THREAD`）—— clone 出的是**子进程**不是线程。`thread_start` 无
+`join` 语义，没人 `wait4`，退出即僵尸。实测 40 次调用留 **40 个 Z 态僵尸**、
+`/proc/$pid` 上 `Threads` 恒为 1。改 `CLONE_THREAD_FLAGS = 0x50F00`
+（`VM|FS|FILES|SIGHAND|THREAD|SYSVSEM`，与 qlmc 的 `CLONE_THR_FLAGS` 同构）后：
+`Threads` = 启动数、`children` 空、僵尸 0。
+
+**② 句柄丢失**（发射顺序，与标志无关）：clone 父子从同一指令流续跑，朴素序列
+`syscall; mov [slot],rax; test; jz` 在 `CLONE_VM` 下会让**子线程把 0 写进共享槽**，
+父线程读回 0 → `thread_start` 返回 0、`t197` 的 `assert(h1 != 0)` 失败。只改标志
+不修发射顺序，`t197`/`s_thread_arg` 仍 rc=1（实测）。修法：`clone`+`jz` 融合发射
+（`gen_clone_jz`），先按**活的 rax** 分流、只在**父路径** commit。
+
+**`spawn`/`parfor` 保持 `0x511` 不动**：它们靠 `wait4` 回收、有 join 语义，
+而 `wait4` 在真线程上返回 `ECHILD` —— 两者语义不同，不能一并改。
+
+验证：`elf_diff.py` 从 **FAIL=3 降到 FAIL=1**（`s32_thread`/`thread_arg` 转 PASS）；
+`t197`/`s_thread_arg` 在 stage-0 ELF 上 8/8 全过（改前按记录 8/8 败）。
+
+| 项 | 结果 |
+|---|---|
+| `check_docs.py` | **PASS** |
+| `bootstrap_test.py --strict` 不动点 stage-2 == stage-3 | **PASS** |
+| stage-2 与 stage-1 产物一致 | **61/61 组**（1 组按平台跳过） |
+| `qlmc_test.py` | **PASS=148 FAIL=0** |
+| 覆盖率 | **70/70** |
+
+**残余 FAIL=1 是 `s22_f64print`**（既有，与本次改动无关：qlmc ELF 后端不支持
+需要 19 位以上小数的 f64 字面量，编译期算不出位模式时落到运行库 `strtod`，
+而 ELF 无 IAT）。stash 掉本次改动后同测亦为该项，可确认为 ELF f64 能力分叉。

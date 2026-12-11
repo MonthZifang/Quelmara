@@ -630,12 +630,34 @@ result[int,str] → __res_int_str{Ok(value: int), Err(error: str)}
 `tests/qlmc_test.py` 的 `CASES`（PE 逐字节对拍），并自动进入
 `tests/elf_diff.py`（ELF 逐字节对拍，两侧都产 ELF 且跑通）。
 
-**注意（独立、未修）**：**stage-0 的 ELF `thread_start` 本身不可靠**——
-`spawn_child` 收尾发的是裸 `exit(60)`，`CLONE_THREAD`（`CLONE_FLAGS=0x511`）
-下子线程退出会直接终止**整个进程组**，不等兄弟线程。8 次实测：`t197` 在
-stage-0 ELF 上 8/8 全败、`s_thread_arg` 7/8 败，而 qlmc ELF 侧均 0/8 失败。
-这是 stage-0 的既有缺陷，与 v4.252（只改 qlmc）无关，故 `elf_diff.py` 里
-跨 `t197` / `s_thread_arg` 的 ELF 对拍目前会 FAIL——属 stage-0 待办，不在本版范围。
+**✅ 已修（v4.253）**：~~**stage-0 的 ELF `thread_start` 本身不可靠**~~。
+
+原先的分析把根因记成「`spawn_child` 收尾的裸 `exit(60)` 会终止整个进程组」——
+**这条是错的**。Linux 上 `exit(2)` 只结束**调用线程**，`exit_group(231)` 才终止
+整个线程组；`spawn_child` 发的是 `mov rax,60; syscall`（`exit`），本身没问题。
+
+真实根因是**两个互相独立的缺陷**，原始现象把它们混在一起：
+
+1. **标志用错**：`thread_start` 用的是 `CLONE_FLAGS = 0x511`
+   （`VM|FS|FILES|SIGCHLD`，**无** `CLONE_THREAD`）——造出来的是**子进程**而非
+   线程。`thread_start` 从无 `join` 语义，`wait4` 没人调，子进程退出后变僵尸。
+   实测 40 次 `thread_start` 留下 **40 个 Z 态子进程**；`/proc/$pid` 上
+   `Threads` 恒为 1、`task/N/children` 列出全部子进程。改用
+   `CLONE_THREAD_FLAGS = 0x50F00`（`VM|FS|FILES|SIGHAND|THREAD|SYSVSEM`，与
+   qlmc 的 `CLONE_THR_FLAGS` 同构）后：`Threads` = 线程数、`children` 为空、
+   僵尸 0 个。
+2. **句柄丢失**（发射顺序，与标志无关）：clone 返回父子从同一条指令流续跑，
+   朴素序列 `syscall; mov [slot],rax; test; jz` 会把 pid commit 到父栈槽
+   **再**分流，而 `CLONE_VM` 下子线程共享该槽并写入 0，父线程读回 0 →
+   `thread_start` 返回 0。修法：`clone`+紧随的 `jz` 融合发射，先按**活的 rax**
+   分流、只在父路径 commit（`gen_clone_jz`）。
+
+两者缺一不可：只改标志、不修发射顺序，`t197`/`s_thread_arg` 仍 rc=1（已实测）。
+修后 8/8 全过，`elf_diff.py` 里 `s32_thread` / `thread_arg` 由 FAIL 转 PASS
+（该脚本从 FAIL=3 降到 FAIL=1，仅剩既有的 `s22_f64print` ELF f64 精度能力分叉）。
+
+**`spawn`/`parfor` 保持 `0x511` 不动**：它们靠 `wait4` 回收、有 join 语义，
+而 `wait4` 在真线程上返回 `ECHILD`——不能一并改。
 
 ### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
 

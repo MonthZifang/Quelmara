@@ -157,7 +157,16 @@ def const_mul_chain(c, max_steps=6, max_frontier=8000):
 
 
 STACK_SZ = 512 * 1024          # clone() 工作线程栈
-CLONE_FLAGS = 0x511            # CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD
+CLONE_FLAGS = 0x511            # CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD（parfor，靠 wait4 回收）
+# v4.253：thread_start 的语义是「起线程」，而 CLONE_FLAGS(0x511) 造的是**子进程**：
+# 带 SIGCHLD 又没有 CLONE_THREAD，于是每个 thread_start 都在内核里留下一个独立进程
+# 体，没人 wait4 时退出即变僵尸。thread_start **从不 join**（对比 parfor 走 wait4
+# 回收），僵尸就永久堆积 —— 40 次 thread_start 实测留下 40 个僵尸，等于 40 份
+# task_struct + pid + 内核栈泄漏。
+# 实测（/proc/$pid）：0x511 时 Threads 恒为 1、`task/N/children` 列出 3 个子进程；
+# 改用 0x50F00 后 Threads=4、children 为空、僵尸 0 个。
+# 0x50F00 = VM|FS|FILES|SIGHAND|THREAD|SYSVSEM，与 qlmc 的 CLONE_THR_FLAGS 完全一致。
+CLONE_THREAD_FLAGS = 0x50F00
 PROT_RW, MAP_PRIVATE_ANON = 3, 0x22
 
 
@@ -4221,8 +4230,15 @@ class Lower:
                 fn.emit("bin", "add", top, st, ("imm", STACK_SZ - 256))
                 fn.emit("store", st, ("imm", (STACK_SZ - 264) // 8), blk)
                 pid = fn.new_v()
+                # v4.253：必须用 CLONE_THREAD_FLAGS，不能用 spawn/parfor 的
+                # CLONE_FLAGS(0x511)。0x511 造的是**子进程**（有 SIGCHLD、无
+                # CLONE_THREAD），而 thread_start 没有 join 语义 —— 子进程退出后
+                # 无人 wait4，僵尸永久堆积（40 次调用 = 40 个僵尸）。0x50F00 让它们
+                # 真成为同进程的线程，退出由内核自动回收。
+                # 注意：串行句柄丢失（t197 `assert(h1 != 0)` 必败）与标志**无关**，
+                # 那是发射顺序问题，见 gen_clone_jz。两者独立，修一个不够。
                 fn.emit("syscall", pid, self.sc["clone"],
-                        [("imm", CLONE_FLAGS), top, ("imm", 0),
+                        [("imm", CLONE_THREAD_FLAGS), top, ("imm", 0),
                          ("imm", 0), ("imm", 0), ("imm", 0)])
                 l_child, l_after = fn.label("thchild"), fn.label("thafter")
                 fn.emit("jz", pid, l_child)
@@ -13599,13 +13615,96 @@ class Codegen:
                         off -= 0x1000
             for _i, _xr in enumerate(self.used_xcallee):
                 enc.movups_mx(RBP, 4, 0, -self.xsave_base + 16 * _i, _xr)
-            for ins in fn.instrs:
+            instrs = fn.instrs
+            i = 0
+            n_ins = len(instrs)
+            while i < n_ins:
+                ins = instrs[i]
                 ins_off.append(enc.pos())
+                # v4.253：clone + jz 融合发射。见 gen_clone_jz 的注释——朴素
+                # 发射会在父子分流**之前**把 pid commit 进父栈溢出槽，而
+                # CLONE_VM 下子线程共享该槽并用 0 覆盖之，父线程读回 0
+                # （thread_start 句柄丢失）。融合后先按活的 rax 分流，再在
+                # 父路径上 commit。
+                # 只融合 `jz`（子线程 rax==0 跳走 = 唯一实际形状）：`jnz` 的
+                # 父路径在**跳转边**上，本发射形态会把 commit 放到子路径，
+                # 宁可退回朴素发射也不能默默改语义。
+                if (ins[0] == "syscall" and ins[1] is not None
+                        and ins[2] == SYSCALLS["x86_64"]["clone"]
+                        and i + 1 < n_ins
+                        and instrs[i + 1][0] == "jz"
+                        and instrs[i + 1][1] == ins[1]):
+                    self.gen_clone_jz(ins, instrs[i + 1])
+                    # 被融合掉的 jz 仍占一个 ins_off 槽（调试行/变量表按
+                    # fn.instrs 下标索引 ins_off，长度必须对齐）。
+                    ins_off.append(enc.pos())
+                    i += 2
+                    continue
                 self.gen_instr(ins)
+                i += 1
             self._dbg_finish(fn, ins_off)
             # 兜底返回
             self.emit_epilogue()
             enc.ret()
+
+    def gen_clone_jz(self, ins, jins):
+        """v4.253：clone 系统调用 + 紧随其后同 vreg 的 jz/jnz，融合发射。
+
+        ## 为什么必须融合（不是优化，是正确性）
+
+        RAW `clone()` 返回时，父子两条控制流**从同一条指令继续执行**，且
+        CLONE_VM 下共享整个地址空间（含父线程栈）。朴素发射的序列是
+
+            syscall                ; rax = pid（父）/ 0（子）
+            mov [rbp-8*d], rax     ; commit(c) —— 父写 pid，子写 0
+            test rax, rax
+            jz  L_child
+
+        commit 发生在分流**之前**：子线程一落地就先执行那条 `mov`，把 0 写进
+        父线程的 c 槽（该槽是父线程的私有栈溢出槽，但在 CLONE_VM 下可写）。
+        父线程随后 `test`/`jz` 用的是寄存器 rax，所以分支判断没错；可一旦
+        rax 已被别的指令/寄存器压力挤掉，父线程将来从槽里读回的 c 就是 0
+        ——`thread_start` 返回 0，`__join(0)` 直接失败（0/8 测试全红）。
+
+        所以这里必须**先按活着的 rax 分流，再在父路径上 commit**：
+
+            syscall
+            test rax, rax
+            jz  L_child
+            mov [rbp-8*d], rax     ; 只有父线程会走到这里
+            jmp L_after
+          L_child:
+            spawn_child ...
+          L_after:
+
+        子路径**完全不碰 c 的槽**（它会用 0 覆盖父线程的活值）。
+
+        ## 调试信息
+
+        融合发射吃掉了两条 IR 指令（syscall + jz），但调试行表/变量表按
+        `fn.instrs` 下标索引 ins_off，调用方已为两条各补一个槽位——这里只
+        负责把真正发射的机器码位置交给调用方记录，不再自行 append。
+        """
+        enc = self.enc
+        dst, num, args = ins[1], ins[2], ins[3]
+        op, src, label = jins[0], jins[1], jins[2]
+        fixed = [RDI, RSI, RDX, R10, R8, R9]
+        moves = [(self.src_move(a), ("r", fixed[i]))
+                 for i, a in enumerate(args) if i < 6]
+        self.parallel_move(moves)
+        enc.mov_ri(ACC, num)
+        enc.syscall()
+        # 分流：用**活的 rax**，不经过任何 commit。
+        enc.test_rr(ACC, ACC)
+        bcc = "e" if op == "jz" else "ne"
+        boff = enc.pos()
+        enc.jcc(bcc, label)
+        self._dbg_branch(boff, label, bcc)
+        # 父路径：到这里 rax 仍是 pid（子线程跳走了，不会执行这条）。
+        self.commit(dst, ACC)
+        # 父路径落到 jz 的原「不跳」边，也就是 jz 的下一条指令。
+        # 子路径已经由 jcc 直接跳走，无需额外 jmp（这里与朴素序列
+        # 「syscall; test; jz L」字节等价，只是把 commit 挪到了 jcc 之后）。
 
     def gen_vtables(self):
         """接口 vtable = 代码段里一张函数指针表（每槽 8 字节）。
