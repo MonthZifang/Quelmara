@@ -3826,7 +3826,7 @@ class Lower:
         if name in ("file_size", "fs_mkdir", "fs_remove") and name not in self.fns_ast:
             # 文件系统最小集（v1.16）：
             #   file_size(path) -> 字节数（失败 -1）
-            #   fs_mkdir(path) -> 0 成功 / -1 失败（已存在也算失败，与 POSIX 同）
+            #   fs_mkdir(path) -> 0 成功（含已存在）/ -1 失败（v4.233 起幂等，见下）
             #   fs_remove(path) -> 0 成功 / -1 失败（仅文件；目录用 fs_rmdir——未做）
             # Windows：CreateFileA+GetFileSize+CloseHandle / CreateDirectoryA / DeleteFileA
             # Linux：openat+lseek(SEEK_END)+close / mkdir(0o755) / unlink

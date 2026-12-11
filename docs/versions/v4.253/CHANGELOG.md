@@ -99,6 +99,32 @@ ELF 后端不支持需要 19 位以上小数的 f64 字面量（编译期算不�
 运行库 `strtod`，而 ELF 没有 IAT 表）。** stash 掉本次改动后实测同样是 FAIL=1
 （该项），可确认为既有的 ELF f64 能力分叉**，留待后续版本。
 
+## 附带：`s51_fs` 的过期平台标记（v4.253 一并收掉）
+
+`s51_fs.qma` 头部标着 `// qmp:platform elf   ← 只在 Linux 上可编译（PE 侧
+fs_mkdir/fs_remove 未接）`。**从 v4.250 起就过期了**：那一版已经给 qlmc 的 PE
+侧接上 `CreateDirectoryA` / `DeleteFileA`（`docs/02-language.md:986` 有记）。
+标记留在原地，于是这条夹具在 Windows 上被 `bootstrap_test.py` 整条跳过，
+**一条早就能跑的交叉验证被白扔掉**。
+
+实测（本机 wine，`--target win` + `--target native` 各编一次）：
+
+| 侧 | 输出 |
+|---|---|
+| PE（wine 跑） | 16 行 |
+| ELF（native 跑） | 16 行 |
+
+**逐行一致**（`diff` 无差异）；stage-1 与 stage-2 编出的 PE 产物
+`cmp` **逐字节相同**。因此移除标记不会把平台边界误判成回归，
+反而让这条夹具在 Windows 矩阵里重新参与编译期等价比对。
+
+## 附带：`fs_mkdir` 头部注释与实现自相矛盾
+
+`tools/stage0/qlm_native.py:3829` 的注释写「已存在也算失败，与 POSIX 同」，
+而同一函数体（`:3854` 起）的实现是 v4.233 的**幂等**语义（`-EEXIST` 算成功）。
+代码与文档（`docs/02-language.md:986`「mkdir 幂等」）都站在实现这一侧 ——
+是注释没跟着 v4.233 改。已订正注释。
+
 ## 遗留
 
 - `s22_f64print` 的 ELF f64 精度能力分叉（既有，独立于本版）。

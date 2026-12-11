@@ -3859,14 +3859,50 @@ v4.250 修 fail-fast 时才暴露。
 （slice 不需要，但删掉预登记会波及自举链的其他类型推导），
 属于**类型系统改动**而不是收分叉。单独评估更稳妥。
 
-**复核方式**：
+**复核方式**（v4.253 已实测，见下）：
 ```
 # native
 python3 tools/stage0/qlm_native.py build <任意用 args() 的程序> -o /tmp/a
 # qlmc
-wine build/qlmc.exe build <同一文件> --target elf -o /tmp/b
-# 越界消息应分别是 "index out of bounds" / "vec index out of bounds"
+wine build/bootstrap/stage2.exe build <同一文件> --target elf -o /tmp/b
+# a[999] 越界消息：native 是 "index out of bounds"
+#                  qlmc  是 "vec index out of bounds"   ← 分叉仍在
 ```
+
+### 7.52 补充（v4.253 实测）：修法比原先记的**窄得多**，不需要动类型系统
+
+原条目写「把 qlmc 的 `args()` 改成 slice 会牵动 `_vtypes_str` …属于类型系统
+改动」。v4.253 在已自举的 `build/bootstrap/stage2.exe` 上逐条实测，
+**这个顾虑可以排除**：
+
+1. qlmc 的 `[]str` 形参与返回类型**本来就工作**：
+   ```
+   fn mk(a: []str) -> []str { return a }
+   ```
+   stage-0 与 qlmc 两侧都能编、都跑通，`a[99]` 越界消息**两侧一致**
+   （都是 `index out of bounds`）。
+2. `vec[str]` → `[]str` 的**视图转换**也已支持，且越界语义随之变成切片口径：
+   ```
+   fn mk() -> []str {
+       let out = vec[str].new(4)
+       out.push("a")
+       return out[0..len(out)]          // 返回切片视图
+   }
+   ```
+   这个写法 qlmc 编得过、`mk()[99]` 输出 `index out of bounds` —— 与 stage-0 对齐。
+3. 所以修法只需把两处预置实现的**返回类型与收尾**改掉，不必碰 `_vtypes_str`：
+   - `ARGS_PRELUDE_ELF` 的 `_qlm_args_elf() -> vec[str]` 改成 `-> []str`，
+     `return out` 改成 `return out[0..len(out)]`；
+   - `ARGS_PRELUDE`（PE 侧）同理，保持两侧同口径；
+   - `_lower_builtin` 里 `args` 分支的 `fc.vty.set(d, TY_VEC + _vtypes_str(...))`
+     改成 `TY_SLICE + TY_STR`（切片不需要 `_vtypes_str` 预登记）。
+4. 待复核的点：`out` 是循环内 `push` 出来的 vec，`out[0..len(out)]` 是
+   **零拷贝视图**，`args()` 返回值因此**不能再被 `push`**（切片不可增长）。
+   stage-0 的 `args()` 返回的同样是切片（不可增长），所以**两侧口径仍然一致**；
+   但需要确认有没有现有夹具对 `args()` 返值做 `push`（实测 t29/t200/s52 都没有）。
+
+**仍未做**：3 处改动牵涉 PE/ELF 两套预置 + `_lower_builtin`，属"两侧一起改"
+的类型收敛，值得单独一版 + 全门禁，不宜夹在别的改动里。
 修的方向**应当是把 qlmc 改成 slice**（native 是差分基准），
 而不是反过来改 native。
 

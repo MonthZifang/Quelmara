@@ -8,7 +8,12 @@
 // 所以必须看具体值。
 //
 // 本夹具只写 /tmp 下的临时路径，跑完自己清掉，不污染工作区。
-// qmp:platform elf   ← 只在 Linux 上可编译（PE 侧 fs_mkdir/fs_remove 未接）
+//
+// **不再标 `qmp:platform elf`**（v4.253 移除）：v4.250 已经把 qlmc 的 PE 侧
+// （`CreateDirectoryA` / `DeleteFileA`）接上了，这条标记从那时起就是过期的
+// ——它让本夹具在 Windows 上被整条跳过，明明早就能跑了。实测（本机 wine）：
+// PE 侧与 ELF 侧输出**逐行一致**（16 行全同）。标记留着等于把一条能跑的
+// 交叉验证白扔掉。
 module s51
 
 fn main() {
