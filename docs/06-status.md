@@ -9209,3 +9209,64 @@ stage-1（编译器二进制）**变**了：`_bi_now_ns_pe` 是 qlmc 自己的�
 
 **遗留（已登记未修）**：堆耗尽时不是干净 `exit(3)`，而是
 `page fault read 0xFFFF…FFFF`（rc=5）。建议单独立项；本版只保证"不再耗尽"。
+
+---
+
+## v4.284 — `tests/` 顶层 228 个 `.qma` 纳入差分覆盖（结构性缺口）
+
+`diff_sweep.py` 默认只扫 `tests/selfhost/`，`CASES` 里也只有 selfhost 夹具 ——
+于是 **`tests/` 顶层 228 个 `.qma` 从来没有和 qlmc 对拍过**。这是 v4.279/280 那
+三条能藏十几个版本的结构性原因（与 v4.254「夹具没注册」、v4.269「形状没覆盖」
+是同一族的第三次：**覆盖范围本身没有门禁**）。
+
+### 两个工具改动
+
+| 改动 | 内容 |
+|---|---|
+| `diff_sweep.py` | `--dir` 默认**只扫顶层**（`--dir tests` = 228，不进 selfhost）；新增 `--recursive`（=418）。**默认行为完全不变**（无 `--dir` 仍扫 `tests/selfhost/s*.qma`，`--list` 87） |
+| **`tools/dev/cases_cover.py`**（新） | 把"覆盖缺口"变成**可度量数字**：判「可差分」= 两侧都能编 + 同产物跑两次 stdout/rc 一致 + 跨编译器一致；与 `CASES` 比对输出未覆盖清单。默认**不 FAIL**，`--max-gap N` 供 CI 卡上限 |
+
+### 缺口首次被量化（228 个文件）
+
+| 分类 | 数量 |
+|---|---|
+| **可差分**（跨侧一致） | **141** |
+| ⚠ 跨编译器**不一致** | **10** |
+| 子集边界（qlmc 的 S2/S3 缺口） | 65 |
+| 超时 / 常驻服务 | 4 |
+| 输出不确定 | 8 |
+
+**已覆盖 26 / 141；未覆盖 118 → 115**（首批注册 3 条）。
+
+### 首批注册：3 条"已修但白修"的夹具
+
+`t44_str`（v4.279 转义表）/ `t46_json`（`\r`/`\f` 的 ws 路径）/
+`t129_ds`（v4.280 `OP_CSUBNS` 溢出退化）—— **它们修好了，但此前不在任何门禁里，
+等于白修**。现在进 `CASES`，`diff_sweep --dir tests --only` 四格全 OK。
+
+### 10 条跨编译器不一致（已登记，未修）
+
+| 类别 | 条目 |
+|---|---|
+| **已知设计差异**（4） | `t40_mem`/`t41_mem_lib`（qlmc bump allocator 不回收，§7.20 已登记；stage-0 是 free-list，断言"复用"按设计过不了）、`t192_qlmc_udp_send`/`t193_qlmc_udp6_send`（打印 socket **句柄值** `48` vs `80`，实现定义） |
+| 平台格式（1） | `win_assert` |
+| **待定位（5）** | `t110_session`（`assert failed: 读 a.user`，PE+ELF 双 DIFF）、`t127_kv`（`reopen len`）、`t132_timer`（`2000 个全部弹出`）、`t165_recvtimeout`、`t167_sendtimeout` |
+
+**下一批定位命令**：
+```bash
+python3 tools/dev/diff_sweep.py --dir tests --only t110_session --qlmc build/qlmc.exe
+python3 tools/dev/cases_cover.py --qlmc build/qlmc.exe -j 4      # 当前未覆盖 115
+```
+
+### `bench/` 为什么不能这样扫
+
+32 个里 **28 个打计时数字**，stdout 天然不确定 → **不能用 stdout 差分**。
+要扫 `bench/` 必须走 `bench/speed/run.py --langs quelmara c --only <id> --reps 5`
+的**校验和**机制。本版不碰 bench，只记录这条判断。
+
+### 教训
+
+**"覆盖缺口"必须被量化，否则它永远是"感觉得到但说不清"。**
+在这版之前，"`tests/` 顶层没差分覆盖"是一句**定性描述**；有了 `cases_cover.py`，
+它变成一个**会变的数字（141 可差分 / 26 已覆盖 / 115 未覆盖）** ——
+与 `qlmc_coverage.py` 的 `BASELINE = 70` 是同一个思路：**让退化可见**。
