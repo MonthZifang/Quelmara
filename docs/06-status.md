@@ -9,6 +9,26 @@
 > 收口，`VERSION` → `3.00.0`。本版**无代码改动**，下表数字沿用 v2.99 的实测值；
 > 2.x 线整体复盘见 [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md)。
 
+## ⚠️ 0. v4.289 P0：并行编译可能**静默产出错产物**（产物字节断言一律 `-j1`）
+
+> **在 v4.289 登记的这个缺陷修好之前，任何"产物字节"断言（`bootstrap_test`
+> 的 `[2]`、`qlmc_test` 的逐字节对拍、bench 校验和）都必须使用 `-j1`。**
+> 否则门禁会**随机红/随机绿**，而且绿也不能证明产物对。
+>
+> 实测（v4.289，`build/bootstrap/stage2.exe` = qlmc 自举的不动点编译器）：
+>
+> | 负载 | 配置 | 结果 |
+> |---|---|---|
+> | `examples/sse_demo.qma` | stage-2 `-j4` × 100 | **79 对 / 7 崩 / 14 次"成功"但产物 md5 ≠ `-j1`（静默错产物）** |
+> | 同一负载 | **stage-1**（stage-0 编出）`-j4` × 100 | **0 坏** |
+> | `tests/selfhost/s3_manyfns.qma` | stage-2 `-j4` × 120 | 0 坏 —— **不敏感，别当门禁负载** |
+>
+> 结论：**只有 qlmc 自举的 stage-2/3 有**；产线 `stage-1` 目前干净。在缺陷
+> 修好前，CI 现在用 stage-1 的产物断言仍然可信，但 **bootstrap 链里所有
+> stage-2 的编译已改成 `-j1`**，且新增门禁 `tests/parallel_j4_gate.py`
+> （`run_win_tests.py::case_parallel_j4_gate`，60 次 `-j4` 必须全部等产物）。
+> 详细定位/排除清单/归属修正见 [`versions/v4.289/CHANGELOG.md`](versions/v4.289/CHANGELOG.md)。
+
 ## 1. 回归与对拍
 
 | 项 | 结果 | 命令 |

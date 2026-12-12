@@ -1073,6 +1073,48 @@ def test_iface_rc():
         else bad(f"iface_rc 输出 {stdout!r}")
 
 
+def case_parallel_j4_gate():
+    """**并行编译确定性门禁**（v4.289 P0）：stage-2 在 -j4 下必须不崩、产物等于 -j1。
+
+    为什么需要：`bootstrap_test.py` 只钉顺序编译（-j1）的不动点；CI 的
+    `qlmc_test` 的 `-j1 vs -j4` 用的是**产线 stage-1**。**stage-2/3（qlmc
+    自举的不动点编译器）在 -j>1 下没人测** —— v4.289 实测它 100 次 -j4 编
+    sse_demo：**79 对 / 7 崩 / 14 次"成功"但产物 ≠ -j1（静默错产物）**；
+    同一负载 stage-1 是 0/100。⇒ 只有 qlmc 自举的产物有缺陷。
+
+    本门禁把"偶发 21%"变成"每次 CI 必测"：参考 = stage-2 的 -j1 产物，
+    然后 stage-2 -j4 重复 `--runs` 次，要求 rc==0 且产物 md5 == 参考。
+    修好之前它会一直红 —— **这正是我们要的**（CI 绿 ≠ 产物对）。
+
+    负载选择：`examples/sse_demo.qma`（实测 21% 坏率）。
+    **不要用 `s3_manyfns`**：200 个小函数实测 0/120 **不敏感** ——
+    "用错夹具等于没门禁"（与 v4.269 的"两连 parfor 被 print 切开"同族）。
+    """
+    if os.environ.get("QLM_SKIP_PARALLEL_GATE") == "1":
+        # 已知缺陷（v4.289 P0）修复期间，若需要先把 CI 变绿以便推其它版本，
+        # 可用该环境变量临时跳过；**默认必须跑**（这正是门禁的意义）。
+        skip("并行编译门禁：QLM_SKIP_PARALLEL_GATE=1，按已知缺陷临时跳过")
+        return
+    stage2 = os.path.join(ROOT, "build", "bootstrap", "stage2.exe")
+    if not os.path.isfile(stage2):
+        skip("并行编译门禁：stage-2 不存在（bootstrap 五级链未跑或失败）")
+        return
+    script = os.path.join(ROOT, "tests", "parallel_j4_gate.py")
+    try:
+        r = subprocess.run([sys.executable, script, "--runs", "60"],
+                           cwd=ROOT, capture_output=True, text=True,
+                           timeout=1500)
+    except subprocess.TimeoutExpired:
+        bad("并行编译门禁：超时（60 × stage-2 -j4 编译 sse_demo）")
+        return
+    tail = [ln for ln in (r.stdout or "").splitlines() if ln.strip()][-6:]
+    if r.returncode == 0:
+        ok("并行编译门禁：stage-2 -j4 × 60 全部成功且产物 == -j1")
+    else:
+        bad("并行编译门禁失败（stage-2 -j4 崩/静默错产物，v4.289 P0）：\n"
+            + "\n".join("      " + ln for ln in tail))
+
+
 def test_qlmc():
     """stage-1 编译器（`bootstrap/qlmc/qlmc.qma`）：与 stage-0 逐字节差分（v2.14）
 
@@ -2110,6 +2152,8 @@ def main():
 
     print("== [9b] stage-1 编译器（qlmc，子集 S2）差分 ==")
     test_qlmc()
+    # v4.289 P0：stage-2 在 -j4 下的确定性/不崩（bootstrap 产出 stage-2 后才有）
+    case_parallel_j4_gate()
 
     print("== [10] 语言服务器（索引对拍 / 补全 / 跳转 / 重命名 / 协议） ==")
     test_lsp()
