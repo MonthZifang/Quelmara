@@ -411,6 +411,21 @@ CASES = [
     # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
     # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
     ("cores", "tests/selfhost/s85_cores.qma"),
+    # v4.265：**`for x in vec[T]` 的元素类型**（收分叉 ⑨）。
+    #
+    # qlmc 的 `S_FOREACH` 以前硬编码 stride=8、只放行 int/str 元素：
+    #   `for p in vec[P]` → 编译期 "for k in vec 目前只支持 int / str 元素"，
+    # 而 stage-0 一直支持任意元素。本版按元素类型分派（与 `vec.get` 同口径）：
+    # 标量 8 字节 LOAD+MOV；聚合按 `_ty_size` 步长 OP_COPY 进循环变量。
+    #
+    # 依赖修复（v4.261 的第四条读取路径）：stage-0 的 `lower_foreach` 标签链
+    # 原本只认 str/agg/vecinner/mapinner，漏了 f64/bool —— 所以本版同时补了
+    # `tools/stage0/qlm_native.py` 两个分支，否则 `for x in vec[f64]` 两侧
+    # 一个打 1.5、一个打位模式，差分无法成立。
+    #
+    # 覆盖七种元素类型 + struct 值拷贝语义 + 空 vec + 聚合元素循环里的
+    # break/continue。**必须是差分用例**：stride 错了是静默错值（读错字段）。
+    ("foreach_elem", "tests/selfhost/s86_foreach_elem.qma"),
 ]
 
 npass = 0

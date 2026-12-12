@@ -6325,6 +6325,17 @@ class Lower:
             elem = self._vec_elem(fn, coll)
         if elem == "str":
             self._mark_str(fn, item)
+        elif elem == "f64":
+            # v4.265：**第四条读取路径** —— `for x in vec[T]` 的元素标记。
+            #
+            # v4.261（收 D-3）只修了三条读取路径（`v[i]` / `.get()` / `.pop()`），
+            # 漏了 `lower_foreach`：`_vec_tag_of` 的标签消费方有**四处**，当时
+            # 按"三条路径"想（侦察报告的矩阵只有三列），于是 for-in 的循环变量
+            # 拿不到 f64/bool 标记 —— `for f in vec[f64] { print(f) }` 打位模式。
+            # 本处补齐 f64/bool；str/agg/vecinner/mapinner 原本就有分支。
+            self._mark_float(fn, item, "f64")
+        elif elem == "bool":
+            self._mark_bool(fn, item)
         elif isinstance(elem, tuple) and elem[0] == "agg":
             # 聚合元素：每轮把第 idx 个元素拷进一个帧槽，循环变量绑到这个槽
             slot = self.alloc_struct(fn, elem[1])

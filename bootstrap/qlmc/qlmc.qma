@@ -9463,17 +9463,12 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
         _ir_emit(fc, OP_JCMP, 0x8D, idx, nlen, lend)     // jge：i >= len 就退出
         _loop_push(fc, lcont, lend)
-        // 元素值：str 元素是数据块里的指针（读 8 字节即得 str 值），
-        // int 同理；聚合元素本版不支持（要 memcpy 进局部变量）。
-        if elem != TY_INT && elem != TY_STR {
-            eprint("qlmc: for k in vec 目前只支持 int / str 元素")
-            exit(2)
-        }
-        let ea = _vec_elem_addr(fc, data, idx, 8)
-        let ev = _vnew(fc)
-        fc.vty.set(ev, elem)
-        _ir_emit(fc, OP_LOAD, ev, ea, 0, 8)
-        _ir_emit(fc, OP_MOV, iv, ev, 0, 0)
+        // 元素值：v4.265 起**按元素类型分派**（分叉 ⑨）——
+        //   * 标量（int/bool/f64/str/窄整/vec·map 句柄）→ 8 字节 LOAD + MOV；
+        //   * 聚合（struct/enum）→ 按 `_ty_size` 步长整块 COPY 进 iv 的帧区。
+        // 细节全在 `_foreach_load_elem`（独立函数，不占 `_lower_stmt` 的槽）。
+        // 这里只传参、不落局部变量：`_lower_stmt` 贴着 416 槽上限（§4.1）。
+        _foreach_load_elem(fc, iv, elem, _ty_size(fc, elem), data, idx)
         _lower_block(fc, nd.n, ep)
         _loop_pop(fc)
         _ir_emit(fc, OP_LAB, 0, 0, 0, lcont)
@@ -19711,6 +19706,37 @@ fn _vec_elem_addr(fc: FnCtx, data: int, i: int, stride: int) -> int {
         _ir_emit(fc, OP_ADDRXN, a, data, i, stride)
     }
     return a
+}
+
+/// `for x in vec[T]` 的单轮元素装载：把第 `idx` 个元素搬进循环变量 `iv`。
+///
+/// v4.265（收分叉 ⑨）：按**元素类型**分派，与 `vec.get` 同一套口径 ——
+///   * 标量（int / bool / f64 / str / 窄整 / vec·map 句柄）：元素槽就是
+///     8 字节值，`OP_LOAD` + `OP_MOV`；
+///   * 聚合（struct / enum / …）：元素在数据块里**按值**存放，步长 =
+///     `_ty_size`，整块 `OP_COPY` 进 `iv` 的帧区（`iv` 是聚合变量，
+///     `_new_var` 已按 `_ty_size` 分配好区域）。
+///
+/// 注意 `str` 与 `vec[vec[T]]` 都是**标量**（句柄/数据指针，8 字节），
+/// 不走聚合路径 —— `_ty_is_agg` 对它们返回 false（见该函数的区间注释）。
+///
+/// 单独成函数不是为了复用，是为了**不占 `_lower_stmt` 的帧槽**（§4.1：
+/// 那个函数贴着 SLOT_TEMP 上限）。搬出去之后 S_FOREACH 分支反而比原来
+/// 少占 2 格（原来的 `ea` / `ev` 两个局部变量消失了）。
+fn _foreach_load_elem(fc: FnCtx, iv: int, elem: int, stride: int,
+                      data: int, idx: int) {
+    let ea = _vec_elem_addr(fc, data, idx, stride)
+    if _ty_is_agg(elem) {
+        let iva = _vnew(fc)
+        fc.vty.set(iva, TY_INT)
+        _ir_emit(fc, OP_ADDRV, iva, 0, 0, -fc.vloc.get(iv) - 1)
+        _ir_emit(fc, OP_COPY, 0, iva, ea, stride)
+        return
+    }
+    let ev = _vnew(fc)
+    fc.vty.set(ev, elem)
+    _ir_emit(fc, OP_LOAD, ev, ea, 0, 8)
+    _ir_emit(fc, OP_MOV, iv, ev, 0, 0)
 }
 
 /// **冷路径**：容量翻倍、分配新数据块、搬旧数据、更新头。只改 [h+0] 与 [h+16]。

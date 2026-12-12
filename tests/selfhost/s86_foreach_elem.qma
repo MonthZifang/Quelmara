@@ -1,0 +1,134 @@
+// s86_foreach_elem —— `for x in vec[T]` 的元素类型（v4.265，收分叉 ⑨）
+//
+// qlmc 的 `S_FOREACH` 以前**硬编码 stride=8、只放行 int / str**：
+//
+//   qlmc:  for p in vec[P] ...  → 编译期 "for k in vec 目前只支持 int / str 元素"
+//   stage-0:                   → 正常编过、按值取元素
+//
+// v4.265 起按元素类型分派（与 `vec.get` 同一套口径）：
+//   * 标量（int/bool/f64/str/窄整/vec·map 句柄）→ 8 字节 LOAD + MOV；
+//   * 聚合（struct/enum）→ `_ty_size` 步长整块 COPY 进循环变量（值拷贝）。
+//
+// 判据：stdout + rc 与 stage-0 逐字节一致（PE）。覆盖七种元素类型 +
+// 值拷贝语义 + 空 vec 零次迭代 + 带 break/continue 的聚合元素循环。
+struct P { x: int, y: int }
+struct Q { tag: str, v: f64 }
+
+fn main() {
+    // ---- [1] int ----
+    let mut vi = vec[int].new(2)
+    vi.push(7)
+    vi.push(8)
+    let mut ni = 0
+    for x in vi {
+        print(x)
+        ni += 1
+    }
+    print(ni)
+
+    // ---- [2] str ----
+    let mut vs = vec[str].new(2)
+    vs.push("aa")
+    vs.push("bb")
+    for s in vs {
+        print(s)
+        print(len(s))
+    }
+
+    // ---- [3] bool ----
+    let mut vb = vec[bool].new(2)
+    vb.push(true)
+    vb.push(false)
+    for b in vb {
+        print(b)
+    }
+
+    // ---- [4] f64（含元素运算）----
+    let mut vf = vec[f64].new(2)
+    vf.push(1.5)
+    vf.push(0.0 - 2.25)
+    for f in vf {
+        print(f)
+        print(f * 2.0)
+        print(f > 0.0)
+    }
+
+    // ---- [5] u8（存储点截断 + 遍历取值）----
+    let mut vu = vec[u8].new(2)
+    vu.push(200)
+    vu.push(44)
+    for u in vu {
+        print(u)
+    }
+    let mut vu2: vec[u8] = vec[u8].new(1)
+    vu2.push(300)                     // 300 & 0xFF = 44
+    for u in vu2 {
+        print(u)
+    }
+
+    // ---- [6] struct（stride=_ty_size 与 OP_COPY 一起验）----
+    let mut vp = vec[P].new(2)
+    vp.push(P { x: 1, y: 2 })
+    vp.push(P { x: 3, y: 4 })
+    for p in vp {
+        print(p.x)
+        print(p.y)
+        print(p.x + p.y)
+    }
+
+    // ---- [7] struct（含 str / f64 字段，按字段类型读）----
+    let mut vq = vec[Q].new(1)
+    vq.push(Q { tag: "hi", v: 2.5 })
+    for q in vq {
+        print(q.tag)
+        print(q.v)
+    }
+
+    // ---- [8] vec[vec[int]]：元素是句柄，8 字节标量路径 ----
+    let mut vv = vec[vec[int]].new(2)
+    let mut i1 = vec[int].new(2)
+    i1.push(11)
+    i1.push(12)
+    let mut i2 = vec[int].new(1)
+    i2.push(21)
+    vv.push(i1)
+    vv.push(i2)
+    for v in vv {
+        print(len(v))
+        print(v.get(0))
+    }
+    let mut total = 0
+    for inner in vv {
+        total += len(inner)
+    }
+    print(total)
+
+    // ---- [9] 值拷贝：改循环变量不影响 vec 内元素 ----
+    let mut vm = vec[P].new(1)
+    vm.push(P { x: 5, y: 6 })
+    for p in vm {
+        p.x = 99
+        print(p.x)
+    }
+    print(vm.get(0).x)
+
+    // ---- [10] 空 vec：循环体零次 ----
+    let empty = vec[int].new(0)
+    let mut z = 0
+    for e in empty {
+        z += 1
+    }
+    print(z)
+
+    // ---- [11] 聚合元素循环里的 break / continue ----
+    let mut vc = vec[P].new(3)
+    vc.push(P { x: 10, y: 0 })
+    vc.push(P { x: 20, y: 0 })
+    vc.push(P { x: 30, y: 0 })
+    for p in vc {
+        if p.x == 20 { continue }
+        if p.x == 30 { break }
+        print(p.x)
+    }
+    print("done")
+}
