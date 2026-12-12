@@ -278,7 +278,8 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 **v4.260 新增一条**：Windows runner 上的 `tests/sse_e2e_test.py` 偶尔抛
 `ConnectionResetError: [WinError 10054] An existing connection was forcibly
 closed by the remote host`（server 端提前关连接）。表现为
-`run_win_tests.py` 的 `PASS=353 FAIL=1`，而**同一版本的其它 CI 跑是绿的**。
+`run_win_tests.py` 恰好只有一条 FAIL（**具体数字见 `06-status.md` 对应版本**），
+而**同一版本的其它 CI 跑是绿的**。
 
 **判断是不是这条 flake 的方法**：看失败 traceback 的最后几帧是不是
 `sse_e2e_test.py` 的 `sock.recv(4096)`。是 → `gh run rerun <id> --failed`
