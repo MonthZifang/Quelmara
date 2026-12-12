@@ -327,6 +327,17 @@ CASES = [
     ("to_int_empty", "tests/selfhost/s76_to_int_empty.qma"),
     ("to_int_overflow", "tests/selfhost/s77_to_int_overflow.qma"),
     ("to_int_trailing", "tests/selfhost/s78_to_int_trailing.qma"),
+    # v4.260：`fs_mkdir` 的**真失败**分支在 qlmc 的 PE 后端返回 0 而不是 -1。
+    #
+    # `GetFileAttributesA` 返回的是 DWORD（失败 = INVALID_FILE_ATTRIBUTES
+    # = 0xFFFFFFFF）；Win64 下 32 位返回值只写 EAX，高 32 位不保证符号扩展，
+    # 失败值落在 RAX 里是 0x00000000FFFFFFFF。`_bi_fs_mkdir` 直接拿它和
+    # 64 位 -1 比 → 永远不等 → 真失败被当成"已存在"返回 0（静默错值）。
+    #
+    # 为什么此前没被发现：`s51_fs` 里 `fs_mkdir` 的两条断言全是成功/幂等
+    # （`0 0`），真失败这条路径从 v4.233 起一直是零覆盖 —— 又一个
+    # "夹具存在但只覆盖 happy path"。本夹具第一条断言就是它。
+    ("fs_mkdir_fail", "tests/selfhost/s68_fs_mkdir_fail.qma"),
 ]
 
 npass = 0

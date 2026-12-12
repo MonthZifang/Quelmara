@@ -23442,8 +23442,8 @@ fn _bi_target_os(fc: FnCtx) -> int {
 /// |---|---|---|---|
 /// | `write_text(p, c)` | CreateFileA/WriteFile/CloseHandle | openat/write/close | 写入字节数，失败 fail-fast |
 /// | `read_text(p)` | CreateFileA/ReadFile/CloseHandle | openat/read/close | 文件内容，失败 fail-fast |
-/// | `fs_mkdir(p)` | （未接） | mkdir | 0 成功 / -1 失败（已存在算成功） |
-/// | `fs_remove(p)` | （未接） | unlink | 0 成功 / -1 失败 |
+/// | `fs_mkdir(p)` | CreateDirectoryA + GetFileAttributesA | mkdir | 0 成功 / -1 失败（已存在算成功） |
+/// | `fs_remove(p)` | DeleteFileA | unlink | 0 成功 / -1 失败 |
 fn _lower_fs_builtin(fc: FnCtx, nd: Node, bn: str) -> int {
     if bn == "fs_mkdir" {
         return _bi_fs_mkdir(fc, _lower_expr(fc, nd.b))
@@ -23633,9 +23633,23 @@ fn _bi_fs_mkdir(fc: FnCtx, pv0: int) -> int {
     fc.vty.set(a, TY_INT)
     _ir_emit(fc, OP_CALLIAT, a, 0, 0, I_FILEATTR)
     _emit_call_free(fc, stk2)
-    // INVALID_FILE_ATTRIBUTES = -1 → 真失败
-    let neg1 = _const_v(fc, 0 - 1)
-    _ir_emit(fc, OP_JCMP, 0x84, a, neg1, lfail)
+    // INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF → 真失败。
+    //
+    // **必须先把返回值掩到 32 位再比较**：`GetFileAttributesA` 返回的是
+    // **DWORD**，Win64 下 32 位返回值只写 `EAX`，高 32 位**不保证**是符号
+    // 扩展 —— 失败值落在 RAX 里是 `0x00000000FFFFFFFF`，不是 64 位 -1。
+    // 直接和 `_const_v(fc, 0 - 1)` 比**永远不等**，于是"真失败"（父目录
+    // 不存在 / 父路径是文件 / 无权限）被当成"已存在"返回 0 —— 静默错值，
+    // 编译期没有任何诊断。
+    //
+    // 与同文件 `file_exists` 的 PE 分支（`_lower_builtin` 里那条）同一写法：
+    // 掩到 32 位再与 `0xFFFFFFFF` 比。另一种等价口径是 `shl 32` + 算术
+    // 右移 32（见 `_net_fail_if_neg1`），两种都行，别直接比 -1。
+    let amask = _const_v(fc, 4294967295)
+    let am = _vnew(fc)
+    fc.vty.set(am, TY_INT)
+    _ir_emit(fc, OP_AND, am, a, amask, 0)
+    _ir_emit(fc, OP_JCMP, 0x84, am, amask, lfail)
     // 路径已存在 → 幂等成功，返 0（out 已是 0）
     _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
