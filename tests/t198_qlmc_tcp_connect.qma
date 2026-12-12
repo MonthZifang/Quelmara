@@ -31,7 +31,7 @@ fn _neg_mode() -> int {
     if len(a) == 0 {
         return 0
     }
-    if a[0] == "badhost" {
+    if a[0] == "badconn" {
         return 1
     }
     if a[0] == "badlabel" {
@@ -44,8 +44,14 @@ fn main() {
     // ---- 0. 真负例模式（v4.272）：只由驱动用子进程跑，必须 exit(1) ----
     let mode = _neg_mode()
     if mode == 1 {
-        // RFC 2606 保留 TLD `invalid` → 保证 NXDOMAIN（不走真实 DNS 服务）
-        tcp_connect("invalid.invalid", 39520)
+        // **连接被拒**：127.0.0.1:1 上没有监听者 → ECONNREFUSED，全平台一致。
+        //
+        // 这里**故意不用 DNS 失败**（如 `invalid.invalid`）做负例 ——
+        // DNS 行为不受控：Windows CI runner 上 `GetAddrInfoA("invalid.invalid")`
+        // 实测**能解析成功**（通配解析器 / 搜索后缀 / runner 网络环境），
+        // 于是负例不成立、CI 红。**DNS 型负例本质上不可移植。**
+        // 可移植的负例必须靠"协议/API 层面必然失败"，不靠名字解析。
+        tcp_connect("127.0.0.1", 1)
         print("neg_not_failfast=1")
         return
     }
