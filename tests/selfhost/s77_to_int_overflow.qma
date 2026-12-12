@@ -1,0 +1,14 @@
+// s77_to_int_overflow —— `str.to_int()` 的乘法回绕（v4.256）
+//
+// `"9223372036854775808"`（INT64_MAX+1）在 qlmc 上原来**静默回绕成
+// INT64_MIN**；stage-0 是 `exit(1)`（它有一条"乘法后变负即溢出"的检查）。
+//
+// 串用运行期拼接，避免编译期折叠。
+module s77
+
+fn main() {
+    print("9223372036854775807".to_int())
+    let big = "922337203685477580" + "8"
+    print(big.to_int())
+    print("unreachable")
+}

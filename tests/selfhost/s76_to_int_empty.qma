@@ -1,0 +1,13 @@
+// s76_to_int_empty —— 空串 / 只有符号（v4.256）
+//
+// qlmc 原来 `.done` 之后不检查"到底读到几位数字"，于是 `""` / `"-"` / `"+"`
+// 全部静默返回 0。stage-0 是 `exit(1)`。
+// 串用运行期构造（`substr` 的结果），避免被编译期折叠绕过运行期检查。
+module s76
+
+fn main() {
+    print("12".to_int())
+    let bad = substr("ab", 0, 0)
+    print(bad.to_int())
+    print("unreachable")
+}

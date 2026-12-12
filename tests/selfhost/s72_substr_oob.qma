@@ -1,0 +1,25 @@
+// s72_substr_oob —— `substr()` 的 `lo + n > len` 越界（v4.256）
+//
+// v4.256 之前 qlmc 的 `substr` **一条边界检查都没有**：
+// `substr("abcdef", 2, 100)` 返回 101 字节并**泄漏堆内容**，
+// 而 stage-0 是 `exit(1)` + `quelmara: substr() range out of bounds`。
+//
+// **结构**：越界会 exit(1) 中断程序，所以合法用例全放前面、
+// 越界放在最后一条 —— 两条越界放同一个文件的话第一条就退出了，
+// 第二条永远跑不到，夹具会**假绿**。三条越界因此是三个文件。
+module s72
+
+fn main() {
+    let s = "abcdef"
+    print(substr(s, 0, 0))
+    print(substr(s, 0, 6))
+    print(substr(s, 0, 3))
+    print(substr(s, 3, 3))
+    print(substr(s, 6, 0))
+    let lo = 2
+    let n = 4
+    print(substr(s, lo, n))
+    let big = 100
+    print(substr(s, lo, big))
+    print("unreachable")
+}

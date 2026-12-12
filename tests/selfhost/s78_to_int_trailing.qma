@@ -1,0 +1,13 @@
+// s78_to_int_trailing —— `str.to_int()` 的非法字符（v4.256）
+//
+// 这条两侧本来就一致（都 exit(1)），放进来是为了让"非法字符"这条
+// 分支在 v4.256 重写 to_int 之后**仍有覆盖** —— 改动碰到的是同一个
+// 循环，不能只有新检查被验。
+module s78
+
+fn main() {
+    print("-12".to_int())
+    let bad = "12" + "abc"
+    print(bad.to_int())
+    print("unreachable")
+}
