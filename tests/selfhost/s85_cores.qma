@@ -1,0 +1,39 @@
+// s85_cores —— `cores()` 的 PE 真实现 + parfor 块数（v4.264）差分夹具
+//
+// 背景（docs/07-gaps 待登记条目；主树合入时分配编号）：
+//   qlmc 的 `cores()` 在 **PE 后端**一直是编译期常量 4（`_bi_cores` 的
+//   else 分支），而 stage-0 是编译期立即数 `os.cpu_count()`
+//   （`qlm_native.py` 的 `name == "cores"` 分支）。同一份源码：
+//
+//       stage-0 → PE：12（本机逻辑核数）
+//       qlmc    → PE：4   ← 静默错值
+//
+//   更糟的是 PE 的 **parfor 块数**也被钉成 4：`print(cores())` 与 parfor
+//   实际用的块数在同一个程序里互相矛盾。
+//
+// v4.264 给 PE 补上 `__ncores` 例程
+// （`GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，IAT 表尾追加），
+// 两个后端统一走 `RT_NCORES`。
+//
+// 判据：
+//   * PE：两侧 `print(cores())` 必须逐字节一致（stage-0 打编译主机逻辑核数，
+//     qlmc 打运行期 API 值；同一台机器上两者相等）。
+//   * ELF：**不打印数值** —— stage-0 是 `os.cpu_count()`、qlmc 是
+//     `sched_getaffinity`，在 cgroup/taskset 受限环境下二者会不同；
+//     这条环境依赖不该由差分门禁承担。用 `target_os()` 编译期分叉打固定串。
+//   * parfor 的块数跟着 `cores()` 走（PE 从固定 4 块变成 ncores 块），
+//     归约结果必须不变。
+fn main() {
+    let n = cores()
+    assert(n >= 1, "cores() 至少为 1")
+    if target_os() == 2 {
+        print(n)
+    } else {
+        print("cores ok")
+    }
+    let mut s = 0
+    parfor i in 0..10 {
+        s += i
+    }
+    print(s)
+}

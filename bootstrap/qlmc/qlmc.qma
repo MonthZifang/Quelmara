@@ -346,6 +346,18 @@ const SID_SUBSTR_FAIL = 7
 /// 「诊断 + exit(1)」。没有这条消息，两侧 rc 都可能是 1（比如表满那条
 /// `OP_EXIT 1`），但 stage-0 的 stderr 会打出原因、qlmc 什么都没有。
 const SID_MAP_KEY_FAIL = 8
+/// **`tcp_connect` 失败**的消息（v4.262）。
+///
+/// 第 **9** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__net_fail_connect`（`qlm_native.py:8426` 生成的
+/// `"quelmara: tcp_connect() failed (fail-fast)\n"`），去掉末尾换行
+/// （`RT_EPRINT` 会自己补）。
+///
+/// **为什么需要**：qlmc 的 `tcp_connect` 失败时原来是 `exit(2/3/9/…)` 这类
+/// 自定义退出码，而 stage-0 是**统一 `exit(1)` + 一条消息**。v4.262 先把
+/// `tcp_connect` 这一条对齐（其余网络内建留给后续版本）；没有这条消息，
+/// 两侧 rc 都是 1 时 stderr 仍然分叉（stage-0 有原因，qlmc 什么都没有）。
+const SID_TCP_CONNECT_FAIL = 9
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1911,6 +1923,9 @@ fn _seed_reserved_strs(strs: vec[str]) {
     strs.push("quelmara: substr() range out of bounds (fail-fast)")
     // v4.259：map 缺键（`.get()` 缺键 fail-fast，对齐 stage-0 的 `__map_get`）。
     strs.push("quelmara: map key not found (fail-fast)")
+    // v4.262：`tcp_connect` 失败（对齐 stage-0 的 `__net_fail_connect`）。
+    // 在**末尾** push —— 前面的 SID 一个都不位移。
+    strs.push("quelmara: tcp_connect() failed (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -4855,7 +4870,19 @@ const I_CONNECT = 33
 // 区间不变，`I_USER` 从 34 顺移到 36，4 处引用全是符号，无需改任何推算。
 const I_CREATEDIR = 34
 const I_DELETEFILE = 35
-const I_USER = 36       // 用户 @ffi 符号从第 36 个 IAT 槽开始
+// v4.264：`cores()` 的 PE 真实现。
+//
+// **追加在内置槽表最末（36），不插在 kernel32 组中间**：`build_rdata` 里
+// kernel32 的既有槽位全是 `iatb.get(0) + 0..+144` 的**硬编码字节偏移**，
+// 插在中间会让后面整组错位（§7.53/§7.54 两次事故就是这个）。追加在组末
+// 只新增 `+152` 一项，既有偏移一个都不动。
+//
+// ws2_32 组**不受影响**：v4.250 起槽位循环用 `I_WSA_N` + `iatb.get(3)`
+// 推，不看 `I_USER`。用户 `@ffi` 槽号整体 +1（36→37），但引用全符号化
+// （`I_USER + nlocals` / `while si < I_USER + len(fsym)` / `g = I_USER + k`），
+// 只需同步 `IAT_NAME_N` 与 `_iat_names_str` 这两处"名字表"常量。
+const I_NCORES = 36
+const I_USER = 37       // 用户 @ffi 符号从第 37 个 IAT 槽开始
 
 // v4.250：ws2_32 组的**槽数**（I_WSASTART..I_CONNECT = 19..33 共 15 个）。
 //
@@ -8599,7 +8626,22 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
             return TY_INT
         }
         if rty >= TY_VEC && rty < TY_ARRAY {
-            if m == "get" {
+            // v4.263：**`pop` 必须和 `get` 在这里并列**（收 §7.61 ③）。
+            //
+            // 两者都返回"元素值"，类型推断必须一致。以前只有 `get`，于是
+            // `let c = v.pop()` 的推断落到末尾 `return TY_INT`：
+            //   * `c` 按**标量**分配 1 个帧槽（而不是元素大小的区域）；
+            //   * `_lower_into` 见 `dty` 不是聚合 → 走 `_lower_into_raw` 的
+            //     兜底 `MOV dst, t`，把**元素地址**当成标量值存进那 1 个槽。
+            // 结果 `c.a` 读到的是槽里的地址（vec 数据块首地址 = `header[0]`），
+            // `c.b` 读到相邻槽的垃圾 —— 不崩不报错、静默错值（§4.3）。
+            // `let c = v.pop()` 与 `let c = v.get(i)` 的 IR 对照见
+            // `docs/versions/v4.263/CHANGELOG.md`。
+            //
+            // 修在**类型推断**这一处而不是 `_lower_into` 的兜底：那条兜底是
+            // 标量语义的公共路径（`let x = <任意表达式>` 都走），动它会波及
+            // 每一个标量绑定；而类型推断本来就是"这里该是什么类型"的唯一出处。
+            if m == "get" || m == "pop" {
                 return _vtypes_elem(fc.stt, rty)
             }
         }
@@ -9139,14 +9181,11 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             // （§7.59）——`s57_parfor` 只在 `run_native_tests.sh` 里跑，
             // 而那脚本用的是 stage-0 native。
             //
-            // PE 侧与 `cores()` 内建保持一致（编译期常量 4）。把 PE 的
-            // `ncores` 做成真实现（`GetActiveProcessorCount`）要占新的 IAT
-            // 槽，会让 ws2_32 整组后移 —— 那是独立的一版，不夹在这里。
-            if fc.target == 1 {
-                _ir_emit(fc, OP_CALLRT, nch, 0, 0, RT_NCORES)
-            } else {
-                _ir_emit(fc, OP_CONST, nch, 0, 0, 4)
-            }
+            // 那版之后 PE 侧退回编译期常量 4（当时没有 `__ncores` 的 PE 例程）。
+            // v4.264：PE 侧补上 `_gen_ncores_pe` 之后**两边统一** `RT_NCORES`，
+            // 分叉删掉 —— 否则 PE 的 parfor 固定 4 块、`print(cores())` 却
+            // 报运行期真值，同一份程序里两个"核数"互相矛盾。
+            _ir_emit(fc, OP_CALLRT, nch, 0, 0, RT_NCORES)
             // nch = max(1, min(nch, 64)) —— 防止异常环境给出过大值
             let one_c = _vnew(fc)
             fc.vty.set(one_c, TY_INT)
@@ -16660,10 +16699,10 @@ fn _emit_ir(fc: FnCtx, i: int) {
 /// 为什么需要它（v3.49）：`irdump` 原来只显示编号，而 v3.46 的
 /// `file_size` 崩溃正是把 `I_CREATE(4)` 当成 `CreateFileA` 用了 ——
 /// 它其实是 `CreateThread`。**有名字显示就不会再犯这个错。**
-const IAT_NAME_N = 36
+const IAT_NAME_N = 37
 
 fn _iat_names_str() -> str {
-    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WriteFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect,CreateDirectoryA,DeleteFileA"
+    return "GetStdHandle,WriteFile,ExitProcess,wsprintfA,CreateThread,WaitForSingleObject,CloseHandle,GetFileAttributesA,QueryPerformanceCounter,QueryPerformanceFrequency,strtod,VirtualAlloc,SwitchToThread,GetSystemTimeAsFileTime,GetFileSize,Sleep,CreateFileA,ReadFile,WriteFile,WSAStartup,socket,bind,listen,accept,send,recv,closesocket,getpeername,sendto,recvfrom,setsockopt,getaddrinfo,freeaddrinfo,connect,CreateDirectoryA,DeleteFileA,GetActiveProcessorCount"
 }
 
 /// 取第 n 个 IAT 符号名（越界或用户 @ffi 返回空串）。
@@ -17544,6 +17583,41 @@ fn _gen_ncores_elf(ctx: Ctx) {
     _setlab(labs, code, ldone)
     _mov_rsp_rbp(code)
     _pop_rbp(code)
+    _ret(code)
+}
+
+/// v4.264：`__ncores()` —— 可用 CPU 数（PE 版）。
+///
+/// `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS=0xFFFF)`（kernel32，Win7+）。
+/// 与 ELF 版的 `sched_getaffinity` 口径对齐："进程实际能用多少个核"。
+/// 用 `ALL_PROCESSOR_GROUPS` 而不是 `GetSystemInfo().dwNumberOfProcessors`：
+/// 后者只报**当前处理器组**（>64 核机器上会少报）。
+///
+/// 三条必须做对的细节：
+///   1. Win64 影子空间：入口 rsp≡8(mod 16)，`sub rsp,0x28` 后 ≡0 —— 既留出
+///      32 字节 home area，又在 `call` 前对齐（见 `_gen_join` 的同款注释）。
+///   2. **DWORD 返回值高 32 位未定义**：返回后必须 `mov eax,eax` 零扩展，
+///      否则 `print(cores())` 会把残留的高位当数值打出来。
+///   3. API 失败返回 0 → 夹到 1（串行永远安全，与 ELF 版失败路径同口径）。
+fn _gen_ncores_pe(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
+    ctx.rt_pos.set(RT_NCORES, len(code))
+    let lok = _newlab(labs)
+    _sub_rsp(code, 0x28)                        // 32B home area + 调用前 16 对齐
+    _mov_imm(code, RCX, 65535)                  // ALL_PROCESSOR_GROUPS
+    let c1 = _call_rip(code)
+    _addfix(ctx.fixes, c1, I_NCORES, FK_IAT)
+    _b(code, 0x85)                              // test eax, eax
+    _b(code, 0xC0)
+    let pj = _jcc(code, 0x85)                   // jne .ok
+    _addfix(ctx.fixes, pj, lok, FK_LAB)
+    _b(code, 0xB8)                              // mov eax, 1（失败 → 串行）
+    _w32(code, 1)
+    _setlab(labs, code, lok)
+    _b(code, 0x89)                              // mov eax, eax（零扩展到 rax）
+    _b(code, 0xC0)
+    _add_rsp(code, 0x28)
     _ret(code)
 }
 
@@ -20604,15 +20678,15 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // `parfor` 的块数原来是编译期写死 4，换到 8/16 核机器只用到 4 个核。
     // 有了这个内建，块数就能跟机器走。
     // ELF：sched_getaffinity 的置位数（反映 cgroup/taskset）。
-    // PE ：暂返回 4（GetActiveProcessorCount 要进 IAT，本轮只落 ELF 侧）。
+    // PE ：v4.264 起 GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) —— 以前是
+    //      编译期常量 4，与 stage-0（`os.cpu_count()` 立即数）分叉。
+    //
+    // 两个后端都走 `RT_NCORES`：例程由 `_gen_ncores_elf` / `_gen_ncores_pe`
+    // 按 target 生成，`_target_of` 的负值门禁会兜住"漏生成"（v4.255）。
     if bn == "cores" {
         let cr = _vnew(fc)
         fc.vty.set(cr, TY_INT)
-        if fc.target == 1 {
-            _ir_emit(fc, OP_CALLRT, cr, 0, 0, RT_NCORES)
-        } else {
-            _ir_emit(fc, OP_CONST, cr, 0, 0, 4)
-        }
+        _ir_emit(fc, OP_CALLRT, cr, 0, 0, RT_NCORES)
         return cr
     }
     // v3.46：thread_yield() -> 0（让出时间片）
@@ -22220,6 +22294,9 @@ fn _bi_udp_open(fc: FnCtx, af: int) -> int {
 ///    `eax`，`SOCKET_ERROR` 在 64 位寄存器里是 `0x00000000FFFFFFFF`，
 ///    直接和 -1 比会永远不等 —— 必须 `shl 32` / `sar 32` 再比。
 fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
+    // v4.262：三个失败出口（`_tcp_connect_fail_if`）共用的零常量。
+    // 每个出口各建一份会多占 3 个 vreg，这里建一次传下去。
+    let cfz = _const_v(fc, 0)
     // ---- WSAStartup(0x202, &wsa) ----
     let wsz = _vnew(fc)
     fc.vty.set(wsz, TY_INT)
@@ -22332,15 +22409,16 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     fc.vty.set(gr, TY_INT)
     _ir_emit(fc, OP_CALLIAT, gr, 0, 0, I_GETADDRINFO)
     _emit_call_free(fc, gstk)
-    // **getaddrinfo 成功是 0，失败是 EAI_* 正数** —— 判 != 0
-    _net_fail_if_nonzero(fc, gr, 11)
+    // **getaddrinfo 成功是 0，失败是 EAI_* 正数** —— 判 != 0。
+    // v4.262：失败口径改成 stage-0 的「exit(1) + 同一条消息」，不再用自定义码 11。
+    _tcp_connect_fail_if(fc, gr, 0x84, cfz)     // gr == 0 算成功（JE）
     // ---- head = *res ----
     let head = _new_var(fc, -2, TY_INT)
     _ir_emit(fc, OP_LOAD, head, rp, 0, 8)
     let hd = _vnew(fc)
     fc.vty.set(hd, TY_INT)
     _ir_emit(fc, OP_MOV, hd, head, 0, 0)
-    _net_fail_if_zero(fc, hd, 12)
+    _tcp_connect_fail_if(fc, hd, 0x85, cfz)     // hd != 0 算成功（JNE）
     // ---- 端口高低字节（网络序），一次算好两个家族共用 ----
     let m255 = _vnew(fc)
     fc.vty.set(m255, TY_INT)
@@ -22374,7 +22452,7 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     let aiv = _vnew(fc)
     fc.vty.set(aiv, TY_INT)
     _ir_emit(fc, OP_MOV, aiv, ai, 0, 0)
-    _net_fail_if_zero(fc, aiv, 13)
+    _tcp_connect_fail_if(fc, aiv, 0x85, cfz)    // ai != 0 算成功（JNE）
     let aip = _pin(fc, aiv)
     // fam = ai[4]（load8）、sty = ai[8]、pro = ai[12]、alen = ai[16]（load）
     let f8 = _vnew(fc)
@@ -22488,14 +22566,21 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     return cs
 }
 
-/// `int` 返回值符号扩展成 64 位（v3.54）。
+/// `int` 返回值符号扩展成 64 位（v3.54；v4.262 修正操作码）。
 ///
-/// Win64 的 `int` 返回值只写 `eax`，高 32 位是垃圾。`SOCKET_ERROR` 是 -1，
-/// 但在 64 位寄存器里表现为 `0x00000000FFFFFFFF` —— 直接和 -1 比永远不等。
-/// `shl 32` / `sar 32` 把低 32 位符号扩展上去，之后才能正确判 -1。
+/// Win64 的 `int` 返回值只写 `eax`，高 32 位**不保证**是符号扩展。
+/// `SOCKET_ERROR` 是 -1，但在 64 位寄存器里表现为 `0x00000000FFFFFFFF` ——
+/// 直接和 -1 比永远不等。`shl 32` / **`sar 32`** 把低 32 位符号扩展上去，
+/// 之后才能正确判 -1。
 ///
-/// 这个坑在 v3.42 的 `tcp_listen` 上踩过（§7.x），是所有 Winsock
-/// `int` 返回值的通例。
+/// **v4.262 修的正是这里**：注释一直写 "sar 32"，代码发的却是 `OP_SHR`
+/// （**逻辑**右移、高位补 0）—— 那不做符号扩展，`0x00000000FFFFFFFF`
+/// 左移再逻辑右移又变回原值，等于**什么都没做**。症状是 `tcp_connect`
+/// 连不上时被当成成功：返回一个坏 fd、rc=0（stage-0 是 rc=1 + 诊断）。
+///
+/// 同文件的 `_net_fail_if_neg1` 用的是同一套 `shl` + `OP_SAR`，那边一直是
+/// 对的 —— 只有这里写错了操作码。这个坑在 v3.42 的 `tcp_listen` 上踩过，
+/// 是所有 Winsock `int` 返回值的通例。
 fn _sext32(fc: FnCtx, v: int) -> int {
     let t32 = _vnew(fc)
     fc.vty.set(t32, TY_INT)
@@ -22505,7 +22590,9 @@ fn _sext32(fc: FnCtx, v: int) -> int {
     _ir_emit(fc, OP_SHL, s1, v, t32, 0)
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
-    _ir_emit(fc, OP_SHR, d, s1, t32, 0)
+    // **必须是 OP_SAR（算术右移，符号位扩展）**。写成 OP_SHR（逻辑右移）
+    // 等于没做符号扩展 —— 那正是 v4.262 之前的 bug。
+    _ir_emit(fc, OP_SAR, d, s1, t32, 0)
     return d
 }
 
@@ -24262,6 +24349,37 @@ fn _net_fail_if_nonzero(fc: FnCtx, v: int, code: int) {
     fc.vty.set(cd, TY_INT)
     _ir_emit(fc, OP_CONST, cd, 0, 0, code)
     _ir_emit(fc, OP_EXIT, 0, cd, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// **`tcp_connect` 专用**的失败出口（v4.262）：与 stage-0 同一条消息 + `exit(1)`。
+///
+/// ## 为什么不复用上面三个 `_net_fail_if_*`
+///
+/// 那三个是**共享**辅助函数（跨 socket/bind/listen/accept/send/recv/udp/
+/// file_*，本版之前几十个调用点），失败口径是"自定义退出码 + 什么都不打"
+/// （2/3/4/5/6/7/8/9/10/11/12/13…）。
+/// v4.262 只对齐 `tcp_connect` 这一条（其余网络内建留给后续版本），
+/// 所以**单开一个只给 tcp_connect 用的出口**，共享函数一行不改。
+///
+/// ## `okcc` 是"跳成功"的条件码
+///
+///   * `0x84`（JE） —— `v == 0` 算成功（`getaddrinfo` 失败是 EAI_* 正数）
+///   * `0x85`（JNE）—— `v != 0` 算成功（`head` / `ai` 非 0）
+///
+/// ## 与 stage-0 的对齐
+///
+/// stage-0 的 `__tcp_connect` 把**所有**失败（getaddrinfo / head 为空 /
+/// addrinfo 走完仍连不上）都汇到同一个 `l_fail` → `__net_fail_connect`
+/// —— 一条消息 + `exit(1)`。三个出口用同一个消息正是为了复刻这一点。
+///
+/// 复用 `_bounds_fail_ir` 的「打一条保留串 + exit(1)」形状：它本来就是
+/// 这个公共实现（名字带 bounds 是历史，v4.259 起 map 缺键也在用）。
+/// 退出码常量由 `_bounds_fail_ir` 自己发，这里不用再传。
+fn _tcp_connect_fail_if(fc: FnCtx, v: int, okcc: int, zc: int) {
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, okcc, v, zc, lok)
+    _bounds_fail_ir(fc, SID_TCP_CONNECT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
@@ -26107,6 +26225,10 @@ fn _reg_k32b(dsym: vec[str], ddll: vec[int]) {
     ddll.push(0)
     dsym.push("DeleteFileA")
     ddll.push(0)
+    // v4.264：cores() 的 PE 真实现。**必须追加在内置槽表最末** ——
+    // kernel32 组内既有偏移写死为 +0..+144（见 build_rdata），插中间会整组错位。
+    dsym.push("GetActiveProcessorCount")
+    ddll.push(0)
 }
 
 fn _reg_ws2(dsym: vec[str], ddll: vec[int]) {
@@ -26327,6 +26449,9 @@ fn build_rdata(ctx: Ctx, rdata_rva: int, iat: vec[int]) {
     iat.set(I_WRITEFILE, rdata_rva + iatb.get(0) + 128)   // v4.233
     iat.set(I_CREATEDIR, rdata_rva + iatb.get(0) + 136)   // v4.250
     iat.set(I_DELETEFILE, rdata_rva + iatb.get(0) + 144)  // v4.250
+    // v4.264：cores() 的 PE 真实现。kernel32 组**第 20 项**（下标 19）→ +152。
+    // 位置由 `_reg_k32b` 的 append 顺序决定，两者必须同步。
+    iat.set(I_NCORES, rdata_rva + iatb.get(0) + 152)
     iat.set(I_STRTOD, rdata_rva + iatb.get(2))
     iat.set(I_WSPRINTF, rdata_rva + iatb.get(1))
     // v3.42：ws2_32 的槽位（DLL 索引 3，组内顺序与 `_reg_ws2` 里一致）。
@@ -27666,6 +27791,7 @@ fn main() {
         _gen_print_str(ctx)
         _gen_print_bool(ctx)
         _gen_i64_fmt(ctx)
+        _gen_ncores_pe(ctx)                  // v4.264：可用 CPU 数（GetActiveProcessorCount）
     }
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)

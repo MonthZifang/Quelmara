@@ -8271,3 +8271,309 @@ _lower_builtin 需要 417 槽（上限 416）
 前两级全绿只能说明"新代码对目标程序是对的"，第三级才能说明
 "新代码对编译器自己是对的"。改 `FnCtx` / `P` / `Fn` / `Node` 这类
 **被编译器自身使用的 struct** 时，第三级不是可选项。
+
+---
+
+## v4.261 — stage-0 的 `vec[f64]` / `vec[bool]` 元素读取丢失类型
+
+**这一版改的是对拍基准侧（stage-0），qlmc 一直是对的** —— 产品链路正确、基准错。
+
+| 元素类型 | 路径 | stage-0 改前 | qlmc（正确） |
+|---|---|---|---|
+| f64 | `v[i]` | `4609434218613702656`（IEEE 位模式） | `1.5` |
+| f64 | `.get()` | ✅ 已对（v3.82 只补了这里） | `1.5` |
+| f64 | `.pop()` | `4612248968380809216`（位模式） | `2.25` |
+| bool | `v[i]` / `.get()` / `.pop()` | **三条全错**：打 `1` / `0` | `true` / `false` |
+
+**不只是打印口径，是数值错**：`let x = v[0] * 2.0` 改前 stage-0 得
+`9.218868e+18`（把位模式当整数再转 double），qlmc 得 `3`。
+
+### 前置真因（侦察报告之外、实现时必须一起补）
+
+`_vec_tag_of`（`qlm_native.py:11405`）**对 bool 元素返回 `None`** —— 它只有
+str / agg / 窄标量 / f64 / vecinner / mapinner 六个分支。而三条读取路径都靠
+`_vec_elem` 拿这个标签决定"要不要打标记"，所以**只改三处而不管标签的话，
+`elem == "bool"` 永远不成立，改了也不生效**。parser 侧的 `vec_elem_tag`
+（`qlm.py:5308`）本来就把 bool 当标量返回 `"bool"` —— 两套标签体系不一致。
+
+这就是"缺陷报告给的根因不完整"的典型：报告定位了三处读取路径，
+但**没有验证"这条链上每一环都在"**。实现时先做链式核对，避免了空转。
+
+### 修法（4 个改动点）
+
+| 位置 | 改了什么 |
+|---|---|
+| `_vec_tag_of` | 新增 `("named","bool") → "bool"`（这一处同时点亮三条路径） |
+| `eval` 的 vec 下标路 | 补 `f64 → _mark_float`、`bool → _mark_bool` |
+| `lower_vec_method` 的 `pop` | 补 f64 + bool |
+| `lower_vec_method` 的 `get` | 补 bool（f64 在 v3.82 已有） |
+
+### 验证：三方判据（stage-0 == qlmc == **手写独立 oracle**）
+
+期望值**不从任何一侧抄**（f64 按十进制语义手算），避免"两侧一起错"也能通过 ——
+这是**改基准侧时唯一可信的判据**。
+
+| 探针 | 手写期望（改后两侧都满足） | 改前 stage-0 |
+|---|---|---|
+| p_int | `7 / 8 / 8` | 一致 |
+| p_str | `aa / bb / bb` | 一致 |
+| p_bool（v[i]/get/pop/`!`/if） | `true / false / false / yes / false` | `1 / 0 / false / yes / 0` |
+| p_f64（v[i]/get/pop/`v[0]*2.0`） | `1.5 / 2.25 / 2.25 / 3` | 位模式 / 9.218868e+18 |
+| p_f64_arith | `3 / 2 / 1` | 9.218868e+18 / 2 / 4.609434e+18 |
+| p_nested（vec[vec[int]]） | `2 / 6 / 1 / 7` | 一致 |
+| p_map（vec[map[int]int]） | `10 / 20 / true` | 一致 |
+| p_param（vec 经形参进函数） | `1.5 / true / 2.5` | 位模式 / true / 位模式 |
+
+**零回归**：int / str / vec[vec] / vec[map] 四类改前改后都 IDENTICAL。
+
+**既有夹具依赖扫描（零命中）**：全仓 `vec[f64]` 只有两处
+（`s46_containerelem` 只用 `.get()`、`interp` 只 push/get），`tests/selfhost`
+里 `.pop()` 出现 **0** 次、`vec[bool]` 夹具 **0** 个 —— **没有任何夹具依赖
+"f64/bool 元素当 int 读"的旧错误行为**（若依赖，改前就是红的）。
+
+### 验证数字
+
+| 项 | 结果 |
+|---|---|
+| `qlmc_test.py`（合并后主树） | **PASS=207 FAIL=0**（205 + `s82` 的 2 条） |
+| `diff_sweep.py`（76 夹具 × 4 格） | PE OK 74 / DIFF 1 / SKIP 1；ELF OK 73 / DIFF 2 / SKIP 1 —— **分叉只有既有的 `s42_aggeq` 与 `s22_f64print`** |
+| `elf_diff.py` | PASS=97 SKIP=2 FAIL=1（残余仍为 `s22_f64print`） |
+| selfhost 全编（改后 stage-0，PE + native 各一遍） | 非预期失败 **0**；仅 `s50_syscall`(PE) / `s12_ffi`(native) 按设计被拒 |
+
+### 教训
+
+**"缺陷报告里的根因"通常是"最明显的那一环"，不是"全部环节"。**
+这条报告的根因写着"三处读取路径缺 f64/bool 重挂"，看起来可以直接改；
+实际动手前做了一遍链式核对，才发现 `_vec_tag_of` 对 bool 返回 `None` ——
+**三处改完也不会生效**。
+
+**改"基准侧"（stage-0）时的判据必须比平时强一档**：平时是"两侧一致"，
+这时要"两侧一致 **且** 等于独立 oracle"，否则把基准改成另一个错值时，
+差分反而会"全绿"。
+
+---
+
+## v4.262 — `tcp_connect` 连不上被当成成功（两条独立缺陷叠加）
+
+```
+tcp_connect("127.0.0.1", 1)        # 无监听端口
+改前 qlmc-PE : rc=0  stdout=[before|after|80]   ← 返回一个坏句柄继续跑
+改前 s0-PE   : rc=1  stdout=[before|10061]      ← 诊断码打到 stdout
+改后 三方     : rc=1  stdout=[before]  stderr=quelmara: tcp_connect() failed (fail-fast)
+```
+
+### 缺陷一（qlmc）：`_sext32` 用错操作码，等于没做符号扩展
+
+`_sext32()` 的注释写的是 `shl 32` + **`sar 32`**（算术右移、保留符号位），
+代码发的却是 **`OP_SHR`（逻辑右移）**。`shl 32` 再把高半清零后，逻辑右移
+32 位就**把原值原样移回来** —— 这个"符号扩展"辅助函数**从来没有扩展过任何东西**。
+
+后果：`connect()` 返回的 `SOCKET_ERROR`（`-1`，在 64 位里是
+`0x00000000FFFFFFFF`）没能扩展成 `0xFFFFFFFFFFFFFFFF`，与 `-1` 比较**永不相等**
+→ socket 失败被当成成功 → 返回一个坏句柄（实测 `80`）继续跑。
+
+**修法：一个操作码 `OP_SHR → OP_SAR`。**
+（`OP_SAR = 44` 存在且发射器两处都支持：立即数形态 `15630`、寄存器形态 `15770`，`0xD3 /7`。）
+
+> 这个形状和 v4.257 的 `fs_mkdir` 是**同一族、方向相反**：
+> `GetFileAttributesA` 的 `0xFFFFFFFF` 当 `-1` 比要**符号**扩展；
+> 而核数/长度这类当**无符号数**用时要**零**扩展。两者都属于"Win64 的
+> 32 位返回值高 32 位未定义"，写辅助函数时必须明确方向。
+
+### 缺陷二（stage-0）：`WSAGetLastError()` 被打到 stdout
+
+`__net_fail_<tag>`（socket/bind/listen/accept/connect 五个共用）在
+`if self.platform == "windows"` 下多发了一条：
+
+```python
+err = f.new_v()
+f.emit("winapi", err, "WSAGetLastError", [])
+f.emit("call", None, "__print_i64", [err])   # ← __print_i64 硬编码 fd 1
+```
+
+三条证据表明这是 v1.4 IOCP 的调试遗留、本意不是打 stdout：
+
+1. 紧邻的消息用 `self.emit_write(f, 2, ...)`（**stderr**）—— 同一个函数里 fd 用对了；
+2. 同文件 `__read_fail`（8182）与 `__write_fail`（8258，注释明写 "stderr + exit 1"）
+   **都只打 stderr**；net 这批的注释自述"与 `__read_fail` 同款"；
+3. **ELF 分支没有这行** —— 也就是说 **stage-0 自己的 PE/ELF 就是分叉的**。
+
+全仓搜 `10061` / 网络失败路径的 stdout 断言：**没有任何依赖**。
+
+**修法：删 4 行**（v1.4 遗留）。删后 stage-0 的 PE 与 ELF 自己先统一了。
+
+### 夹具
+
+`s83_tcp_connect_fail.qma`：**改前必红**已在真门禁上验过 ——
+基线编译器跑 CASES 得 `PASS=206 FAIL=1`（唯一 FAIL 就是它，`rc 1 vs 0`），
+新编译器得 `PASS=207 FAIL=0`。
+
+**qlmc 的 ELF 目标没有 `tcp_connect`**（编译期拒绝，`槽 19 = WSAStartup`）——
+既有能力缺口，本版 **PE-only**，夹具头与 CHANGELOG 都登记了。
+
+### 顺带发现：`t198` 的"坏域名必须 fail-fast"是**空断言**
+
+夹具自己注释"这里不能真调"，Python 端也只 grep 字符串 —— **不断言任何行为**。
+这就是这条失败路径**十几年零覆盖**的原因：夹具在，断言是空的，门禁绿着。
+（与 v4.257 的 `s51_fs` 只测成功路径是同一族问题：**覆盖了但没断言**。）
+
+---
+
+## v4.263 — `let c = vec[Struct].pop()` 绑到 vec 头块（静默错值）
+
+```quelmara
+struct P { a: int, b: str }
+let mut v = vec[P].new(2); v.push(P { a: 5, b: "hi" })
+let c = v.pop()
+print(c.a)   // stage-0: 5    qlmc 改前: 9175064   ← 正好是 header[0] = 数据块指针
+print(c.b)   // stage-0: hi   qlmc 改前: ""        ← 正好是 header[1] = len（pop 后 0）
+```
+
+**不崩、不报错、只是数据不对。** `c` 指向 vec 头块本身。
+
+### 真因比预想的小得多：**1 行**
+
+`_ty_of_expr` 的 `E_METHOD` 分支**只给 `get` 推元素类型，漏了 `pop`**：
+
+→ `let c = v.pop()` 的元素类型推断落到 `TY_INT`
+→ `c` 按**标量只分 1 个帧槽**（struct 要 2 槽）
+→ `_lower_into` 见 `dty` 非聚合，走 `_lower_into_raw` 的兜底 `MOV dst, 元素地址`
+→ `c` 的槽里存的是**地址**
+
+**IR 对照**（`irdump`，同一段 `let` + 读字段）：
+
+```
+修前 let c = v.pop()   (frame=96B，c 只有 1 槽)
+   90  MOV    dst=70 a=69            ; 元素地址 → 临时
+   91  MOV    dst=59(s5) a=70        ; ★ 地址当标量存进 c 的 1 个槽
+   92  ADDRV  dst=71 imm=5
+   94  LOADD  dst=73 a=71 imm=0      ; c.a = [槽5+0] = 元素地址
+
+正确 let c = v.get(0)  (frame=104B)
+   MOV 66(s7) → ADDRV 67(s8) imm=6 → COPY 16 字节 → ADDRV imm=6 → LOADD
+
+修后 let c = v.pop()   (frame=104B)
+   MOV 70(s7) → ADDRV 71(s8) imm=6 → COPY 16 字节 → 与 get 逐条同形
+```
+
+**修法**：`if m == "get" || m == "pop"`。
+
+**为什么不改 `_lower_into_raw` 的兜底**：那条 `MOV dst, t` 是**标量绑定公共路径**，
+动它会波及每一个标量 `let`。"这个表达式是什么类型"的唯一出处本来就是类型推断 ——
+在推断处修，影响面最小。
+
+**同根因的第二种表现**：`v.pop().a`（对 pop 结果直接取字段）修前**连编译都过不去** ——
+`_addr_of` 的判据正是 `_ty_is_agg(_ty_of_expr(...))`，推断成 int 就报
+`qlmc: 这个表达式不能取地址`。一并修好。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 决定性 repro（`c.a`/`c.b`）PE+wine / ELF | 两侧逐字节一致（`5` / `hi`） |
+| 五条"不坏路径"（`take(v.pop())` / `.get()` 绑定 / `v[i]` 绑定 / 标量 pop / len） | 基线 == stage-0 == 修后：`7 7 7 42 ok 0` |
+| 新夹具 `s84_struct_pop`（10 组 ~30 断言：struct / 多字段含 f64 / **enum 载荷** / pop→传参→再入容器 / 循环 pop / 显式标注 / 赋值 / pop 直接取字段） | PE+ELF 双绿 |
+| `qlmc_test.py --qlmc`（分支内） | **PASS=207 FAIL=0**（基线 205 + `s84` 的 2 条） |
+| `bootstrap_test.py --strict`（分支内） | **PASS**：stage-2 7.7 s；产物 **75/75 逐字节一致**；**不动点成立** |
+| **零回归字节**（基线 v4.260 vs 修后编同一夹具 md5） | **74/74 可比夹具逐字节相同** |
+| `tests/selfhost/s*.qma` 全编 | 76 文件 / 75 编过（`s50_syscall` 平台性拒绝） |
+
+**修前红证据**（修后全消失）：`c.a` = `9175064`；enum 载荷 match = `0`（应 42）；
+循环 pop 累加 = `135264146030616`（应 10）；pop 后再入容器读回 = `135463941701656`（应 7）；
+`v.pop().a` = 编译期 `这个表达式不能取地址`。
+**显式标注 `let c: P = v.pop()` 修前就对** —— 已钉进夹具防回归。
+
+### 教训
+
+**"类型推断漏了一条路径"的症状可以伪装成"聚合 ABI 坏了"。**
+第一眼看到"绑到了 vec 头块"，最自然的猜测是"聚合值绑定/拷贝路径错了"；
+实际是**类型推断少了一个 case**，下游全部按标量处理。**追错方向会白改一天。**
+
+**辨别的办法是看帧大小**：修前 `frame=96B`、修后 `104B` —— 差 8 字节 = 少了一个槽。
+`irdump` 里"帧大小 + 有没有 `COPY 16`"就能一眼区分"ABI 错"和"类型推断错"。
+
+**顺带记一条潜在雷区**：`vec[str].pop()` 一直"碰巧对"（str 与 int 都是 1 槽，
+兜底 `MOV` 正好把指针存对了）。**碰巧对是最危险的绿** —— 它掩盖了同一条路径上
+另外四种元素类型的错。
+
+---
+
+## v4.264 — `cores()` 在 PE 上是编译期常量 4（parfor 用不满核）
+
+```
+print(cores())    stage-0→PE: 12（= os.cpu_count）    qlmc→PE 改前: 4
+```
+
+`_bi_cores` 与 parfor 的块数计算都是 `fc.target == 1`（ELF）才发
+`OP_CALLRT RT_NCORES`，else 发 `OP_CONST 4` —— 注释写着"PE：暂返回 4
+`GetActiveProcessorCount` 要进 IAT，本轮只落 ELF 侧"。**这个 TODO 从
+v4.99 挂到现在**，影响两件事：`print(cores())` 直接分叉，以及 **PE 上
+parfor 永远只用 4 块**（8/16 核用不满，但归约值本身不受影响）。
+
+### 修法：方案 (a)，IAT **表尾**追加
+
+- `I_NCORES = 36`，`I_USER` 36→37；
+- `_reg_k32b` **末尾**追 `GetActiveProcessorCount`（新相对偏移 **+152**）；
+- 新 `_gen_ncores_pe`：`mov ecx, 0xFFFF`（`ALL_PROCESSOR_GROUPS`）→ `call [rip+I_NCORES]`
+  → `test eax,eax; jnz .ok; mov eax,1` → **`mov eax,eax`（零扩展）** → `ret`；
+- `_bi_cores` 与 parfor 块数删 target 分叉，PE/ELF 统一 `OP_CALLRT RT_NCORES`
+  （v4.255 加的 `rt_pos` 负值门禁会兜住"漏生成例程"）。
+
+**为什么不是插在 kernel32 组中间**（§7.53/§7.54 那两次事故的形状）：
+在组**末尾**追加只让后续组基址后移 8，而 ws2_32 已于 v4.250 用
+`I_WSA_N=15` + `iatb.get(3)` 解耦（槽位是算出来的，不含硬编码偏移）。
+既有 kernel32 槽的硬编码偏移 `+0..+144` **一个都不用改**。
+
+### `mov eax, eax` 零扩展 —— 与 v4.257 **方向相反**
+
+Win64 只保证 32 位返回值写 `EAX`，高 32 位**未定义**。但两处的扩展方向不同：
+
+| 内建 | 返回值的语义 | 必须 |
+|---|---|---|
+| `fs_mkdir` 的 `GetFileAttributesA`（v4.257） | `0xFFFFFFFF` 表示**失败**，要与 `-1` 比 | **符号**扩展（`cdqe`/`movsxd`） |
+| `GetActiveProcessorCount`（v4.264） | 核数，**正数语义** | **零**扩展（`mov eax, eax`） |
+
+**同一条 ABI，扩展方向相反** —— 写这类辅助函数时必须先问"这个值有没有负语义"。
+
+### IAT 逐槽位自检（三种证据互相印证）
+
+这是本项目最容易静默错编的地方（§7.53/§7.54 两次事故），所以单独做了对照：
+
+| 证据 | 结果 |
+|---|---|
+| kernel32 组 19→20 | pos0–18 的符号 / 内部槽号 / IAT 相对偏移（`+0..+144`）**逐项未变**；仅 pos19 新增 `GetActiveProcessorCount`（`+152`，槽号 `I_NCORES=36`） |
+| ws2_32 | 15 项**全同**（顺序 / 数量 / 前缀）；user32 `wsprintfA`、msvcrt `strtod` 各 1 项全同 |
+| IAT 自洽 | 旧产物 **36/36**、新产物 **37/37** 槽的 IAT 值回读 hint/name 与 ILT 名字一致（0 mismatch） |
+| `_iat_names_str` | 36→37 项，**旧表是新表严格前缀**（只追加末尾一项） |
+| `irdump` | 29 个 IR 层可见槽（4/6/7/8/9/12–35）的 `imm=N(符号名)` 改前改后**集合完全相同** |
+| 调用目标反查 | 新产物里 `mov ecx,0xFFFF; call [rip+d]` 共 1 处，目标 RVA = kernel32 IAT 基址 **+152** = pos19；旧产物该序列 0 处 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 冷编（分支内） | PASS，290.1 s |
+| 自举不动点（分支内） | **stage-2 == stage-3 逐字节相同**（md5 `cb94a935…`） |
+| `qlmc_test --qlmc`（分支内） | **PASS=207 FAIL=0**（基线 205 + `s85` 的 2 条） |
+| `s57_parfor`（PE，三侧对照） | stage-0 / 改前 qlmc / 改后 qlmc **全部 `45 20 30 10 0 7` rc=0** —— **块数 4→12，归约值一个没变** |
+| `examples/prime_parallel` | rc=0 不变 |
+| selfhost 全编 | 75 PASS + `s50_syscall` 按设计拒绝 |
+| 合并后主树 `print(cores())` | **stage-0 = 12 / qlmc = 12**（改前 qlmc 恒 4） |
+| 合并后主树 `std -lib` 全量 | **70 过 / 1 平台排除**（`park_linux`）= **70/70** |
+| 合并后主树 `qlmc_test.py` | **PASS=213 FAIL=0**（v4.263 的 211 + `s85` 的 2 条） |
+
+### 教训
+
+**"表尾追加"是改 IAT 表的唯一安全姿势。** 这条不是理论 —— v4.250 的
+§7.53（IAT 名字表少一项、ws2_32 整组错位）与 §7.54（`I_USER` 参与槽位循环
+导致覆盖 bug）都是"插在组中间"造成的，两次都活过了一整版。
+
+**而且改动必须有"逐槽位对照表"这种证据**，不能只靠"跑通了"。
+本版三种证据（名字表前缀关系 + IAT 自洽回读 + 调用目标 RVA 反查）互相印证，
+其中任何一条单独都不足以说明"没有错位"。
+
+**顺带发现（本版未修）**：builtin **实参个数写错**时 qlmc 编译期自己崩
+（`quelmara: vec index out of bounds (fail-fast)`），而 stage-0 给干净诊断
+（`tcp_recv 需要 2 个实参`）。初判是 `_lower_builtin` 里部分内建直接
+`_lower_expr(fc, nd.c/nd.n)`、缺实参时 `nd.c == -1` 没判空。**v4.260 基线即存在**，
+已登记待排期。

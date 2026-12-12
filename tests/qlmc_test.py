@@ -372,6 +372,45 @@ CASES = [
     # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
     # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
     ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
+    # v4.261：**vec 元素读取必须保留元素类型**（收 D-3，stage-0 侧）。
+    # `v[i]` / `.get()` / `.pop()` 三条路径 × int/str/bool/f64/vec[vec]/vec[map]
+    # 六种元素：改前 stage-0 只有 `.get()` 的 f64 是对的，`v[i]`/`pop` 把 f64
+    # 打成 IEEE 位模式、bool 三条全打 `1/0`；`v[0] * 2.0` 直接算错
+    # （9.218868e+18 而不是 3）。夹具既做差分，也用 assert 钉死正确答案。
+    # 注意 `for x in vec[f64]`/`vec[bool]` 是另一条分叉（qlmc 侧拒绝），不在此列。
+    ("vec_elem_types", "tests/selfhost/s82_vec_elem_types.qma"),
+    # v4.262：`tcp_connect` 连不上时 qlmc 把它当成成功（返回坏 fd、rc=0）。
+    #
+    # 两条独立缺陷合起来造成这个分叉：
+    #   ① qlmc：`_sext32()` 的后半步发的是 `OP_SHR`（逻辑右移）而不是
+    #      `OP_SAR`（算术右移）→ 没做符号扩展。`SOCKET_ERROR` 在 64 位
+    #      寄存器里是 `0x00000000FFFFFFFF`，和 -1 比永远不等。
+    #   ② stage-0：`__net_fail_<tag>` 在 Windows 上把 `WSAGetLastError()`
+    #      的十进制值打到 **stdout**（`__print_i64` 硬编码 fd 1），而同文件
+    #      `__read_fail` / `__write_fail` 都只打 stderr；ELF 分支也没有这行。
+    #      于是 stage-0 自己的 PE/ELF 就分叉，且 CASES 的 stdout 逐字节判据
+    #      没法用。本版一并删掉。
+    #
+    # 修后三方一致：stdout = "before\n"、stderr = 同一条消息、rc=1。
+    # **PE-only**：qlmc 的 ELF 后端没有网络能力（`tcp_connect` 编译期拒绝，
+    # 见 07-gaps §7.61），所以只在 CASES（PE 差分）里跑，不进 ELF 门禁。
+    ("tcp_connect_fail", "tests/selfhost/s83_tcp_connect_fail.qma"),
+    # v4.263：`let c = vec[Struct].pop()` 绑到的是 **vec 头块**，不是元素
+    # （收 §7.61 ③）。根因：`_ty_of_expr` 的 `E_METHOD` 分支只给 `get` 推元素
+    # 类型、漏了 `pop` → 推断 TY_INT → `c` 按标量分配 1 个帧槽，`_lower_into`
+    # 走兜底 `MOV dst, 元素地址`。症状是 `c.a` = `header[0]`（数据块首地址）、
+    # `c.b` = `header[1]`（pop 后 0），不崩不报错、纯静默错值（§4.3）。
+    # **必须是差分用例**：修前这条路径在 PE/ELF 上都错，且无任何诊断；
+    # 夹具按"读全部字段 / 传参 / 再入容器 / 循环 pop / enum 载荷"钉住，
+    # 同时包含显式类型标注、赋值、get、下标、标量 pop 等不回归路径。
+    ("struct_pop", "tests/selfhost/s84_struct_pop.qma"),
+    # v4.264：`cores()` 的 PE 真实现（侦察报告 D-5b）。
+    # 改前 qlmc 的 PE 后端把 `cores()` 发成编译期常量 4，而 stage-0 是
+    # `os.cpu_count()` 立即数 —— 同一份源码两边打出不同的核数（静默错值），
+    # 且 PE 的 parfor 块数也被钉成 4（与 `print(cores())` 自相矛盾）。
+    # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
+    # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
+    ("cores", "tests/selfhost/s85_cores.qma"),
 ]
 
 npass = 0

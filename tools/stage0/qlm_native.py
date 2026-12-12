@@ -1725,6 +1725,14 @@ class Lower:
                 fn.emit("call", d, "__vec_get", [obj, idx])
                 if elem == "str":
                     self._mark_str(fn, d)
+                # v4.261（收 D-3）：`v[i]` 与 `.get(i)` 必须**同一口径**。
+                # 以前这里只有 str / vecinner / mapinner 三条重挂路径，f64 与
+                # bool 元素取出来按 int 处理：`print(v[0])` 打 IEEE 位模式或
+                # `1/0`，`v[0] * 2.0` 直接算错（9.2e18 而不是 3）。
+                if elem == "f64":
+                    self._mark_float(fn, d, "f64")
+                if elem == "bool":
+                    self._mark_bool(fn, d)
                 if isinstance(elem, tuple) and elem[0] == "vecinner":
                     self._mark_vec(fn, d, elem[1])
                 if isinstance(elem, tuple) and elem[0] == "mapinner":
@@ -2583,6 +2591,13 @@ class Lower:
             fn.emit("call", d, "__vec_pop", [obj])
             if elem == "str":
                 self._mark_str(fn, d)
+            # v4.261（收 D-3）：pop 与 v[i] / .get() 同口径 —— f64 与 bool
+            # 元素取出来必须带类型标记，否则 `print(v.pop())` 打位模式/1-0、
+            # `v.pop() * 2.0` 算错。以前这里只有 str / vecinner / mapinner。
+            if elem == "f64":
+                self._mark_float(fn, d, "f64")
+            if elem == "bool":
+                self._mark_bool(fn, d)
             if isinstance(elem, tuple) and elem[0] == "vecinner":
                 # 嵌套 vec：弹出的是内层句柄，重挂内层标签（v1.12）
                 self._mark_vec(fn, d, elem[1])
@@ -2603,6 +2618,10 @@ class Lower:
             if elem == "f64":
                 # v3.82（收 §7.28b）：元素是 f64 → 打浮点标记，下游按 double 处理
                 self._mark_float(fn, d, "f64")
+            if elem == "bool":
+                # v4.261（收 D-3）：get 的 bool 分支（v3.82 只补了 f64）——
+                # 否则 `print(v.get(0))` 打 `1/0` 而 qlmc 打 `true/false`。
+                self._mark_bool(fn, d)
             if isinstance(elem, tuple) and elem[0] == "vecinner":
                 # 嵌套 vec：get 返回内层句柄，重挂内层标签——
                 # row.push / row.get 从此认领类型（v1.12 vec[vec[T]] 解锁）
@@ -8427,10 +8446,6 @@ class Lower:
                 gid_nf = self.intern_str(msg_n)
                 f = Fn("__net_fail_" + tag)
                 f.emit("args", [])
-                if self.platform == "windows":
-                    err = f.new_v()
-                    f.emit("winapi", err, "WSAGetLastError", [])
-                    f.emit("call", None, "__print_i64", [err])   # stdout 错误码
                 bp = f.new_v()
                 f.emit("movaddr", bp, gid_nf)
                 self.emit_write(f, 2, bp, ("imm", len(msg_n.encode("utf-8"))))
@@ -11427,6 +11442,19 @@ class Lower:
             # isinstance(tuple) 判定，走标量路径不受影响；push/set 里
             # `narrow_of(("named", "f64"))` 返回 None，不会误截断。
             return "f64"
+        if et == ("named", "bool"):
+            # v4.261（收 D-3）：**bool 元素也要留标签**。
+            #
+            # 以前 bool 落到最后的 `return None`（与 int 无法区分），于是
+            # `v[i]` / `.get()` / `.pop()` 取出来的值都没有 bool 标记，`print`
+            # 走整数通道打 `1`/`0`（qlmc 打 `true`/`false`）。parser 侧的
+            # `vec_elem_tag`（`qlm.py:5308`）本来就把 bool 当标量返回 "bool"，
+            # 这里补齐后两套标签体系一致。
+            #
+            # 与 f64 同构的字符串标签：`narrow_of(("named", "bool"))` 返回
+            # None（push/set 不截断）；`for x in vec` 的标签链只认
+            # str/agg/vecinner/mapinner，bool 落空 → 行为与改前一致。
+            return "bool"
         if et and et[0] == "vec":
             return ("vecinner", self._vec_tag_of(et[1]))
         if et and et[0] == "map":

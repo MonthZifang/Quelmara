@@ -981,7 +981,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `cpu_ns()` | **进程累计 CPU 时间**纳秒（内核+用户态）；与 `now_ns` 的比值就是"这段时间有多少在真跑" |
 | `wall_ms()` | 墙钟 Unix epoch 毫秒。**毫秒精度**（`sec*1000 + nsec/1000000`）。v4.237 修：qlmc 的 ELF 侧以前调 Win32 `GetSystemTimeAsFileTime`（SIGSEGV），补分支后又只读 `tv_sec`（精度只有 1 秒）；stage-0 的 ELF 侧量纲错乱（`(sec*1000+nsec)/1000000`，返回 1796851 而不是 1796748547106） |
 | `sleep_ms(n)` | 睡眠。v4.235 起 Linux 侧走 `nanosleep`（以前无条件调 Win32 `Sleep`，ELF 上 SIGSEGV） |
-| `read_text(path)` / `write_text(path, s)` | 文本读写。v4.235 起 `read_text` 在 Linux（native/arm64）上也可用。**上限 1 MiB**：缓冲固定 1 MiB、单次 `read`，超过部分被**截断**（不报错）。这是 stage-0 从 v3.x 起就有的口径，两侧一致（见 `07-gaps.md` §4.3） |
+| `read_text(path)` / `write_text(path, s)` | 文本读写。v4.235 起 `read_text` 在 Linux（native/arm64）上也可用。**上限是平台相关、不是编译器相关**（v4.261 实测更正）：**PE 侧没有上限**（按 `GetFileSize` 分配，读到整个文件）；**ELF 侧上限 4 MiB**（缓冲固定、单次 `read`，超出部分**静默截断、不报错**）。**两个编译器在同一平台上口径一致**，差异在 PE/ELF 之间 —— 见 `07-gaps.md` §4.3 |
 | `file_exists(path)` / `file_size(path)` | 文件查询。`file_size` 返回字节数，**打不开返回恰好 `-1`**（不是任意负数）。v4.254 修：qlmc 的 ELF 目标此前**没有** `file_size` 的 ELF 分支（编译期直接撞 IAT 门禁）；stage-0 的 POSIX 分支把返回值变量建在成功路径里，失败时返回**未初始化栈槽**（实测两次调用分别得 0 / 4198808）。两处现在同口径 |
 | `fs_mkdir(path)` / `fs_remove(path)` | 目录/文件操作（**mkdir 幂等**：已存在也返回 0）。v4.233 起 `fs_mkdir`/`fs_remove` 在 Linux（native/arm64）上也可用；v4.250 起 qlmc 的 **PE 侧**也接上（`CreateDirectoryA` / `DeleteFileA`），两个后端语义一致；`fs_remove` 只删文件 |
 | `read_asset(name)` | 读 `[src].asset` 根下的资源（编译期嵌入） |
