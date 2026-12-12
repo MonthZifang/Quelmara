@@ -1,0 +1,18 @@
+// s89_sleep_huge —— v4.270：`sleep_ms(正整数 ≥ 2^32)` 的 PE/ELF 分叉（⑭）
+//
+// **不能进 CASES**：本夹具按设计要睡满 `2^32` ms（≈ 49.7 天），判据是
+// **超时**（`timeout 5` 必须杀掉进程）。CASES 的判据是"跑完 + stdout 逐字节
+// 相同"，超时即 FAIL。所以由 `tests/qlmc_test.py` 的
+// 「sleep_ms 大正整数（会睡满，不能进 CASES）」专门断言段跑：两个编译器
+// 各编 PE 产物，`timeout 5` 后**两边都必须超时**且 stdout 无 `done`。
+//
+// 改前（v4.269 基线）：`Sleep` 的实参是 DWORD 毫秒，`2^32` 被**截断**成
+// `Sleep(0)` → PE **立即打印 `done`**（rc=0）；ELF 的 `nanosleep` 是 int64
+// 秒 → 真睡 49.7 天 → 超时。同一份源码两侧行为相反。
+//
+// 改后（v4.270，PE 分块睡满）：四个格子全部超时 —— 见
+// `docs/versions/v4.270/CHANGELOG.md`。
+fn main() {
+    sleep_ms(4294967296)      // 2^32 ms ≈ 49.7 天
+    print("done")
+}

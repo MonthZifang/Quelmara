@@ -3811,6 +3811,15 @@ class Lower:
             # 钳位在两侧共用同一段：拷一份到新 vreg 再条件清零 —— 不能原地
             # 改 `ms`，它可能是调用方变量的 vreg（`let x = -1; sleep_ms(x)`
             # 会把 x 也改成 0）。
+            #
+            # v4.270：**正整数分块睡满**（PE 侧）。
+            # `Sleep` 实参是 DWORD 毫秒：`> 0xFFFFFFFF` 会被**截断**
+            # （`Sleep(2^32)` = `Sleep(0)`，PE 立即返回 / ELF 真睡 49 天
+            # —— PE/ELF 分叉 ⑭），而恰好 `0xFFFFFFFF` 是 **INFINITE
+            # 特殊值**（永久挂死，与 ⑬ 同源）。语义定为"睡满"，块大小取
+            # **0xFFFFFFFE**（最大非 INFINITE 值）：循环条件 `m > C` 保证
+            # 出循环时余数 `m <= C`，**0xFFFFFFFF 在数学上不可能到达 Sleep**。
+            # ELF 侧不用分块（nanosleep 的 tv_sec 是 int64，一次睡满）。
             if len(e[2]) != 1:
                 raise SyntaxError("sleep_ms(ms) 需要一个实参")
             ms = self.eval(e[2][0], fn, env)
@@ -3827,7 +3836,21 @@ class Lower:
                 fn.emit("label", l_nneg)
                 ms = mv
             if self.platform == "windows":
-                fn.emit("winapi", None, "Sleep", [ms])
+                # v4.270：分块睡满。物化到 vreg（imm 也要一份可变量），
+                # 块大小是常量 0xFFFFFFFE。
+                mv = fn.new_v()
+                fn.emit("mov", mv, ms)
+                chunk = fn.new_v()
+                fn.emit("mov", chunk, ("imm", 0xFFFFFFFE))
+                l_top = fn.label("sleepchunk")
+                l_end = fn.label("sleepdone")
+                fn.emit("label", l_top)
+                fn.emit("jcc", "le", mv, chunk, l_end)   # mv <= C → 退出
+                fn.emit("winapi", None, "Sleep", [chunk])
+                fn.emit("bin", "sub", mv, mv, chunk)      # 循环携带：mv -= C
+                fn.emit("jmp", l_top)
+                fn.emit("label", l_end)
+                fn.emit("winapi", None, "Sleep", [mv])
             else:
                 ts = fn.new_struct_slot(2)
                 ta = fn.new_v()

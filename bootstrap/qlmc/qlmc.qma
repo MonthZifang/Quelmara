@@ -24072,8 +24072,36 @@ fn _bi_thread_yield_elf(fc: FnCtx) -> int {
 /// **必须先拷一份再钳**：`ms` 可能是调用方变量的 vreg，直接改会污染
 /// 源变量（`let x = -1; sleep_ms(x); print(x)` 会打出 0）。
 ///
+/// ## v4.270：正整数**分块睡满**（不设上限、不截断）
+///
+/// `Sleep` 的实参是 **DWORD 毫秒**，两条边界都会咬人：
+///   * `> 0xFFFFFFFF` 的值按 DWORD **截断**：`Sleep(2^32)` 实际是
+///     `Sleep(0)` —— 调用方要睡 49.7 天，PE 上**立即返回**（ELF 的
+///     `nanosleep` 是 int64 秒，真的睡满）→ PE/ELF 分叉（本版收 ⑭）；
+///   * 恰好 `0xFFFFFFFF` 是 **`INFINITE` 特殊值** —— 不是"睡 49.7 天"
+///     而是**永久挂死**（与 ⑬ 同源的坑）。
+///
+/// 语义决定：**分块睡满**（不是钳位）——"调用方要睡 49 天就睡 49 天"，
+/// 睡不了这么久是 PE 的实现限制，不该改变合法调用的语义。
+///
+/// 块大小取 **`0xFFFFFFFE`**（`INFINITE - 1`）：
+///   * 它是 DWORD 能表达的**最大非 INFINITE 值**，块数最少
+///     （`2^32 = C + 2` → 只多 2 轮）；
+///   * **`0xFFFFFFFF` 在数学上不可能到达 `Sleep`**：循环条件是
+///     `m > C`，出循环时余数 `m <= C = 0xFFFFFFFE`；循环内传的是常量
+///     `C`。所以既不会截断、也不会撞 `INFINITE`。
+///
+/// 边界序列（`m` 为 v4.266 钳位后的值）：
+///
+/// | `sleep_ms(x)` | 实际调用 |
+/// |---|---|
+/// | `0 … 0xFFFFFFFE` | `Sleep(x)`（不循环） |
+/// | `0xFFFFFFFF` | `Sleep(0xFFFFFFFE) + Sleep(1)` |
+/// | `2^32` | `Sleep(0xFFFFFFFE) + Sleep(2)` |
+/// | `INT64_MAX` | 约 2.1e9 轮（实际无限，测试靠 timeout） |
+///
 /// **为什么单独成函数**：`_lower_builtin` 的帧贴着 416 槽上限（§4.1），
-/// 内联这段会多两个局部变量、自举 stage-2 就编不过自己。
+/// 内联这段会多几个局部变量、自举 stage-2 就编不过自己。
 fn _bi_sleep_ms_pe(fc: FnCtx, ms: int) -> int {
     let m = _vnew(fc)
     fc.vty.set(m, TY_INT)
@@ -24083,10 +24111,29 @@ fn _bi_sleep_ms_pe(fc: FnCtx, ms: int) -> int {
     _ir_emit(fc, OP_JCMP, 0x8D, m, z, lok)      // m >= 0 → 跳过
     _ir_emit(fc, OP_MOV, m, z, 0, 0)            // 负数 → 0
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
-    _ir_emit(fc, OP_ARG, 0, m, 0, 0)
+    // ---- v4.270：分块睡满 ----
+    //
+    // `m` 是**循环携带**（回边上活跃）、`chunk` 会被循环内的 `CALLIAT`
+    // 跨调用使用 —— 两者都必须 `_pin`。qlmc.qma 里 `_pin` 的注释写着：
+    // "跨循环回边的临时值不 pin，分配器会把槽位复用掉（v2.21 实测）"。
+    let mp = _pin(fc, m)
+    let chunk = _pin(fc, _const_v(fc, 4294967294))   // 0xFFFFFFFE = INFINITE - 1
+    let ltop = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    // mp <= chunk → 退出（剩下的 mp <= 0xFFFFFFFE 一次睡完）
+    _ir_emit(fc, OP_JCMP, 0x8E, mp, chunk, ldone)    // jle
+    _ir_emit(fc, OP_ARG, 0, chunk, 0, 0)
     let sr = _vnew(fc)
     fc.vty.set(sr, TY_INT)
     _ir_emit(fc, OP_CALLIAT, sr, 0, 0, I_SLEEP)
+    _ir_emit(fc, OP_SUB, mp, mp, chunk, 0)           // 循环携带：mp -= C
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_ARG, 0, mp, 0, 0)
+    let sr2 = _vnew(fc)
+    fc.vty.set(sr2, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, sr2, 0, 0, I_SLEEP)
     let sd = _vnew(fc)
     fc.vty.set(sd, TY_INT)
     _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
