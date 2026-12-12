@@ -1,0 +1,19 @@
+// s74_substr_neg_lo —— `substr()` 的负起点（v4.256）
+//
+// 负起点在 qlmc 上原来读串头**之前** 1 字节并 rc=0（静默错值）；
+// stage-0 是 `exit(1)`。
+//
+// 这一条专门钉住"不能只用无符号 `lo + n > len` 一条判据"：
+// `lo = -1, n = 2` 时无符号和为 1，仍在范围内 —— 必须用
+// 有符号比较单独拦负数。
+module s74
+
+fn main() {
+    let s = "abcdef"
+    print(substr(s, 1, 2))
+    print(substr(s, 4, 2))
+    let mut lo = 0
+    lo = lo - 1
+    print(substr(s, lo, 2))
+    print("unreachable")
+}

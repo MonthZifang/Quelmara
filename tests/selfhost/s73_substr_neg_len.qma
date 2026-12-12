@@ -1,0 +1,16 @@
+// s73_substr_neg_len —— `substr()` 的负长度（v4.256）
+//
+// 负长度在 qlmc 上原来是 **page fault**（直接进 `MEMCPYN`，长度当无符号用）。
+// stage-0 是 `exit(1)`。长度取运行期变量，确保走的是运行期检查而不是
+// 编译期折叠。
+module s73
+
+fn main() {
+    let s = "abcdef"
+    print(substr(s, 0, 2))
+    print(substr(s, 2, 2))
+    let mut n = 3
+    n = n - 4
+    print(substr(s, 2, n))
+    print("unreachable")
+}

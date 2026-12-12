@@ -288,6 +288,18 @@ CASES = [
     #
     # 注册后自动进入 elf_diff.py（ELF 侧逐字节对拍）与 qlmc_test（PE 侧）。
     ("fs_builtins", "tests/selfhost/s51_fs.qma"),
+    # ---- v4.256：substr 越界 + to_int 边界 ----
+    #
+    # 七条夹具，**每条只钉一个失败**：越界/非法输入会 `exit(1)` 中断程序，
+    # 两条放同一个文件的话第一条就退出了，第二条永远跑不到 —— 夹具会假绿。
+    # 每条的前半段都是合法用例，用来确认新加的检查**没有误伤**正常输入。
+    ("substr_oob", "tests/selfhost/s72_substr_oob.qma"),
+    ("substr_neg_len", "tests/selfhost/s73_substr_neg_len.qma"),
+    ("substr_neg_lo", "tests/selfhost/s74_substr_neg_lo.qma"),
+    ("to_int_ok", "tests/selfhost/s75_to_int_ok.qma"),
+    ("to_int_empty", "tests/selfhost/s76_to_int_empty.qma"),
+    ("to_int_overflow", "tests/selfhost/s77_to_int_overflow.qma"),
+    ("to_int_trailing", "tests/selfhost/s78_to_int_trailing.qma"),
 ]
 
 npass = 0
