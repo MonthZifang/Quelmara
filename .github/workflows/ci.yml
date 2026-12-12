@@ -46,6 +46,10 @@ jobs:
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
           # 少给实参时**编译器自己崩在 vec 越界**，而测试很可能发现不了。
           python tools/dev/check_builtin_arity.py
+          # v4.281：`_op_names_str` 第 n 项必须 == `OP_*` 常量名（去 OP_ 前缀）。
+          # 名字表少几项时 irdump 会显示 `?` 或**显示成别的指令名** ——
+          # v4.280 排查 `_emit_csubns` 时就被 `?` 带偏过。
+          python tools/dev/check_op_names.py
 
       - name: 基准驱动与 PE 栈预留回归
         run: |
@@ -186,6 +190,10 @@ jobs:
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
           # 少给实参时**编译器自己崩在 vec 越界**，而测试很可能发现不了。
           python tools/dev/check_builtin_arity.py
+          # v4.281：`_op_names_str` 第 n 项必须 == `OP_*` 常量名（去 OP_ 前缀）。
+          # 名字表少几项时 irdump 会显示 `?` 或**显示成别的指令名** ——
+          # v4.280 排查 `_emit_csubns` 时就被 `?` 带偏过。
+          python tools/dev/check_op_names.py
 
       - name: 基准驱动与 PE 栈预留回归
         run: |

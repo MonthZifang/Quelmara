@@ -613,10 +613,38 @@ fn _scan_str_end(src: str, q: int) -> int {
     return -1
 }
 
-/// 把 `src[lo..hi)` 按普通字符串的转义规则解码（`\n \t \" \\ \xNN`）。
+/// 转义字母 → 字节；`-1` = 不认识（按 stage-0 口径**原样取字面**）。
+///
+/// **必须与 stage-0 的权威表逐项一致**：`tools/stage0/qlm_index.py:172`
+/// 的 `_STR_ESC = {"n","t","r","0","a","b","f","v",'"',"\\","'"}`。
+///
+/// v4.279 之前 qlmc 只实现了 `\n \t \" \\`（外加 `\xNN`），其余全部落进
+/// "原样取字面"那个兜底 —— 于是 **`\r` 变成字母 'r'(114)、`\v`→'v'(118)、
+/// `\f`→'f'(102)、`\0`→'0'(48)**。这是**静默错值**：编译通过、没有任何
+/// 诊断，只有运行期算错。t44_str 的 `str_trim("  \t hi \r\n ")` 与
+/// t46_json 的 `json_parse(" \r\n\t { } ")` 都是这样红的 —— 判空白的代码
+/// 本身没问题，是字面量在词法期就错了。
+fn _esc_byte(e: int) -> int {
+    if e == 110 { return 10 }     // \n
+    if e == 116 { return 9 }      // \t
+    if e == 114 { return 13 }     // \r  ← v4.279 补
+    if e == 48 { return 0 }       // \0  ← v4.279 补（str 是长度前缀，可含 NUL）
+    if e == 97 { return 7 }       // \a  ← v4.279 补
+    if e == 98 { return 8 }       // \b  ← v4.279 补
+    if e == 102 { return 12 }     // \f  ← v4.279 补
+    if e == 118 { return 11 }     // \v  ← v4.279 补
+    if e == 34 { return 34 }      // \"
+    if e == 92 { return 92 }      // \\
+    if e == 39 { return 39 }      // \'  ← v4.279 补（与 stage-0 表一致）
+    return -1
+}
+
+/// 把 `src[lo..hi)` 按普通字符串的转义规则解码
+/// （`\n \t \r \0 \a \b \f \v \" \\ \'` + `\xNN`，与 stage-0 的 `_STR_ESC` 同表）。
 ///
 /// 与 lexer 里内联的那段**同一套语义**（`\xNN` 非法时退回字面量 `x`，
-/// 与 stage-0 的 `except ValueError: pass` 一致）。抽出来是因为插值字符串
+/// 与 stage-0 的 `except ValueError: pass` 一致；不认识的转义退回字面字母，
+/// 与 stage-0 的 `_STR_ESC.get(esc, esc)` 一致）。抽出来是因为插值字符串
 /// 也要用它，两处各写一份迟早会分叉。
 fn _unescape_str(src: str, lo: int, hi: int) -> str {
     let mut out = ""
@@ -624,15 +652,7 @@ fn _unescape_str(src: str, lo: int, hi: int) -> str {
     while j < hi {
         if src[j] == 92 && j + 1 < hi {
             let e = src[j + 1]
-            if e == 110 {
-                out = out + chr(10)
-            } else if e == 116 {
-                out = out + chr(9)
-            } else if e == 34 {
-                out = out + chr(34)
-            } else if e == 92 {
-                out = out + chr(92)
-            } else if e == 120 && j + 3 < hi {
+            if e == 120 && j + 3 < hi {
                 let h1 = _digval(src[j + 2])
                 let h2 = _digval(src[j + 3])
                 if h1 >= 0 && h2 >= 0 {
@@ -642,7 +662,12 @@ fn _unescape_str(src: str, lo: int, hi: int) -> str {
                 }
                 out = out + chr(e)
             } else {
-                out = out + chr(e)
+                let b = _esc_byte(e)
+                if b >= 0 {
+                    out = out + chr(b)
+                } else {
+                    out = out + chr(e)
+                }
             }
             j = j + 2
             continue
@@ -898,44 +923,28 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         // 16 字节的 IPv6 地址字面量因此膨胀成 48 字符，`udp_sendto6`
         // 收到垃圾地址（差分测试抓到的正是这一条）。
         if c == 34 {
+            // v4.279：**这里以前是 `_unescape_str` 的第二份内联副本**
+            // （只认 `\n \t \" \\ \xNN` 五类）。两份表并存 = 迟早分叉，
+            // 而这次分叉的就是它：`\r` 在插值字符串里能解对、在普通字符串
+            // 里被解成字母 'r'。现在只扫到结束引号、把转义原样收进 buf，
+            // **解码统一交给 `_unescape_str`**（单一出处）。
             let mut j = i + 1
-            let mut out = ""
+            let mut buf = ""
             while j < n && src[j] != 34 {
                 if src[j] == 92 && j + 1 < n {
-                    let e = src[j + 1]
-                    if e == 110 {
-                        out = out + chr(10)
-                    } else if e == 116 {
-                        out = out + chr(9)
-                    } else if e == 34 {
-                        out = out + chr(34)
-                    } else if e == 92 {
-                        out = out + chr(92)
-                    } else if e == 120 && j + 3 < n {
-                        // `\xNN`：两个十六进制数字。任一非法就退回字面量 `x`，
-                        // 与 stage-0 的 `except ValueError: pass` 一致。
-                        let h1 = _digval(src[j + 2])
-                        let h2 = _digval(src[j + 3])
-                        if h1 >= 0 && h2 >= 0 {
-                            out = out + chr(h1 * 16 + h2)
-                            j = j + 4
-                            continue
-                        }
-                        out = out + chr(e)
-                    } else {
-                        out = out + chr(e)
-                    }
+                    // 转义：原样收两字节（含 `\xNN` 的 `x`），交给统一解码
+                    buf = buf + chr(src[j]) + chr(src[j + 1])
                     j = j + 2
                     continue
                 }
-                out = out + chr(src[j])
+                buf = buf + chr(src[j])
                 j = j + 1
             }
             if j >= n {
                 eprint("qlmc: 字符串未闭合 @ line " + line.to_str())
                 exit(2)
             }
-            _tok(toks, T_STR, 0, out, line)
+            _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
             i = j + 1
             continue
         }
@@ -15208,52 +15217,70 @@ fn _emit_jcmpi(fc: FnCtx, ins: Ir) {
     _addfix(fc.fixes, p, ins.imm, FK_LAB)
 }
 
-/// 条件减的无分支发射（v3.90，`OP_CSUBNS`）。
+/// 条件减的无分支发射（v3.90；**v4.280 修溢出路径**）。
 ///
 /// **单独成函数不是为了整洁**，是为了不给 `_emit_ir` 加局部变量 —— 那个函数
 /// 的帧已经贴着 `SLOT_TEMP`(416) 上限。v3.90 第一版直接内联，CI 当场报
 /// "当前函数：_emit_ir / 需要 417 个槽（已用 416，本次要 1）"。
 /// 同 `_emit_f64` 的处理方式。
 ///
-/// 序列：
-///     mov    rax, a      ; rax = 原值（RAX 是发射器专用暂存，不参与分配）
-///     sub    rax, imm    ; rax = 原值 - imm
-///     mov    d, a        ; d   = 原值（d 可能就是 a，那就省掉）
-///     cmovns d, rax      ; **减完非负**才采纳
+/// ## 语义
 ///
-/// `cmovns` 的语义是"src 最高位为 0 时 dst = src"，所以 src 必须是
-/// **减完**的值、dst 是**原值**。第一版写反了（拿原值当 src），
-/// b1_int 当场从 119999988 变成 -1199999940000000。
+///     dst = (a - imm >= 0) ? a - imm : a
+///
+/// ## 序列：**原值必须先落 RDX**
+///
+///     to_reg rdx, a   ; rdx = 原值
+///     mov    rax, rdx ; rax = 原值
+///     sub    rax, imm ; rax = 减完（SF 反映"减完是否为负"）
+///     [寄存器 dst]  mov d, rdx ; cmovns d, rax      ; 减完非负才采纳
+///     [帧槽   dst]  cmovns rdx, rax ; store [rbp..], rdx
+///
+/// **RAX / RDX 是发射器保留、永不持有 vreg 的暂存**，依据：
+/// * `OP_RETAGG` 分支的注释（`v2.51`）：「**必须先落到 RAX/RDX 再搬** ——
+///   它们发射器保留、永不持有 vreg，否则"某个操作数本来就在 r8/r9 里"会被
+///   提前踩掉」；
+/// * 分配器的两个池都不含它们：临时池只有 **R8–R11**，变量池是
+///   **RBX/R12–R15**（PE 另加 RDI/RSI，见 `_alloc` 的池定义注释）。
+///
+/// ⚠️ **若将来把 RDX 加进任一分配池，这里会静默错编** —— 那时必须改用
+/// 别的保留暂存（或先把原值存回帧）。
+///
+/// ## v4.280 修的 bug（静默错值，与函数大小相关）
+///
+/// 旧实现直接在 RAX 上减、再把 `src` 当"原值"喂 `cmovns`：
+///
+///     mov rax, src ; sub rax, imm ; cmovns d, src
+///
+/// `_cmovns(dst, src)` 的语义是「**src** 非负 → dst = src」，所以 src 必须是
+/// 减完的值。但 **`a` 溢出到帧槽时 `src` 就是 RAX**（`src` 默认值 RAX，
+/// 而 `_to_reg(fc, RAX, ins.a)` 就地装入）—— 于是 `cmovns RAX, RAX` 是
+/// **空操作**，条件减退化成**无条件减**。
+///
+/// 症状：`(i*37) % 300` 被 v3.90 的循环内取模归纳改写成「累加 37 + 条件减
+/// 300」后，**每一轮都减 300** → 得到 `-263*i`（t129_ds 的「扩容后升序」）。
+/// **触发条件只是"寄存器压力大到溢出"**，所以小夹具永远正确、大函数才错 ——
+/// 这是它能藏十几个版本的原因。
 fn _emit_csubns(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    let mut d = RAX
+    // v4.280：原值先落 RDX —— 不论 `a` 在寄存器还是帧槽，下面都还有一份
+    // 未被减过的原值可用（旧实现正是在这里把"原值"和"减完的值"混成一个）。
+    _to_reg(fc, RDX, ins.a)
+    _mov_rr(code, RAX, RDX)                       // rax = 原值
+    _alu_imm(code, 5, RAX, ins.imm)               // rax = 原值 - imm（SF 随之）
     if dloc > 0 {
-        d = dloc - 1
-    }
-    let aloc = fc.vloc.get(ins.a)
-    let mut src = RAX
-    if aloc > 0 {
-        src = aloc - 1
-    } else {
-        _to_reg(fc, RAX, ins.a)
-    }
-    if dloc <= 0 {
-        // dst 落帧槽：算到 RAX，cmov 从 src 取回原值，再写回槽
-        _mov_rr(code, RAX, src)
-        _alu_imm(code, 5, RAX, ins.imm)              // rax = 原值 - imm
-        _cmovns(code, RAX, src)                      // 负数就退回原值
-        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+        // dst 在寄存器：先摆原值，再条件采纳"减完非负"的版本
+        let d = dloc - 1
+        _mov_rr(code, d, RDX)                     // d = 原值
+        _cmovns(code, d, RAX)                     // 减完非负 → d = 减完值
         return
     }
-    // dst 是寄存器：先算减完的值，再摆原值，最后条件采纳
-    _mov_rr(code, RAX, src)                          // rax = 原值
-    _alu_imm(code, 5, RAX, ins.imm)                  // rax -= imm
-    if d != src {
-        _mov_rr(code, d, src)                        // d = 原值
-    }
-    _cmovns(code, d, RAX)                            // 减完非负才采纳
+    // dst 落帧槽：结果落 RDX 再写回。**不借 RAX 做 dst** ——
+    // `a == dst` 时 RAX 里是"减完"的值，拿它当原值会重复踩旧 bug。
+    _cmovns(code, RDX, RAX)                       // 非负 → rdx = 减完值；否则留原值
+    _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
 }
 
 /// f64 相关的发射（v2.55 / v2.56）。
@@ -16746,8 +16773,19 @@ fn _iat_name(n: int) -> str {
     return ""
 }
 
+/// opcode 编号 → 名字，逗号分隔（不是 `vec[str]` —— 表太大，每个 `push`
+/// 占一个帧槽，会把这个函数顶爆，见 `_op_names_str` 的注释）。
+///
+/// **顺序必须与 `OP_*` 常量的编号严格一一对应**（第 n 项 = 编号 n 的名字），
+/// 否则 `irdump` 会把指令显示成**另一个名字** —— 比显示成 `?` 更坏：
+/// 它会主动误导排查方向。
+///
+/// v4.281：补齐了 86..91 六个（`CSUBNS` / `TRUNC` / `ALIGN` /
+/// `MEMMOVEN` / `SYSCALL` / `SYSARG`）。之前它们没有名字，`irdump` 显示成
+/// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
+/// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。
