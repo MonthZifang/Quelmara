@@ -288,6 +288,33 @@ CASES = [
     #
     # 注册后自动进入 elf_diff.py（ELF 侧逐字节对拍）与 qlmc_test（PE 侧）。
     ("fs_builtins", "tests/selfhost/s51_fs.qma"),
+    # ---- v4.256：补齐 13 个"只在 stage-0 轨道里跑"的夹具 ----
+    #
+    # 起因：`tools/dev/check_cases.py`（v4.256 新增的门禁）扫出 62 个可执行
+    # 自举夹具里有 13 个**只被 `run_native_tests.sh` 引用**，而那个脚本走的是
+    # **stage-0 native** —— 它们对 qlmc 是全盲区。
+    #
+    # 这个形状正是 v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在
+    # stage-0 脚本里）连着两版翻车的同一个根因。注册前已逐个实测
+    # stage-0 vs qlmc 的 PE 产物：13/13 逐字节一致，所以这是一次**纯扩覆盖**
+    # 的改动，不引入新的红；红了就说明有真分叉。
+    #
+    # 唯一不能进 CASES 的是 `s50_syscall`：`syscall()` 在 PE 上按设计
+    # 编译期拒绝（`--target elf` 专属），它是 ELF 侧夹具，归 `elf_diff.py`
+    # 与 `bootstrap_test.py` 管。
+    ("rt_elf", "tests/selfhost/s52_rtelf.qma"),
+    ("interp_str", "tests/selfhost/s53_interp.qma"),
+    ("strcmp", "tests/selfhost/s54_strcmp.qma"),
+    ("boolprint", "tests/selfhost/s55_boolprint.qma"),
+    ("f64lit", "tests/selfhost/s56_f64lit.qma"),
+    ("parfor", "tests/selfhost/s57_parfor.qma"),
+    ("closure", "tests/selfhost/s58_closure.qma"),
+    ("f64coerce", "tests/selfhost/s59_f64coerce.qma"),
+    ("assert_fail", "tests/selfhost/s60_assert.qma"),
+    ("str2int", "tests/selfhost/s61_str2int.qma"),
+    ("optres", "tests/selfhost/s62_optres.qma"),
+    ("strconst", "tests/selfhost/s63_strconst.qma"),
+    ("boundsfail", "tests/selfhost/s64_boundsfail.qma"),
 ]
 
 npass = 0

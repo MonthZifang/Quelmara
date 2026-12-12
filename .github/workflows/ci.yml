@@ -32,11 +32,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 门禁（改名残留 / 原创性 / 文档漂移）
+      - name: 门禁（改名残留 / 原创性 / 文档漂移 / 夹具注册）
         run: |
           python tools/dev/check_names.py
           python tools/dev/check_origin.py
           python tools/dev/check_docs.py
+          # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
+          # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
+          # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
+          python tools/dev/check_cases.py --strict
 
       - name: 基准驱动与 PE 栈预留回归
         run: |
@@ -110,11 +114,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 门禁（改名残留 / 原创性 / 文档漂移）
+      - name: 门禁（改名残留 / 原创性 / 文档漂移 / 夹具注册）
         run: |
           python tools/dev/check_names.py
           python tools/dev/check_origin.py
           python tools/dev/check_docs.py
+          # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
+          # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
+          # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
+          python tools/dev/check_cases.py --strict
 
       - name: 基准驱动与 PE 栈预留回归
         run: |
