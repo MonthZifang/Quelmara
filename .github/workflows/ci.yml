@@ -41,6 +41,11 @@ jobs:
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
           python tools/dev/check_cases.py --strict
+          # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
+          # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
+          # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
+          # 少给实参时**编译器自己崩在 vec 越界**，而测试很可能发现不了。
+          python tools/dev/check_builtin_arity.py
 
       - name: 基准驱动与 PE 栈预留回归
         run: |
@@ -104,6 +109,59 @@ jobs:
           }
           QLMC="$WINE build/qlmc.exe" python tests/rt/run_rt_test.py
 
+  # v4.271：ELF 运行时差分（stage-0 `--target native` vs qlmc `--target elf`）。
+  #
+  # 为什么单独一个 job 而不是塞进 `linux`：
+  #   * `linux` job **不构建 qlmc**（它全是 stage-0 轨道的用例），而 ELF 差分
+  #     必须有一份 qlmc 的 PE 产物当"另一侧" —— 要么在这里建，要么白跑；
+  #   * 建 qlmc 约 5–8 分钟（本地 4m57s），elf_diff 本身约 3–4 分钟；
+  #   * `linux` job 已经 30 分钟上限且塞满了 stage-0 回归，再加 10 分钟有
+  #     超时风险，且失败归因会混在一起。
+  # 单独 job：并行、自己的超时预算、红色直接指向 ELF 差分。
+  #
+  # 前置依赖：wine（qlmc 只有 PE 产物）+ build/qlmc.exe。
+  elfdiff:
+    runs-on: ubuntu-latest
+    # 预算：qlmc 冷编（本地 4m57s，2 核 runner 约 8–12 分钟）+ elf_diff
+    # （本地 3m29s）+ 装 wine（1–2 分钟）≈ 15–22 分钟。给到 40 分钟，
+    # 宁可宽一点也不要"跑一半被砍"——被砍会看起来像测试失败。
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 wine（ELF 差分要跑 qlmc 的 PE 产物）
+        run: |
+          # 回退链沿用 `linux` job 的 RT 步骤（winehq 源在 GitHub runner 上有
+          # 签名/依赖问题），并多留一档 `wine-stable`；但这里**不允许静默跳过**
+          # —— 一个被跳过的门禁等于没有，与 v4.271 的主旨相反。
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends wine64 || \
+            sudo apt-get install -y -qq --no-install-recommends wine || \
+            sudo apt-get install -y -qq --no-install-recommends wine-stable || true
+          WINE=$(command -v wine || command -v wine64 || true)
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine64/wine ] && WINE=/usr/lib/wine/wine64/wine
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine ] && WINE=/usr/lib/wine/wine
+          if [ -z "$WINE" ]; then
+            echo "::error::wine 装不上 —— ELF 差分需要它跑 qlmc 的 PE 产物，请修 CI 而不是跳过"
+            exit 1
+          fi
+          # elf_diff 用 `shutil.which("wine")`；只有 wine64 时补一个软链
+          command -v wine >/dev/null || sudo ln -sf "$WINE" /usr/local/bin/wine
+          timeout 120 wine wineboot --init || true
+          wine --version
+
+      - name: 构建 qlmc（stage-0 → PE，作为差分的"另一侧"）
+        run: |
+          python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
+            --target win -o build/qlmc.exe
+
+      - name: ELF 运行时差分（stage-0 native vs qlmc ELF）
+        run: python tests/elf_diff.py --allow-known-red
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -123,6 +181,11 @@ jobs:
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
           python tools/dev/check_cases.py --strict
+          # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
+          # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
+          # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
+          # 少给实参时**编译器自己崩在 vec 越界**，而测试很可能发现不了。
+          python tools/dev/check_builtin_arity.py
 
       - name: 基准驱动与 PE 栈预留回归
         run: |
