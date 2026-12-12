@@ -140,7 +140,12 @@ def main():
             a = os.path.join(OUT, "eq_s1.exe")
             b = os.path.join(OUT, "eq_s2.exe")
             oka, _, _ = build(stage1, src, a)
-            okb, _, _ = build(stage2, src, b)
+            # v4.289 P0 止血：**stage-2/3 在 -j>1 下会崩或静默产出错产物**
+            # （100 次 -j4 编 sse_demo：79 对 / 7 崩 / 14 静默错；
+            #  仅 qlmc 自举的 stage-2/3 有，stage-1 是 0/100）。
+            # [2] 的语义是"比产物字节"，必须用**顺序编译**，
+            # 否则这条门禁自己就会随机红/随机绿。见 docs/06-status.md。
+            okb, _, _ = build(stage2, src, b, j=1)
             if not oka and not okb:
                 # v4.232：**两侧都编不过 = 平台边界，不是回归**。
                 #
@@ -170,7 +175,9 @@ def main():
         bad = os.path.join(OUT, "bad_syntax.qma")
         with open(bad, "w", encoding="utf-8") as f:
             f.write("fn main() {\n    let x = \n}\n")
-        r = run(_exe_runner(stage2) + ["build", bad, "-o", os.path.join(OUT, "bad.exe")])
+        # v4.289：同样用 -j1（stage-2 的 -j>1 不可信，见上）。
+        r = run(_exe_runner(stage2) + ["build", bad, "-j", "1",
+                                       "-o", os.path.join(OUT, "bad.exe")])
         ok_err = r.returncode == 2 and "期望表达式" in (r.stdout + r.stderr)
         print(f"[2.5] stage-2 错误路径干净退 2：{'PASS' if ok_err else 'FAIL'}"
               f"（rc={r.returncode}）")
