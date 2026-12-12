@@ -676,6 +676,57 @@ def main():
         bad(f"内建合法实参个数被误伤：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
 
+    # ---- sleep_ms 大正整数（会睡满，不能进 CASES）----
+    # v4.270：`sleep_ms(2^32)` 在 PE 上按 DWORD **截断**成 `Sleep(0)`
+    # → 立即返回；ELF 的 `nanosleep` 是 int64 秒 → 真睡 49.7 天 → 超时。
+    # 同一份源码两侧行为相反（分叉 ⑭）。修法是 PE 分块睡满（块
+    # `0xFFFFFFFE`），**不设上限、不钳位** —— 语义是"要睡满就睡满"。
+    #
+    # **判据必须是超时**：`timeout 5` 杀掉进程（`TimeoutExpired`），
+    # 且被杀之前 stdout 不能有 `done`。所以本夹具**不能进 CASES**
+    # （CASES 的判据是"跑完 + 逐字节相同"，超时即 FAIL），在这里单独跑。
+    # **两个编译器都必须超时** —— 只测一侧等于没测"两侧一致"。
+    #
+    # 再补一条 `0xFFFFFFFF` 边界：它恰好是 `INFINITE` 特殊值。修法用
+    # `0xFFFFFFFE` 当块，循环条件 `m > C` 保证余数 `m <= C`，所以
+    # `0xFFFFFFFF` 在数学上不可能到达 `Sleep`。注意**行为判据区分不出**
+    # "睡 49.7 天"与"`Sleep(INFINITE)` 永久挂死"（5 秒窗口里都是超时）——
+    # "永不传 0xFFFFFFFF"由 IR 静态核对保证（见 v4.270 CHANGELOG）。
+    print("== sleep_ms 大正整数（会睡满，不能进 CASES） ==")
+    sleep_huge_cases = [
+        ("s89_sleep_huge", os.path.join(ROOT, "tests/selfhost/s89_sleep_huge.qma")),
+    ]
+    inf_src = os.path.join(BUILD, "sleep_infinite.qma")
+    with open(inf_src, "w", encoding="utf-8") as f:
+        f.write('fn main() {\n    sleep_ms(4294967295)   // 0xFFFFFFFF = INFINITE\n'
+                '    print("done")\n}\n')
+    sleep_huge_cases.append(("sleep_infinite", inf_src))
+    for cname, csrc in sleep_huge_cases:
+        outs = {}
+        for tag, argv in (
+                ("stage0", [PY, CLI, "build", csrc, "--target", "win"]),
+                ("qlmc", _exe_runner(QLMC) + ["build", csrc, "--target", "win"])):
+            out = os.path.join(BUILD, f"sleep_huge_{cname}_{tag}.exe")
+            r = subprocess.run(argv + ["-o", out], cwd=ROOT,
+                               capture_output=True, text=True)
+            if r.returncode != 0 or not os.path.exists(out):
+                bad(f"{cname}: {tag} 构建失败：{(r.stdout + r.stderr)[-200:]}")
+                continue
+            outs[tag] = out
+        if len(outs) != 2:
+            continue
+        for tag, out in outs.items():
+            try:
+                r = subprocess.run(_exe_runner(out), capture_output=True, timeout=5)
+                bad(f"{cname}: {tag} 没有睡满（rc={r.returncode}，期望超时）"
+                    f" stdout={r.stdout[:60]!r}")
+            except subprocess.TimeoutExpired as ex:
+                if b"done" in (ex.stdout or b""):
+                    bad(f"{cname}: {tag} 超时前已打印 done"
+                        f"（stdout={(ex.stdout or b'')[:60]!r}）")
+                else:
+                    ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
+
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
         out0 = os.path.join(BUILD, f"qlmc_{name}_stage0.exe")
