@@ -1,0 +1,151 @@
+// s90_enum_ret.qma —— 函数返回 enum（经 match）+ 结果赋给局部变量（v4.278）
+//
+// 缺陷（修前 qlmc）：`return match l { ... }` 里 match 表达式的**聚合结果**
+// 被当成变量本身返回，少了取址（`OP_ADDRV`）—— 下游 `RETAGG`/`COPY` 把区域
+// 首字（enum 的 tag，例如 1）当成地址去解引用：
+//   PE  : page fault on read access to 0x1
+//   ELF : SIGSEGV（无输出）
+// stage-0 一直是对的。根因与修法见 docs/versions/v4.278/CHANGELOG.md。
+//
+// 判据：stdout 与退出码逐字节 == 另一侧（PE 与 ELF 四格一致）。
+// 覆盖（形状覆盖，不只功能覆盖）：
+//   [1] 最小复现：单次 `l = return_enum(l)`（match 返回 enum）
+//   [2] while 循环里反复赋值（= examples/traffic_light.qma 的形状）
+//   [3] 带载荷 enum（int / str 载荷），match 返回另一个变体
+//   [4] 通配 `_` 分支返回形参本身（en 经形参传入再返回）
+//   [5] match 结果**直接当值**用（不经过赋值/let）
+//   [6] `vec[Enum]` 存进去再 get / pop 取回
+//   [7] 链式：返回 enum 的函数结果再喂给返回 enum 的函数
+//   [8] 对照（一直正确，防回归）：标量 match（int / str / bool）
+module s90
+
+enum Light {
+    Red
+    Green
+}
+
+enum Cmd {
+    Stop
+    Add(n: int)
+    Tag(s: str)
+}
+
+fn next(l: Light) -> Light {
+    return match l {
+        Light.Red => Light.Green
+        Light.Green => Light.Red
+    }
+}
+
+fn via_param(l: Light) -> Light {
+    return match l {
+        _ => l
+    }
+}
+
+fn pick(c: Cmd) -> Cmd {
+    return match c {
+        Cmd.Stop => Cmd.Add(n: 7)
+        Cmd.Add(n) => Cmd.Tag(s: "ab")
+        _ => Cmd.Stop
+    }
+}
+
+fn cmd_code(c: Cmd) -> int {
+    return match c {
+        Cmd.Add(n) => n
+        Cmd.Tag(s) => len(s)
+        _ => 0
+    }
+}
+
+fn light_code(l: Light) -> int {
+    return match l {
+        Light.Red => 1
+        _ => 2
+    }
+}
+
+// [8] 标量 match 对照（int / str / bool）
+fn scalar_match(n: int) -> int {
+    return match n_as_light2(n) {
+        Light.Red => n * 10
+        _ => n + 100
+    }
+}
+
+fn kind(l: Light) -> str {
+    return match l {
+        Light.Red => "r"
+        _ => "g"
+    }
+}
+
+fn n_as_light2(n: int) -> Light {
+    if n > 0 {
+        return Light.Green
+    }
+    return Light.Red
+}
+
+fn main() {
+    // [1] 最小复现：函数返回 enum（经 match）+ 赋值回局部
+    let mut l = Light.Red
+    l = next(l)
+    assert(light_code(l) == 2, "[1] 单次返回 enum：Red -> Green")
+    print("once ok")
+
+    // [2] while 里反复（traffic_light 的形状）
+    let mut k = 0
+    let mut m = Light.Red
+    while k < 5 {
+        m = next(m)
+        k = k + 1
+    }
+    assert(light_code(m) == 2, "[2] 5 次翻转后停在 Green")
+    print("loop ok")
+
+    // [3] 带载荷 enum 经 match 返回（int / str 载荷）
+    let c0 = pick(Cmd.Stop)
+    assert(cmd_code(c0) == 7, "[3] Stop -> Add(7)")
+    let c1 = pick(c0)
+    assert(cmd_code(c1) == 2, "[3] Add(7) -> Tag(\"ab\")，载荷长度 2")
+    let c2 = pick(c1)
+    assert(cmd_code(c2) == 0, "[3] Tag -> Stop")
+    print("payload ok")
+
+    // [4] 经形参传入再返回（通配分支返回形参本身）
+    let l2 = via_param(Light.Green)
+    assert(light_code(l2) == 2, "[4] 形参传入再返回保留值")
+    let l3 = via_param(Light.Red)
+    assert(light_code(l3) == 1, "[4] 形参传入再返回保留值（Red）")
+    print("param ok")
+
+    // [5] match 结果直接当值用（不赋值/不 let）
+    assert(light_code(next(Light.Red)) == 2, "[5] 结果直接传给另一个函数")
+    print("direct ok")
+
+    // [6] vec[Light]：push / get / pop
+    let v = vec[Light].new(4)
+    v.push(Light.Red)
+    v.push(next(Light.Red))
+    assert(light_code(v.get(0)) == 1, "[6] vec get(0) = Red")
+    assert(light_code(v.get(1)) == 2, "[6] vec get(1) = Green")
+    let p = v.pop()
+    assert(light_code(p) == 2, "[6] vec pop = Green")
+    print("vec ok")
+
+    // [7] 链式：next(next(Red)) -> Red
+    assert(light_code(next(next(Light.Red))) == 1, "[7] 链式两次翻转回 Red")
+    print("chain ok")
+
+    // [8] 标量 match 对照（防回归）：match 的常用形态本来就对
+    assert(scalar_match(1) == 101, "[8] n=1 -> n_as_light=Green -> n+100")
+    assert(scalar_match(0) == 0, "[8] n=0 -> Red -> n*10")
+    assert(len(kind(Light.Green)) == 1, "[8] str 类型 match（经函数返回）")
+    assert(kind(Light.Green) == "g", "[8] str 类型 match 值正确")
+    assert(kind(Light.Red) == "r", "[8] str 类型 match（Red）")
+    print("scalar ok")
+
+    print("s90 enum_ret ok")
+}

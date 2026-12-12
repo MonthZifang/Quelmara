@@ -444,6 +444,17 @@ CASES = [
     # 夹具把"两连 / 三连 / 区间缩小 / spawn+赋值+parfor / label 对照 / 纯语句对照"
     # 都内联在 main 里（形状覆盖，不只功能覆盖）。
     ("parfor_twice", "tests/selfhost/s88_parfor_twice.qma"),
+    # v4.278：**函数返回 enum（经 match）+ 结果赋回局部变量 → qlmc 崩溃**。
+    # 根因：`_lower_expr` 的 `E_MATCH` 分支返回的是 match 结果临时变量本身，
+    # 少了 `OP_ADDRV` —— 违反"聚合值 = 区域地址"的约定。下游 `RETAGG`/`COPY`
+    # 就把区域首字（enum tag，例如 1）当成地址解引用：
+    #   PE  : page fault on read access to 0x1；ELF : SIGSEGV（零输出）。
+    # 类型推断本身是对的（帧大小/`RETAGG imm=16` 可证），错的只是返回值取址。
+    # **必须是差分用例**：崩/不崩在纯计算里没有诊断，只有逐字节对拍能抓。
+    # 夹具覆盖：单次返回 / while 反复 / 带载荷（int·str）/ 通配 / 形参往返 /
+    # match 结果直接当值 / vec[Enum] get·pop / 链式，另含标量 match 对照组
+    # （`s5_enum` 的 10 处 match 全是标量结果，从未覆盖聚合这条路径 —— 见 CHANGELOG）。
+    ("enum_ret", "tests/selfhost/s90_enum_ret.qma"),
 ]
 
 npass = 0

@@ -8273,6 +8273,26 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         let ty = _ty_of_expr(fc, fc.nodes.get(nd.b).c)
         let d = _new_var(fc, -1, ty)
         _lower_match(fc, nid, d, fc.cells.get(C_EP))
+        // v4.278：**聚合类型的 match 表达式必须返回"区域地址"，不能返回变量本身**。
+        //
+        // 聚合值在 qlmc 的约定是"值 = 区域地址"（`E_VAR` 对聚合变量、
+        // `E_STRUCTLIT`、`E_ENUMCTOR` 都 `OP_ADDRV` 出一个地址 vreg 再 return）。
+        // 这里以前直接 `return d`：d 是 `_new_var` 出来的聚合变量（2 槽区域），
+        // 它的"值"在 IR 里并没有定义——下游一旦把它当值用（`RETAGG` / `COPY`），
+        // 就会把**区域首字**（enum 的 tag，比如 1）当成地址去解引用。
+        //
+        // 实测（v4.277 及以前）：
+        //   fn next(l: Light) -> Light { return match l { ... } }
+        // 的 IR 是 `MOV t ← d`（搬走 tag=1）→ `RETAGG t, 16`（从地址 1 读 16 字节）
+        // → PE `page fault read 0x1` / ELF SIGSEGV。**类型推断本身是对的**
+        // （d 确实按 16 字节聚合分配），错的只是返回值少了取址。
+        // 标量 match（结果 int/str/f64）仍直接返回变量 —— 与 `E_VAR` 标量同口径。
+        if _ty_is_agg(ty) {
+            let a = _vnew(fc)
+            fc.vty.set(a, ty)
+            _ir_emit(fc, OP_ADDRV, a, 0, 0, -fc.vloc.get(d) - 1)
+            return a
+        }
         return d
     }
     if nd.op == E_FIELD || nd.op == E_INDEX {

@@ -8930,3 +8930,70 @@ RFC 2606 的 `.invalid` 之所以可移植，是因为它的"保证"来自**标�
 > 修法（v4.274）：`badhost`（DNS 失败）→ **`badconn`（连接被拒）** ——
 > `tcp_connect("127.0.0.1", 1)`，端口 1 上没有监听者 → `ECONNREFUSED`，
 > **全平台一致**，与 v4.262 的 `s83` 同一判据。`badlabel` 保持 POSIX-only。
+
+---
+
+## v4.278 — 聚合类型的 `match` 表达式少了取址：函数返回 enum 崩溃
+
+```quelmara
+enum Light { Red  Green }
+fn next(l: Light) -> Light {
+    return match l { Light.Red => Light.Green  Light.Green => Light.Red }
+}
+fn main() { let mut l = Light.Red  l = next(l)  print("once ok") }
+```
+
+| | stage-0 | qlmc 改前 |
+|---|---|---|
+| PE | `once ok` ✅ | **page fault `read 0x1`** |
+| ELF | `once ok` ✅ | **SIGSEGV、零输出** |
+
+**最小化**（无需载荷、无需循环）：触发点就是 **「函数里 `return match` 一个 enum」**。
+`let l2 = next(l)` / 赋值 / `print(match …)` 三种用法**全崩** ⇒ 收口点在 `E_MATCH`，
+不在调用方或赋值处。
+
+### 根因：违反「聚合值 = 区域地址」约定
+
+`_lower_expr` 的 `E_MATCH` 分支返回 match 结果临时变量**本身**，而不是它的**区域地址**。
+对照 `E_VAR`（聚合变量）/ `E_STRUCTLIT` / `E_ENUMCTOR` —— 它们都 `return` 一个
+`OP_ADDRV` 出来的地址 vreg，**只有 `E_MATCH` 漏了这一步**。
+
+IR 证据：
+
+```
+arm 写 tag:  ADDRV imm=3; CONST 1; STORE     ; 把 tag 写进 d 的区域
+MOV 17 ← 5                                    ; 把 d 的**首字**（= tag 1）当成值搬走
+RETAGG 17, 16                                 ; 把 1 当地址解引用 16 字节 → page fault
+```
+
+**修法：`_ty_is_agg(ty)` 为真时补一条 `OP_ADDRV` 再返回。标量 match 一行未动。**
+
+### 与 v4.263 的关键区别（同一个症状、不同的病根）
+
+| | v4.263（`let c = vec[Struct].pop()`） | v4.278（`E_MATCH`） |
+|---|---|---|
+| 帧大小 | **96B**（struct 要 104B，少一个槽） | **72B，两侧相同** |
+| `RETAGG/C OPY imm` | 无 `COPY 16` | `RETAGG imm=16` 正确 |
+| 病根 | **类型推断丢类型**（`TY_INT`） | **推断正确、取值约定错**（少取址） |
+
+**先分清"推断错"还是"取值约定错"再动手**，是这次省时间的关键 ——
+同一个症状（聚合值坏了）有两个完全不同的病根，修错地方会白改一天。
+
+### 为什么 `s5_enum` 没抓到
+
+它有 10 处 `match`，**结果全是 int/str**（`print(match … { => rate*3 })`、
+`let x = match … { => n+1 }`）。**聚合类型的 `match` 表达式从来没被当值用过。**
+
+> 这是"形状覆盖 vs 功能覆盖"的第三次（v4.269 两连 parfor、v4.254 `s51_fs`）。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `examples/traffic_light.qma`（发现源头） | **PE 与 ELF 均跑通且与 stage-0 逐字节一致**（修前第一步 `next()` 就崩） |
+| 完整形状（载荷 int·str / 通配 / 形参往返 / while / `vec[Light]` get·pop / 链式 / match 直接当值） | **PE+ELF 四格全 PASS** |
+| 新夹具 `s90_enum_ret` | 四格一致；**改前必红**：基线 qlmc → PE rc=5 / ELF rc=139 |
+| 零回归字节 | 83 个可比 selfhost 夹具中 **82 个产物逐字节相同**（唯一不同是 `s90` 本身）；`s5_enum` / `s2_assert` / `s1_basics` 与基线**完全相同** |
+| `qlmc_test` | **PASS=240 FAIL=0** |
+| `std -lib` / selfhost 全编 | **70/70** / 83 通过（`s50_syscall` 平台性拒绝） |
+| `bootstrap --strict` | PASS：产物 **83/83 逐字节一致**、**不动点成立** |
