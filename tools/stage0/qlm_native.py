@@ -3790,9 +3790,31 @@ class Lower:
             # sleep_ms(ms)：线程挂起指定毫秒（v1.16）。
             # Windows：kernel32.Sleep(ms)；Linux：nanosleep(timespec{ms/1000,
             # (ms%1000)*1e6}, 0)，timespec 用帧槽 2 字。
+            #
+            # v4.266：**负数钳到 0**（语言层语义，见 docs/02-language.md §7.4）。
+            # 修前两侧都是"碰巧"无害/有害：Windows 的 Sleep 收 DWORD，
+            # `-1` → 0xFFFFFFFF = INFINITE，进程**永久挂死**、无诊断；
+            # Linux 的 `-1/1000` 截断成 0、`-1%1000` = -1 → nanosleep 收到
+            # 负 tv_nsec 返回 -EINVAL，立即返回（错误码被忽略）。后者是
+            # **靠整除截断碰巧对**，不是显式语义，改精度就会再坏。
+            # 钳位在两侧共用同一段：拷一份到新 vreg 再条件清零 —— 不能原地
+            # 改 `ms`，它可能是调用方变量的 vreg（`let x = -1; sleep_ms(x)`
+            # 会把 x 也改成 0）。
             if len(e[2]) != 1:
                 raise SyntaxError("sleep_ms(ms) 需要一个实参")
             ms = self.eval(e[2][0], fn, env)
+            if isinstance(ms, tuple) and ms and ms[0] == "imm":
+                # 编译期常量：直接钳，不产生任何运行期指令
+                if ms[1] < 0:
+                    ms = ("imm", 0)
+            else:
+                mv = fn.new_v()
+                fn.emit("mov", mv, ms)
+                l_nneg = fn.label("sleepnneg")
+                fn.emit("jcc", "ge", mv, ("imm", 0), l_nneg)
+                fn.emit("mov", mv, ("imm", 0))
+                fn.emit("label", l_nneg)
+                ms = mv
             if self.platform == "windows":
                 fn.emit("winapi", None, "Sleep", [ms])
             else:

@@ -411,6 +411,14 @@ CASES = [
     # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
     # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
     ("cores", "tests/selfhost/s85_cores.qma"),
+    # v4.266：`sleep_ms(负数)` 在 **PE** 上等价 `Sleep(0xFFFFFFFF)` = `INFINITE`
+    # —— 进程**永久挂死**、无输出、无诊断、不占 CPU；而 ELF 靠 `ms/1000`
+    # 的整除截断"碰巧"立即返回（负 `tv_nsec` → -EINVAL，错误码被忽略）。
+    # 语言层语义定为**负数钳到 0**（不是 fail-fast）：时序原语里"算出的
+    # 超时值为负"是正常边界条件，把它变成进程退出会让边界值变崩溃。
+    # 夹具用 `wall_ms()` 量**实际**耗时并断言 < 100 ms —— 只看打印值区分不出
+    # "钳到 0"与"钳成某个大值"；另外钉住"钳位不得污染源变量"。
+    ("sleep_negative", "tests/selfhost/s87_sleep_negative.qma"),
 ]
 
 npass = 0

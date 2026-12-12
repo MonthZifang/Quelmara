@@ -20874,6 +20874,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     //
     // 与 thread_yield 的区别：yield 是"让出时间片、立刻可能回来"，
     // sleep 是"至少等这么久"。`std/sync` 的退避等待用它。
+    //
+    // v4.266：**负数钳到 0**（语言层语义，`docs/02-language.md` §7.4）。
+    // 钳位逻辑放在两个后端的 helper 里，不在这里做 —— `_lower_builtin`
+    // 的帧贴着 416 槽上限（§4.1），多两个局部变量就编不过自己。
     if bn == "sleep_ms" {
         let ms = _lower_expr(fc, nd.b)
         // v4.235：ELF 侧走 `nanosleep`(35)。参数是一个 `timespec`
@@ -20883,14 +20887,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         if fc.target == 1 {
             return _bi_sleep_ms_elf(fc, ms)
         }
-        _ir_emit(fc, OP_ARG, 0, ms, 0, 0)
-        let sr = _vnew(fc)
-        fc.vty.set(sr, TY_INT)
-        _ir_emit(fc, OP_CALLIAT, sr, 0, 0, I_SLEEP)
-        let sd = _vnew(fc)
-        fc.vty.set(sd, TY_INT)
-        _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
-        return sd
+        return _bi_sleep_ms_pe(fc, ms)
     }
     // v3.47：mem_load_acq(addr) -> int / mem_store_rel(addr, v) -> 0
     //
@@ -23946,6 +23943,38 @@ fn _bi_thread_yield_elf(fc: FnCtx) -> int {
     return yz
 }
 
+/// `sleep_ms(ms)` 的 **PE** 实现：`Sleep`。
+///
+/// ## v4.266：**负数钳到 0**（语言层语义，见 `docs/02-language.md` §7.4）
+///
+/// `Sleep` 收的是 DWORD；负数传进去会被当成 `0xFFFFFFFF` = `INFINITE`，
+/// 进程**永久挂死**且没有任何诊断 —— 是最坏的失败模式。负数在工程上
+/// 通常表示"不睡"，所以钳到 0（= 让出时间片立即返回），而不是 fail-fast。
+///
+/// **必须先拷一份再钳**：`ms` 可能是调用方变量的 vreg，直接改会污染
+/// 源变量（`let x = -1; sleep_ms(x); print(x)` 会打出 0）。
+///
+/// **为什么单独成函数**：`_lower_builtin` 的帧贴着 416 槽上限（§4.1），
+/// 内联这段会多两个局部变量、自举 stage-2 就编不过自己。
+fn _bi_sleep_ms_pe(fc: FnCtx, ms: int) -> int {
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_MOV, m, ms, 0, 0)
+    let z = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, m, z, lok)      // m >= 0 → 跳过
+    _ir_emit(fc, OP_MOV, m, z, 0, 0)            // 负数 → 0
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    _ir_emit(fc, OP_ARG, 0, m, 0, 0)
+    let sr = _vnew(fc)
+    fc.vty.set(sr, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, sr, 0, 0, I_SLEEP)
+    let sd = _vnew(fc)
+    fc.vty.set(sd, TY_INT)
+    _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
+    return sd
+}
+
 /// `sleep_ms(n)` 的 ELF 实现：`nanosleep`(35)。
 ///
 /// 参数是一个 `timespec`（`tv_sec:8` + `tv_nsec:8`），在堆上开 16 字节再填。
@@ -23954,8 +23983,25 @@ fn _bi_thread_yield_elf(fc: FnCtx) -> int {
 ///
 /// 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的 IAT 表里
 /// 没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
+///
+/// ## v4.266：**负数钳到 0**
+///
+/// 修前负数"碰巧"无害：`-1/1000` 截断成 0、`-1%1000` = -1 → 传进
+/// `nanosleep` 的 `tv_nsec = -1000000`，内核返回 **-EINVAL**（立即返回，
+/// 错误码被忽略）。但这是**靠截断碰巧对**，不是显式语义 —— 一旦有人把
+/// `/1000` 改成四舍五入或改成纳秒精度就又坏了。这里显式钳位，与 PE 侧
+/// 同口径（`_bi_sleep_ms_pe`）。
 fn _bi_sleep_ms_elf(fc: FnCtx, ms: int) -> int {
-    let msp = _pin(fc, ms)
+    // 先拷一份再钳：`ms` 可能是调用方变量的 vreg，不能原地改。
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_MOV, m, ms, 0, 0)
+    let zc = _const_v(fc, 0)
+    let lok0 = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, m, zc, lok0)    // m >= 0 → 跳过
+    _ir_emit(fc, OP_MOV, m, zc, 0, 0)           // 负数 → 0
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok0)
+    let msp = _pin(fc, m)
     let sz = _const_v(fc, 16)
     _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
     let ts = _vnew(fc)
