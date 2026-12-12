@@ -17249,11 +17249,18 @@ fn _gen_zero(ctx: Ctx) {
     let p1 = _jcc(code, 0x85)              // jnz .qloop
     _addfix(ctx.fixes, p1, lqloop, 1)
     // ===== 尾部 and rcx,7 =====
+    //
+    // v4.288：**标签必须打在 `and rcx,7` 之前**！8 字节段的"没有整块"分支
+    // （`jz .bytail`，目标是 lb）原来**跳过**了这条掩码，于是尾部按 `rcx`
+    // （= 剩余全部字节数）而不是 `rcx & 7` 清零 —— n 是 16 的倍数时正好
+    // **清 2n**（如 n=32 清 64）。实测把 slab 槽 0 的 32 字节清零连带抹掉
+    // 了槽 1 的自由链 next 指针（t41_mem_lib「slab 顺序分配」），以及
+    // `mem_copy(q,p,37)` 越界多写 32 字节踩坏堆头（t40_mem「free list reuse」）。
+    _setlab(labs, code, lb)
     _b(code, 0x48)
     _b(code, 0x83)
     _b(code, 0xE1)
     _b(code, 0x07)
-    _setlab(labs, code, lb)
     _b(code, 0x48)                         // test rcx, rcx
     _b(code, 0x85)
     _b(code, 0xC9)
@@ -25991,12 +25998,17 @@ fn _gen_memcpy(ctx: Ctx) {
     let p1 = _jcc(code, 0x85)              // jnz .qloop
     _addfix(ctx.fixes, p1, lq, 1)
     // --- 尾部：rcx &= 7 ---
+    //
+    // v4.288：**标签 lb 必须打在掩码之前** —— `jz .bytail`（没有整 qword 时）
+    // 跳到 lb 会跳过 `and rcx,7`，于是尾部按 n 而不是 n&7 逐字节搬，
+    // n>=8 时**多搬 n 字节**（37 → 搬 69），越界踩坏相邻堆块。
+    // 这就是 t40_mem「free list reuse」失败的来源。
+    _setlab(labs, code, lb)
     _b(code, 0x48)                         // and rcx, 7
     _b(code, 0x83)
     _b(code, 0xE1)
     _b(code, 0x07)
     // --- 字节循环 ---
-    _setlab(labs, code, lb)
     _b(code, 0x48)                         // test rcx, rcx
     _b(code, 0x85)
     _b(code, 0xC9)

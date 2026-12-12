@@ -504,6 +504,11 @@ CASES = [
     # 自检抓（`run_win_tests.py::case_opt_check`，t64_math 是实测触发点）；
     # 本夹具钉的是这两条路径的**行为**（拷贝链/分支/f64 双消费）。
     ("opt_copy_use", "tests/selfhost/s93_opt_copy_use.qma"),
+    # v4.288：`mem_zero`/`mem_copy` 的运行时例程把**尾部掩码 `and rcx,7` 写在
+    # 标签之后**，"没有整块"的 jz 跳过掩码 → `mem_zero` 在 n 为 16 的倍数时
+    # 清 2n、`mem_copy` 在 n>=8 时多搬 n 字节（37 → 69，越界踩坏堆块）。
+    # 本夹具逐字节钉边界（第 n 字节必须原样保留）。
+    ("zero_copy_len", "tests/selfhost/s94_zero_copy_len.qma"),
 ]
 
 
