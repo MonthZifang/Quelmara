@@ -53,9 +53,20 @@ PORT = 39520
 NEG_TIMEOUT = 20.0
 
 # 负例模式 → 名字含义（夹具按 argv[0] 分流）
+# 负例模式 → (名字含义, 平台限制)
+#
+# **`badlabel` 是平台相关的，不是可移植断言**（v4.273 修）：
+# 80 字节单标签在 Linux 的 `getaddrinfo` 上直接判格式错（EAI_NONAME），
+# 但 **Windows 的 `GetAddrInfoA` 会接受它**（实测 rc=0，走了成功路径）——
+# Windows CI 因此红过一次。所以这一条只在 POSIX 上断言，Windows 上记 SKIP
+# 并把"超长 DNS 标签的解析行为 PE/ELF 不一致"作为平台差异登记
+# （`07-gaps.md` §7.61 ⑮）。
+#
+# `badhost`（`invalid.invalid`）是 RFC 2606 保留 TLD，**全平台保证 NXDOMAIN**，
+# 所以它是可移植的。
 NEG_MODES = [
-    ("badhost", "invalid.invalid：RFC 2606 保留 TLD，保证 NXDOMAIN"),
-    ("badlabel", "80 字节单标签：超过 DNS 标签上限 63，getaddrinfo 直接判格式错"),
+    ("badhost", "invalid.invalid：RFC 2606 保留 TLD，保证 NXDOMAIN", None),
+    ("badlabel", "80 字节单标签：超过 DNS 标签上限 63，getaddrinfo 直接判格式错", "posix"),
 ]
 
 PASS = 0
@@ -299,7 +310,11 @@ def main():
         build_qlmc(qlmc, EXE)
         build_stage0(EXE_S0)
         # 负例先跑（不需要服务端；两个坏名字都在解析阶段失败）
-        for mode, why in NEG_MODES:
+        for mode, why, only_on in NEG_MODES:
+            if only_on == "posix" and os.name == "nt":
+                # 平台相关用例：Windows 的 GetAddrInfoA 不按 Linux 的口径拒绝
+                ok(f"{mode}（POSIX-only）：Windows 上跳过 —— 见 07-gaps §7.61 ⑮")
+                continue
             check_negative(mode, "qlmc 侧", EXE, mode, why)
             check_negative(mode, "stage-0 侧", EXE_S0, mode, why)
         rc = run_positive(EXE)
