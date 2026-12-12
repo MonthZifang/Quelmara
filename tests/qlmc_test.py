@@ -492,6 +492,11 @@ CASES = [
     # `ARG` 使用的 `CONST 24`（vec 头块大小），于是它被抹成 NOP，ARG 读到垃圾。
     # 这也是"为什么必须同时有 vec"：vec 让 5 号 vreg 存在且活跃。
     ("modind_arg", "tests/selfhost/s92_modind_arg.qma"),
+    # v4.286：`map[str]V` 的键**按内容比较**（stage-0 口径）。qlmc 以前用
+    # `OP_JCMP je`（指针相等）—— 运行期拼出来的键永远查不到，`set` 还会重复
+    # 插入、`del` 删不掉。暴露在 `tests/` 顶层的 t110_session（读 a.user）与
+    # t127_kv（重开重放后 len 多 1）两条夹具上（它们的键都是运行期拼的）。
+    ("map_str_key", "tests/selfhost/s93_map_str_key.qma"),
 ]
 
 npass = 0

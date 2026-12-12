@@ -1,0 +1,75 @@
+// s93_map_str_key —— `map[str]V` 的键必须按**内容**比较（v4.286）
+//
+// ## 被钉住的 bug
+//
+// qlmc 的 `map` 是线性探测表，`_map_slot_of` 里用 `OP_JCMP je` 比较键 ——
+// 对 `str` 键那就是**指针相等**。于是：
+//   * 只有互相内联的**同一个字面量**才匹配；
+//   * 运行期拼出来的键（`sid + "\x1f" + key`）永远查不到；
+//   * `set` 会为内容相同的键**重复插入**、`del` 删不掉、`get` 走 fail-fast。
+//
+// stage-0 的口径是**内容比较**（`docs/07-gaps.md` §1「map[K]V … str 走内容
+// 语义」；`tools/stage0/qlm_native.py` 的 `__map_set/__map_get` 也是内容）。
+// 症状在 t110_session（读 a.user）、t127_kv（重开重放后 len 多 1）两条
+// `tests/` 顶层夹具上暴露 —— 它们的键都是运行期拼的。
+//
+// 修法：`_map_slot_of` 用键表达式的 vty 判断 str，改用 `RT_EQ` 内容比较；
+// 并且 `set`/`del` 必须把**未 pin** 的键传进去（`_pin` 只搬值不搬类型）。
+//
+// ## 判据
+//
+// 1) 运行期拼的键能查到等价字面量、反之亦然；
+// 2) 两个独立构造的同内容键命中同一槽（覆盖写而不是重复插入）；
+// 3) `del` 用运行期键也能删掉；
+// 4) `substr` 解析出来的键（= t127 重放路径）同样能 has/del；
+// 5) `int` 键不受影响（标量键仍走整数比较）。
+module s93_map_str_key
+
+/// 拼组合键：模拟 session/kv 那种 `sid + "\x1f" + key`
+fn key_of(sid: str, k: str) -> str {
+    return sid + "\x1f" + k
+}
+
+fn main() {
+    let m = map[str]int.new()
+    let k = key_of("s1", "user")
+    m.set(k, 7)
+    // 1) 运行期键 ↔ 等价字面量
+    assert(m.has("s1\x1fuser"), "has literal")
+    assert(m.get("s1\x1fuser") == 7, "get literal")
+
+    // 2) 另一个独立构造的同内容键
+    let k2 = key_of("s1", "user")
+    assert(m.has(k2), "has fresh key")
+    assert(m.get(k2) == 7, "get fresh key")
+
+    // 3) 覆盖写不能重复插入
+    m.set(k2, 9)
+    assert(len(m) == 1, "len 1 after overwrite")
+    assert(m.get("s1\x1fuser") == 9, "overwritten")
+    assert(m.get(k) == 9, "overwritten via old key")
+
+    // 4) del 用运行期键
+    let k3 = key_of("s1", "user")
+    m.del(k3)
+    assert(len(m) == 0, "len 0 after del")
+    assert(!m.has("s1\x1fuser"), "has after del")
+
+    // 5) substr 解析出来的键（t127 的重放路径）
+    let m2 = map[str]str.new()
+    m2.set("n", "42")
+    let parsed = substr("znz", 1, 1)
+    assert(parsed == "n", "parsed key")
+    assert(m2.has(parsed), "substr key has")
+    assert(m2.get(parsed) == "42", "substr key get")
+    m2.del(parsed)
+    assert(len(m2) == 0, "substr key del")
+
+    // 6) 标量键不受影响
+    let m3 = map[int]int.new()
+    m3.set(5, 55)
+    assert(m3.has(5), "int key has")
+    assert(m3.get(5) == 55, "int key get")
+
+    print("map str key ok")
+}
