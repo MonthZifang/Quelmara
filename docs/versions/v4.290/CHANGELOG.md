@@ -1,7 +1,9 @@
-# v4.288 — `mem_zero` 清 2n 字节 / `mem_copy` 多搬 n 字节（尾部掩码被跳过）
+# v4.290 — `mem_zero` 清 2n 字节 / `mem_copy` 多搬 n 字节（尾部掩码被跳过）
 
 - 日期：2026-12-12
-- 版本：v4.288（base `b612a55` = v4.287）
+- 版本：v4.290（base `b612a55` = v4.287）
+  > 版本号说明：本版原定 **v4.290**，因 v4.289（并行编译 P0 止血）先推送，
+  > 按推送顺序让位改成 **v4.290**；代码内容与原计划完全一致。
 - 任务：**统一核心** —— 扫 v4.284 `cases_cover.py` 的下一批候选，修真分叉。
 - 影响面：`bootstrap/qlmc/qlmc.qma`（`_gen_zero` / `_gen_memcpy` 的标签顺序）、
   新夹具 `tests/selfhost/s94_zero_copy_len.qma`、`tests/qlmc_test.py`（`CASES` 追加）、

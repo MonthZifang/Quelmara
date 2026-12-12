@@ -1,4 +1,4 @@
-// s94_zero_copy_len —— `mem_zero` / `mem_copy` 必须**只碰 n 字节**（v4.288）
+// s94_zero_copy_len —— `mem_zero` / `mem_copy` 必须**只碰 n 字节**（v4.290）
 //
 // ## 被钉住的 bug
 //

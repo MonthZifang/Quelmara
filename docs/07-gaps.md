@@ -4446,7 +4446,7 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 - qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
   而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。
 
-### 7.62 🟡 待修（v4.288 登记）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
+### 7.62 🟡 待修（v4.290 登记）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
 
 `t40_mem` 有一条 `assert(b == a, "free list reuse")`：`mem_free(a, 256)` 之后
 再 `mem_alloc(256)`，期望**复用同一块**。stage-0 有真正的空闲链，能复用；
