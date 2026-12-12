@@ -147,7 +147,10 @@ pub fn ucore_ctx_new() -> int {
 
 /// 释放 `ucore_ctx_new()` 建的上下文块。
 pub fn ucore_ctx_free(ctx: int) {
-    mem_free(ctx)
+    // v4.267：补上第二个实参。`mem_free(ptr, n)` 是**两个**实参（stage-0 一直
+    // 按这个口径拒绝 `mem_free(ptr)`），这里原来只给一个 —— 之所以能编过，
+    // 只是因为 qlmc 没做内建实参个数校验（编译器健壮性缺陷，见 v4.267）。
+    mem_free(ctx, UCORE_CTX_WORDS * 8)
 }
 
 /// 本项目的默认 worker 数（编译期常量 `UCORE_DEFAULT_NCORES`）。
