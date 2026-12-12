@@ -8495,3 +8495,85 @@ print(c.b)   // stage-0: hi   qlmc 改前: ""        ← 正好是 header[1] = l
 **顺带记一条潜在雷区**：`vec[str].pop()` 一直"碰巧对"（str 与 int 都是 1 槽，
 兜底 `MOV` 正好把指针存对了）。**碰巧对是最危险的绿** —— 它掩盖了同一条路径上
 另外四种元素类型的错。
+
+---
+
+## v4.264 — `cores()` 在 PE 上是编译期常量 4（parfor 用不满核）
+
+```
+print(cores())    stage-0→PE: 12（= os.cpu_count）    qlmc→PE 改前: 4
+```
+
+`_bi_cores` 与 parfor 的块数计算都是 `fc.target == 1`（ELF）才发
+`OP_CALLRT RT_NCORES`，else 发 `OP_CONST 4` —— 注释写着"PE：暂返回 4
+`GetActiveProcessorCount` 要进 IAT，本轮只落 ELF 侧"。**这个 TODO 从
+v4.99 挂到现在**，影响两件事：`print(cores())` 直接分叉，以及 **PE 上
+parfor 永远只用 4 块**（8/16 核用不满，但归约值本身不受影响）。
+
+### 修法：方案 (a)，IAT **表尾**追加
+
+- `I_NCORES = 36`，`I_USER` 36→37；
+- `_reg_k32b` **末尾**追 `GetActiveProcessorCount`（新相对偏移 **+152**）；
+- 新 `_gen_ncores_pe`：`mov ecx, 0xFFFF`（`ALL_PROCESSOR_GROUPS`）→ `call [rip+I_NCORES]`
+  → `test eax,eax; jnz .ok; mov eax,1` → **`mov eax,eax`（零扩展）** → `ret`；
+- `_bi_cores` 与 parfor 块数删 target 分叉，PE/ELF 统一 `OP_CALLRT RT_NCORES`
+  （v4.255 加的 `rt_pos` 负值门禁会兜住"漏生成例程"）。
+
+**为什么不是插在 kernel32 组中间**（§7.53/§7.54 那两次事故的形状）：
+在组**末尾**追加只让后续组基址后移 8，而 ws2_32 已于 v4.250 用
+`I_WSA_N=15` + `iatb.get(3)` 解耦（槽位是算出来的，不含硬编码偏移）。
+既有 kernel32 槽的硬编码偏移 `+0..+144` **一个都不用改**。
+
+### `mov eax, eax` 零扩展 —— 与 v4.257 **方向相反**
+
+Win64 只保证 32 位返回值写 `EAX`，高 32 位**未定义**。但两处的扩展方向不同：
+
+| 内建 | 返回值的语义 | 必须 |
+|---|---|---|
+| `fs_mkdir` 的 `GetFileAttributesA`（v4.257） | `0xFFFFFFFF` 表示**失败**，要与 `-1` 比 | **符号**扩展（`cdqe`/`movsxd`） |
+| `GetActiveProcessorCount`（v4.264） | 核数，**正数语义** | **零**扩展（`mov eax, eax`） |
+
+**同一条 ABI，扩展方向相反** —— 写这类辅助函数时必须先问"这个值有没有负语义"。
+
+### IAT 逐槽位自检（三种证据互相印证）
+
+这是本项目最容易静默错编的地方（§7.53/§7.54 两次事故），所以单独做了对照：
+
+| 证据 | 结果 |
+|---|---|
+| kernel32 组 19→20 | pos0–18 的符号 / 内部槽号 / IAT 相对偏移（`+0..+144`）**逐项未变**；仅 pos19 新增 `GetActiveProcessorCount`（`+152`，槽号 `I_NCORES=36`） |
+| ws2_32 | 15 项**全同**（顺序 / 数量 / 前缀）；user32 `wsprintfA`、msvcrt `strtod` 各 1 项全同 |
+| IAT 自洽 | 旧产物 **36/36**、新产物 **37/37** 槽的 IAT 值回读 hint/name 与 ILT 名字一致（0 mismatch） |
+| `_iat_names_str` | 36→37 项，**旧表是新表严格前缀**（只追加末尾一项） |
+| `irdump` | 29 个 IR 层可见槽（4/6/7/8/9/12–35）的 `imm=N(符号名)` 改前改后**集合完全相同** |
+| 调用目标反查 | 新产物里 `mov ecx,0xFFFF; call [rip+d]` 共 1 处，目标 RVA = kernel32 IAT 基址 **+152** = pos19；旧产物该序列 0 处 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 冷编（分支内） | PASS，290.1 s |
+| 自举不动点（分支内） | **stage-2 == stage-3 逐字节相同**（md5 `cb94a935…`） |
+| `qlmc_test --qlmc`（分支内） | **PASS=207 FAIL=0**（基线 205 + `s85` 的 2 条） |
+| `s57_parfor`（PE，三侧对照） | stage-0 / 改前 qlmc / 改后 qlmc **全部 `45 20 30 10 0 7` rc=0** —— **块数 4→12，归约值一个没变** |
+| `examples/prime_parallel` | rc=0 不变 |
+| selfhost 全编 | 75 PASS + `s50_syscall` 按设计拒绝 |
+| 合并后主树 `print(cores())` | **stage-0 = 12 / qlmc = 12**（改前 qlmc 恒 4） |
+| 合并后主树 `std -lib` 全量 | **70 过 / 1 平台排除**（`park_linux`）= **70/70** |
+| 合并后主树 `qlmc_test.py` | **PASS=213 FAIL=0**（v4.263 的 211 + `s85` 的 2 条） |
+
+### 教训
+
+**"表尾追加"是改 IAT 表的唯一安全姿势。** 这条不是理论 —— v4.250 的
+§7.53（IAT 名字表少一项、ws2_32 整组错位）与 §7.54（`I_USER` 参与槽位循环
+导致覆盖 bug）都是"插在组中间"造成的，两次都活过了一整版。
+
+**而且改动必须有"逐槽位对照表"这种证据**，不能只靠"跑通了"。
+本版三种证据（名字表前缀关系 + IAT 自洽回读 + 调用目标 RVA 反查）互相印证，
+其中任何一条单独都不足以说明"没有错位"。
+
+**顺带发现（本版未修）**：builtin **实参个数写错**时 qlmc 编译期自己崩
+（`quelmara: vec index out of bounds (fail-fast)`），而 stage-0 给干净诊断
+（`tcp_recv 需要 2 个实参`）。初判是 `_lower_builtin` 里部分内建直接
+`_lower_expr(fc, nd.c/nd.n)`、缺实参时 `nd.c == -1` 没判空。**v4.260 基线即存在**，
+已登记待排期。

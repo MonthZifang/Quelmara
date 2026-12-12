@@ -4424,7 +4424,7 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 | ⑧ | stage-0 | ✅ **v4.261 已修**：`vec[f64]`/`vec[bool]` 元素读取丢类型 | 改前 `v[i]`/`.pop()` 把 f64 打成 IEEE 位模式、bool 打成 1/0（`.get()` 对 f64 是对的）。前置真因：`_vec_tag_of` 对 bool 返回 `None`（parser 侧本就返回 bool，两套标签体系不一致）。修后六种元素 × `v[i]`/`.get()`/`.pop()` 三方（stage-0 == qlmc == 手写 oracle）全一致 | 静默错值 |
 | ⑨ | qlmc | `for x in vec[T]` 只支持 `int`/`str` | 其余元素类型**编译期拒绝**；stride 还硬编码 8（u8/struct 即使放开类型读也会错） → **未实现，不是设计边界**（§1.11 的 S20 表根本没有这一行） | 编译期 |
 | ⑩ | qlmc | ✅ **v4.259 已修**：`map[K]V.new(cap)` 不校验容量 | 改前接受 `new(0)` → 运行期 page fault；现字面量非 2 的幂两侧都编译期拒绝（运行期表达式仍放行，与 stage-0 同口径） | 编译期 |
-| ⑪ | qlmc | `cores()` 在 PE 上是编译期常量 4 | stage-0→PE 给真实核数（容器里 12）；qlmc→ELF 也对。**`07-gaps` 此前没登记过这条** | 静默错值 |
+| ⑪ | qlmc | ✅ **v4.264 已修**：`cores()` 在 PE 上是编译期常量 4 | 改前 stage-0→PE 给真实核数、qlmc→PE 恒 4（parfor 块数也跟着用不满）。修法 (a)：IAT **表尾**追加 `GetActiveProcessorCount`（槽 36，`I_USER` 36→37）+ 新 `_gen_ncores_pe`（**`mov eax,eax` 零扩展**，与 v4.257 的符号扩展方向相反）+ `_bi_cores` 与 parfor 块数统一走 `RT_NCORES`。IAT 逐槽位自检：kernel32 pos0–18 偏移 +0..+144 全部未动、ws2 15 项全同、新旧 IAT 36/36 与 37/37 自洽 | 静默错值 |
 | ⑫ | stage-0 | 连续两个 `parfor` 归约把第一个算成 2 倍 | `132,10` 应为 `66,10`；qlmc 反而正确。`QLM_SKIP_PASSES=opt_schedule` 后恢复 → 优化/寄存器分配布局敏感 | 静默错值 |
 | ⑬ | 两侧 | `sleep_ms(负数)` 在 PE 上**永久挂死** | PE 的 `Sleep(0xFFFFFFFF)` = `INFINITE`；ELF 立即返回。两编译器都中 → 是**语言层**要定义"负值怎么办" | 挂死 |
 
