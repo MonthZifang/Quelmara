@@ -9115,3 +9115,97 @@ SYSCALL/SYSARG` 在 `irdump` 里显示成 `?`。
 **产物字节不变**（已回答）：`_op_names_str` 只被 `_op_name` 调用，
 而 `_op_name` **只在 `irdump` 的 `_dump_fn_ir` 里用**（全仓仅 2 处调用点，
 都不在代码生成路径上）。实测 242 条差分全过、bootstrap 不动点仍 PASS。
+
+---
+
+## v4.282 — `now_ns()` 在 PE 上每次调用泄漏 16 字节堆
+
+`examples/sse_demo.qma` 在 qlmc PE 上自旋 3 秒后崩溃/退 1，stage-0 正常。
+最小复现（**单线程、无 spawn、无网络**）：
+
+```quelmara
+let t0 = now_ns()
+while now_ns() - t0 < 5e9 {}      // 5 秒
+```
+
+qlmc PE → `page fault read 0xFFFFFFFFFFFFFFFF`（rc=5）；改 `sleep_ms` 就没事。
+
+**根因**：`_bi_now_ns_pe()` **每次调用**都 `RT_ALLOC(16)`（QPC/QPF 小缓冲），
+而分配器是**无 free 的 bump allocator**。默认 `HEAP_SIZE=256MB` →
+**16,777,216 次调用**耗尽。
+
+阈值证据：`acc += now_ns()` 循环 **15M OK ／ 17M 崩**；
+`--heap-mb 512` 下 17M OK；`--heap-mb 1024` 下 30M OK。
+`sse_demo --heap-mb 1024` 重编后与 stage-0 完全一致 → 根因锁定。
+
+**影响面**：任何长时间/高频计时的 PE 程序 —— sse/ws/reactor 自旋节拍、
+`bench/speed` 百万次计时、日志时间戳。16 B/次、约 4–5M 次/s → **1 分钟 >4 GB 需求**。
+
+### 修法：帧槽，不动分配器
+
+`_bi_now_ns_pe` 改为只借 **1 个 8 字节帧槽**（`_st_units(fc, 1)` 编译期按调用点预留、
+运行时复用）：QPC 写计数 → `LOAD` → QPF 复用同槽写频率 → `LOAD`。
+**运行时零分配**；帧是每次函数调用各自的（每线程独立栈）→ 多线程并发调
+`now_ns` 安全，与 stage-0 的 `__now_ns` 同口径。
+
+**为什么不改分配器**：那是全局性改动（影响所有分配路径的性能与正确性），
+风险面比这条 bug 大一个数量级；**而且 stage-0 已经是帧槽方案 —— 改分配器反而制造新分叉。**
+
+### "每次调用分配"这个模式的全仓排查
+
+问题不是"缺 free"，而是**在无 free 的 bump allocator 上做 per-call 分配**。
+全仓 9 处 `RT_ALLOC` 生产点逐个核过：
+
+| 分配点 | 性质 | 结论 |
+|---|---|---|
+| `now_ns` | **纯临时缓冲** | ❌ 泄漏 → 本版修 |
+| `_bi_interp_str` / `tcp_recv` / `udp_recvfrom{,_to}` / `read_text{,_elf}` | 分配的是**返回值本身**（arena 语义） | ✅ 不是泄漏 |
+| `_lower_stmt` 的 f64 打印缓冲 | 低频路径 | ✅ |
+| `wall_ms` / `thread_yield` / `sleep_ms` | **零分配** | ✅ |
+
+**结论：纯临时类仅 `now_ns` 一处，已修，无其它同族。**
+
+> **判据**：问"这块内存是不是值的一部分" —— 是才允许分配。
+
+### 小堆加速判据（可复用）
+
+| 层 | 做法 |
+|---|---|
+| 语义差分 | `s91_now_ns_heap`（100 万次调用 + 单调性断言）注册进 `CASES`，默认堆 |
+| **快速必红** | `run_win_tests.py::case_now_ns_heap` 用 **`--heap-mb 8`** 编同一夹具 → 16 B/次 → **524,288 次调用约 0.1–0.25 s 必红** |
+
+改前必红实测：旧 qlmc（v4.278）+ 该 case = `[FAIL] rc=5 page fault`（0.23 s）；
+新编译器 = `[PASS]`（0.25 s）。
+
+**这个"用小堆参数加速泄漏类测试"的技巧比"等 3 秒到 5 秒"好得多，而且能进 CI。**
+
+### 零影响证据（比"stage-1 md5 不变"更强）
+
+stage-1（编译器二进制）**变**了：`_bi_now_ns_pe` 是 qlmc 自己的源码，
+函数体改了二进制就变。真正要证的是**程序产物只在 `now_ns` 调用点变**：
+
+| 证据 | 结果 |
+|---|---|
+| **codegen A/B**（旧 qlmc vs 新 qlmc，85 个 selfhost 夹具产物 md5） | **81 个逐字节相同，仅 3 个不同 = 恰好是全部调用 `now_ns()` 的夹具**（`s20_mem` / `s52_rtelf` / `s91`） |
+| `bootstrap --strict` | 产物 **84/84 一致**、**不动点 stage-2 == stage-3** |
+
+另外：qlmc 自身源码里那 9 处 `now_ns()` 是 CLI 计时，stage-1 由 **stage-0** 编译
+（stage-0 lowering 未改）→ stage-1 自身的计时行为不变。
+
+### 其它验证
+
+冷编 RC=0 / 297.7 s（两次独立冷编 md5 相同 → 可复现）；修后 `--heap-mb 8`
+100 万次 rc=0、默认堆 **1700 万次** rc=0（修前 16,777,216 就崩）；
+`sse_demo` 默认堆 rc=124 常驻（与 stage-0 一致，修前 rc=1）；
+`qlmc_test` **PASS=242 FAIL=0**；`std -lib` **70/70**；selfhost 84 过。
+
+### 教训：**兄弟项会一直躲着**
+
+`07-gaps` 里只登记了 **ELF** 的 §7.50（v4.224 已修）—— **PE 这条从未登记**。
+修 ELF 侧时没人问"PE 侧有没有同样的东西"，于是它藏到 v4.282。
+
+> **修一条分叉时，要问："另一个后端 / 另一条路径有没有同样的东西？"**
+> 否则兄弟项会一直躲着，而且往往更严重（这次 PE 侧是泄漏，ELF 侧只是精度）。
+
+**遗留（已登记未修）**：堆耗尽时不是干净 `exit(3)`，而是
+`page fault read 0xFFFF…FFFF`（rc=5）。建议单独立项；本版只保证"不再耗尽"。
