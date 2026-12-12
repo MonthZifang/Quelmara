@@ -1,0 +1,97 @@
+// s68_fs_mkdir_fail —— `fs_mkdir` 的三种「真失败」路径（v4.260）
+//
+// ## 被钉住的分叉
+//
+// `fs_mkdir` 的 PE 侧是 `CreateDirectoryA` 失败后再查 `GetFileAttributesA`，
+// 用来区分「已存在」（幂等成功，返 0）与「真失败」（返 -1）。
+// 但 `GetFileAttributesA` 返回的是 **DWORD**（失败 = INVALID_FILE_ATTRIBUTES
+// = 0xFFFFFFFF）；Win64 下 32 位返回值只写 `EAX`，高 32 位**不保证**是符号
+// 扩展 —— 失败值落在 RAX 里是 `0x00000000FFFFFFFF`，**不是** 64 位 -1。
+// v4.250 的实现直接拿 RAX 与 64 位 -1 比较 → 永远不等 → 真失败被当成
+// "已存在"返回 0。**静默错值**：编译通过、无诊断、只有返回值不对。
+//
+// 修法（v4.260）：把返回值掩到 32 位再与 `0xFFFFFFFF` 比 —— 与同文件
+// `file_exists` 的 PE 分支同一写法。
+//
+// ## 为什么此前一直没被发现
+//
+// `s51_fs` 里 `fs_mkdir` 的两条断言全是**成功/幂等**（`0 0`）：
+// 失败路径从 v4.233 起零覆盖。这是"夹具存在但只覆盖 happy path"，
+// 与 v4.254（夹具没注册）、v4.255（夹具只在 stage-0 门禁里）同一族。
+//
+// ## 三种真失败（本夹具逐条覆盖，别只写一种）
+//
+//   ① 父目录不存在      —— ENOENT  / ERROR_PATH_NOT_FOUND
+//   ② 父路径是个文件    —— ENOTDIR / ERROR_PATH_NOT_FOUND
+//   ③ 空路径 ""         —— ENOENT  / CreateDirectoryA 直接拒绝
+//
+// 三种在**四格**（stage-0→PE / qlmc→PE / stage-0→native / qlmc→ELF）上
+// 期望值都是 `-1`。③ 是实测挑出来的：它走的是同一条 `GetFileAttributesA`
+// 兜底路径（v4.260 之前 qlmc-PE 同样返回 0），所以加进来不制造新分叉。
+//
+// ## 为什么另外几种"真失败"**测不到**（写在这里，免得下个人以为是漏测）
+//
+//   · **非法路径字符**（`< > : " | ? *`）：Windows 拒绝（ERROR_INVALID_NAME），
+//     Linux 上这些字符**完全合法** —— 会真的建出目录。四格必然分叉，
+//     属平台差异而不是缺陷，**不能**放进逐字节差分夹具。
+//   · **超长路径**：Windows 的 MAX_PATH 是 260，Linux 的 PATH_MAX 是 4096；
+//     只要父目录存在，同一串长名字在 Linux 能成功、在 Windows 失败 —— 同样
+//     是平台差异，不能进四格。
+//   · **权限不足**（只读父目录）：容器与 CI 都以 root 跑，两侧都不会失败，
+//     构造不出来。
+//
+// ## 口径
+//
+// 判据是四格**逐字节相同**；期望值全部取自 **stage-0 的行为**（差分基准），
+// 不是从某一侧产物抄的。可重入（v4.254 的教训）：全部用**相对路径**
+// （`/tmp` 在 Windows runner 上不存在），开头先 `fs_remove` 清残留，结尾再清。
+// 残留的**目录**不影响判据（`fs_mkdir` 幂等，第二次仍返 0），但残留的
+// **文件**会改变 `write_text` 的结果，所以必须清。
+module s68_fs_mkdir_fail
+
+fn main() {
+    let miss = "build/qlm_s68_none_zz/sub"     // ① 父目录不存在
+    let dir  = "build/qlm_s68_dir"
+    let file = "build/qlm_s68_file.txt"
+
+    // ---- 0) 清残留（保证第二次运行结果与第一次完全相同）----
+    fs_remove(miss)
+    fs_remove(dir + "/inner.txt")
+    fs_remove(file)
+
+    // ---- ① 父目录不存在 → -1 ----
+    // v4.260 之前：qlmc→PE 返回 0（把失败当"已存在"），其余三格 -1。
+    print(fs_mkdir(miss))
+
+    // ---- ② 父路径是个文件 → -1 ----
+    // Linux 是 ENOTDIR、Windows 是 PATH_NOT_FOUND —— 平台不同、结论必须相同。
+    write_text(file, "x")
+    print(fs_mkdir(file + "/sub"))
+
+    // ---- ③ 空路径 → -1 ----
+    // 走同一条 GetFileAttributesA 兜底；PE 上 CreateDirectoryA 直接拒绝。
+    print(fs_mkdir(""))
+
+    // ---- ④ 正常建 + 幂等（s51_fs 已有，这里保留防回归）----
+    print(fs_mkdir(dir))
+    print(fs_mkdir(dir))
+
+    // ---- ⑤ 同名文件占位 → 0 ----
+    // 语义有意放宽：ELF 的 -EEXIST 也不区分已存在的是目录还是文件。
+    print(fs_mkdir(file))
+
+    // ---- ⑥ IAT 组边界金丝雀 ----
+    // 槽 18 = WriteFile、34 = CreateDirectoryA、35 = DeleteFileA 在 kernel32
+    // 组里相邻。任何一次"扩位"让组内偏移漂移，这里会先炸。
+    let sz = file_size(file)
+    print(sz)
+    print(fs_remove(file))
+    print(file_exists(file))
+
+    // ---- ⑦ fs_remove 不删目录（两侧一致：unlink / DeleteFileA 都不行）----
+    print(fs_remove(dir))
+
+    // ---- ⑧ 收尾：能清的都清掉 ----
+    fs_remove(dir + "/inner.txt")
+    fs_remove(file)
+}
