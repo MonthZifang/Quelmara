@@ -65,7 +65,11 @@ NEG_TIMEOUT = 20.0
 # `badhost`（`invalid.invalid`）是 RFC 2606 保留 TLD，**全平台保证 NXDOMAIN**，
 # 所以它是可移植的。
 NEG_MODES = [
-    ("badhost", "invalid.invalid：RFC 2606 保留 TLD，保证 NXDOMAIN", None),
+    # **连接被拒**（不是 DNS 失败）：127.0.0.1:1 无监听 → ECONNREFUSED，全平台一致。
+    # 原来用的 `invalid.invalid`（RFC 2606）在 **Windows CI runner 上实测能解析成功**
+    # （通配解析器 / 搜索后缀 / runner 网络环境），负例不成立、CI 红过两次。
+    # 结论：**DNS 型负例本质不可移植**，可移植的负例必须靠协议/API 层面必然失败。
+    ("badconn", "127.0.0.1:1 无监听 → ECONNREFUSED，全平台一致", None),
     ("badlabel", "80 字节单标签：超过 DNS 标签上限 63，getaddrinfo 直接判格式错", "posix"),
 ]
 

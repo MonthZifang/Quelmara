@@ -8885,7 +8885,7 @@ Sleep(m)
 
 ---
 
-## v4.273 — 修 v4.272 引入的 CI 回归：`badlabel` 负例不可移植
+## v4.273/v4.274 — 修 v4.272 引入的 CI 回归：`badlabel` 与 `badhost` 负例都不可移植
 
 v4.272 给 `t198` 加了两条真负例，其中 **`badlabel`（80 字节单标签）在 Windows 上不成立**：
 
@@ -8916,3 +8916,17 @@ RFC 2606 的 `.invalid` 之所以可移植，是因为它的"保证"来自**标�
 （`4df2b2db…`），本地跑 `tcp_connect_e2e_test.py` 的 **qlmc 侧**负例会因
 编译器过期而误报 `rc=11`。全局门禁一律带 `--qlmc <刚构建的副本>`，
 或者先重建 `build/qlmc.exe`，不要直接用它。）
+
+> **追加（v4.274）**：上一条 `badlabel` 改成 POSIX-only 之后，CI **又红了一次** ——
+> 这次红在 `badhost`（`invalid.invalid`，RFC 2606）。**Windows CI runner 上
+> `GetAddrInfoA("invalid.invalid")` 实测能解析成功**（通配解析器 / 搜索后缀 /
+> runner 网络环境），负例不成立。
+>
+> **结论：DNS 型负例本质上不可移植。** 可移植的负例必须靠**协议/API 层面
+> 必然失败**，不能靠名字解析的结果 —— 因为"名字能不能解析"取决于**运行环境**，
+> 不取决于被测代码。`RFC 2606` 只保证"注册局不会把 `.invalid` 委托出去"，
+> 保证不了"解析器一定返回 NXDOMAIN"。
+>
+> 修法（v4.274）：`badhost`（DNS 失败）→ **`badconn`（连接被拒）** ——
+> `tcp_connect("127.0.0.1", 1)`，端口 1 上没有监听者 → `ECONNREFUSED`，
+> **全平台一致**，与 v4.262 的 `s83` 同一判据。`badlabel` 保持 POSIX-only。
