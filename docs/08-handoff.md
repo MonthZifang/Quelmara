@@ -275,6 +275,17 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 （`r1.stdout != r2.stdout`）。根因是 `build_demo(dbg=True)` 可能回退到
 `_build_dbg_direct()`（两条构建路径）。**与编译器改动无关**，重跑通常就好。
 
+**v4.260 新增一条**：Windows runner 上的 `tests/sse_e2e_test.py` 偶尔抛
+`ConnectionResetError: [WinError 10054] An existing connection was forcibly
+closed by the remote host`（server 端提前关连接）。表现为
+`run_win_tests.py` 的 `PASS=353 FAIL=1`，而**同一版本的其它 CI 跑是绿的**。
+
+**判断是不是这条 flake 的方法**：看失败 traceback 的最后几帧是不是
+`sse_e2e_test.py` 的 `sock.recv(4096)`。是 → `gh run rerun <id> --failed`
+重跑即可，不要去查编译器。**注意 `gh run rerun` 走 `api.github.com`，
+所以在 `github.com:443` 被阻断时仍然可用**（v4.260 实测）——
+这也是那种情况下唯一能推进 CI 的手段。
+
 ## 6. 有用的脚本（`build/` 下，都是临时工具）
 
 | 脚本 | 用途 |
