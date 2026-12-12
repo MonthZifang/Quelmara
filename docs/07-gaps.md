@@ -4398,17 +4398,17 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 
 | # | 侧 | 缺陷 | 症状 | 严重度 |
 |---|---|---|---|---|
-| ① | qlmc | `map.get(缺键)` 无诊断 | 静默给 0；str 值时 **page fault**。stage-0 是 fail-fast | 静默错值/崩溃 |
-| ② | qlmc | **int 键 0 被静默吞掉** | `len` 报 1 但 `has`/`get`/遍历都看不到它（虚假长度） | 静默错值 |
+| ① | qlmc | ✅ **v4.259 已修**：`map.get(缺键)` 无诊断 | 改前静默 0 / str 值 page fault；现与 stage-0 一样「诊断 + exit(1)」 | 静默错值/崩溃 |
+| ② | qlmc | ✅ **v4.259 已修**：int 键 0 被静默吞掉 | 改前 `len` 报 1 但 `has`/`get`/遍历都看不到它；现与普通键完全平等 | 静默错值 |
 | ③ | qlmc | `let c = vec[Struct].pop()` | 绑定到的是 **vec 头块**（`c.a`=data 指针、`c.b`=len），不是元素 | 静默错值 |
-| ④ | qlmc | `fs_mkdir` 失败路径 | `GetFileAttributesA` 返 DWORD 0xFFFFFFFF 未符号扩展 → 与 64 位 -1 永不相等 → **真失败返 0** | 静默错值 |
+| ④ | qlmc | ✅ **v4.257 已修**：`fs_mkdir` 失败路径 | `GetFileAttributesA` 返 DWORD 未符号扩展 → 真失败返 0。修后四格全 `-1` | 静默错值 |
 | ⑤ | qlmc | `_sext32()` 用 `OP_SHR` 而非 `OP_SAR` | 不做符号扩展 → `tcp_connect` 失败被当成成功（返回 fd=80、rc=0） | 静默错值 |
 | ⑥ | qlmc | `defer` 在 `break`/`continue` 跳出时**不执行** | 规范 §8.6 明写三个触发点，只实现了两个 | 静默行为分叉 |
-| ⑦ | qlmc | f64 字面量 `10^k` 编译期溢出 | k≥19 **静默错值**（`1e-19` → `1.996094`）；k≥62 **编译期挂死** | 静默错值/挂死 |
+| ⑦ | qlmc | ✅ **v4.258 已修**：f64 字面量 `10^k` 编译期溢出 | k≥19 静默错值、k≥62 编译期挂死。负指数那一整档已真收掉（k=19..61 从 33/61 DIV 到 0/61 DIV）；仍回退的三类见 §4.6b | 静默错值/挂死 |
 | ⑧ | stage-0 | `vec[f64]`/`vec[bool]` 元素读取丢类型 | `v[i]`/`.pop()` 把 f64 打成 IEEE 位模式、bool 打成 1/0（`.get()` 对 f64 是对的） | 静默错值 |
 | ⑨ | qlmc | `for x in vec[T]` 只支持 `int`/`str` | 其余元素类型**编译期拒绝**；stride 还硬编码 8（u8/struct 即使放开类型读也会错） → **未实现，不是设计边界**（§1.11 的 S20 表根本没有这一行） | 编译期 |
-| ⑩ | qlmc | `map[K]V.new(cap)` 不校验容量 | stage-0 编译期要求 2 的幂；qlmc 接受 `new(0)` → 运行期 **page fault** | 编译期 |
-| ⑪ | qlmc | `cores()` 在 PE 上是编译期常量 4 | stage-0→PE 给真实核数（容器里 12）；qlmc→ELF 也对 | 静默错值 |
+| ⑩ | qlmc | ✅ **v4.259 已修**：`map[K]V.new(cap)` 不校验容量 | 改前接受 `new(0)` → 运行期 page fault；现字面量非 2 的幂两侧都编译期拒绝（运行期表达式仍放行，与 stage-0 同口径） | 编译期 |
+| ⑪ | qlmc | `cores()` 在 PE 上是编译期常量 4 | stage-0→PE 给真实核数（容器里 12）；qlmc→ELF 也对。**`07-gaps` 此前没登记过这条** | 静默错值 |
 | ⑫ | stage-0 | 连续两个 `parfor` 归约把第一个算成 2 倍 | `132,10` 应为 `66,10`；qlmc 反而正确。`QLM_SKIP_PASSES=opt_schedule` 后恢复 → 优化/寄存器分配布局敏感 | 静默错值 |
 | ⑬ | 两侧 | `sleep_ms(负数)` 在 PE 上**永久挂死** | PE 的 `Sleep(0xFFFFFFFF)` = `INFINITE`；ELF 立即返回。两编译器都中 → 是**语言层**要定义"负值怎么办" | 挂死 |
 
