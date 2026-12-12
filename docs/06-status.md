@@ -7886,7 +7886,18 @@ qlmc    → PE : 45 20 30 10 0 7   rc=0
 |---|---|
 | 本地 `s57_parfor` 四格（PE/ELF × stage-0/qlmc） | **4/4 一致** |
 | `check_docs.py` | **PASS** |
-| 其余门禁 | 见 CI（`ci.yml` / `bench.yml`） |
+| `qlmc_test.py` | **PASS=150 FAIL=0** |
+| `elf_diff.py` | **PASS=70 SKIP=2 FAIL=1** |
+| `qlmc_coverage.py` | **70/70** |
+| `bootstrap_test.py --strict` | **PASS**（不动点 stage-2 == stage-3，md5 同为 `7b3ae503…`） |
+| RT_ fail-fast 误伤扫描 | **0 处误伤**（std 71 模块 + selfhost 66 夹具 × PE/ELF 两个 target） |
+| CI（`ci.yml` / `bench.yml`） | **绿**（16m03s / 29m05s） |
+
+**闭环证据**：`build/bootstrap/stage1.exe` 的 md5 = `84520bd7…`，与测量用的
+`build/qlmc.exe` 完全相同 —— "验证的二进制 == 当前源码经 stage-0 构建的产物"。
+不动点成立也排除了本版 `rt_pos` 初值 0→-1 对自举产物字节的影响。
+
+**残余 FAIL=1 仍是 `s22_f64print`**（既有，与本次无关）。
 
 ### 教训
 
@@ -7896,3 +7907,61 @@ qlmc    → PE : 45 20 30 10 0 7   rc=0
 另外，"夹具存在但没进对应门禁"已是第 N 次（v4.254 的 `s51_fs`、这次的
 `s57_parfor`）。这次范围更大：不是某个夹具漏注册，而是 **parfor 这条路径
 在 PE 后端上从来没有过任何夹具**。
+
+---
+
+## v4.256 — `substr` 越界检查 + `to_int` 两条缺失检查 + 夹具注册门禁
+
+### 两个缺陷
+
+| 缺陷 | side | 症状（修前） |
+|---|---|---|
+| `substr` 没有边界检查 | qlmc | 超长 → **rc=0 返回 101 字节、泄漏堆内容**；负长度 → **page fault**；负起点 → rc=0 读串头之前 1 字节 |
+| `to_int` 缺两条检查 | qlmc | `""`/`"-"`/`"+"` → 静默给 0；`INT64_MAX+1` → 静默回绕成 `INT64_MIN` |
+
+`substr` 的检查必须**三条**：`lo<0` / `n<0` 用有符号 `jl` 单独拦，
+`lo+n>len` 用无符号 `ja`。只查最后一条不够 —— `lo=-1, n=2` 时和为 1
+仍在范围内，无符号比较会放行而 stage-0 会拒。
+
+`to_int` 第一条的修法关键在**改指针不改下标**：两个符号分支从 `mov r8d,1`
+改成 `add rcx,1`，于是 `r8` 恰好是"读到的数字个数"，`cmp r8,0` 一条就够。
+原来的写法让 `"-"` 与 `"-0"` 在 `.done` 时无法区分。
+
+**诚实边界**：`"-9223372036854775808"`（合法的 INT64_MIN）两侧**都拒** ——
+stage-0 原本就拒，qlmc 补上回绕检查后同口径。要真正接受它需两侧一起改，
+登记在 `07-gaps.md` §7.60。
+
+### 门禁（本版最有价值的部分）
+
+- **13 个盲区夹具注册进 `CASES`**：62 个可执行自举夹具里有 13 个只被
+  `run_native_tests.sh` 引用（stage-0 native），对 qlmc 是全盲区。
+  注册前实测 13/13 逐字节一致，是纯扩覆盖。
+- **`tools/dev/check_cases.py`**（新门禁，已接进 CI 两个 job，`--strict`）：
+  有 `fn main` 的夹具必须被某个门禁引用；只被 stage-0 档引用 → WARN
+  （正是 v4.255 的形状）；`HELPER_OK` 白名单带自检。
+- **`tools/dev/diff_sweep.py`**（新工具，748 行）：一个文件跑四格
+  （stage-0/qlmc × PE/ELF），比 stdout 逐字节 + 退出码。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 7 条新夹具 stage-0 vs qlmc 逐字节 | **7/7 一致** |
+| `qlmc_test.py` | **PASS=190 FAIL=0**（原 150；+26 来自 13 个注册，+14 来自 7 条新夹具） |
+| `elf_diff.py` | **PASS=83 SKIP=2 FAIL=1**（残余仍为 `s22_f64print`） |
+| `check_cases.py --strict` | **PASS**（62/62 可执行夹具全被引用） |
+| `check_names` / `check_origin` / `check_docs` / `check_static_words` | 全 **PASS** |
+| `diff_sweep.py` 全量 62 夹具四格 | PE OK 60 / DIFF 1 / SKIP 1；ELF OK 59 / DIFF 2 / SKIP 1（**3 条红全是已知边界，无新分叉**） |
+
+### 教训
+
+**"夹具必须注册"写进 CHANGELOG 两次都不算数 —— 要写成门禁。**
+v4.254 与 v4.255 的教训段落都写了同一句话，然后同一类缺陷又发生了一次。
+
+**失败路径的夹具，一个文件只能钉一个失败**：失败会 `exit(1)` 中断程序，
+两条放同一文件时第二条永远跑不到，夹具**假绿**。这就是 `s72`–`s78`
+拆成 7 个文件的原因。
+
+**工具的"存在"不等于"在跑"**：`tests/elf_diff.py` 没有任何调用点，
+是纯本地手动工具 —— "进 `CASES` = 自动有 ELF 覆盖"**是错的**，
+ELF 侧运行时差分在 CI 里一直缺席。
