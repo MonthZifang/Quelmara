@@ -8072,9 +8072,19 @@ base-2^32 大数构造 `10^k` → **逐位长除**（被除数 `m<<sh` 按位生
 | k = 1..61 全档扫描 | **0/61 DIV**（修前 33/61） |
 | ELF 负指数（含 `1e-320` 次正规） | 与 stage-0 ELF **逐字节一致**（ELF 这一档缺口真收掉了） |
 | 新夹具 `s70_f64lit_scale`（PE + ELF） | 两侧各自逐字节一致；stage-0 输出 vs Python 位模式 oracle **174/174** |
-| `qlmc_test.py --qlmc`（分支内） | PASS=152 FAIL=0 |
-| 自举三级 | stage-1 编自己 → stage-2（6.6s）→ **stage-2 == stage-3 不动点成立** |
-| stage-1 / stage-2 编全部夹具 | **62/62 产物逐字节相同**（`s50_syscall` 两侧都拒，按平台跳过） |
+
+**合并后（主树 HEAD，独立复核）**：
+
+| 项 | 结果 | 耗时 |
+|---|---|---|
+| `bootstrap_test.py --strict` | **PASS**：stage-2 == stage-3（md5 均 `990c497f…`），[2] 70/70 组等价 | 322 s |
+| `qlmc_coverage.py` | **70 / 70** | 309 s |
+| `qlmc_test.py` | **PASS=194 FAIL=0** | 373 s |
+| `diff_sweep.py`（71 夹具 × 4 格） | PE OK 69 / DIFF 1 / SKIP 1；ELF OK 68 / DIFF 2 / SKIP 1 —— **分叉只有既有的 `s42_aggeq` 与 `s22_f64print`** | 51 s |
+
+**三方互证**：worktree 内 stage-1 产物 md5 == 独立构建的基线编译器 md5
+== 本地构建的编译器 md5（`1ff83815…`），全部一致 —— 验证的二进制就是
+HEAD 源码的产物。
 
 夹具 `s70` 关键设计：**不打印 6 位精度的 `print(x)`**，而是把值逐位展开成
 （符号, 尾数, 二进制指数）—— 否则低位 ULP 差异看不见。
