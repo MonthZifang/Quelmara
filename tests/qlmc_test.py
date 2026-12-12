@@ -372,6 +372,13 @@ CASES = [
     # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
     # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
     ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
+    # v4.264：`cores()` 的 PE 真实现（侦察报告 D-5b）。
+    # 改前 qlmc 的 PE 后端把 `cores()` 发成编译期常量 4，而 stage-0 是
+    # `os.cpu_count()` 立即数 —— 同一份源码两边打出不同的核数（静默错值），
+    # 且 PE 的 parfor 块数也被钉成 4（与 `print(cores())` 自相矛盾）。
+    # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
+    # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
+    ("cores", "tests/selfhost/s85_cores.qma"),
 ]
 
 npass = 0
