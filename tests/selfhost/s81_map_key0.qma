@@ -1,0 +1,43 @@
+// v4.259：**int 键 0 必须和普通键一样**（收 D-4b）。
+//
+// 改前分叉（v4.255 实测）：
+//   stage-0：`set(0,42)` 之后 len=1、has(0)=true、get(0)=42、遍历 1 次；
+//   qlmc   ：**静默吞掉键 0** —— len 报 1（虚假）、has(0)=false、get(0)=0、
+//            遍历 0 次；而且 `get(0)` 缺键后还会把后面的键一起带错。
+//
+// 根因：qlmc map 用 `key == 0` 当空槽哨兵（线性扫描一遇键 0 就判定空位）。
+// 修法见 CHANGELOG「修法」：改成用 count 当边界，不再读 key 判空。
+//
+// 本夹具不含任何 fail-fast 失败点：全是可以逐字节对拍的正常输出。
+fn main() {
+    let mut m = map[int]int.new(16)
+    m.set(0, 42)
+    print(len(m))              // 1
+    print(m.has(0))            // true
+    print(m.get(0))            // 42
+
+    // 键 0 在遍历里也必须出现，且**遍历次数必须等于 len()**
+    // （D-4b 最坏的形态就是 len 报 1、遍历 0 次：长度与遍历互相矛盾）。
+    let mut n = 0
+    let mut s = 0
+    for k in m {
+        n = n + 1
+        s = s + k
+    }
+    assert(n == len(m), "len/iter mismatch on map key 0")
+    print(n)                   // 1
+    print(s)                   // 0（键的和）
+
+    // 0 与其它键共存、不互相踩
+    m.set(1, 11)
+    m.set(2, 22)
+    print(len(m))              // 3
+    print(m.get(0))            // 42
+    print(m.get(1) + m.get(2)) // 33
+
+    // 删除键 0 之后其余键仍可访问（探测链不能断）
+    m.del(0)
+    print(len(m))              // 2
+    print(m.has(0))            // false
+    print(m.get(1) + m.get(2)) // 33
+}
