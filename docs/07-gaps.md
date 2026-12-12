@@ -4422,11 +4422,12 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 | ⑥ | qlmc | ✅ **v4.260 已修**：`defer` 在 `break`/`continue` 跳出时不执行 | 规范 §8.6 明写三个触发点，改前只实现了两个。修后四个形态 PE+ELF 全绿，`t91_defer` 从 `assert failed: c6 len` 变 `defer ok` | 静默行为分叉 |
 | ⑦ | qlmc | ✅ **v4.258 已修**：f64 字面量 `10^k` 编译期溢出 | k≥19 静默错值、k≥62 编译期挂死。负指数那一整档已真收掉（k=19..61 从 33/61 DIV 到 0/61 DIV）；仍回退的三类见 §4.6b | 静默错值/挂死 |
 | ⑧ | stage-0 | ✅ **v4.261 已修**：`vec[f64]`/`vec[bool]` 元素读取丢类型 | 改前 `v[i]`/`.pop()` 把 f64 打成 IEEE 位模式、bool 打成 1/0（`.get()` 对 f64 是对的）。前置真因：`_vec_tag_of` 对 bool 返回 `None`（parser 侧本就返回 bool，两套标签体系不一致）。修后六种元素 × `v[i]`/`.get()`/`.pop()` 三方（stage-0 == qlmc == 手写 oracle）全一致 | 静默错值 |
-| ⑨ | qlmc | `for x in vec[T]` 只支持 `int`/`str` | 其余元素类型**编译期拒绝**；stride 还硬编码 8（u8/struct 即使放开类型读也会错） → **未实现，不是设计边界**（§1.11 的 S20 表根本没有这一行） | 编译期 |
+| ⑨ | qlmc | ✅ **v4.265 已修**：`for x in vec[T]` 只支持 `int`/`str` | 改前其余元素类型编译期拒绝、stride 硬编码 8。修法：新增 `_foreach_load_elem` —— 标量 8 字节 `LOAD`+`MOV`、聚合按 `_ty_size` 步长 `OP_COPY` 进循环变量帧区（`vec[u8]` 本来就是 8 字节槽，所以只有 struct 需要真步长）。七类元素（int/str/bool/f64/u8/struct/enum/vec[vec]）两侧逐字节一致 | 编译期 |
 | ⑩ | qlmc | ✅ **v4.259 已修**：`map[K]V.new(cap)` 不校验容量 | 改前接受 `new(0)` → 运行期 page fault；现字面量非 2 的幂两侧都编译期拒绝（运行期表达式仍放行，与 stage-0 同口径） | 编译期 |
 | ⑪ | qlmc | ✅ **v4.264 已修**：`cores()` 在 PE 上是编译期常量 4 | 改前 stage-0→PE 给真实核数、qlmc→PE 恒 4（parfor 块数也跟着用不满）。修法 (a)：IAT **表尾**追加 `GetActiveProcessorCount`（槽 36，`I_USER` 36→37）+ 新 `_gen_ncores_pe`（**`mov eax,eax` 零扩展**，与 v4.257 的符号扩展方向相反）+ `_bi_cores` 与 parfor 块数统一走 `RT_NCORES`。IAT 逐槽位自检：kernel32 pos0–18 偏移 +0..+144 全部未动、ws2 15 项全同、新旧 IAT 36/36 与 37/37 自洽 | 静默错值 |
-| ⑫ | stage-0 | 连续两个 `parfor` 归约把第一个算成 2 倍 | `132,10` 应为 `66,10`；qlmc 反而正确。`QLM_SKIP_PASSES=opt_schedule` 后恢复 → 优化/寄存器分配布局敏感 | 静默错值 |
+| ⑫ | stage-0 | ✅ **v4.269 已修**：连续两个 `parfor` 归约把第一个算成 2 倍 | 真因：`opt_schedule` 在基本块内按关键路径高度调度，`clone` 无依赖且高度更高 → 被提前到归约链**之前**，12 条 `a += out[t]` 落进 `clone`→`jz` 分流窗口；`clone(CLONE_VM)` 只换子线程 rsp、rbp 仍是父线程的拷贝，于是子线程把这 12 条 RMW 又写进父线程帧槽 → 132。修法：三处 ELF clone 发射点前插 `forkguard` label 让 `[label, clone, jz]` 自成基本块；`gen_clone_jz` 的融合条件升级成**编译期断言**。最强证据：stage-1 产物 md5 修前/修后**完全相同**；78 夹具运行结果全同、产物仅 2 个（含 parfor）变化 | 静默错值 |
 | ⑬ | 两侧 | `sleep_ms(负数)` 在 PE 上**永久挂死** | PE 的 `Sleep(0xFFFFFFFF)` = `INFINITE`；ELF 立即返回。两编译器都中 → 是**语言层**要定义"负值怎么办" | 挂死 |
+| ⑭ | 两侧 | `sleep_ms(正整数 ≥ 2^32)` PE/ELF 分叉 | PE 的 `Sleep(DWORD)` 把 2^32 截断成 0 → 立即返回；ELF 真睡 49 天。**v4.266 只钳了负数，正数溢出未动** —— 修法要先定"上限语义"（钳到哪个文档化上限），单独一版 | 静默错值 |
 
 **另有若干"会分叉但不应单方面修"的项**（要改文档或改夹具，不是改编译器）：
 
