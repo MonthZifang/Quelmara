@@ -1,4 +1,4 @@
-"""t198 驱动：`tcp_connect` / `tcp_send_n_to` / `tcp_recv_to` 端到端差分（v3.54）。
+"""t198 驱动：`tcp_connect` / `tcp_send_n_to` / `tcp_recv_to` 端到端差分（v3.54 / v4.272）。
 
 三个内建一起测，因为它们都绕不开 Winsock 的两个坑：
 
@@ -16,13 +16,27 @@ Python 端是独立实现（标准库 socket），这正是差分口径。
   必须沿 `ai_next` 回退到 v4（或直接连上 v6）
 * `tcp_send_n_to` —— 零拷贝发送 + 发送超时
 * `tcp_recv_to` —— 接收超时（对端不发时必须返回空串，不能挂死）
+* **`tcp_connect(坏域名)` 的 fail-fast（v4.272 起是真负例）**：
+  `tests/t198_qlmc_tcp_connect.qma` 用 `args()` 分流出一个负例模式，
+  本驱动用**独立子进程**跑它，断言 `rc == 1` **且** stderr 含
+  `tcp_connect() failed`。两个坏名字都保证解析失败、不依赖真实网络：
+  `invalid.invalid`（RFC 2606 保留 TLD，永远 NXDOMAIN）与 80 字节单标签
+  （超过 DNS 标签上限 63，`getaddrinfo` 直接判格式错）。
+  **qlmc 与 stage-0 两侧都跑**（两侧都必须 fail-fast），超时单独判 FAIL。
+
+> 历史（v4.272 修）：这条以前是**空断言** —— 夹具自己 `print("badhost_neg=1")`
+> 交差（注释写"这里不能真调"），驱动只 grep 这个自己打的字符串。等于什么都没
+> 验，`tcp_connect` 失败路径因此长期零覆盖（v4.262 的 `rc=0` 缺陷就是这么漏的）。
 
 用法：
-    python tests/tcp_connect_e2e_test.py
-    python tests/tcp_connect_e2e_test.py --exe X
+    python tests/tcp_connect_e2e_test.py                 # qlmc + stage-0 两侧
+    python tests/tcp_connect_e2e_test.py --qlmc X.exe    # 用指定编译器（回归验证用）
+    python tests/tcp_connect_e2e_test.py --exe Y.exe     # 只跑已编好的正向 exe
+返回码：0 全过 / 1 有 FAIL / 2 端口被占用（上层按 SKIP 处理）。
 """
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -32,8 +46,17 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 SRC = os.path.join(ROOT, "tests", "t198_qlmc_tcp_connect.qma")
-EXE = os.path.join(ROOT, "build", "t198_qlmc_tcp_connect.exe")
+EXE = os.path.join(ROOT, "build", "t198_qlmc_tcp_connect.exe")          # qlmc 侧
+EXE_S0 = os.path.join(ROOT, "build", "t198_qlmc_tcp_connect_s0.exe")    # stage-0 侧
+CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
 PORT = 39520
+NEG_TIMEOUT = 20.0
+
+# 负例模式 → 名字含义（夹具按 argv[0] 分流）
+NEG_MODES = [
+    ("badhost", "invalid.invalid：RFC 2606 保留 TLD，保证 NXDOMAIN"),
+    ("badlabel", "80 字节单标签：超过 DNS 标签上限 63，getaddrinfo 直接判格式错"),
+]
 
 PASS = 0
 FAIL = 0
@@ -51,25 +74,84 @@ def bad(msg):
     print(f"[FAIL] {msg}")
 
 
-def build():
-    if not os.path.exists(QLMC):
+def _exe_runner(exe):
+    """Linux 上跑 PE 必须显式走 wine。
+
+    `binfmt_misc` 的 `MZ` handler 会把 `argv[0]` 重复塞进去（qlmc_test.py /
+    elf_diff.py 同因），所以这里不依赖内核 binfmt，统一显式 wine。
+    """
+    if os.name == "nt":
+        return [exe]
+    wine = shutil.which("wine")
+    if wine is None:
+        raise SystemExit("[build] Linux 上需要 wine 才能运行 PE 产物")
+    return [wine, exe]
+
+
+def build_qlmc(qlmc, out):
+    """用 qlmc 编译 t198。qlmc 缺省时先用 stage-0 自举（与旧行为一致）。"""
+    if not os.path.exists(qlmc):
         print("[build] build/qlmc.exe 不存在，先自举…")
         r = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "tools", "stage0", "qlm_cli.py"),
-             "build", os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma"),
-             "--target", "win", "-o", QLMC],
-            capture_output=True, text=True, timeout=1200)
+            [sys.executable, CLI, "build",
+             os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma"),
+             "--target", "win", "-o", qlmc],
+            capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             print(r.stdout)
             print(r.stderr)
             raise SystemExit("[build] qlmc 自举失败")
-    r = subprocess.run([QLMC, "build", SRC, "-o", EXE],
+    # Linux 上 qlmc.exe 是 PE，编译动作本身也要经 wine（同 qlmc_test.py 的口径）
+    r = subprocess.run(_exe_runner(qlmc) + ["build", SRC, "-o", out],
                        capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         print(r.stdout)
         print(r.stderr)
-        raise SystemExit(f"[build] 编译 t198 失败 rc={r.returncode}")
-    print(f"[build] t198_qlmc_tcp_connect.exe {os.path.getsize(EXE)} B")
+        raise SystemExit(f"[build] qlmc 编译 t198 失败 rc={r.returncode}")
+    print(f"[build] qlmc 侧 {os.path.basename(out)} {os.path.getsize(out)} B")
+
+
+def build_stage0(out):
+    """stage-0 侧同一份夹具 —— 负例必须**两侧都真跑**（v4.272）。"""
+    r = subprocess.run(
+        [sys.executable, CLI, "build", SRC, "--target", "win", "-o", out],
+        capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        print(r.stdout)
+        print(r.stderr)
+        raise SystemExit(f"[build] stage-0 编译 t198 失败 rc={r.returncode}")
+    print(f"[build] stage-0 侧 {os.path.basename(out)} {os.path.getsize(out)} B")
+
+
+def check_negative(tag, compiler, exe, mode, why):
+    """真负例：fail-fast = 进程 exit(1) + stderr 诊断，不是返回值判断。
+
+    所以这里用**独立子进程**跑，断言：
+      1. `rc == 1`（进程真的被 fail-fast 终止）；
+      2. stderr 含 `tcp_connect() failed`（有可读诊断，不是裸退出）；
+      3. stdout **没有** `neg_not_failfast=1`（夹具在那一步之后才打的标记，
+         出现即说明 fail-fast 没生效 —— 那是 v4.262 修掉的旧行为）。
+    超时单独判 FAIL（DNS 慢/挂死不能变成假绿）。
+    """
+    try:
+        p = subprocess.run(_exe_runner(exe) + [mode],
+                           capture_output=True, text=True,
+                           errors="replace", timeout=NEG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        bad(f"{compiler} 负例 {tag}（{mode}）：{NEG_TIMEOUT:.0f}s 超时（DNS 慢/挂死？）")
+        return
+    if p.returncode != 1:
+        bad(f"{compiler} 负例 {tag}（{mode}）：rc={p.returncode}，期望 1（fail-fast）")
+        return
+    if "tcp_connect() failed" not in p.stderr:
+        bad(f"{compiler} 负例 {tag}（{mode}）：stderr 缺诊断；"
+            f"stderr={p.stderr[:160]!r}")
+        return
+    if "neg_not_failfast" in p.stdout:
+        bad(f"{compiler} 负例 {tag}（{mode}）：fail-fast 没生效"
+            f"（走到了 neg_not_failfast）；stdout={p.stdout[:160]!r}")
+        return
+    ok(f"{compiler} 负例 {tag}：rc=1 + stderr 诊断（{why}）")
 
 
 def make_listeners():
@@ -80,7 +162,12 @@ def make_listeners():
     """
     s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s4.bind(("127.0.0.1", PORT))
+    try:
+        s4.bind(("127.0.0.1", PORT))
+    except OSError as exc:
+        s4.close()
+        # 上层把它映射成 rc=2（run_win_tests.py 按"端口占用 = SKIP"处理）
+        raise OSError(f"{PORT} 被占用：{exc}") from exc
     s4.listen(8)
     s4.settimeout(0.5)
     s6 = None
@@ -95,17 +182,17 @@ def make_listeners():
     return s4, s6
 
 
-def main():
-    argv = sys.argv[1:]
-    if argv and argv[0] == "--exe":
-        exe = argv[1]
-    else:
-        build()
-        exe = EXE
-    if not os.path.exists(exe):
-        raise SystemExit(f"[build] 找不到 {exe}")
+def run_positive(exe):
+    """正向用例：起 Python 服务端，跑 qlmc 侧 exe，断言 stdout 语义。
 
-    s4, s6 = make_listeners()
+    返回 0 = 正常跑完；2 = 端口被占用（调用方按 SKIP 处理）。
+    """
+    try:
+        s4, s6 = make_listeners()
+    except OSError as exc:
+        print(f"[port] {exc}")
+        print("[skip] 端口被占用，本测试跳过（rc=2）")
+        return 2
     stop = threading.Event()
 
     def serve(s):
@@ -134,7 +221,15 @@ def main():
         t.start()
 
     try:
-        p = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        p = subprocess.run(_exe_runner(exe), capture_output=True, text=True,
+                           errors="replace", timeout=60)
+    except subprocess.TimeoutExpired:
+        stop.set()
+        bad("正向用例：exe 60s 内没退出（挂死）")
+        for s in (s4, s6):
+            if s:
+                s.close()
+        return
     finally:
         stop.set()
         time.sleep(0.2)
@@ -176,15 +271,40 @@ def main():
     else:
         bad("localhost 收发不对")
 
-    if "badhost_neg=1" in p.stdout:
-        ok("不存在的域名被拦下（getaddrinfo 非 0 → fail-fast）")
-    else:
-        bad("不存在的域名没被拦下")
-
     if p.returncode == 0:
         ok("退出码 0")
     else:
         bad(f"退出码 {p.returncode}")
+
+
+def main():
+    argv = sys.argv[1:]
+    qlmc = QLMC
+    exe = None
+    if "--exe" in argv:
+        exe = argv[argv.index("--exe") + 1]
+    if "--qlmc" in argv:
+        qlmc = argv[argv.index("--qlmc") + 1]
+
+    if exe:
+        # 兼容旧用法：只跑已编好的正向 exe；负例也用这个 exe 跑（不重编译）
+        if not os.path.exists(exe):
+            raise SystemExit(f"[build] 找不到 {exe}")
+        rc = run_positive(exe)
+        if rc != 0:
+            return rc
+        for mode, why in NEG_MODES:
+            check_negative(mode, "给定 exe", exe, mode, why)
+    else:
+        build_qlmc(qlmc, EXE)
+        build_stage0(EXE_S0)
+        # 负例先跑（不需要服务端；两个坏名字都在解析阶段失败）
+        for mode, why in NEG_MODES:
+            check_negative(mode, "qlmc 侧", EXE, mode, why)
+            check_negative(mode, "stage-0 侧", EXE_S0, mode, why)
+        rc = run_positive(EXE)
+        if rc != 0:
+            return rc
 
     print(f"\n=== t198 tcp_connect e2e: PASS={PASS} FAIL={FAIL} ===")
     return 0 if FAIL == 0 else 1
