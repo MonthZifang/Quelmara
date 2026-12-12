@@ -10140,13 +10140,34 @@ fn _opt_pure(op: int) -> int {
 /// 只有 `OP_MEMCPYN` 例外（字节数塞在 dst 槽里，是被读的）。
 /// `OP_JCMP` 的 dst 是 setcc 机器码（不是 vreg），所以不碰它 —— 漏了会把一个
 /// 机器码当成"用了某个 vreg"，无害但会白白保住一条死指令。
+/// `b` 槽里放的是**不是 vreg**（子操作码 / setcc 机器码 / 立即数）的 opcode。
+///
+/// **所有"增减 use 计数"的地方都必须用这一个判据** —— v4.283 的静默错值
+/// 就是两边不一致造成的：
+/// * `_opt_mark`（加法侧）排除了 `BINI`（它的 `b` 是子操作码，如 `OP_MUL = 5`）；
+/// * `_opt_dce`（减法侧）没排除 —— 于是杀死一条**归纳削减后变死**的
+///   `BINI dst=t, a=i, b=OP_MUL(=5), imm=37` 时，把 `use[5]` 递减了，
+///   而 5 号 vreg 是一条**仍在被 `ARG` 使用**的 `CONST 24`（vec 头块的大小）。
+///   同一个倒序 DCE 稍后走到那条 CONST 时看到 `use[5] == 0`，就把它抹成 NOP →
+///   编译产物带着一个"读垃圾寄存器"的 ARG → 运行期 page fault。
+///
+/// 这类 bug 只在"子操作码的数字恰好等于某个活跃 vreg 编号"时发作，
+/// 所以函数里有没有 vec（决定 5 号 vreg 存不存在、是否活跃）会改变行为。
+fn _opt_b_vreg(op: int) -> int {
+    if op == OP_BINI || op == OP_CMPI || op == OP_DIVC ||
+       op == OP_JCMPI || op == OP_CSUBNS {
+        return 0
+    }
+    return 1
+}
+
 fn _opt_mark(ins: Ir, use: vec[int]) {
     if ins.a > 0 && ins.a < len(use) {
         use.set(ins.a, use.get(ins.a) + 1)
     }
-    // OP_BINI / OP_CMPI 的 `b` 槽放的是子操作码 / setcc 机器码，不是 vreg
-    if ins.op != OP_BINI && ins.op != OP_CMPI && ins.op != OP_DIVC &&
-       ins.op != OP_JCMPI && ins.op != OP_CSUBNS {
+    // OP_BINI / OP_CMPI / OP_DIVC / OP_JCMPI / OP_CSUBNS 的 `b` 槽放的是
+    // 子操作码 / setcc 机器码 / 立即数，不是 vreg —— 判据集中在 `_opt_b_vreg`
+    if _opt_b_vreg(ins.op) == 1 {
         if ins.b > 0 && ins.b < len(use) {
             use.set(ins.b, use.get(ins.b) + 1)
         }
@@ -10600,7 +10621,9 @@ fn _opt_dce(fc: FnCtx, use: vec[int]) {
                 if ins.a > 0 && ins.a < len(use) {
                     use.set(ins.a, use.get(ins.a) - 1)
                 }
-                if ins.b > 0 && ins.b < len(use) {
+                // **必须与 `_opt_mark` 用同一个判据**（v4.283）：`b` 是子操作码时
+                // 它不是 vreg，递减会把别人的计数打坏（详见 `_opt_b_vreg` 注释）。
+                if _opt_b_vreg(ins.op) == 1 && ins.b > 0 && ins.b < len(use) {
                     use.set(ins.b, use.get(ins.b) - 1)
                 }
                 ir.set(i, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
@@ -11170,7 +11193,10 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
                     // 复用已有结果：就地改成 MOV。
                     // **同步维护 use[]**（v4.106）：这条指令原来读 a/b，现在只读 hit。
                     if ins.a > 0 && ins.a < len(use) { use.set(ins.a, use.get(ins.a) - 1) }
-                    if ins.b > 0 && ins.b < len(use) { use.set(ins.b, use.get(ins.b) - 1) }
+                    // 同 `_opt_b_vreg`：`b` 是子操作码时不能当 vreg 递减
+                    if _opt_b_vreg(ins.op) == 1 && ins.b > 0 && ins.b < len(use) {
+                        use.set(ins.b, use.get(ins.b) - 1)
+                    }
                     if hit > 0 && hit < len(use) { use.set(hit, use.get(hit) + 1) }
                     if ins.dst > 0 && ins.dst < len(vn) && hit < len(vn) {
                         vn.set(ins.dst, vn.get(hit))
