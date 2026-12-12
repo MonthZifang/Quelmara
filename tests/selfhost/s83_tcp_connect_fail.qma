@@ -1,0 +1,46 @@
+// s83_tcp_connect_fail —— `tcp_connect` 连不上时必须 fail-fast（v4.262）
+//
+// ## 钉住的是**两条独立缺陷**合起来的最终形态
+//
+// **① qlmc 侧：`_sext32()` 用错操作码。**
+// Win64 的 `int` 返回值只写 `EAX`，`SOCKET_ERROR` 落在 RAX 里是
+// `0x00000000FFFFFFFF`。符号扩展要靠 `shl 32` + **算术**右移 32；
+// 旧实现的后半步发的是 `OP_SHR`（**逻辑**右移，高位补 0）—— 左移再逻辑
+// 右移又变回原值，等于**什么都没做**。于是 `connect` 失败被判成成功：
+// 返回一个没连上的 socket、rc=0（改前实测 `before / after / 80`、rc=0）。
+//
+// **② stage-0 侧：WSA 错误码打到 stdout。**
+// `__net_fail_<tag>` 在 `if self.platform == "windows"` 里多打了一行
+// `WSAGetLastError()` 的十进制值（`__print_i64` 硬编码 fd 1）——
+// 同文件的 `__read_fail` / `__write_fail` 都只打 stderr，这批例程的注释
+// 也自述"与 `__read_fail` 同款"；而且 ELF 分支没有这一行，**stage-0 自己
+// 的 PE/ELF 就是分叉的**。v4.262 删掉它，三方 stdout 才都干净。
+//
+// ## 判据（CASES → `qlmc_test.py` 的 PE 差分：stdout 逐字节 + 退出码）
+//
+//     stdout = "before\n"   ← 失败前已经打印的内容必须原样保留
+//     rc     = 1
+//     "after" / fd 这两个 print **永远不该出现**
+//
+// 端口 1（tcpmux）在本机与 CI runner 上都没有监听者，`connect` 立即返回
+// `WSAECONNREFUSED`，不等超时，所以夹具是秒级且确定性的。
+//
+// ## 平台范围：**PE only**
+//
+// qlmc 的 `--target elf` 目前**没有网络能力**：`tcp_connect` 在 ELF 上撞
+// v4.236 的 IAT 门禁、编译期拒绝（`07-gaps.md` §7.61 第 ⑤ 条同族）。
+// 所以本夹具只在 CASES 里走 PE 差分；`elf_diff.py` 上它会报"能力分叉"，
+// 那是**既有缺口**，不是本夹具引入的。stage-0 的 native 后端是有的。
+module s83_tcp_connect_fail
+
+fn main() {
+    // 失败发生在这一行之后 —— 它能证明"失败是 fail-fast 的，不是提前死"。
+    print("before")
+
+    let fd = tcp_connect("127.0.0.1", 1)      // 没人监听 → 必须 fail-fast
+
+    // 下面两行是**反证**：连不上却走到这里，就说明失败被当成了成功
+    // （v4.262 之前 qlmc 的行为：这里会打出 after 和一个坏 fd）。
+    print("after")
+    print(fd)
+}
