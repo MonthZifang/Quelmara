@@ -20186,33 +20186,50 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
 fn _bi_now_ns_pe(fc: FnCtx) -> int {
         // QPC 纳秒：ns = (c/f)*1e9 + ((c%f)*1e9)/f
         // 先除后乘再补余数——直接 c*1e9 在开机几小时后就会溢出 int64。
-        let sz = _vnew(fc)
-        fc.vty.set(sz, TY_INT)
-        _ir_emit(fc, OP_CONST, sz, 0, 0, 16)
-        _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
-        let buf = _vnew(fc)
-        fc.vty.set(buf, TY_INT)
-        _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
-        _ir_emit(fc, OP_ARG, 0, buf, 0, 0)
+        //
+        // v4.282：**QPC/QPF 的 8 字节结果槽改用帧槽，不再每次调用 RT_ALLOC(16)**。
+        //
+        // 修前每次 `now_ns()` 都向 bump allocator 要 16 字节（QPC 计数 + QPF
+        // 频率两个小缓冲），而分配器**没有 free** —— 于是"每次调用分配一次"
+        // 等于每调用漏 16 字节：默认堆 256 MB / 16 B = 16,777,216 次调用后
+        // 耗尽，进程崩在 `page fault read 0xFFFF…FFFF`（v4.281 的 examples
+        // 审计里由 `sse_demo` 的 `now_ns` 自旋节拍暴露；单线程 3 s 自旋即可复现）。
+        //
+        // 这里只借 **1 个 8 字节帧槽**（`_st_units` 在编译期为该调用点分配，
+        // 运行时每次调用复用）：先让 QPC 写计数 → LOAD 读出 → 再让 QPF 复用
+        // 同一槽写频率 → LOAD 读出。QPF 写之前计数已经在 `c` 里，所以单槽够用。
+        // 帧槽是**每次函数调用**各自独立的（每线程有自己栈），所以多线程并发
+        // 调 now_ns 也不共享缓冲 —— 这与 stage-0 的 `__now_ns` 帧槽方案同口径。
+        //
+        // 判据提示（可复用）：泄漏类缺陷不要等堆自然耗尽 —— 用 `--heap-mb 8`
+        // 编译，16 B/次 → 524,288 次调用（约 0.1 s）就红；修后 100 万次也绿。
+        let s = _st_units(fc, 1)
+        let a1 = _vnew(fc)
+        fc.vty.set(a1, TY_INT)
+        _ir_emit(fc, OP_ADDRV, a1, 0, 0, s)
+        _ir_emit(fc, OP_ARG, 0, a1, 0, 0)
         let r1 = _vnew(fc)
         fc.vty.set(r1, TY_INT)
         _ir_emit(fc, OP_CALLIAT, r1, 0, 0, I_QPC)
-        let fp = _vnew(fc)
-        fc.vty.set(fp, TY_INT)
-        _ir_emit(fc, OP_ADDRF, fp, buf, 0, 8)
-        _ir_emit(fc, OP_ARG, 0, fp, 0, 0)
+        let a2 = _vnew(fc)
+        fc.vty.set(a2, TY_INT)
+        _ir_emit(fc, OP_ADDRV, a2, 0, 0, s)
+        let c = _vnew(fc)
+        fc.vty.set(c, TY_INT)
+        _ir_emit(fc, OP_LOAD, c, a2, 0, 8)
+        let a3 = _vnew(fc)
+        fc.vty.set(a3, TY_INT)
+        _ir_emit(fc, OP_ADDRV, a3, 0, 0, s)
+        _ir_emit(fc, OP_ARG, 0, a3, 0, 0)
         let r2 = _vnew(fc)
         fc.vty.set(r2, TY_INT)
         _ir_emit(fc, OP_CALLIAT, r2, 0, 0, I_QPF)
-        let ap = _vnew(fc)
-        fc.vty.set(ap, TY_INT)
-        _ir_emit(fc, OP_ADDRF, ap, buf, 0, 0)
-        let c = _vnew(fc)
-        fc.vty.set(c, TY_INT)
-        _ir_emit(fc, OP_LOAD, c, ap, 0, 8)
+        let a4 = _vnew(fc)
+        fc.vty.set(a4, TY_INT)
+        _ir_emit(fc, OP_ADDRV, a4, 0, 0, s)
         let f = _vnew(fc)
         fc.vty.set(f, TY_INT)
-        _ir_emit(fc, OP_LOAD, f, fp, 0, 8)
+        _ir_emit(fc, OP_LOAD, f, a4, 0, 8)
         let big = _vnew(fc)
         fc.vty.set(big, TY_INT)
         _ir_emit(fc, OP_CONST, big, 0, 0, 1000000000)

@@ -295,6 +295,54 @@ def case_qlmc_aggeq():
         bad(f"聚合判等失败 rc={rc} out={stdout[-200:]!r} err={stderr[-200:]!r}")
 
 
+def case_now_ns_heap():
+    """`now_ns()` 的 PE 堆泄漏回归（v4.282，收 §7.50 的 PE 兄弟项）。
+
+    修前 qlmc 的 PE `now_ns()` **每次调用**都 `RT_ALLOC(16)`（QPC 计数 +
+    QPF 频率两个临时缓冲），而运行库分配器是**无 free 的 bump allocator**
+    —— 于是"每次调用分配一次"= 每调用漏 16 字节。默认堆 256 MB / 16 B =
+    16,777,216 次调用后耗尽，崩在 `page fault read 0xFFFF…FFFF`（v4.281 的
+    examples 审计里由 `sse_demo` 的 now_ns 自旋节拍暴露）。
+
+    **判据技巧：泄漏类测试用小堆参数加速，不要等默认堆自然耗尽** ——
+    这里用 `--heap-mb 8` 编译同一份夹具：16 B/次 → 第 524,288 次调用就把
+    堆吃光，修前 0.1 s 内必红、修后 100 万次全绿（默认堆下要 100 多秒）。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.isfile(qlmc):
+        skip("now_ns 堆泄漏：qlmc.exe 未构建")
+        return
+    runner = exe_runner(qlmc)
+    if runner is None:
+        skip("now_ns 堆泄漏：非 Windows 且无 wine，跳过")
+        return
+    src = os.path.join(ROOT, "tests", "selfhost", "s91_now_ns_heap.qma")
+    out = os.path.join(ROOT, "build", "win_qlmc_now_ns_heap.exe")
+    r = subprocess.run(runner + ["build", src, "--heap-mb", "8", "-o", out],
+                       cwd=ROOT, capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        bad(f"now_ns 堆泄漏：qlmc 编译失败 {(r.stdout or '')[-300:]}")
+        return
+    try:
+        os.chmod(out, 0o755)
+    except OSError:
+        pass
+    erun = exe_runner(out)
+    if erun is None:
+        skip("now_ns 堆泄漏：非 Windows 且无 wine，跳过执行")
+        return
+    try:
+        r2 = subprocess.run(erun, cwd=ROOT, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        bad("now_ns 堆泄漏：--heap-mb 8 下 100 万次调用超时（60 s）")
+        return
+    if r2.returncode == 0 and b"s91 now_ns_heap ok" in r2.stdout:
+        ok("now_ns 堆泄漏：--heap-mb 8 下 100 万次调用不耗尽堆")
+    else:
+        bad(f"now_ns 堆泄漏失败 rc={r2.returncode} "
+            f"out={r2.stdout[-200:]!r} err={r2.stderr[-200:]!r}")
+
+
 def case_net_e2e():
     """qlmc 网络内建端到端（v3.42）。
 
@@ -1927,6 +1975,8 @@ def main():
     #   * stage-0 侧这里跑（会**失败**，所以只能验 qlmc 侧）；
     #   * qlmc 侧由下面的 case_qlmc_aggeq 验。
     case_qlmc_aggeq()
+    # v4.282：now_ns() 的 PE 堆泄漏（每调用漏 16 B；--heap-mb 8 加速必红）。
+    case_now_ns_heap()
     # v3.42：网络内建端到端。
     # **不能用 case_selfcheck_to**：t186 会阻塞在 tcp_accept 上等客户端，
     # 没人连它就一直挂着。这里交给 net_e2e_test.py —— 它自己拉起 exe、
