@@ -8577,3 +8577,190 @@ Win64 只保证 32 位返回值写 `EAX`，高 32 位**未定义**。但两处�
 （`tcp_recv 需要 2 个实参`）。初判是 `_lower_builtin` 里部分内建直接
 `_lower_expr(fc, nd.c/nd.n)`、缺实参时 `nd.c == -1` 没判空。**v4.260 基线即存在**，
 已登记待排期。
+
+---
+
+## v4.265 — `for x in vec[T]` 只支持 int/str（+ 补 stage-0 的第四条读取路径）
+
+`S_FOREACH` 的元素装载 stride **硬编码 8**、只放行 int/str；其余元素类型**编译期拒绝**。
+
+**修法**：新增 `_foreach_load_elem` —— 标量（int/bool/f64/str/窄整/vec·map 句柄）
+8 字节 `LOAD`+`MOV`；聚合（struct/enum）`stride = _ty_size(elem)` + `OP_COPY`
+进循环变量帧区。**`vec[u8]` 本来就是 8 字节槽**，所以只有 struct/enum 需要真步长 ——
+这比原估的"要改 stride + memcpy 特例"小得多。`_lower_stmt` 反而**少占 2 个帧槽**
+（原 `ea`/`ev` 两个局部变量移入新函数），`bootstrap --strict` 验证新函数没顶 416。
+
+**依赖修复（v4.261 的第四条读取路径）**：`_vec_tag_of` 的标签消费方有**四处**，
+v4.261 只修了 `v[i]` / `.get()` / `.pop()` 三条，漏了 **`for x in vec`**
+（stage-0 的 `lower_foreach` 标签链没有 `f64`/`bool` 分支）。本版补上。
+
+> **教训：改一个共享的底层约定时，消费方清单必须穷举。**
+> 与 v4.264 的"IAT 表尾追加"、v4.256 的"槽位乘数"同族 —— 都是"改一处、
+> 用它的地方比你数出来的多"。
+
+| 项 | 结果 |
+|---|---|
+| 冷编 | PASS 295.2 s，md5 `c2ab13ac…` |
+| `bootstrap --strict` | stage-2 与 stage-1 **79/79 组**逐字节一致 + 不动点成立 |
+| `qlmc_test` | **PASS=215 FAIL=0**（基线 213 + `s86` 的 2 条） |
+| `std -lib` | **70/70** |
+| 七类元素覆盖 | int / str / **bool** / **f64** / u8 / struct（含 3 字段 stride=24）/ enum / `vec[vec[int]]` + 值拷贝 + 空 vec + 聚合 break/continue |
+| 零回归 | stage-0 侧 77 夹具对比，唯一输出变化是 `s86`（正为目标） |
+
+`docs/05-toolchain.md` §1.11 的 S20 表**原本完全没有 for-in-vec 这一项**，
+本版补上了完整一行（能力变了，子集表必须同步）。
+
+---
+
+## v4.266 — `sleep_ms(负数)` 在 PE 上永久挂死
+
+PE 的 `Sleep(0xFFFFFFFF)` = **`INFINITE`** → 进程永远醒不来、无诊断、无 CPU 占用。
+ELF 侧靠 `ms/1000` 整除截断成 0 **碰巧**立即返回。
+
+**语义决定：负数钳到 0**（两侧、两后端同一口径）。理由：
+1. **永不挂死**优先级最高；
+2. `Sleep(0)` 与 `nanosleep(0)` 两侧语义明确，最容易做到逐字节一致；
+3. 不选 fail-fast：`sleep_ms` 是**时序原语**，负数在工程上通常表示"不睡"，
+   把它变成进程退出会让"算出来的超时值为负"这种正常边界变成崩溃。
+
+实现要点：钳位在**拷贝**上做（`ms` 可能是调用方变量 vreg，
+`let x=-5; sleep_ms(x)` 之后 `x` 仍是 -5）；编译期常量直接钳、零运行期指令。
+qlmc 侧抽成 `_bi_sleep_ms_pe` / `_bi_sleep_ms_elf` 两个 helper，
+`_lower_builtin` **净减 2 个局部变量**。
+
+**ELF 侧的"碰巧对"必须显式化**：原来靠整除截断，不是有意为之 ——
+哪天有人把 `ms/1000` 改成四舍五入或纳秒精度，这个又坏了。
+
+| 项 | 结果 |
+|---|---|
+| 改前必红 | v4.264 基线 qlmc PE 跑 `s87` → **timeout 124，零输出** |
+| `s87` 四格 | stdout 逐字节相同（36 B，rc=0，全部 < 1 s） |
+| `qlmc_test` | **PASS=215 FAIL=0** |
+| `std -lib` / `bootstrap --strict` / selfhost 全编 | 70/70 / 不动点成立 / 79 PASS + 1 设计拒绝 |
+| 冷热两链收敛 | `bootstrap` 的 stage-1 与冷编产物**逐字节相同**；热链 hot 与 stage-2/3 逐字节相同 |
+
+**本版不修（已登记 §7.61 ⑭）**：`sleep_ms(正整数 ≥ 2^32)` —— PE 的 `Sleep(DWORD)`
+把 2^32 截断成 0 立即返回，ELF 真睡 49 天。修法要先定"上限语义"。
+
+---
+
+## v4.267 — builtin 实参个数写错时 qlmc 编译期自己崩
+
+```
+print(tcp_recv(0))
+stage-0 : [qlm] 编译错误：tcp_recv 需要 2 个实参           ← 干净诊断
+qlmc 改前: quelmara: vec index out of bounds (fail-fast)   ← 编译器自己炸了
+qlmc 改后: qlmc: 内建 tcp_recv 需要 2 个实参，给了 1 个     ← rc=2
+```
+
+根因：部分内建直接 `_lower_expr(fc, nd.c)`，缺实参时 `nd.c == -1` 没判空
+→ `nodes.get(-1)` → vec 越界。
+
+**修法（方案 A，一处收口）**：`_builtin_arity(bn)`（68 项表，独立函数，`-1` = 不校验）
++ `_check_builtin_arity`（复用现成的 `_call_args` 数实参个数）+ `_lower_builtin`
+顶部**一行调用、0 个新局部变量**（冷编实测无 416 超限）。
+
+**表的推导不是猜的**：先静态扫每条 `bn ==` 分支的字段依赖，再对 **70 个无校验内建
+逐个用 stage-0 编一次 `NAME()`、读它自己的"需要 N 个实参"诊断**逐条对齐 ——
+**修正了 4 个推导错误**（`fs_mkdir`/`fs_remove`/`read_text` 是 1 不是 2）。
+
+三个关键判断：
+- 判据用 **`!=`（双向）** —— stage-0 对"多给"实参同样拒绝；
+- **`cores` / `spin_hint` 有意放过** —— stage-0 接受多余实参，qlmc 若拒绝就是
+  **反向新分叉**；
+- 错误码 **rc=2**（qlmc 编译期约定，对齐 v4.86 的用户函数实参检查）。
+
+### 连带发现：`std/ucore.qma` 是**非法调用**，一直被掩盖
+
+`mem_free(ctx)` —— 契约是 `mem_free(ptr, n)`。**stage-0 一直在拒绝它**，
+只因从没人用 stage-0 编过这个模块、而 qlmc 不校验，所以掩盖至今。
+
+> **"qlmc 更宽松"本身就是方向相反的分叉。** 这次是收紧校验才把它照出来的 ——
+> 说明**加校验不只防崩溃，还能把隐藏的非法代码照出来**。全仓 200+ `.qma` 重扫后仅此一处。
+
+| 项 | 结果 |
+|---|---|
+| 三形态 + 7 个拒绝形态 | qlmc rc=2 + 点名内建与个数；stage-0 rc≠0 + 诊断 |
+| 合法调用（0/1/2/3 参） | 两编译器都接受，不误伤 |
+| `qlmc_test`（新） | **PASS=228 FAIL=0** |
+| 同一套用例跑**基线**编译器 | **PASS=219 FAIL=9** —— 9 条全是新断言（改前必红） |
+| `std -lib` / selfhost 全编 | 70/71（`park_linux` 设计排除）/ 失败集合与基线一致 |
+
+**待办（CHANGELOG 已登记）**：加一条文本门禁"`_lower_builtin` 分派的内建集合 ==
+`_builtin_arity` 表项集合，差集即 FAIL" —— **纪律不写进门禁就会重犯**。
+
+---
+
+## v4.269 — stage-0 的连续两个 `parfor` 把第一个归约算成 2 倍
+
+```
+let mut a = 0   parfor i in 0..12 { a += i }
+let mut b = 0   parfor i in 0..5  { b += i }
+print(a)  print(b)
+stage-0 → ELF : 132, 10    ← 132 = 2×66
+stage-0 → PE  : 66, 10  ✅   qlmc → PE/ELF : 66, 10  ✅
+```
+
+**这是唯一的"stage-0 在生产形态下算错"的分叉** —— 它会**污染 `elf_diff` 的
+stage-0 基准**（两侧都错成一样时差分假绿）。
+
+### 根因：`opt_schedule` 不认识 `fork` 语义
+
+`opt_schedule`（`qlm_opt.py:1632`，`opt_all` 的最后一个 pass）在基本块内按
+**关键路径高度**调度。含 parfor2 `clone` 的那个 54 条指令块里：
+`clone` 与归约链无依赖且高度更高（12 vs 21）→ **`clone` 被最先发射**，
+12 条 `a += out[t]` 的 RMW 落进 **`clone` → `jz` 分流**的窗口。
+
+`clone(CLONE_VM)` 只换**子线程 rsp**，`rbp` 是父线程的拷贝 —— 于是子线程把
+这 12 条 RMW **又写进父线程帧槽**：父先算 66，子再加 66 → **132**
+（20/20 稳定，机制上是竞态但父线程总是抢先跑完）。
+
+**最小触发条件（三条同时）**：① 同基本块既有 `clone`、又有写父栈帧槽的指令；
+② 被写的活变量**溢出到帧槽**（在寄存器里就不出错）；③ 中间**没有任何 label/jz/jmp**。
+所以"12→5/3 仍错"（危险的是 T 条合并链）、"纯语句隔不开"、**"后面有一个 clone"
+才是必要条件**（`spawn` + 赋值 + 后面的 parfor 也能触发）。
+
+### 判定：pass 算法正确，责任在 lowering
+
+`_sched_block` 对普通指令的建模是完整的，它只是**不知道 `clone` 会"返回两次"**。
+三处 lowering 都是"clone 后**立刻**发 jz"，正确性依赖一条**从未写下来、
+也无机制保证的不变量**：「`clone` → 父子分流之间不得有任何写父栈的指令」。
+
+**`--no-opt` 对是巧合，不是契约。**
+
+**附加发现**：同一次重排还让 v4.253 的 `gen_clone_jz` 融合不触发 →
+"pid 在分流前 commit"这个已修缺陷**回归**，且 `jz` 从槽重载 pid（子线程会写 0）
+→ 还有走错分支的竞态。
+
+### 修法（方案 A）
+
+三处 ELF clone 发射点（`lower_spawn` / `thread_start` / `lower_parfor`）各在
+`clone` **之前**插一条 `forkguard` label → `[label, clone, jz]` **自成基本块**，
+调度器塞不进东西、融合条件结构性永真。**arm64 共享同一 lowering → 自动同修。**
+
+并把 `gen_clone_jz` 的"clone 紧邻 jz"从**隐式契约升级成编译期断言** ——
+窗口被撑开即报错，不再静默错编。**负向验证**：monkeypatch 丢掉 forkguard label
+→ 编译器当场报错。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| §1 复现矩阵 12 项 | **12/12 绿**（两连/三连/5·5/3·2/spawn+赋值/if 对照/纯语句对照/不同函数/单 spawn/PE 路径） |
+| `s88` 修前 → 修后 | 修前 `assert failed: [1] 两连 parfor：第一个归约 66` → 修后四格 stdout 全同 |
+| **stage-1 产物 md5（最强零影响证据）** | 修前冷编 296.9 s → `afb16543…`；修后冷编 294.6 s → **同一个 md5** |
+| `run_native_tests.sh` 全量 | **PASS=168 FAIL=0**（含新增 [4b] 段） |
+| `bootstrap --strict` | PASS：stage-2 8.3 s、**产物 79/79 逐字节一致**、不动点成立 |
+| `qlmc_test` | **PASS=215 FAIL=0**（基线 213 + `s88` 的 2 条） |
+| **78 个公共 selfhost 夹具 A/B** | 运行结果 **78/78 相同**；产物逐字节相同 **76**、不同的只有 **2**（`s57_parfor` / `s85_cores`，都含 parfor） |
+| `bench/*.qma` codegen A/B | **25/25 产物逐字节相同**（基准集非 clone 代码零变化） |
+| `isa_gate` 棘轮本地子集 | PASS（b61 判 ISA 限制、17 项基线未退化） |
+| `--no-opt` 产物 | 修前/修后**逐字节相同**（label 不发机器码） |
+
+### 教训
+
+1. **"`--no-opt` 对"是巧合，不是契约。** 正确性依赖一条没写下来的顺序不变量时，
+   唯一可靠的防线是**把不变量写成断言**。
+2. **夹具的"形状覆盖"比"功能覆盖"更隐蔽。** 现有夹具没有一条覆盖
+   "同函数两连 parfor" —— `s57` / `s85` 的 parfor 之间**恰好有 `print`**，
+   把危险基本块切开了。**功能都覆盖了，形状没覆盖，缺陷就活着。**

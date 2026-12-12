@@ -1,0 +1,56 @@
+// s87_sleep_negative —— v4.266：`sleep_ms` 的负数**钳到 0**（语言层语义）
+//
+// 判据（`docs/02-language.md` §7.4）：负数一律等价于 0 —— 立即返回，
+// **不是** fail-fast（时序原语不该因为算出的超时值为负就退出进程），
+// 也**不是**永久挂起。
+//
+// 为什么这条必须是差分夹具：修前同一份源码在两条轨道上行为相反 ——
+//   · PE  ：`Sleep` 收 DWORD，`-1` → 0xFFFFFFFF = `INFINITE`
+//           → 进程**永久挂死**（无输出、无诊断、不占 CPU）；
+//   · ELF ：`-1/1000` 截断成 0、`-1%1000` = -1 → `nanosleep` 收到负
+//           `tv_nsec` 返回 -EINVAL，**立即返回**（错误码被忽略）。
+// 后者是"靠整除截断碰巧对"，不是显式语义 —— 一旦有人把 `/1000` 改成
+// 四舍五入或改成纳秒精度就又坏了。
+//
+// 这里用 `wall_ms()` 量**实际**耗时：`< 100 ms` 的断言能区分"钳到 0"
+// 与"钳成某个大值"（只看 stdout 的布尔值区分不出来）。
+//
+// 另外钉住"钳位不得污染源变量"：实现必须**先拷一份**再钳，
+// 原地改 `ms` 会把调用方的变量也改成 0（`let x = -5; sleep_ms(x)`）。
+fn main() {
+    // 1. 负数字面量（编译期常量路径）
+    let t0 = wall_ms()
+    sleep_ms(-1)
+    print(wall_ms() - t0 < 100)
+
+    // 2. 较大的负常量
+    let t1 = wall_ms()
+    sleep_ms(-1000)
+    print(wall_ms() - t1 < 100)
+
+    // 3. 运行期算出来的负值（走 jcc 钳位路径，不是编译期折叠）
+    let big = 9223372036854775807
+    let neg = 0 - big
+    let t2 = wall_ms()
+    sleep_ms(neg)
+    print(wall_ms() - t2 < 100)
+
+    // 4. 钳位不得污染源变量
+    let x = 0 - 5
+    sleep_ms(x)
+    print(x)
+
+    // 5. 非负数不回归：0 立即返回
+    let t3 = wall_ms()
+    sleep_ms(0)
+    print(wall_ms() - t3 < 100)
+
+    // 6. 正数短睡仍然真的睡（10 ms；不断言上限太紧，CI 可能慢）
+    let t4 = wall_ms()
+    sleep_ms(10)
+    let d4 = wall_ms() - t4
+    print(d4 >= 5)
+    print(d4 < 1000)
+
+    print("ok")
+}

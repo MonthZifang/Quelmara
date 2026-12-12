@@ -9463,17 +9463,12 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
         _ir_emit(fc, OP_JCMP, 0x8D, idx, nlen, lend)     // jge：i >= len 就退出
         _loop_push(fc, lcont, lend)
-        // 元素值：str 元素是数据块里的指针（读 8 字节即得 str 值），
-        // int 同理；聚合元素本版不支持（要 memcpy 进局部变量）。
-        if elem != TY_INT && elem != TY_STR {
-            eprint("qlmc: for k in vec 目前只支持 int / str 元素")
-            exit(2)
-        }
-        let ea = _vec_elem_addr(fc, data, idx, 8)
-        let ev = _vnew(fc)
-        fc.vty.set(ev, elem)
-        _ir_emit(fc, OP_LOAD, ev, ea, 0, 8)
-        _ir_emit(fc, OP_MOV, iv, ev, 0, 0)
+        // 元素值：v4.265 起**按元素类型分派**（分叉 ⑨）——
+        //   * 标量（int/bool/f64/str/窄整/vec·map 句柄）→ 8 字节 LOAD + MOV；
+        //   * 聚合（struct/enum）→ 按 `_ty_size` 步长整块 COPY 进 iv 的帧区。
+        // 细节全在 `_foreach_load_elem`（独立函数，不占 `_lower_stmt` 的槽）。
+        // 这里只传参、不落局部变量：`_lower_stmt` 贴着 416 槽上限（§4.1）。
+        _foreach_load_elem(fc, iv, elem, _ty_size(fc, elem), data, idx)
         _lower_block(fc, nd.n, ep)
         _loop_pop(fc)
         _ir_emit(fc, OP_LAB, 0, 0, 0, lcont)
@@ -19713,6 +19708,37 @@ fn _vec_elem_addr(fc: FnCtx, data: int, i: int, stride: int) -> int {
     return a
 }
 
+/// `for x in vec[T]` 的单轮元素装载：把第 `idx` 个元素搬进循环变量 `iv`。
+///
+/// v4.265（收分叉 ⑨）：按**元素类型**分派，与 `vec.get` 同一套口径 ——
+///   * 标量（int / bool / f64 / str / 窄整 / vec·map 句柄）：元素槽就是
+///     8 字节值，`OP_LOAD` + `OP_MOV`；
+///   * 聚合（struct / enum / …）：元素在数据块里**按值**存放，步长 =
+///     `_ty_size`，整块 `OP_COPY` 进 `iv` 的帧区（`iv` 是聚合变量，
+///     `_new_var` 已按 `_ty_size` 分配好区域）。
+///
+/// 注意 `str` 与 `vec[vec[T]]` 都是**标量**（句柄/数据指针，8 字节），
+/// 不走聚合路径 —— `_ty_is_agg` 对它们返回 false（见该函数的区间注释）。
+///
+/// 单独成函数不是为了复用，是为了**不占 `_lower_stmt` 的帧槽**（§4.1：
+/// 那个函数贴着 SLOT_TEMP 上限）。搬出去之后 S_FOREACH 分支反而比原来
+/// 少占 2 格（原来的 `ea` / `ev` 两个局部变量消失了）。
+fn _foreach_load_elem(fc: FnCtx, iv: int, elem: int, stride: int,
+                      data: int, idx: int) {
+    let ea = _vec_elem_addr(fc, data, idx, stride)
+    if _ty_is_agg(elem) {
+        let iva = _vnew(fc)
+        fc.vty.set(iva, TY_INT)
+        _ir_emit(fc, OP_ADDRV, iva, 0, 0, -fc.vloc.get(iv) - 1)
+        _ir_emit(fc, OP_COPY, 0, iva, ea, stride)
+        return
+    }
+    let ev = _vnew(fc)
+    fc.vty.set(ev, elem)
+    _ir_emit(fc, OP_LOAD, ev, ea, 0, 8)
+    _ir_emit(fc, OP_MOV, iv, ev, 0, 0)
+}
+
 /// **冷路径**：容量翻倍、分配新数据块、搬旧数据、更新头。只改 [h+0] 与 [h+16]。
 ///
 /// 这里刻意**不接收也不返回** len/cap/data——全部自己重新读一遍。原因：
@@ -20279,8 +20305,100 @@ fn _bi_substr(fc: FnCtx, nd: Node) -> int {
     return d
 }
 
+/// 内建调用的**期望实参个数**（v4.267）。`-1` = 本表不管（已有自己的校验／
+/// stage-0 也不校验／内部内建）。
+///
+/// # ⚠️ 新增内建时**必须**在这里加一行
+///
+/// **本函数与 `_lower_builtin` 的分派表是一对，改一处必须改另一处。**
+/// 漏加这一项的后果是：该内建少给实参时**编译器自己崩在 vec 越界**
+/// （v4.267 修的就是这个），而不是干净诊断 —— 而且**测试很可能发现不了**
+/// （崩溃点是个泛化的越界消息，不像"漏了一个断言"那么显眼）。
+///
+/// 这是 v4.256 的教训（§7.58「纪律只写了一半」）：**纪律不写进门禁就会重犯**。
+/// 所以理想形态是加一条文本门禁「`_lower_builtin` 的分派内建数 == 本表项数」
+/// —— 见 `docs/versions/v4.267/CHANGELOG.md` 的待办。在那之前，靠这行注释。
+///
+/// ## 为什么需要这张表
+///
+/// `_lower_builtin` 里几十条分支直接读 `nd.b` / `nd.c` / `nd.n`，**没判空**。
+/// 少给一个实参时那些字段是 `-1`，`_lower_expr(fc, -1)` 会拿 -1 当节点号去
+/// `fc.nodes.get(-1)` —— **编译器自己崩在 `vec index out of bounds`**，
+/// 而 stage-0 给的是干净诊断（`[qlm] 编译错误：tcp_recv 需要 2 个实参`）。
+/// 这是"编译器健壮性"缺陷，不是语义分叉。
+///
+/// 在 `_lower_builtin` 入口**一处收口**（而不是给 59 条分支各补一次判空）：
+/// 新增内建只要在这张表里加一项。表放在**独立函数**里 —— `_lower_builtin`
+/// 的帧贴着 `SLOT_TEMP(416)`（`08-handoff.md` §4.1），表不能是它的局部。
+///
+/// ## 这张表怎么来的（不是抄的，是逐条对出来的）
+///
+/// 1. 静态扫 `_lower_builtin` 每条 `bn ==` 分支读了哪些字段（含跟进
+///    `_bi_*(fc, nd)` 这类 helper），得到"最小实参"；
+/// 2. 再对每个内建用 **stage-0** 编一次 `NAME()`，读它自己的
+///    "需要 N 个实参"诊断逐条对齐 —— 这一步纠正了 4 个推导错误
+///    （`fs_mkdir` / `fs_remove` / `read_text` 是 **1** 而不是 2：
+///    它们共用 `_lower_fs_builtin`，不能按 helper 的字段读法归并）。
+///
+/// ## 有意**不**收进表的（返回 -1）
+///
+/// * 17 个**已有校验**：SIMD 那 16 个（`xmm_load/store/mov/pxor`、`aesenc`、
+///   `aesenclast`、`pclmulqdq`、`pshufb`、`pand`/`por`、`ps*`×6 —— 校验在
+///   `_bi_xmm_*` 里，且还要额外要求"槽号是字面量"）＋ `syscall`（1..6 变长）。
+/// * `cores` / `spin_hint`：**stage-0 接受多余实参**（实测 `cores(1)` 编得过），
+///   qlmc 若拒绝就是**反向新分叉**。
+/// * `args` / `_qlm_argc` / `_qlm_argv_at` / `_qlm_interp_str`：内部/预置内建。
+fn _builtin_arity(bn: str) -> int {
+    // 0 参（stage-0 也拒绝多余实参）
+    if bn == "now_ns" || bn == "thread_yield" || bn == "udp_open" || bn == "udp_open6" || bn == "wall_ms" || bn == "cpu_aes" { return 0 }
+    if bn == "cpu_pclmul" || bn == "target_arch" || bn == "target_os" { return 0 }
+    // 1 参
+    if bn == "chr" || bn == "cstr" || bn == "eprint" || bn == "file_exists" || bn == "file_size" || bn == "fs_mkdir" { return 1 }
+    if bn == "fs_remove" || bn == "mem_alloc" || bn == "mem_load_acq" || bn == "net_config" || bn == "read_text" || bn == "sleep_ms" { return 1 }
+    if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
+    if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
+    // 2 参
+    if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
+    if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
+    if bn == "tcp_recv" || bn == "tcp_send" || bn == "thread_start" || bn == "udp_bind" || bn == "udp_recvfrom" || bn == "udp_recvfrom6" { return 2 }
+    if bn == "write_text" { return 2 }
+    // 3 参
+    if bn == "atomic_cas" || bn == "mem_chr" || bn == "mem_cmp" || bn == "mem_copy" || bn == "mem_diff" || bn == "mem_move" { return 3 }
+    if bn == "mem_store64" || bn == "mem_store8" || bn == "substr" || bn == "tcp_recv_to" || bn == "tcp_send_n" || bn == "udp_recvfrom6_to" { return 3 }
+    if bn == "udp_recvfrom_to" { return 3 }
+    // 4 参
+    if bn == "tcp_send_n_to" || bn == "udp_sendto" || bn == "udp_sendto6" { return 4 }
+    return -1
+}
+
+/// 内建调用实参个数校验（v4.267）：不符就**编译期**报错并 `exit(2)`。
+///
+/// 判据用 `!=` 而**不是** `>`：stage-0 对"多给"同样拒绝
+/// （`tcp_accept(1,2)` / `mem_alloc(1,2)` / `substr(s,0,1,9)` 全报错），
+/// 只查"少给"会留下另一半分叉。
+///
+/// 数个数用现成的 `_call_args`（b/c/n/slot + nx 链）—— 5 个以上实参也数得对。
+/// 单独成函数是为了让 `_lower_builtin` 只多**一条语句、零个局部变量**
+/// （那边贴着 416 帧上限）。
+fn _check_builtin_arity(fc: FnCtx, nd: Node, bn: str) {
+    let want = _builtin_arity(bn)
+    if want < 0 {
+        return
+    }
+    let av = _call_args(fc, nd)
+    if len(av) != want {
+        eprint("qlmc: 内建 " + bn + " 需要 " + want.to_str() +
+               " 个实参，给了 " + len(av).to_str() + " 个")
+        exit(2)
+    }
+}
+
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let bn = fc.names.get(nd.a)
+    // v4.267：实参个数统一校验（一处收口；表在 `_builtin_arity` 里）。
+    // **必须在读 nd.b/nd.c 之前**：少给实参时那些字段是 -1，
+    // 直接 `_lower_expr(fc, -1)` 会让编译器自己崩在 vec 越界。
+    _check_builtin_arity(fc, nd, bn)
     // ---- 诊断 ----
     if bn == "eprint" {
         let a = _lower_expr(fc, nd.b)
@@ -20874,6 +20992,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     //
     // 与 thread_yield 的区别：yield 是"让出时间片、立刻可能回来"，
     // sleep 是"至少等这么久"。`std/sync` 的退避等待用它。
+    //
+    // v4.266：**负数钳到 0**（语言层语义，`docs/02-language.md` §7.4）。
+    // 钳位逻辑放在两个后端的 helper 里，不在这里做 —— `_lower_builtin`
+    // 的帧贴着 416 槽上限（§4.1），多两个局部变量就编不过自己。
     if bn == "sleep_ms" {
         let ms = _lower_expr(fc, nd.b)
         // v4.235：ELF 侧走 `nanosleep`(35)。参数是一个 `timespec`
@@ -20883,14 +21005,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         if fc.target == 1 {
             return _bi_sleep_ms_elf(fc, ms)
         }
-        _ir_emit(fc, OP_ARG, 0, ms, 0, 0)
-        let sr = _vnew(fc)
-        fc.vty.set(sr, TY_INT)
-        _ir_emit(fc, OP_CALLIAT, sr, 0, 0, I_SLEEP)
-        let sd = _vnew(fc)
-        fc.vty.set(sd, TY_INT)
-        _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
-        return sd
+        return _bi_sleep_ms_pe(fc, ms)
     }
     // v3.47：mem_load_acq(addr) -> int / mem_store_rel(addr, v) -> 0
     //
@@ -23946,6 +24061,38 @@ fn _bi_thread_yield_elf(fc: FnCtx) -> int {
     return yz
 }
 
+/// `sleep_ms(ms)` 的 **PE** 实现：`Sleep`。
+///
+/// ## v4.266：**负数钳到 0**（语言层语义，见 `docs/02-language.md` §7.4）
+///
+/// `Sleep` 收的是 DWORD；负数传进去会被当成 `0xFFFFFFFF` = `INFINITE`，
+/// 进程**永久挂死**且没有任何诊断 —— 是最坏的失败模式。负数在工程上
+/// 通常表示"不睡"，所以钳到 0（= 让出时间片立即返回），而不是 fail-fast。
+///
+/// **必须先拷一份再钳**：`ms` 可能是调用方变量的 vreg，直接改会污染
+/// 源变量（`let x = -1; sleep_ms(x); print(x)` 会打出 0）。
+///
+/// **为什么单独成函数**：`_lower_builtin` 的帧贴着 416 槽上限（§4.1），
+/// 内联这段会多两个局部变量、自举 stage-2 就编不过自己。
+fn _bi_sleep_ms_pe(fc: FnCtx, ms: int) -> int {
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_MOV, m, ms, 0, 0)
+    let z = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, m, z, lok)      // m >= 0 → 跳过
+    _ir_emit(fc, OP_MOV, m, z, 0, 0)            // 负数 → 0
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    _ir_emit(fc, OP_ARG, 0, m, 0, 0)
+    let sr = _vnew(fc)
+    fc.vty.set(sr, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, sr, 0, 0, I_SLEEP)
+    let sd = _vnew(fc)
+    fc.vty.set(sd, TY_INT)
+    _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
+    return sd
+}
+
 /// `sleep_ms(n)` 的 ELF 实现：`nanosleep`(35)。
 ///
 /// 参数是一个 `timespec`（`tv_sec:8` + `tv_nsec:8`），在堆上开 16 字节再填。
@@ -23954,8 +24101,25 @@ fn _bi_thread_yield_elf(fc: FnCtx) -> int {
 ///
 /// 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的 IAT 表里
 /// 没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
+///
+/// ## v4.266：**负数钳到 0**
+///
+/// 修前负数"碰巧"无害：`-1/1000` 截断成 0、`-1%1000` = -1 → 传进
+/// `nanosleep` 的 `tv_nsec = -1000000`，内核返回 **-EINVAL**（立即返回，
+/// 错误码被忽略）。但这是**靠截断碰巧对**，不是显式语义 —— 一旦有人把
+/// `/1000` 改成四舍五入或改成纳秒精度就又坏了。这里显式钳位，与 PE 侧
+/// 同口径（`_bi_sleep_ms_pe`）。
 fn _bi_sleep_ms_elf(fc: FnCtx, ms: int) -> int {
-    let msp = _pin(fc, ms)
+    // 先拷一份再钳：`ms` 可能是调用方变量的 vreg，不能原地改。
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_MOV, m, ms, 0, 0)
+    let zc = _const_v(fc, 0)
+    let lok0 = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, m, zc, lok0)    // m >= 0 → 跳过
+    _ir_emit(fc, OP_MOV, m, zc, 0, 0)           // 负数 → 0
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok0)
+    let msp = _pin(fc, m)
     let sz = _const_v(fc, 16)
     _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
     let ts = _vnew(fc)

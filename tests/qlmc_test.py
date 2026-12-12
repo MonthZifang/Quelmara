@@ -411,6 +411,39 @@ CASES = [
     # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
     # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
     ("cores", "tests/selfhost/s85_cores.qma"),
+    # v4.265：**`for x in vec[T]` 的元素类型**（收分叉 ⑨）。
+    #
+    # qlmc 的 `S_FOREACH` 以前硬编码 stride=8、只放行 int/str 元素：
+    #   `for p in vec[P]` → 编译期 "for k in vec 目前只支持 int / str 元素"，
+    # 而 stage-0 一直支持任意元素。本版按元素类型分派（与 `vec.get` 同口径）：
+    # 标量 8 字节 LOAD+MOV；聚合按 `_ty_size` 步长 OP_COPY 进循环变量。
+    #
+    # 依赖修复（v4.261 的第四条读取路径）：stage-0 的 `lower_foreach` 标签链
+    # 原本只认 str/agg/vecinner/mapinner，漏了 f64/bool —— 所以本版同时补了
+    # `tools/stage0/qlm_native.py` 两个分支，否则 `for x in vec[f64]` 两侧
+    # 一个打 1.5、一个打位模式，差分无法成立。
+    #
+    # 覆盖七种元素类型 + struct 值拷贝语义 + 空 vec + 聚合元素循环里的
+    # break/continue。**必须是差分用例**：stride 错了是静默错值（读错字段）。
+    ("foreach_elem", "tests/selfhost/s86_foreach_elem.qma"),
+    # v4.266：`sleep_ms(负数)` 在 **PE** 上等价 `Sleep(0xFFFFFFFF)` = `INFINITE`
+    # —— 进程**永久挂死**、无输出、无诊断、不占 CPU；而 ELF 靠 `ms/1000`
+    # 的整除截断"碰巧"立即返回（负 `tv_nsec` → -EINVAL，错误码被忽略）。
+    # 语言层语义定为**负数钳到 0**（不是 fail-fast）：时序原语里"算出的
+    # 超时值为负"是正常边界条件，把它变成进程退出会让边界值变崩溃。
+    # 夹具用 `wall_ms()` 量**实际**耗时并断言 < 100 ms —— 只看打印值区分不出
+    # "钳到 0"与"钳成某个大值"；另外钉住"钳位不得污染源变量"。
+    ("sleep_negative", "tests/selfhost/s87_sleep_negative.qma"),
+    # v4.269：**同函数两连 parfor** 的归约（分叉 ⑫）。
+    # 修前 stage-0→native/ELF 上，`opt_schedule`（最后一个 pass）把前一个 parfor
+    # 的归约合并链调度进后一个 parfor 的 `clone`→父子分流 `jz` 窗口；`clone`
+    # 返回两次且 CLONE_VM 下子线程继承父线程 rbp —— 子线程把父线程的
+    # read-modify-write 又跑一遍，归约翻倍（132 = 2×66）。不崩不报错。
+    # 修的是 lowering（三处 clone 前插 forkguard label）+ 发射器断言。
+    # **必须是差分用例**：这条分叉只在 stage-0 native 上，只有逐字节对拍能抓；
+    # 夹具把"两连 / 三连 / 区间缩小 / spawn+赋值+parfor / label 对照 / 纯语句对照"
+    # 都内联在 main 里（形状覆盖，不只功能覆盖）。
+    ("parfor_twice", "tests/selfhost/s88_parfor_twice.qma"),
 ]
 
 npass = 0
@@ -563,6 +596,84 @@ def main():
         ok("map.new 合法容量（1/16/省略）：两个编译器都接受")
     else:
         bad(f"map.new 合法容量应该两边都接受：stage0 rc={r0.returncode} "
+            f"qlmc rc={r1.returncode}")
+
+    # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
+    #
+    # 改前：`_lower_builtin` 里几十条分支直接读 `nd.b` / `nd.c` / `nd.n` 且
+    # 没判空，少给一个实参时那些字段是 `-1` —— `_lower_expr(fc, -1)` 拿 -1
+    # 当节点号去 `fc.nodes.get(-1)`，**qlmc 自己崩在**
+    # `quelmara: vec index out of bounds (fail-fast)`（rc=1，看起来像运行期
+    # 错误，其实是编译期崩溃）；stage-0 给的是
+    # `[qlm] 编译错误：tcp_recv 需要 2 个实参`。
+    #
+    # **为什么不写成 tests/selfhost 夹具**：这类用例的目的是让编译**失败**，
+    # 夹具本身编不过就进不了 CASES（CASES 的判据是"两边都能产出 PE 并跑"）。
+    # 所以按 v4.161 `static_word` 越界、v4.259 `map.new` 容量两个先例，
+    # 在这里做**独立断言段**：两个编译器各跑一遍，比 rc 与诊断。
+    #
+    # 判据：两边都拒绝；qlmc 额外要求 **rc=2**（qlmc 的编译期错误约定，
+    # 与 v4.86 用户函数实参检查同款）、stderr 点名内建、带"个实参"。
+    print("== 内建实参个数（编译期拒绝，与 stage-0 同口径） ==")
+    arity_bad = {
+        "tcp_recv":       'fn main() {\n    print(tcp_recv(0))\n}\n',
+        "udp_recvfrom":   'fn main() {\n    print(udp_recvfrom(0))\n}\n',
+        "tcp_send_n":     'fn main() {\n    print(tcp_send_n(0, "x"))\n}\n',
+        "mem_copy":       'fn main() {\n    let p = mem_alloc(8)\n    mem_copy(p, p)\n'
+                          '    print(0)\n}\n',
+        "substr":         'fn main() {\n    print(substr("abc", 0))\n}\n',
+        "fs_mkdir_extra": 'fn main() {\n    print(fs_mkdir("a", "b"))\n}\n',
+        "now_ns_extra":   'fn main() {\n    print(now_ns(1))\n}\n',
+    }
+    for cname, csrc in arity_bad.items():
+        p = os.path.join(BUILD, f"err_arity_{cname}.qma")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(csrc)
+        r0 = subprocess.run([PY, CLI, "build", p, "--target", "win",
+                             "-o", os.path.join(BUILD, f"err_arity_{cname}_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", p, "-o",
+                             os.path.join(BUILD, f"err_arity_{cname}_q1.exe")],
+                            capture_output=True, text=True)
+        bname = cname.split("_extra")[0]
+        q_err = (r1.stdout or "") + (r1.stderr or "")
+        if r0.returncode != 0 and r1.returncode != 0:
+            ok(f"内建实参 {cname}：两个编译器都拒绝"
+               f"（stage0 rc={r0.returncode} qlmc rc={r1.returncode}）")
+        else:
+            bad(f"内建实参 {cname} 应该两边都拒绝："
+                f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+        if r1.returncode == 2 and bname in q_err and "个实参" in q_err:
+            ok(f"内建实参 {cname}：qlmc 诊断点名 {bname} 且带个数（rc=2）")
+        else:
+            bad(f"内建实参 {cname}：qlmc 诊断不合格 rc={r1.returncode} "
+                f"err={q_err[-160:]!r}")
+
+    # 合法实参个数**不能误伤**（1/2/3 参与 0 参各来一个）。
+    print("== 内建实参个数：合法调用不误伤 ==")
+    arity_ok = os.path.join(BUILD, "ok_builtin_arity.qma")
+    with open(arity_ok, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                "    let p = mem_alloc(16)\n"
+                "    mem_store64(p, 0, 7)\n"
+                "    print(mem_load64(p, 0))\n"
+                "    mem_copy(p, p, 8)\n"
+                '    print(substr("abcdef", 1, 3))\n'
+                "    print(chr(65))\n"
+                "    print(to_int(3.9))\n"
+                "    print(now_ns() > 0)\n"
+                "    print(cores() > 0)\n"
+                "}\n")
+    r0 = subprocess.run([PY, CLI, "build", arity_ok, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_builtin_arity_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", arity_ok, "-o",
+                         os.path.join(BUILD, "ok_builtin_arity_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("内建合法实参个数（0/1/2/3 参）：两个编译器都接受")
+    else:
+        bad(f"内建合法实参个数被误伤：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
 
     for name, rel in CASES:

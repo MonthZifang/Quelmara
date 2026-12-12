@@ -2822,6 +2822,17 @@ class Lower:
             # 参数块指针放在新栈顶下方 8 字节；子线程用 spawn_child 从 [rsp-8] 取。
             # （不能依赖寄存器/父栈溢出槽：子线程和父线程并发执行，父栈槽会被复用）
             fn.emit("store", st, ("imm", (STACK_SZ - 264) // 8), blk)
+            # v4.269：**fork 窗口必须是独立基本块**（详见 docs/versions/v4.269/CHANGELOG.md）。
+            #
+            # clone 返回两次：父子从同一条指令流继续跑，且 CLONE_VM 下子线程
+            # **继承父线程的 rbp** —— 所以 clone→父子分流之间出现的任何指令，
+            # 子线程都会执行一遍，其中写帧槽的指令直接写进父线程的帧。
+            # 以前这段窗口靠"clone 后立刻发 jz"的书写顺序保证为空；而
+            # opt_schedule（最后一个 pass）按关键路径高度调度，会把无依赖但
+            # 高度更高的 clone 提到前面的指令之前，把归约链之类的活搬进窗口
+            # → 子线程重跑父线程的 read-modify-write（实测归约翻倍）。
+            # 这里插一条 label：调度器的块边界不含 label 之外的指令，窗口结构性为空。
+            fn.emit("label", fn.label("forkguard"))
             pid = fn.new_v()
             fn.emit("syscall", pid, self.sc["clone"],
                     [("imm", CLONE_FLAGS), top, ("imm", 0),
@@ -3790,9 +3801,31 @@ class Lower:
             # sleep_ms(ms)：线程挂起指定毫秒（v1.16）。
             # Windows：kernel32.Sleep(ms)；Linux：nanosleep(timespec{ms/1000,
             # (ms%1000)*1e6}, 0)，timespec 用帧槽 2 字。
+            #
+            # v4.266：**负数钳到 0**（语言层语义，见 docs/02-language.md §7.4）。
+            # 修前两侧都是"碰巧"无害/有害：Windows 的 Sleep 收 DWORD，
+            # `-1` → 0xFFFFFFFF = INFINITE，进程**永久挂死**、无诊断；
+            # Linux 的 `-1/1000` 截断成 0、`-1%1000` = -1 → nanosleep 收到
+            # 负 tv_nsec 返回 -EINVAL，立即返回（错误码被忽略）。后者是
+            # **靠整除截断碰巧对**，不是显式语义，改精度就会再坏。
+            # 钳位在两侧共用同一段：拷一份到新 vreg 再条件清零 —— 不能原地
+            # 改 `ms`，它可能是调用方变量的 vreg（`let x = -1; sleep_ms(x)`
+            # 会把 x 也改成 0）。
             if len(e[2]) != 1:
                 raise SyntaxError("sleep_ms(ms) 需要一个实参")
             ms = self.eval(e[2][0], fn, env)
+            if isinstance(ms, tuple) and ms and ms[0] == "imm":
+                # 编译期常量：直接钳，不产生任何运行期指令
+                if ms[1] < 0:
+                    ms = ("imm", 0)
+            else:
+                mv = fn.new_v()
+                fn.emit("mov", mv, ms)
+                l_nneg = fn.label("sleepnneg")
+                fn.emit("jcc", "ge", mv, ("imm", 0), l_nneg)
+                fn.emit("mov", mv, ("imm", 0))
+                fn.emit("label", l_nneg)
+                ms = mv
             if self.platform == "windows":
                 fn.emit("winapi", None, "Sleep", [ms])
             else:
@@ -4279,6 +4312,10 @@ class Lower:
                 top = fn.new_v()
                 fn.emit("bin", "add", top, st, ("imm", STACK_SZ - 256))
                 fn.emit("store", st, ("imm", (STACK_SZ - 264) // 8), blk)
+                # v4.269：fork 窗口必须是独立基本块（理由见 lower_spawn 处注释与
+                # docs/versions/v4.269/CHANGELOG.md）：clone→jz 之间不得出现任何
+                # 指令，否则子线程（继承父 rbp）会重跑父线程的帧写。
+                fn.emit("label", fn.label("forkguard"))
                 pid = fn.new_v()
                 # v4.253：必须用 CLONE_THREAD_FLAGS，不能用 spawn/parfor 的
                 # CLONE_FLAGS(0x511)。0x511 造的是**子进程**（有 SIGCHLD、无
@@ -6325,6 +6362,17 @@ class Lower:
             elem = self._vec_elem(fn, coll)
         if elem == "str":
             self._mark_str(fn, item)
+        elif elem == "f64":
+            # v4.265：**第四条读取路径** —— `for x in vec[T]` 的元素标记。
+            #
+            # v4.261（收 D-3）只修了三条读取路径（`v[i]` / `.get()` / `.pop()`），
+            # 漏了 `lower_foreach`：`_vec_tag_of` 的标签消费方有**四处**，当时
+            # 按"三条路径"想（侦察报告的矩阵只有三列），于是 for-in 的循环变量
+            # 拿不到 f64/bool 标记 —— `for f in vec[f64] { print(f) }` 打位模式。
+            # 本处补齐 f64/bool；str/agg/vecinner/mapinner 原本就有分支。
+            self._mark_float(fn, item, "f64")
+        elif elem == "bool":
+            self._mark_bool(fn, item)
         elif isinstance(elem, tuple) and elem[0] == "agg":
             # 聚合元素：每轮把第 idx 个元素拷进一个帧槽，循环变量绑到这个槽
             slot = self.alloc_struct(fn, elem[1])
@@ -6633,6 +6681,10 @@ class Lower:
                                            ("imm", MAP_PRIVATE_ANON), ("imm", -1), ("imm", 0)])
                 top = fn.new_v()
                 fn.emit("bin", "add", top, st, ("imm", STACK_SZ - 256))
+                # v4.269：fork 窗口必须是独立基本块（理由见 lower_spawn 处注释与
+                # docs/versions/v4.269/CHANGELOG.md）。这里每个线程各插一条 label：
+                # 调度按块进行，窗口里就只剩 clone 与紧邻的 jz。
+                fn.emit("label", fn.label("forkguard"))
                 pid = fn.new_v()
                 fn.emit("syscall", pid, self.sc["clone"], [("imm", CLONE_FLAGS), top, ("imm", 0),
                                              ("imm", 0), ("imm", 0), ("imm", 0)])
@@ -13685,14 +13737,26 @@ class Codegen:
                 # CLONE_VM 下子线程共享该槽并用 0 覆盖之，父线程读回 0
                 # （thread_start 句柄丢失）。融合后先按活的 rax 分流，再在
                 # 父路径上 commit。
-                # 只融合 `jz`（子线程 rax==0 跳走 = 唯一实际形状）：`jnz` 的
-                # 父路径在**跳转边**上，本发射形态会把 commit 放到子路径，
-                # 宁可退回朴素发射也不能默默改语义。
+                #
+                # v4.269：把「clone 后必须紧跟同一 vreg 的 jz」从**隐式契约**
+                # 升级成**编译期断言**。这个窗口以前只靠 lowering 的书写顺序保证
+                # 为空，而 opt_schedule（最后一个 pass，按关键路径高度重排）会把
+                # 无依赖的指令调度进来，后果有两层：
+                #   ① 融合条件不再成立 → 静默退回朴素发射，pid commit 回到分流
+                #      之前（v4.253 修掉的形状回归）；
+                #   ② 窗口里的指令会被**子线程**（CLONE_VM、继承父线程 rbp）再
+                #      执行一遍，写父帧槽 → 静默错值（实测两连 parfor 归约翻倍）。
+                # 现在 lowering 在每个 clone 前插了 label（forkguard），窗口结构性
+                # 为空；万一将来某个 pass 又把它撑开，这里当场报错而不是静默错编。
                 if (ins[0] == "syscall" and ins[1] is not None
-                        and ins[2] == SYSCALLS["x86_64"]["clone"]
-                        and i + 1 < n_ins
-                        and instrs[i + 1][0] == "jz"
-                        and instrs[i + 1][1] == ins[1]):
+                        and ins[2] == SYSCALLS["x86_64"]["clone"]):
+                    if not (i + 1 < n_ins and instrs[i + 1][0] == "jz"
+                            and instrs[i + 1][1] == ins[1]):
+                        raise SyntaxError(
+                            "clone 后必须紧跟同一 vreg 的 jz（fork 窗口非空，"
+                            "编译器内部错误）—— 说明某个 IR pass 把指令调度进了 "
+                            "clone→父子分流之间；子线程会继承父线程 rbp 并执行"
+                            "那段代码。见 docs/versions/v4.269/CHANGELOG.md")
                     self.gen_clone_jz(ins, instrs[i + 1])
                     # 被融合掉的 jz 仍占一个 ins_off 槽（调试行/变量表按
                     # fn.instrs 下标索引 ins_off，长度必须对齐）。
