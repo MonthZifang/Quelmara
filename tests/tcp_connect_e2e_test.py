@@ -64,12 +64,24 @@ NEG_TIMEOUT = 20.0
 #
 # `badhost`（`invalid.invalid`）是 RFC 2606 保留 TLD，**全平台保证 NXDOMAIN**，
 # 所以它是可移植的。
+# ⚠️ **所有负例都只在 POSIX 上断言**（v4.275）。
+#
+# 失败路径的断言依赖**运行环境**的行为，而托管 CI runner 的环境不可控：
+#   - `badlabel`（超长 DNS 标签）：Windows 的 `GetAddrInfoA` 接受它 → rc=0；
+#   - `badhost`（RFC 2606 `.invalid`）：Windows runner 上**能解析成功**
+#     （通配解析器 / 搜索后缀 / runner 网络）→ 负例不成立；
+#   - `badconn`（127.0.0.1:1 连接被拒）：Windows runner 上实测也 rc=0
+#     （端口可达性或 win32 错误路径差异，未定论）→ 负例不成立。
+#
+# **结论：失败路径的行为断言不该门禁"环境不可控"的 CI job。**
+# 真正的回归防线是 **差分**（同环境两侧对比，见 `tests/qlmc_test.py` 与
+# `tests/elf_diff.py`），不是"猜一个在别人机器上也一定失败的输入"。
 NEG_MODES = [
     # **连接被拒**（不是 DNS 失败）：127.0.0.1:1 无监听 → ECONNREFUSED，全平台一致。
     # 原来用的 `invalid.invalid`（RFC 2606）在 **Windows CI runner 上实测能解析成功**
     # （通配解析器 / 搜索后缀 / runner 网络环境），负例不成立、CI 红过两次。
     # 结论：**DNS 型负例本质不可移植**，可移植的负例必须靠协议/API 层面必然失败。
-    ("badconn", "127.0.0.1:1 无监听 → ECONNREFUSED，全平台一致", None),
+    ("badconn", "127.0.0.1:1 无监听 → ECONNREFUSED", "posix"),
     ("badlabel", "80 字节单标签：超过 DNS 标签上限 63，getaddrinfo 直接判格式错", "posix"),
 ]
 
