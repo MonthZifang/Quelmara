@@ -7,7 +7,9 @@
 // 判据是**逐行比对**（不是 rc=0）：fs 操作失败时进程不崩，只返回负数，
 // 所以必须看具体值。
 //
-// 本夹具只写 /tmp 下的临时路径，跑完自己清掉，不污染工作区。
+// 本夹具只写 `build/` 下的临时路径（**相对路径**，不是 `/tmp` —— v4.254
+// 首版用了 `/tmp`，在 Windows runner 上根本不存在，CI 当场 rc 1 vs 10 翻红），
+// 跑完自己清掉，不污染工作区。
 //
 // **不再标 `qmp:platform elf`**（v4.253 移除）：v4.250 已经把 qlmc 的 PE 侧
 // （`CreateDirectoryA` / `DeleteFileA`）接上了，这条标记从那时起就是过期的
@@ -22,10 +24,10 @@ fn main() {
     //    会撞上上一次留下的目录，`fs_mkdir` 首次就返回 -1 ——
     //    于是"幂等"的断言看起来像是编译器分叉，实际是夹具的脏状态。
     //    qlmc_test 的这条用例就是这么红的（stage0 `-1 -1` vs qlmc `0 0`）。
-    let d = "/tmp/qlm_s51_dir"
-    fs_remove("/tmp/qlm_s51_a.txt")
-    fs_remove("/tmp/qlm_s51_r.txt")
-    fs_remove("/tmp/qlm_s51_sz.txt")
+    let d = "build/qlm_s51_dir"
+    fs_remove("build/qlm_s51_a.txt")
+    fs_remove("build/qlm_s51_r.txt")
+    fs_remove("build/qlm_s51_sz.txt")
     fs_remove(d)
 
     // 1) 建目录：首次成功，重复建也算成功（幂等）
@@ -33,24 +35,24 @@ fn main() {
     print(fs_mkdir(d))
 
     // 2) 写文件：返回写入字节数
-    print(write_text("/tmp/qlm_s51_a.txt", "hello"))
-    print(file_exists("/tmp/qlm_s51_a.txt"))
+    print(write_text("build/qlm_s51_a.txt", "hello"))
+    print(file_exists("build/qlm_s51_a.txt"))
 
     // 3) 覆盖写：新长度覆盖旧内容
-    print(write_text("/tmp/qlm_s51_a.txt", "overwritten!!"))
+    print(write_text("build/qlm_s51_a.txt", "overwritten!!"))
 
     // 4) 不存在的文件：file_exists 必须返回 0（而不是 -ENOENT 的 -2）
-    print(file_exists("/tmp/qlm_s51_none_zzz.txt"))
+    print(file_exists("build/qlm_s51_none_zzz.txt"))
 
     // 5) 删文件：首次 0，再删 -1
-    print(fs_remove("/tmp/qlm_s51_a.txt"))
-    print(fs_remove("/tmp/qlm_s51_a.txt"))
+    print(fs_remove("build/qlm_s51_a.txt"))
+    print(fs_remove("build/qlm_s51_a.txt"))
 
     // 6) 删完再查：0
-    print(file_exists("/tmp/qlm_s51_a.txt"))
+    print(file_exists("build/qlm_s51_a.txt"))
 
     // 7) read_text 的 ELF 实现（v4.235）：写进去再原样读回来
-    let rp = "/tmp/qlm_s51_r.txt"
+    let rp = "build/qlm_s51_r.txt"
     write_text(rp, "roundtrip")
     let t = read_text(rp)
     print(len(t))                 // 9
@@ -79,10 +81,10 @@ fn main() {
     //   · stage-0 的 POSIX 分支把返回变量建在成功路径里，失败时返回
     //     未初始化栈槽（实测同一程序两次调用得到 0 和 4198808）。
     // 判据取**失败必须恰好 -1**，不是"负数就行" —— 垃圾值也可能是负数。
-    let sp = "/tmp/qlm_s51_sz.txt"
+    let sp = "build/qlm_s51_sz.txt"
     write_text(sp, "0123456789")     // 10 字节
     print(file_size(sp))             // 10
-    print(file_size("/tmp/qlm_s51_none_zzz.txt"))   // -1（恰好）
+    print(file_size("build/qlm_s51_none_zzz.txt"))   // -1（恰好）
     write_text(sp, "")               // 空文件
     print(file_size(sp))             // 0 —— 注意 openat 可能返回 fd=0，
                                      //   判据必须是 fd>=0 不是 fd>0
