@@ -1,0 +1,145 @@
+// s91_csubns_spill —— `OP_CSUBNS`（条件减）在**累加器溢出到帧槽**时退化成无条件减（v4.280）
+//
+// ## 被钉住的 bug
+//
+// v3.90 起，循环里的 `(i * C) % D` 会被**取模归纳**改写成
+// 「循环内 `v += C`，再 `OP_CSUBNS v, v, 0, D`（条件减：>= D 才减）」。
+//
+// 而 `_emit_csubns` 的旧实现是：
+//     mov rax, src ; sub rax, imm ; cmovns d/RAX, src
+// `_cmovns(dst, src)` 的语义是「**src** 非负则 dst = src」，所以 src 必须是
+// **减完**的值。但 `a` 溢出到帧槽时 `src` 就是 RAX 本身（`_to_reg(fc, RAX, a)`
+// 就地装）—— `cmovns RAX, RAX` 是**空操作**，条件减退化成**无条件减**。
+//
+// 症状：`% 300` 的归纳值每一轮都少 300 → 得到 `-263*i` 而不是 `(37i) % 300`。
+//
+// ## 为什么这个夹具看起来"又大又杂"
+//
+// **触发条件只是"寄存器压力大到溢出"** —— 小函数里累加器住在寄存器，永远
+// 正确；只有函数大到把寄存器池挤爆、归纳变量落帧槽时才错。所以：
+//   * 前半段（RingBuf 的几组操作）不是为了测 RingBuf，是**制造寄存器压力**
+//     —— 这段与 `tests/t129_ds.qma` 同源，实测能稳定触发；
+//   * 中段是**核心判据**：`heap_new(2)` + 300 条 `(i*37) % 300` + 全弹出升序；
+//   * 末段 LCG 再补压力（同 t129 第 14 段）。
+//
+// 纯靠"加几个局部变量"不足以触发（试过 10/14/18 个，基线全绿）—— 这也是
+// 这个 bug 能藏十几个版本的原因，**小夹具抓不到它**。
+//
+// ## 判据
+//
+// `assert(v >= prev, "扩容后升序")`：归纳值错成负数时，堆里全是垃圾 key，
+// 第一次 pop 就越界（`-78637 < -1`）→ 立刻红。
+module s91_csubns_spill
+import std.ds
+
+
+
+fn main() {
+    let mut i = 0
+    // ---- 1. 建 + 容量下界归一化 ----
+    let rb = rb_new(4)
+    assert(rb_cap(rb) == 4, "cap 4")
+    assert(rb_count(rb) == 0, "new 为空")
+    let r0 = rb_new(0)
+    assert(rb_cap(r0) == 1, "cap 0 归一化为 1")
+    let rn = rb_new(-7)
+    assert(rb_cap(rn) == 1, "负 cap 归一化为 1")
+    assert(rb_count(rn) == 0, "负 cap 新建仍为空")
+    rb_free(r0)
+    rb_free(rn)
+
+    // ---- 2. 空容器的哨兵 ----
+    assert(rb_pop(rb) == -1, "空 pop = -1")
+    assert(rb_peek(rb) == -1, "空 peek = -1")
+    assert(rb_count(rb) == 0, "空操作不改 count")
+
+    // ---- 3. FIFO 顺序 + peek 不出队 ----
+    assert(rb_push(rb, 10) == 0, "push 10")
+    assert(rb_push(rb, 20) == 0, "push 20")
+    assert(rb_push(rb, 30) == 0, "push 30")
+    assert(rb_count(rb) == 3, "count 3")
+    assert(rb_peek(rb) == 10, "peek 头")
+    assert(rb_count(rb) == 3, "peek 不改 count")
+    assert(rb_pop(rb) == 10, "pop 10")
+    assert(rb_peek(rb) == 20, "peek 后移")
+    assert(rb_pop(rb) == 20, "pop 20")
+    assert(rb_pop(rb) == 30, "pop 30")
+    assert(rb_pop(rb) == -1, "pop 空")
+
+    // ---- 4. 满：push 返回 -1，且**不覆盖最老的** ----
+    let mut i = 0
+    while i < 4 {
+        assert(rb_push(rb, i) == 0, "填满")
+        i += 1
+    }
+    assert(rb_count(rb) == 4, "满 count = cap")
+    assert(rb_push(rb, 99) == -1, "满 push = -1")
+    assert(rb_count(rb) == 4, "满 push 不改 count")
+    assert(rb_peek(rb) == 0, "满 push 不覆盖最老的")
+
+    // ---- 9. 空堆哨兵 ----
+    let h = heap_new(4)
+    assert(heap_len(h) == 0, "空堆 len 0")
+    assert(heap_peek(h) == -1, "空堆 peek = -1")
+    assert(heap_pop(h) == -1, "空堆 pop = -1")
+    assert(heap_len(h) == 0, "空堆 pop 不改 len")
+
+    // ---- 13. 扩容：初始 2 槽塞 300 条 ----
+    let h3 = heap_new(2)
+    i = 0
+    while i < 300 {
+        heap_push(h3, (i * 37) % 300)
+        i += 1
+    }
+    assert(heap_len(h3) == 300, "扩容后 len 300")
+    let mut prev = -1
+    i = 0
+    while i < 300 {
+        let v = heap_pop(h3)
+        assert(v >= prev, "扩容后升序")
+        prev = v
+        i += 1
+    }
+    assert(heap_len(h3) == 0, "扩容后出空")
+
+    // ---- 14. 1000 条伪随机 key 全弹出有序（确定性 LCG，不依赖 rand）----
+    let h4 = heap_new(16)
+    let mut s = 12345
+    let keys = vec[int].new(1000)
+    i = 0
+    while i < 1000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let k = s % 100000
+        keys.push(k)
+        heap_push(h4, k)
+        i += 1
+    }
+    assert(heap_len(h4) == 1000, "随机 1000 条")
+    let minv = vec[int].new(1)
+    minv.push(keys.get(0))
+    i = 1
+    while i < 1000 {
+        if keys.get(i) < minv.get(0) {
+            minv.set(0, keys.get(i))
+        }
+        i += 1
+    }
+    assert(heap_peek(h4) == minv.get(0), "随机堆顶 = 全量最小")
+    prev = -1
+    let mut cnt = 0
+    let mut go = 1
+    while go == 1 {
+        let v = heap_pop(h4)
+        if v == -1 {
+            go = 0
+        } else {
+            assert(v >= prev, "随机全弹出升序")
+            prev = v
+            cnt += 1
+        }
+    }
+    assert(cnt == 1000, "随机全弹出 1000 条")
+    assert(heap_len(h4) == 0, "随机出空")
+
+    print("csubns ok")
+}

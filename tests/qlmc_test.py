@@ -449,7 +449,13 @@ CASES = [
     # 字母 'r'(114)、`\v`→'v'、`\f`→'f'、`\0`→'0' —— 静默错值。而**普通字符串
     # 的词法路径还另有一份内联副本**（只修 `_unescape_str` 不够，v4.279 第一遍
     # 就是这么漏的）。本夹具逐字节钉 11 项 + trim/json 两条真实回归路径。
-    ("str_escapes", "tests/selfhost/s90_str_escapes.qma"),]
+    ("str_escapes", "tests/selfhost/s90_str_escapes.qma"),
+    # v4.280：`OP_CSUBNS`（取模归纳的条件减）在**累加器溢出到帧槽**时退化成
+    # 无条件减 → `(i*37)%300` 变成 `-263*i`（t129_ds 的「扩容后升序」）。
+    # 触发条件只是"寄存器压力大到溢出"，所以小夹具永远正确 —— 夹具刻意保留了
+    # t129 的压力段（这是实测能红的形状，不是推理出来的）。
+    ("csubns_spill", "tests/selfhost/s91_csubns_spill.qma"),
+]
 
 npass = 0
 nfail = 0
