@@ -8177,7 +8177,8 @@ len(m)   has(0)   get(0)   遍历次数
 | `tests/selfhost/s*.qma` 全编（分支内） | 65 文件 / **64 ok** / 1 fail（`s50_syscall` 按设计拒绝，与基线一致） |
 | ELF 专项 4/4 | IDENTICAL |
 | 压力探针（40 键扩容→删每第 3 个→重插→再删、满表缺键、del 后 get、str 键缺键、`map[str]` del/遍历） | PE + ELF **全 IDENTICAL** |
-| 合并后（主树） | 见下方推送记录 |
+| 合并后主树 `std -lib` 全量 | **70 过 / 1 平台排除**（`park_linux`）= **70/70** |
+| 合并后主树 `qlmc_test.py` | **PASS=205 FAIL=0**（v4.259 的 203 + `s71` 的 2 条判据） |
 
 新夹具：`s79_map_get_missing` / `s80_map_cap_runtime` / `s81_map_key0`。
 **拒绝型用例（`new(0)` / `new(3)` 必须编译失败）不能进 `CASES`**
@@ -8193,3 +8194,80 @@ len(m)   has(0)   get(0)   遍历次数
 因为它"看起来只是个小限制"。**实际它的真实症状（虚假长度）比登记时
 描述的（键存不进去）严重得多** —— 登记缺陷时把**全部可观察症状**写下来，
 比只写"某操作不支持"重要。
+
+---
+
+## v4.260 — `defer` 在 `break`/`continue` 跳出时不执行
+
+`docs/02-language.md` §8.6 明写 `defer` 的触发点有**四个**：
+「块正常结束、`return`、`break`、`continue` 跳出该块」。qlmc 只实现了两个。
+
+| 形态 | stage-0 | qlmc（改前） |
+|---|---|---|
+| `while` 里 `defer` + `break` | `tail d d end` | `tail d end` |
+| `for` 里 defer + `continue` | `0 d d 2 d end` | `0 d 2 d end` |
+| `for` 里 defer + `break` | `0 d d end` | `0 d end` |
+| 嵌套 if 里的 defer + continue | `inner-d outer-d outer-d end` | `outer-d end` |
+
+**反向对照全部本来就正确**（LIFO 顺序、退出时取值、登记语义、
+`return` 路径、嵌套块正常退出逆序、defer 实参求值序）—— 缺陷范围很窄，
+只有 break/continue 这一条退出路径。
+
+### 修法
+
+`_lower_stmt` 的 `S_BREAK`/`S_CONTINUE` 分支原来只发一条 `OP_JMP`，
+**没调 `_emit_defers`**（它只在 `_lower_block` 正常结尾和 `S_RETURN` 被调）。
+
+新增 `_lower_loop_exit(fc, want_cont, ep)`：取"进入循环体块时的 defer 深度"
+→ 逆序跑被跳出的那些块 → **回滚 `C_DEF`**（同一块里 break 之后还可能登记 defer）
+→ 发 `OP_JMP`。**函数帧的 defer 不跑**（规范要求留到 return/函数尾）。
+
+`_loop_push` 内部读 `cells[C_DEF]` 存进 `cells[C_LDBASE + d]`，
+**5 处 `_loop_push` 全部紧跟 body 的 `_lower_block`，中间只发 IR 不登记 defer**
+（已逐处机械复核），所以存的就是块入口 base。
+
+### 踩过的坑（这一版最值得记的一条）
+
+第一版按"标准做法"给 `FnCtx` 加了平行栈字段 `loop_defer`。
+冷编 **293 s 成功**，但 `bootstrap_test --strict` 的 **stage-2 当场红**：
+
+```
+_lower_builtin 需要 417 槽（上限 416）
+```
+
+根因：**`FnCtx` 是聚合形参，按值拷进 callee 帧** —— 给它加一个 vec 字段，
+等于给**每一个收 `fc` 的函数**的帧 +1 槽。而 `_lower_builtin` 正好贴着 416
+（`08-handoff.md` §4.1 原文）。
+
+改法：撤掉 struct 字段，塞进 `cells` 的**高位空余索引区**
+（新增 `const C_LDBASE = 300`；`_cell_set` 自动扩容，不占 `_new_fc` 初始格）。
+**零 struct 布局改动、零新字段** —— 正是 §4.7 说的"塞进已有容器的空余区"。
+
+> **§4.7 的结论要扩写**：不只是"给核心 struct 加字段很贵"，
+> 而是"**给聚合形参的 struct 加字段 = 给每个收它的函数帧加槽**"。
+> 而且这个代价**在冷编时看不出来**，只有 `bootstrap_test --strict`
+> 的自举链会暴露 —— 因为编译器和被编译的代码是同一份源码。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 四个缺陷形态（PE+wine / ELF） | **8/8 PASS** |
+| 反向对照 `t91_defer` | 修前 `assert failed: c6 len` → 修后 `defer ok`，PE/ELF 都与 stage-0 逐字节一致 |
+| 新夹具 `s71_defer_exit`（11 组断言） | PE+ELF 双绿 |
+| `bootstrap_test.py --strict` | **PASS**：stage-1 286.4 s；stage-2 8.1 s / 1038336 B；**stage-2 与 stage-1 产物 62/62 组逐字节一致**；**不动点 stage-2 == stage-3** |
+| 零回归字节 | `s10_defer` / `s3_manyfns` / `s57_parfor`（不含 defer+break/continue）产物 md5 **逐字节相同**；只有 `t91_defer` 变化（预期） |
+| `tests/selfhost/s*.qma` 全编 | 63 文件 / 62 编过，仅 `s50_syscall` 按设计被拒 |
+| 合并后主树 `std -lib` 全量 | **70 过 / 1 平台排除**（`park_linux`）= **70/70** |
+| 合并后主树 `qlmc_test.py` | **PASS=205 FAIL=0**（v4.259 的 203 + `s71` 的 2 条判据） |
+
+### 教训
+
+**"冷编成功 + 我的判据全绿"不等于"能自举"。** 这一版改的是编译器自己的
+代码生成路径，而 `FnCtx` 加字段的代价只体现在**被编译的那份源码自己**身上 ——
+所以只有 `bootstrap_test --strict` 能抓到。
+
+**判据的层级**：单元（探针）→ 差分（qlmc_test）→ **自举（bootstrap）**。
+前两级全绿只能说明"新代码对目标程序是对的"，第三级才能说明
+"新代码对编译器自己是对的"。改 `FnCtx` / `P` / `Fn` / `Node` 这类
+**被编译器自身使用的 struct** 时，第三级不是可选项。
