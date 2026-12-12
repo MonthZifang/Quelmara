@@ -4265,3 +4265,42 @@ qlmc 补 `_bi_file_size_elf`（`openat` + `lseek(SEEK_END)` + `close`，
 `tests/selfhost/*.qma` 是否都进了 `CASES`**。这条值得单独做成门禁：
 扫 `tests/selfhost/*.qma`，对每个文件检查 `CASES` 里是否有对应条目，
 缺失即报错。**尚未实现**（v4.254 只修缺陷，不扩门禁）。
+
+### 7.59 🟡 待修（v4.254 登记）：`parfor` 隐式 `+=` 归约在 **qlmc 的 PE 后端**上运行期空转
+
+把 `s57_parfor`（v4.244 的夹具）加进 Windows PE 回归时发现的既有分叉：
+
+```
+fn main() {
+    let mut s = 0
+    parfor i in 0..10 { s += i }
+    print(s)
+}
+```
+
+| 编译路径 | 结果 |
+|---|---|
+| stage-0 → PE | ✅ 输出 `45` |
+| stage-0 → native ELF | ✅ 输出 `45` |
+| qlmc → ELF | ✅ 输出 `45` |
+| **qlmc → PE** | ❌ **rc=1，零输出** |
+
+产物是合法 PE（PE32+/AMD64/3 节），编译期无任何告警，运行期直接
+`exit(1)` 且一行都不打。**只在 qlmc 的 PE 后端**发生；同一个 qlmc 编
+ELF 是对的，所以不是 parfor 的语义转换（那是解析期纯转换，与后端无关），
+而是 **PE 后端的代码生成**问题。
+
+**为什么一直没发现**：`s57_parfor` 只在 `run_native_tests.sh` 里跑，
+而那个脚本用的是 `python3 tools/stage0/qlm_native.py`（stage-0 native）。
+qlmc 的 PE 产物从来没经过这道夹具 —— 又一条"夹具存在但没进对应门禁"。
+
+**已做**：`run_win_tests.py` 的多核段加上 `parfor_reduce` 用例
+（期望值取自 stage-0 的行为，不是从某一侧产物抄）。**这会让 CI 红**，
+是有意的 —— 红着才能被修。
+
+**待查方向**（按可能性排序）：
+1. PE 后端的 `CreateThread` 归约路径与 ELF 的 `clone` 路径不同（前者走
+   `RT_SPAWN` 蹦床、后者走 `RT_SPAWN_ELF`），归约结果的回读地址可能对不上；
+2. worker 函数在 PE 侧被内联/去重后，`reduce` 槽的帧偏移算错；
+3. `exit(1)` 来自运行库的某个 fail-fast（越界 / 分配失败）—— 需要先确认
+   是哪一条 `exit` 触发的（给 PE 产物加 `--dbg-info` 或用调试器定位）。
