@@ -47,6 +47,25 @@ done
 [ $pf_bad -eq 0 ] && ok "parfor 10 连跑结果全对（竞态哨兵）" \
   || bad "parfor 10 连跑 $pf_bad 次结果错（pid 登记竞态复发？）"
 
+echo "[4b] 两连 parfor 归约（v4.269 fork 窗口 / 分叉 ⑫）"
+# 修前这条路径**每次必错**：opt_schedule（最后一个 pass，按关键路径高度重排）
+# 把前一个 parfor 的归约合并链调度进后一个 parfor 的 clone→父子分流 jz 之间；
+# clone 返回两次、子线程继承父线程 rbp，于是子线程把父线程的 RMW 又执行一遍
+# → 第一个归约翻倍（132 = 2×66），不崩不报错。修法见 v4.269 CHANGELOG。
+$NAT build tests/selfhost/s88_parfor_twice.qma -o build/nat_s88 >/dev/null 2>&1
+out=$(./build/nat_s88 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "退出码 0（assert 全过）" || bad "退出码 $rc（$out）"
+[ "$out" = "s88 parfor_twice ok" ] && ok "两连/三连/区间缩小/spawn+赋值 归约全对" \
+  || bad "输出 [$out]"
+# 连跑 3 次：修前是"每次必错"，但 fork 窗口本质是竞态，防止将来某次调度
+# 恰好没把指令搬进窗口而偶然判绿。
+s88_bad=0
+for i in 1 2 3; do
+  o=$(./build/nat_s88 2>&1); [ "$o" = "s88 parfor_twice ok" ] || s88_bad=$((s88_bad+1))
+done
+[ $s88_bad -eq 0 ] && ok "两连 parfor 3 连跑全对（fork 窗口哨兵）" \
+  || bad "两连 parfor 3 连跑 $s88_bad 次错（fork 窗口被撑开？见 v4.269）"
+
 echo "[5] 单核降级（tests/single_core/Quelmara.toml: multicore=false）"
 cp examples/parfor_sum.qma tests/single_core/
 $NAT build tests/single_core/parfor_sum.qma -o build/nat_par_1c >/dev/null 2>&1

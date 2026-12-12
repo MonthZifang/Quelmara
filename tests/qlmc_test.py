@@ -411,6 +411,16 @@ CASES = [
     # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
     # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
     ("cores", "tests/selfhost/s85_cores.qma"),
+    # v4.269：**同函数两连 parfor** 的归约（分叉 ⑫）。
+    # 修前 stage-0→native/ELF 上，`opt_schedule`（最后一个 pass）把前一个 parfor
+    # 的归约合并链调度进后一个 parfor 的 `clone`→父子分流 `jz` 窗口；`clone`
+    # 返回两次且 CLONE_VM 下子线程继承父线程 rbp —— 子线程把父线程的
+    # read-modify-write 又跑一遍，归约翻倍（132 = 2×66）。不崩不报错。
+    # 修的是 lowering（三处 clone 前插 forkguard label）+ 发射器断言。
+    # **必须是差分用例**：这条分叉只在 stage-0 native 上，只有逐字节对拍能抓；
+    # 夹具把"两连 / 三连 / 区间缩小 / spawn+赋值+parfor / label 对照 / 纯语句对照"
+    # 都内联在 main 里（形状覆盖，不只功能覆盖）。
+    ("parfor_twice", "tests/selfhost/s88_parfor_twice.qma"),
 ]
 
 npass = 0
