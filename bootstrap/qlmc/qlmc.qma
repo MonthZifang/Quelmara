@@ -613,10 +613,38 @@ fn _scan_str_end(src: str, q: int) -> int {
     return -1
 }
 
-/// 把 `src[lo..hi)` 按普通字符串的转义规则解码（`\n \t \" \\ \xNN`）。
+/// 转义字母 → 字节；`-1` = 不认识（按 stage-0 口径**原样取字面**）。
+///
+/// **必须与 stage-0 的权威表逐项一致**：`tools/stage0/qlm_index.py:172`
+/// 的 `_STR_ESC = {"n","t","r","0","a","b","f","v",'"',"\\","'"}`。
+///
+/// v4.279 之前 qlmc 只实现了 `\n \t \" \\`（外加 `\xNN`），其余全部落进
+/// "原样取字面"那个兜底 —— 于是 **`\r` 变成字母 'r'(114)、`\v`→'v'(118)、
+/// `\f`→'f'(102)、`\0`→'0'(48)**。这是**静默错值**：编译通过、没有任何
+/// 诊断，只有运行期算错。t44_str 的 `str_trim("  \t hi \r\n ")` 与
+/// t46_json 的 `json_parse(" \r\n\t { } ")` 都是这样红的 —— 判空白的代码
+/// 本身没问题，是字面量在词法期就错了。
+fn _esc_byte(e: int) -> int {
+    if e == 110 { return 10 }     // \n
+    if e == 116 { return 9 }      // \t
+    if e == 114 { return 13 }     // \r  ← v4.279 补
+    if e == 48 { return 0 }       // \0  ← v4.279 补（str 是长度前缀，可含 NUL）
+    if e == 97 { return 7 }       // \a  ← v4.279 补
+    if e == 98 { return 8 }       // \b  ← v4.279 补
+    if e == 102 { return 12 }     // \f  ← v4.279 补
+    if e == 118 { return 11 }     // \v  ← v4.279 补
+    if e == 34 { return 34 }      // \"
+    if e == 92 { return 92 }      // \\
+    if e == 39 { return 39 }      // \'  ← v4.279 补（与 stage-0 表一致）
+    return -1
+}
+
+/// 把 `src[lo..hi)` 按普通字符串的转义规则解码
+/// （`\n \t \r \0 \a \b \f \v \" \\ \'` + `\xNN`，与 stage-0 的 `_STR_ESC` 同表）。
 ///
 /// 与 lexer 里内联的那段**同一套语义**（`\xNN` 非法时退回字面量 `x`，
-/// 与 stage-0 的 `except ValueError: pass` 一致）。抽出来是因为插值字符串
+/// 与 stage-0 的 `except ValueError: pass` 一致；不认识的转义退回字面字母，
+/// 与 stage-0 的 `_STR_ESC.get(esc, esc)` 一致）。抽出来是因为插值字符串
 /// 也要用它，两处各写一份迟早会分叉。
 fn _unescape_str(src: str, lo: int, hi: int) -> str {
     let mut out = ""
@@ -624,15 +652,7 @@ fn _unescape_str(src: str, lo: int, hi: int) -> str {
     while j < hi {
         if src[j] == 92 && j + 1 < hi {
             let e = src[j + 1]
-            if e == 110 {
-                out = out + chr(10)
-            } else if e == 116 {
-                out = out + chr(9)
-            } else if e == 34 {
-                out = out + chr(34)
-            } else if e == 92 {
-                out = out + chr(92)
-            } else if e == 120 && j + 3 < hi {
+            if e == 120 && j + 3 < hi {
                 let h1 = _digval(src[j + 2])
                 let h2 = _digval(src[j + 3])
                 if h1 >= 0 && h2 >= 0 {
@@ -642,7 +662,12 @@ fn _unescape_str(src: str, lo: int, hi: int) -> str {
                 }
                 out = out + chr(e)
             } else {
-                out = out + chr(e)
+                let b = _esc_byte(e)
+                if b >= 0 {
+                    out = out + chr(b)
+                } else {
+                    out = out + chr(e)
+                }
             }
             j = j + 2
             continue
@@ -898,44 +923,28 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         // 16 字节的 IPv6 地址字面量因此膨胀成 48 字符，`udp_sendto6`
         // 收到垃圾地址（差分测试抓到的正是这一条）。
         if c == 34 {
+            // v4.279：**这里以前是 `_unescape_str` 的第二份内联副本**
+            // （只认 `\n \t \" \\ \xNN` 五类）。两份表并存 = 迟早分叉，
+            // 而这次分叉的就是它：`\r` 在插值字符串里能解对、在普通字符串
+            // 里被解成字母 'r'。现在只扫到结束引号、把转义原样收进 buf，
+            // **解码统一交给 `_unescape_str`**（单一出处）。
             let mut j = i + 1
-            let mut out = ""
+            let mut buf = ""
             while j < n && src[j] != 34 {
                 if src[j] == 92 && j + 1 < n {
-                    let e = src[j + 1]
-                    if e == 110 {
-                        out = out + chr(10)
-                    } else if e == 116 {
-                        out = out + chr(9)
-                    } else if e == 34 {
-                        out = out + chr(34)
-                    } else if e == 92 {
-                        out = out + chr(92)
-                    } else if e == 120 && j + 3 < n {
-                        // `\xNN`：两个十六进制数字。任一非法就退回字面量 `x`，
-                        // 与 stage-0 的 `except ValueError: pass` 一致。
-                        let h1 = _digval(src[j + 2])
-                        let h2 = _digval(src[j + 3])
-                        if h1 >= 0 && h2 >= 0 {
-                            out = out + chr(h1 * 16 + h2)
-                            j = j + 4
-                            continue
-                        }
-                        out = out + chr(e)
-                    } else {
-                        out = out + chr(e)
-                    }
+                    // 转义：原样收两字节（含 `\xNN` 的 `x`），交给统一解码
+                    buf = buf + chr(src[j]) + chr(src[j + 1])
                     j = j + 2
                     continue
                 }
-                out = out + chr(src[j])
+                buf = buf + chr(src[j])
                 j = j + 1
             }
             if j >= n {
                 eprint("qlmc: 字符串未闭合 @ line " + line.to_str())
                 exit(2)
             }
-            _tok(toks, T_STR, 0, out, line)
+            _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
             i = j + 1
             continue
         }

@@ -444,7 +444,12 @@ CASES = [
     # 夹具把"两连 / 三连 / 区间缩小 / spawn+赋值+parfor / label 对照 / 纯语句对照"
     # 都内联在 main 里（形状覆盖，不只功能覆盖）。
     ("parfor_twice", "tests/selfhost/s88_parfor_twice.qma"),
-]
+    # v4.279：**字符串转义表少 7 项**（收 §7.61 族的结构性缺口）。
+    # qlmc 的 `_unescape_str` 只认 `\n \t \" \\`（+ `\xNN`），`\r` 被解码成
+    # 字母 'r'(114)、`\v`→'v'、`\f`→'f'、`\0`→'0' —— 静默错值。而**普通字符串
+    # 的词法路径还另有一份内联副本**（只修 `_unescape_str` 不够，v4.279 第一遍
+    # 就是这么漏的）。本夹具逐字节钉 11 项 + trim/json 两条真实回归路径。
+    ("str_escapes", "tests/selfhost/s90_str_escapes.qma"),]
 
 npass = 0
 nfail = 0

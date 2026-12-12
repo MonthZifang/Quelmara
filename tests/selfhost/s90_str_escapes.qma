@@ -1,0 +1,82 @@
+// s90_str_escapes —— 字符串转义 **11 项逐字节**（v4.279）
+//
+// ## 被钉住的 bug
+//
+// qlmc 的转义解码原来只认 `\n \t \" \\\\`（外加 `\xNN`），其余落进
+// "原样取字面"的兜底 —— 于是 **`\r` 变字母 'r'(114)、`\v`→'v'、`\f`→'f'、
+// `\0`→'0'**。静默错值：编译通过、没有诊断。
+//
+// 这个夹具**打字节值而不是可见字符**（否则 `\r` 和 `r` 在终端里看不出区别），
+// 并对每一项断言"第 2 个字节 == 期望值"，所以它同时是"逐字节口径"和"可读断言"。
+//
+// 覆盖两条真实回归路径（它们才是当初暴露这个 bug 的用例）：
+//   * `std.str` 的 `str_trim("  \t hi \r\n ")`（t44_str 的断言）
+//   * `std.json` 的 `json_parse(" \r\n\t { } ")`（t46_json 的断言）
+//
+// **注意**：qlmc 里这个解码器有**两个入口**（普通字符串 / 插值字符串），
+// 本夹具两处都测 —— v4.279 之前它们各自有一份表，只修一处另一处仍是错的。
+module s90_str_escapes
+import std.str
+import std.json
+
+/// 打印标签 + 逐字节值（不依赖终端如何显示控制字符）
+fn dump(s: str, tag: str) {
+    print(tag)
+    let mut i = 0
+    while i < len(s) {
+        print(s[i])
+        i = i + 1
+    }
+}
+
+/// 断言 `"A<esc>B"` 的第 2 个字节是 want（1..255 的 ASCII 控制字符也覆盖）
+fn esc_one(s: str, want: int, tag: str) {
+    assert(len(s) == 3, tag + " len")
+    assert(s[0] == 65, tag + " b0")
+    assert(s[1] == want, tag + " byte")
+    assert(s[2] == 66, tag + " b2")
+}
+
+fn main() {
+    // ---- 11 项逐字节（表与 stage-0 的 _STR_ESC 一一对应）----
+    esc_one("A\nB", 10, "n")
+    esc_one("A\tB", 9, "t")
+    esc_one("A\rB", 13, "r")
+    esc_one("A\0B", 0, "z0")
+    esc_one("A\aB", 7, "a")
+    esc_one("A\bB", 8, "b")
+    esc_one("A\fB", 12, "f")
+    esc_one("A\vB", 11, "v")
+    esc_one("A\"B", 34, "dq")
+    esc_one("A\\B", 92, "bs")
+    esc_one("A\'B", 39, "sq")
+    // 顺带逐字节打一遍（人眼可查，也进逐字节差分）
+    dump("A\rB", "r")
+    dump("A\0B", "z0")
+
+    // ---- \xNN：原始字节 ----
+    let x = "\x41\x7a"
+    assert(len(x) == 2, "x len")
+    assert(x[0] == 65, "x 0")
+    assert(x[1] == 122, "x 1")
+
+    // ---- 未知转义：与 stage-0 一致"取字面"（不报错）----
+    let q = "A\qB"
+    assert(len(q) == 3, "unk len")
+    assert(q[1] == 113, "unk byte")
+
+    // ---- 插值字符串走同一个解码器 ----
+    let z = "z"
+    assert(f"A\rB{z}" == "A\rB" + z, "fstr esc")
+
+    // ---- 真实回归路径 1：str_trim（t44_str）----
+    assert(str_trim("  \t hi \r\n ") == "hi", "trim")
+    assert(str_trim("   ") == "", "trim blank")
+    assert(str_trim_left(" \r\n x") == "x", "trim left")
+    assert(str_trim_right("x \r\n ") == "x", "trim right")
+
+    // ---- 真实回归路径 2：JSON 前导空白（t46_json）----
+    let w = json_parse(" \r\n\t { } ")
+    assert(json_ok(w), "ws ok")
+    print("esc ok")
+}
