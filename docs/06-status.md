@@ -9334,3 +9334,74 @@ vec 让 5 号 vreg 存在且活跃。
 **发现但未修（已登记）**：`_opt_copy` 把消费者 `b` 从 `d` 换成 `a` 时只
 `use.set(d, 0)`、**没有 `use.set(a, use[a]+1)`** —— 与本次同类（计数不配对），
 现有 248 条差分没触发。
+
+---
+
+## v4.286 — `map[str]` 的键是**指针相等** + `recv_to` 把超时当致命错误
+
+从 `cases_cover.py` 挖出的 5 条待定分叉里，**复核后 3 条是真分叉、2 条不是**。
+
+| 夹具 | 结论 |
+|---|---|
+| `t110_session`（PE+ELF） | ✅ 真分叉，修 |
+| `t127_kv`（PE） | ✅ 真分叉，**同根**，修 |
+| `t165_recvtimeout`（PE） | ✅ 真分叉，修 |
+| `t167_sendtimeout`（PE） | ⏳ 真分叉，**本版不修**（需 select-then-send，独立一版） |
+| `t132_timer` | ❌ **不是分叉**（v4.285 上连跑两次 `timer ok`，PE/ELF 四格全等 —— 那份清单是 v4.284 时候的） |
+| `t165`/`t167` 的 **ELF 格** | ❌ 不是语义分叉（qlmc ELF 本来无网络 = §7.61 的已知能力缺口） |
+
+### 根因一：`map[str]` 的键比较是**指针相等**（t110 + t127 同源）
+
+```quelmara
+let m = map[str]int.new()
+m.set("a" + "b", 7)   // 运行期拼出来的键（新对象）
+m.has("ab")           // qlmc: false   stage-0: true
+len(m)                // 两边都是 1（确实写进去了）
+```
+
+`_map_slot_of` 用 `OP_JCMP je` 比较键 —— 对 int/bool 是**值**相等（对），
+对 **str 就是指针相等**：只有互相内联的同一个字面量才匹配。
+于是 `has` 查不到、`get` 走 fail-fast、`set` 重复插入、`del` 删不掉。
+stage-0 是**内容语义**（`07-gaps.md` §1）。
+
+**修法两处**：
+1. `_map_slot_of` 按键 `vty` 分派，str 走 `RT_EQ` 内容比较；
+2. **`set`/`del` 必须传未 pin 的键** —— `_pin` 只搬值不搬类型（新 vreg 一律 `TY_INT`），
+   传 pin 过的键会**静默退回指针比较**。**这就是修完 ① 之后 t127 仍然红的原因。**
+
+### 根因二：`recv_to` 把超时当致命错误（t165）
+
+qlmc 设 `SO_RCVTIMEO` 后调**普通** recv，而普通 recv 对 `SOCKET_ERROR` 一律
+fail-fast；Windows 超时正是 `SOCKET_ERROR + WSAETIMEDOUT(10060)` → `exit(6)`。
+stage-0 的 `__tcp_recv_to` 注释明写"**超时返回空串**，调用方靠 `len == 0` 停循环"。
+
+修法：`_bi_tcp_recv` 加 `tol` 参数；`tol = 1` 时先符号扩展、`se < 0` 归零 → 空串；
+普通 recv 保持 fail-fast。
+
+### 本版不修：`t167`（`tcp_send_n_to`）
+
+① stage-0 实测 **`SO_SNDTIMEO` 对零窗口阻塞 send 完全不生效**（设 5s 照样挂 40s+）；
+② 超时应返回**已发送字节数（可为 0）**。stage-0 是 **select-then-send 循环**，
+qlmc 要等价实现需 select 内建 + 循环 → 独立一版。
+
+### 验证
+
+`s93_map_str_key` 四格 IDENTICAL；`t110`/`t127`/`t165` PE 四格 OK；
+改前必红（最小探针基线 `false`；t165 基线 `rc=6`）；
+`qlmc_test` **PASS=256 FAIL=0**；`std -lib` 70/70；selfhost 89 个仅 `s50`；
+`bootstrap --strict` PASS，`[2]` **88/88 组**逐字节、不动点成立。
+
+### 教训一：**类型信息在链路上被抹掉，按类型分派的逻辑就会静默退回标量比较**
+
+`_pin` / copy 造的新 vreg **只搬值、不搬类型**（新 vreg 一律 `TY_INT`）。
+所以"按类型分派"的代码只要某处传了 **pin 过的值**，就会安静地走错分支。
+
+**修这类 bug 时不能只改比较点，必须过一遍调用链上每个传参点。**
+判据也不该从"被传进来的值"取类型 —— 要么在**类型还在的最早位置**取，
+要么显式传 `kty`。这是 `E_MATCH` 缺取址、`pop` 缺类型推断之后的**第三个**
+"类型/约定在链路上丢失"的分叉。
+
+### 教训二：`cases_cover` 的清单是**候选**，不是结论
+
+5 条里 **2 条复核后不是分叉**（`t132_timer` 在 v4.285 上已经对了；`t165`/`t167`
+的 ELF 格是已知能力缺口）。**必须先四格复验再动手** —— 否则会去修不存在的问题。
