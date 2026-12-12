@@ -320,7 +320,15 @@ def main():
         rc = run_positive(exe)
         if rc != 0:
             return rc
-        for mode, why in NEG_MODES:
+        for mode, why, only_on in NEG_MODES:
+            # **两处负例循环都要做同一套平台判断**（v4.276）：
+            # PC 上这条是 `run_win_tests.py` 走的路径，v4.275 只补了下面那个
+            # `else` 分支的循环，漏了这一处 —— 于是 Windows CI 继续红。
+            # 教训：同一个列表被两处消费时，改元组形状必须**两处一起改**，
+            # 与 `_vec_tag_of` 的"消费方清单必须穷举"是同一类错误。
+            if only_on == "posix" and os.name == "nt":
+                ok(f"{mode}（POSIX-only）：Windows 上跳过 —— 见 07-gaps §7.61 ⑮")
+                continue
             check_negative(mode, "给定 exe", exe, mode, why)
     else:
         build_qlmc(qlmc, EXE)
