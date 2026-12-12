@@ -2822,6 +2822,17 @@ class Lower:
             # 参数块指针放在新栈顶下方 8 字节；子线程用 spawn_child 从 [rsp-8] 取。
             # （不能依赖寄存器/父栈溢出槽：子线程和父线程并发执行，父栈槽会被复用）
             fn.emit("store", st, ("imm", (STACK_SZ - 264) // 8), blk)
+            # v4.269：**fork 窗口必须是独立基本块**（详见 docs/versions/v4.269/CHANGELOG.md）。
+            #
+            # clone 返回两次：父子从同一条指令流继续跑，且 CLONE_VM 下子线程
+            # **继承父线程的 rbp** —— 所以 clone→父子分流之间出现的任何指令，
+            # 子线程都会执行一遍，其中写帧槽的指令直接写进父线程的帧。
+            # 以前这段窗口靠"clone 后立刻发 jz"的书写顺序保证为空；而
+            # opt_schedule（最后一个 pass）按关键路径高度调度，会把无依赖但
+            # 高度更高的 clone 提到前面的指令之前，把归约链之类的活搬进窗口
+            # → 子线程重跑父线程的 read-modify-write（实测归约翻倍）。
+            # 这里插一条 label：调度器的块边界不含 label 之外的指令，窗口结构性为空。
+            fn.emit("label", fn.label("forkguard"))
             pid = fn.new_v()
             fn.emit("syscall", pid, self.sc["clone"],
                     [("imm", CLONE_FLAGS), top, ("imm", 0),
@@ -4301,6 +4312,10 @@ class Lower:
                 top = fn.new_v()
                 fn.emit("bin", "add", top, st, ("imm", STACK_SZ - 256))
                 fn.emit("store", st, ("imm", (STACK_SZ - 264) // 8), blk)
+                # v4.269：fork 窗口必须是独立基本块（理由见 lower_spawn 处注释与
+                # docs/versions/v4.269/CHANGELOG.md）：clone→jz 之间不得出现任何
+                # 指令，否则子线程（继承父 rbp）会重跑父线程的帧写。
+                fn.emit("label", fn.label("forkguard"))
                 pid = fn.new_v()
                 # v4.253：必须用 CLONE_THREAD_FLAGS，不能用 spawn/parfor 的
                 # CLONE_FLAGS(0x511)。0x511 造的是**子进程**（有 SIGCHLD、无
@@ -6666,6 +6681,10 @@ class Lower:
                                            ("imm", MAP_PRIVATE_ANON), ("imm", -1), ("imm", 0)])
                 top = fn.new_v()
                 fn.emit("bin", "add", top, st, ("imm", STACK_SZ - 256))
+                # v4.269：fork 窗口必须是独立基本块（理由见 lower_spawn 处注释与
+                # docs/versions/v4.269/CHANGELOG.md）。这里每个线程各插一条 label：
+                # 调度按块进行，窗口里就只剩 clone 与紧邻的 jz。
+                fn.emit("label", fn.label("forkguard"))
                 pid = fn.new_v()
                 fn.emit("syscall", pid, self.sc["clone"], [("imm", CLONE_FLAGS), top, ("imm", 0),
                                              ("imm", 0), ("imm", 0), ("imm", 0)])
@@ -13718,14 +13737,26 @@ class Codegen:
                 # CLONE_VM 下子线程共享该槽并用 0 覆盖之，父线程读回 0
                 # （thread_start 句柄丢失）。融合后先按活的 rax 分流，再在
                 # 父路径上 commit。
-                # 只融合 `jz`（子线程 rax==0 跳走 = 唯一实际形状）：`jnz` 的
-                # 父路径在**跳转边**上，本发射形态会把 commit 放到子路径，
-                # 宁可退回朴素发射也不能默默改语义。
+                #
+                # v4.269：把「clone 后必须紧跟同一 vreg 的 jz」从**隐式契约**
+                # 升级成**编译期断言**。这个窗口以前只靠 lowering 的书写顺序保证
+                # 为空，而 opt_schedule（最后一个 pass，按关键路径高度重排）会把
+                # 无依赖的指令调度进来，后果有两层：
+                #   ① 融合条件不再成立 → 静默退回朴素发射，pid commit 回到分流
+                #      之前（v4.253 修掉的形状回归）；
+                #   ② 窗口里的指令会被**子线程**（CLONE_VM、继承父线程 rbp）再
+                #      执行一遍，写父帧槽 → 静默错值（实测两连 parfor 归约翻倍）。
+                # 现在 lowering 在每个 clone 前插了 label（forkguard），窗口结构性
+                # 为空；万一将来某个 pass 又把它撑开，这里当场报错而不是静默错编。
                 if (ins[0] == "syscall" and ins[1] is not None
-                        and ins[2] == SYSCALLS["x86_64"]["clone"]
-                        and i + 1 < n_ins
-                        and instrs[i + 1][0] == "jz"
-                        and instrs[i + 1][1] == ins[1]):
+                        and ins[2] == SYSCALLS["x86_64"]["clone"]):
+                    if not (i + 1 < n_ins and instrs[i + 1][0] == "jz"
+                            and instrs[i + 1][1] == ins[1]):
+                        raise SyntaxError(
+                            "clone 后必须紧跟同一 vreg 的 jz（fork 窗口非空，"
+                            "编译器内部错误）—— 说明某个 IR pass 把指令调度进了 "
+                            "clone→父子分流之间；子线程会继承父线程 rbp 并执行"
+                            "那段代码。见 docs/versions/v4.269/CHANGELOG.md")
                     self.gen_clone_jz(ins, instrs[i + 1])
                     # 被融合掉的 jz 仍占一个 ins_off 槽（调试行/变量表按
                     # fn.instrs 下标索引 ins_off，长度必须对齐）。
