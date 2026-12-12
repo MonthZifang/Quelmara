@@ -17,8 +17,18 @@
 module s51
 
 fn main() {
-    // 1) 建目录：首次成功，重复建也算成功（幂等）
+    // 0) **先清干净**（v4.254）。夹具必须是**可重入**的：
+    //    以前这里不清理，第二次运行（或 qlmc_test 里 stage-0 / qlmc 连着跑）
+    //    会撞上上一次留下的目录，`fs_mkdir` 首次就返回 -1 ——
+    //    于是"幂等"的断言看起来像是编译器分叉，实际是夹具的脏状态。
+    //    qlmc_test 的这条用例就是这么红的（stage0 `-1 -1` vs qlmc `0 0`）。
     let d = "/tmp/qlm_s51_dir"
+    fs_remove("/tmp/qlm_s51_a.txt")
+    fs_remove("/tmp/qlm_s51_r.txt")
+    fs_remove("/tmp/qlm_s51_sz.txt")
+    fs_remove(d)
+
+    // 1) 建目录：首次成功，重复建也算成功（幂等）
     print(fs_mkdir(d))
     print(fs_mkdir(d))
 
@@ -59,4 +69,26 @@ fn main() {
     print(substr(u, 1, 2))        // bc
     print(u + "!")                // abc!
     fs_remove(rp)
+
+    // 10) file_size（v4.254 补 ELF 实现 + 修 stage-0 的失败路径）
+    //
+    // 这一条是**新增覆盖**：此前 s51 完全没测 file_size，于是两个缺陷
+    // 都躲过了全部门禁 ——
+    //   · qlmc 的 ELF 目标上 `file_size` 根本没有 ELF 分支，编译期直接
+    //     撞 IAT 门禁（「槽 16 = CreateFileA」）；
+    //   · stage-0 的 POSIX 分支把返回变量建在成功路径里，失败时返回
+    //     未初始化栈槽（实测同一程序两次调用得到 0 和 4198808）。
+    // 判据取**失败必须恰好 -1**，不是"负数就行" —— 垃圾值也可能是负数。
+    let sp = "/tmp/qlm_s51_sz.txt"
+    write_text(sp, "0123456789")     // 10 字节
+    print(file_size(sp))             // 10
+    print(file_size("/tmp/qlm_s51_none_zzz.txt"))   // -1（恰好）
+    write_text(sp, "")               // 空文件
+    print(file_size(sp))             // 0 —— 注意 openat 可能返回 fd=0，
+                                     //   判据必须是 fd>=0 不是 fd>0
+    fs_remove(sp)
+    print(file_size(sp))             // -1（删掉之后）
+
+    // 收尾：把目录也删掉，保证下次运行是干净状态
+    fs_remove(d)
 }

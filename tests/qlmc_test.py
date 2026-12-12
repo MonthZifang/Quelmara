@@ -281,6 +281,13 @@ CASES = [
     # 独占的 16 字节槽（共享不相交、无竞赛），钉句柄/arg 传递/不串写/
     # 可重复调用四件事，逐字节可复现。
     ("thread_elf", "tests/selfhost/s67_thread_elf.qma"),
+    # v4.254：`file_size` 的 ELF 分叉。**这条夹具此前根本没进 CASES**
+    # —— s51_fs 早在 v4.233 就存在，却一直没有被注册，于是它连同
+    # `elf_diff.py` 的自动差分一起漏掉，两个缺陷（qlmc 无 ELF 分支 →
+    # 编译期撞 IAT 门禁；stage-0 失败路径返回未初始化栈槽）全躲过门禁。
+    #
+    # 注册后自动进入 elf_diff.py（ELF 侧逐字节对拍）与 qlmc_test（PE 侧）。
+    ("fs_builtins", "tests/selfhost/s51_fs.qma"),
 ]
 
 npass = 0

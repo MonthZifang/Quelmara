@@ -3837,11 +3837,33 @@ class Lower:
                 if self.platform == "windows":
                     d = fn.new_v()
                     fn.emit("winapi", d, "CreateDirectoryA", [pa, ("imm", 0)])
-                    # 非 0 = 成功 → 返回 0；0 = 失败 → 返回 -1
+                    # v4.254 修：**Windows 分支从来没实现幂等**。
+                    #
+                    # 文档 §7.4 写的是"mkdir 幂等：已存在也返回 0"，qlmc 的
+                    # PE 侧也是这么做的（`CreateDirectoryA` 失败后用
+                    # `GetFileAttributesA` 兜底）。只有 stage-0 的 Windows
+                    # 分支停留在 v1.16 的"非 0 才算成功" —— 于是**已存在
+                    # 的目录返回 -1**，与 ELF 侧和 qlmc 全不一致。
+                    #
+                    # 这个分叉一直没被发现，因为 s51_fs 直到 v4.254 才注册
+                    # 进 qlmc_test，而它又依赖残留状态（见夹具开头的清理）。
+                    #
+                    # 修法照抄 qlmc：CreateDirectoryA 非 0 → 建成，返 0；
+                    # 否则 GetFileAttributesA 探一下 —— 路径已存在（目录或
+                    # 文件）也返 0，只有真失败才返 -1。
                     ok = fn.new_v()
                     fn.emit("cmpset", "ne", ok, d, ("imm", 0))
+                    attr = fn.new_v()
+                    fn.emit("winapi", attr, "GetFileAttributesA", [pa])
+                    sx = fn.new_v()
+                    fn.emit("bin", "shl", sx, attr, ("imm", 32))
+                    fn.emit("bin", "sar", sx, sx, ("imm", 32))
+                    exists = fn.new_v()
+                    fn.emit("cmpset", "ne", exists, sx, ("imm", -1))
+                    good = fn.new_v()
+                    fn.emit("bin", "or", good, ok, exists)
                     r = fn.new_v()
-                    fn.emit("bin", "sub", r, ok, ("imm", 1))
+                    fn.emit("bin", "sub", r, good, ("imm", 1))
                     return r
                 # v4.233 修：这里原来直接用 `d`，但 `d` 只在上面的
                 # Windows 分支里 new_v 过 —— POSIX 分支会抛
@@ -3910,21 +3932,30 @@ class Lower:
             fd = fn.new_v()
             fn.emit("syscall", fd, self.sc["openat"],
                     [("imm", -100), pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
-            neg = fn.new_v()
-            fn.emit("bin", "sub", neg, ("imm", 0), fd)
-            pos = fn.new_v()
-            fn.emit("cmpset", "g", pos, fd, ("imm", 0))   # fd > 0 才继续
-            l_ok = fn.label("fso")
-            fn.emit("jnz", pos, l_ok)
-            sz2 = fn.new_v()
-            fn.emit("mov", sz2, ("imm", -1))
-            l_end = fn.label("fse2")
-            fn.emit("jmp", l_end)
-            fn.emit("label", l_ok)
+            # v4.254 修两个缺陷：
+            #
+            # ① 返回变量 `cur` 必须在**分支之前**建好、并在失败路径显式写
+            #    -1。原实现把 `cur = fn.new_v()` 放在成功分支里，失败路径
+            #    直接跳到 `l_end` `return cur` —— 返回的是**未定义的栈槽**。
+            #    实测：同一程序两次调用 `file_size` 一个不存在的路径，
+            #    分别得到 0 和 4198808，两个都不是文档承诺的 -1。
+            #
+            # ② 判据是 `fd >= 0` 不是 `fd > 0`：openat 成功可以返回 **0**
+            #    （描述符 0 未被占用时），原来的 `g`（有符号大于）会把
+            #    fd==0 误判成失败、返回 -1。
+            #
+            # ③ lseek 只对**有效 fd** 发：坏 fd 上 lseek 返回负 errno，
+            #    若不覆盖就直接返回，等于把 -EBADF 当文件大小。
             cur = fn.new_v()
+            l_bad = fn.label("fsf2")
+            l_end = fn.label("fse2")
+            fn.emit("jcc", "l", fd, ("imm", 0), l_bad)   # fd < 0 → 失败
             fn.emit("syscall", cur, self.sc["lseek"],
                     [fd, ("imm", 0), ("imm", 2), ("imm", 0), ("imm", 0), ("imm", 0)])
             fn.emit("syscall", None, self.sc["close"], [fd])
+            fn.emit("jmp", l_end)
+            fn.emit("label", l_bad)
+            fn.emit("mov", cur, ("imm", -1))
             fn.emit("label", l_end)
             return cur
         if name == "read_asset" and name not in self.fns_ast:

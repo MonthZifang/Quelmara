@@ -483,12 +483,14 @@ want=$(printf '1\nok\n3\n1\nabcdef6')
 #
 # 判据是**逐行比对**：fs 操作失败时进程不崩、只返回负数，所以
 # "rc=0 就算过"会让所有失败路径静默通过。
+# v4.254：夹具现在**自带清理**（开头 fs_remove 掉自己用到的路径），
+# 所以这里不需要外部清场；期望值补上第 10 组 `file_size` 的 4 行。
 $NAT build tests/selfhost/s51_fs.qma -o build/nat_fs >/dev/null 2>&1 \
   && ok "文件系统内建：native 编译通过" || bad "文件系统内建：native 编译失败"
 out=$(timeout 60 ./build/nat_fs 2>&1); rc=$?
-want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0\n9\ntrue\nroundtrip\n0\ntrue\nbc\nabc!')
+want=$(printf '0\n0\n5\n1\n13\n0\n0\n-1\n0\n9\ntrue\nroundtrip\n0\ntrue\nbc\nabc!\n10\n-1\n0\n-1')
 [ $rc -eq 0 ] && [ "$out" = "$want" ] \
-  && ok "文件系统内建：mkdir 幂等 / write / 覆盖 / exists / remove / read_text 16 组全过" \
+  && ok "文件系统内建：mkdir 幂等 / write / 覆盖 / exists / remove / read_text / file_size 20 组全过" \
   || bad "文件系统内建 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
 # v4.235：ELF 侧三个"隐式 PE 依赖"内建（thread_yield / sleep_ms / args）

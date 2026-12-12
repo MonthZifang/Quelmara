@@ -23029,6 +23029,9 @@ fn _bi_read_text(fc: FnCtx, pv0: int) -> int {
 ///
 /// 单独成函数为了压 `_lower_builtin` 的帧槽。
 fn _bi_file_size(fc: FnCtx, pv0: int) -> int {
+    if _cur_target() == 1 {
+        return _bi_file_size_elf(fc, pv0)
+    }
     let p = pv0
     // 7 个实参，**每个一个独立 vreg**（见上面的说明）
     let a1 = _vnew(fc)
@@ -23110,6 +23113,53 @@ fn _bi_file_size(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_CONST, nf, 0, 0, -1)
     _ir_emit(fc, OP_MOV, out, nf, 0, 0)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return out
+}
+
+/// v4.254：`file_size` 的 ELF 实现（此前**根本没有** —— 直接撞 IAT 门禁）。
+///
+/// 症状：`file_size(p)` 在 `--target elf` 上编译期就报
+/// 「ELF 目标上出现了 IAT 调用（槽 16 = CreateFileA）」。这不是
+/// "行为不同"，是**整条夹具编不出**，比输出分叉严重得多。
+/// 而 stage-0 一直有 POSIX 分支 —— 又一个"新增内建没配 ELF 分支"的漂移。
+///
+/// 口径与 PE 侧**逐条对齐**：打不开返回 **-1**，否则返回字节数。
+/// 用 `openat` + `lseek(SEEK_END)` + `close`（没有 `stat` 内建）。
+///
+/// 两个坑（与 stage-0 的 POSIX 分支同源，见那边的注释）：
+///   1. 返回值变量要在**分支前**建好，失败路径显式写 -1 ——
+///      否则返回的是未初始化的栈槽（stage-0 实测返回过 0 / 4198808）；
+///   2. 判据是 `fd >= 0`，**不是** `fd > 0` —— openat 成功可以返回 0。
+fn _bi_file_size_elf(fc: FnCtx, pv0: int) -> int {
+    // openat(AT_FDCWD, path, O_RDONLY, 0)
+    let fd = _elf_syscall(fc, 257, _const_v(fc, 0 - 100), pv0,
+                         _const_v(fc, 0), _const_v(fc, 0))
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_INT)
+    let fdp = _pin(fc, fd)
+    let zc = _const_v(fc, 0)
+    // 单一出口：lend 里 out 已经写好（成功写字节数，失败写 -1）
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, fdp, zc, lok)     // fd >= 0 → 正常
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    let m1 = _vnew(fc)
+    fc.vty.set(m1, TY_INT)
+    _ir_emit(fc, OP_CONST, m1, 0, 0, -1)
+    _ir_emit(fc, OP_MOV, out, m1, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    // 成功路径才 lseek/close —— 坏 fd 上不发（同 stage-0 的修法）
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    // lseek(fd, 0, SEEK_END)
+    let two = _const_v(fc, 2)
+    let sz = _elf_syscall(fc, 8, fdp, _const_v(fc, 0), two, _const_v(fc, 0))
+    // close(fd)
+    _elf_syscall(fc, 3, fdp, _const_v(fc, 0), _const_v(fc, 0), _const_v(fc, 0))
+    let szp = _pin(fc, sz)
+    _ir_emit(fc, OP_MOV, out, szp, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
     return out
 }
 

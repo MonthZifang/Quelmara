@@ -7785,3 +7785,62 @@ v4.252 把 stage-0 的 ELF `thread_start` 缺陷记成「`spawn_child` 收尾裸
 **残余 FAIL=1 是 `s22_f64print`**（既有，与本次改动无关：qlmc ELF 后端不支持
 需要 19 位以上小数的 f64 字面量，编译期算不出位模式时落到运行库 `strtod`，
 而 ELF 无 IAT）。stash 掉本次改动后同测亦为该项，可确认为 ELF f64 能力分叉。
+
+---
+
+## v4.254 — `file_size` 三处缺陷 + `fs_mkdir` PE 幂等 + s51 从未注册
+
+一次探针发现 `file_size` 对不存在的路径返回 `4200330`，顺着挖出三个
+**互相独立**的缺陷，以及让它们全都躲过门禁的元问题。
+
+### 三个缺陷
+
+| # | 侧 | 缺陷 | 症状 |
+|---|---|---|---|
+| ① | qlmc ELF | 没有 ELF 分支 | **编译期**撞 IAT 门禁（槽 16 = CreateFileA） |
+| ② | stage-0 POSIX | 返回变量建在成功路径里 | 失败返回**未初始化栈槽**（两次调用得 0 / 4198808） |
+| ③ | stage-0 Windows | `fs_mkdir` 从未幂等 | 已存在目录返回 -1（文档与 qlmc 都说返 0） |
+
+②还有第二个毛病：判据 `fd > 0` 把合法的 **fd == 0** 当成失败。
+
+### 根因：夹具存在，但从未注册
+
+`tests/selfhost/s51_fs.qma` 从 v4.233 就在，却**一直没进 `CASES`**。
+`elf_diff.py` 从 `CASES` 抓用例（单一来源本身是对的），于是这条夹具
+既不在 PE 对拍、也不在 ELF 差分 —— **全门禁零覆盖**。
+
+夹具还**不可重入**（建了 `/tmp/qlm_s51_dir` 从不删），第二次运行撞残留，
+红得像编译器分叉、实际是脏状态。v4.254 一并修掉。
+
+### 修法
+
+qlmc 补 `_bi_file_size_elf`（`openat`+`lseek(SEEK_END)`+`close`；返回变量
+在分支前建好、失败显式写 -1、判据 `fd >= 0`、lseek/close 只在有效 fd 上发）；
+stage-0 POSIX 分支同口径重写；Windows `fs_mkdir` 改
+`CreateDirectoryA` + `GetFileAttributesA` 兜底（与 qlmc 一致）。
+
+判据取**失败必须恰好 -1**，不是"负数就行"——未初始化栈槽的垃圾值也可能是负数。
+
+### 验证
+
+`file_size` 四组（真实文件 / 不存在 / 空文件 / 删后查询）在三端口径全同：
+`10 / -1 / 0 / -1`。`fs_mkdir` 幂等三端 `0 0`，夹具连跑 3 次 md5 相同。
+
+| 项 | 结果 |
+|---|---|
+| `check_docs.py` | **PASS** |
+| `bootstrap_test.py --strict` 不动点 stage-2 == stage-3 | **PASS** |
+| stage-2 与 stage-1 产物一致 | **61/61 组**（1 组按平台跳过） |
+| `qlmc_test.py` | **PASS=150 FAIL=0** |
+| `elf_diff.py` | **PASS=70 SKIP=2 FAIL=1** |
+| 覆盖率 | **70/70** |
+| `test_corelib.sh` | **34/0** |
+| `run_native_tests.sh` | **165/0** |
+
+**残余 FAIL=1 仍是 `s22_f64print`**（既有，与本次无关）。
+
+### 教训
+
+§4.2b 立的纪律"新增内建必须同时加 ELF 夹具"只写了一半 ——
+**夹具必须真的注册**。写了不注册比没写更坏，因为它制造"已覆盖"的错觉。
+建议加门禁：扫 `tests/selfhost/*.qma` 检查每个都在 `CASES` 里。
