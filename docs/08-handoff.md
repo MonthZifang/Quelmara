@@ -275,6 +275,18 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 （`r1.stdout != r2.stdout`）。根因是 `build_demo(dbg=True)` 可能回退到
 `_build_dbg_direct()`（两条构建路径）。**与编译器改动无关**，重跑通常就好。
 
+**v4.260 新增一条**：Windows runner 上的 `tests/sse_e2e_test.py` 偶尔抛
+`ConnectionResetError: [WinError 10054] An existing connection was forcibly
+closed by the remote host`（server 端提前关连接）。表现为
+`run_win_tests.py` 恰好只有一条 FAIL（**具体数字见 `06-status.md` 对应版本**），
+而**同一版本的其它 CI 跑是绿的**。
+
+**判断是不是这条 flake 的方法**：看失败 traceback 的最后几帧是不是
+`sse_e2e_test.py` 的 `sock.recv(4096)`。是 → `gh run rerun <id> --failed`
+重跑即可，不要去查编译器。**注意 `gh run rerun` 走 `api.github.com`，
+所以在 `github.com:443` 被阻断时仍然可用**（v4.260 实测）——
+这也是那种情况下唯一能推进 CI 的手段。
+
 ## 6. 有用的脚本（`build/` 下，都是临时工具）
 
 | 脚本 | 用途 |
@@ -287,3 +299,107 @@ curl -s -o /dev/null -w "%{http_code}\n" \
 | `_scan_args2.py` | 定位源码里所有 `args(` 命中 |
 
 这些都是**一次性诊断脚本**，可以随时删或重写。
+
+## 7. v4.255–v4.260 这一轮新增的七条（2026-12-12）
+
+一轮里连收六个版本（v4.255 parfor/PE、v4.256 substr+to_int+夹具门禁、
+v4.257 槽位回归+fs_mkdir、v4.258 f64 字面量、v4.259 map 三条、
+v4.260 defer）。下面七条都是**用整版时间换来的**，接手时先读。
+
+### 7.1 槽位是**按 vreg 逐个分配、不复用**的
+
+给任何内建加逻辑，都要算 **"每个调用点多占几个槽" × "最密的调用者有多少处调用"**
+—— 不是问"编译器自己会不会超帧"。
+
+v4.256 给 `substr` 加了 6 个 vreg 的越界检查，而 `std/tls_net` /
+`std/tls_client` / `std/httpc_net` 各有 **4 处** `substr` 调用 →
+累计 +24 槽，把已贴上界的函数顶过 `SLOT_TEMP(416)`，**覆盖率从 70/70
+掉到 67/70**。而当时 `qlmc_test`（60 多个**小**夹具）全绿 —— 因为没有一个
+夹具贴着上限。
+
+**所以"本地什么判据能替代 CI"的答案不是"qlmc_test 全绿就行"**，而是
+要挑**最接近上限的**那批输入：`std/tls_*` 与 `std/httpc_net`。
+改完内建先用它们试编一遍，比跑全套夹具便宜得多。
+
+### 7.2 给**聚合形参的 struct** 加字段 = 给每个收它的函数帧加槽
+
+§4.7 说"给核心 struct 加字段是最贵的改动"，这一轮把代价说清楚了：
+**`FnCtx` 是聚合形参，按值拷进 callee 帧** —— 给它加一个 vec 字段，
+等于给**每一个收 `fc` 的函数**的帧 +1 槽。
+
+v4.260 第一版就是这么炸的：冷编 293 s **成功**，但 `bootstrap_test --strict`
+的 stage-2 当场红 —— `_lower_builtin` 需要 **417** 槽（上限 416）。
+
+**正解**：塞进已有容器的**高位空余索引区**（v4.260 用
+`cells` 的 `C_LDBASE = 300`，`_cell_set` 自动扩容）。零 struct 改动。
+
+### 7.3 判据有三个层级，第三级只在改"编译器自己用的 struct"时不可省
+
+```
+单元（探针） → 差分（qlmc_test） → 自举（bootstrap_test --strict）
+```
+
+前两级全绿只能说明"新代码对**目标程序**是对的"；**只有第三级**能说明
+"新代码对**编译器自己**是对的"。修改 `FnCtx` / `P` / `Fn` / `Node` /
+`cells` 这类被编译器自身使用的数据结构时，**第三级不是可选项**。
+
+而且这个代价**冷编时看不出来** —— 因为编译器和被编译的代码是同一份源码。
+
+### 7.4 失败路径的夹具，**一个文件只能钉一个失败**
+
+失败会 `exit(1)` **中断程序**，两条放进同一个文件时，第二条永远跑不到
+—— 夹具会**假绿**。v4.256 的 `s72`–`s78` 因此拆成 7 个文件。
+
+同理，**"夹具存在" ≠ "夹具覆盖了该覆盖的路径"**：v4.257 的 `s51_fs`
+引用了、跑着、绿着，但 `fs_mkdir` 的失败分支**一行都没测**（只有成功/幂等
+两条断言），真失败返 0 的缺陷从 v4.233 活到 v4.257。**写夹具时把"路径"列一遍**
+（成功 / 幂等 / 各类失败），不要只写"主要功能"。
+
+### 7.5 `tools/dev/check_cases.py` 与 `tools/dev/diff_sweep.py`（v4.256 新增）
+
+- **`check_cases.py --strict`**（已接进 CI 两个 job）：扫
+  `tests/selfhost/*.qma`，**有 `fn main` 的必须被某个门禁文件引用**。
+  v4.254（`s51_fs` 从未注册）与 v4.255（`s57_parfor` 只在 stage-0 脚本里跑）
+  连着两版翻车是同一个根因 —— **两版 CHANGELOG 都写了"值得加一个门禁"，
+  一直没人加**。现在有了。**结论：凡是"值得加门禁"的结论，当版就加。**
+- **`diff_sweep.py`**：一个文件跑**四格**（stage-0/qlmc × PE/ELF），
+  比 stdout 逐字节 + 退出码。`--only`/`--dir`/`-j` 都支持。
+
+### 7.6 `tests/elf_diff.py` **没有任何调用点** —— ELF 运行时差分在 CI 里是缺席的
+
+"进 `CASES` = 自动有 ELF 覆盖"**是错的**。`elf_diff.py` 是纯本地手动工具
+（用例表从 `CASES` 正则抓，非二元组写法会被静默漏掉）。
+
+**现状**：ELF 侧的运行时差分只能靠 `diff_sweep.py` 手动跑或本地跑。
+把它接进 CI 是待办（第三阶段）。**写 CHANGELOG 时要写清"这个工具在哪个
+CI 步骤里被执行"，不要只写"它支持什么"。**
+
+### 7.7 `github.com:443` 被阻断时的推送法（v4.260 实测）
+
+`git push` 会连续超时（实测 6 次全挂），而 **`api.github.com` 正常**。
+用 `build/push_via_api.py <base_sha> HEAD`。
+
+**但它只支持线性链、处理不了合并提交**（会在
+"链断了：X 的父 Y 与远端 Z 的树不一致" 处停下；注意它的 `PATCH ref`
+在最后，中断时远端不会被改坏）。
+
+**遇到合并提交时的做法**：把待推的多个提交**压成一条**再走 API ——
+
+```bash
+cat > /tmp/msg.txt <<'MSG'
+...（完整叙述，压平的事实要写进去）
+MSG
+tree=$(git rev-parse master^{tree}); ae=$(git log -1 --format=%ae)
+newc=$(GIT_AUTHOR_NAME=... GIT_AUTHOR_EMAIL="$ae" \
+       GIT_COMMITTER_NAME=... GIT_COMMITTER_EMAIL="$ae" \
+       git commit-tree $tree -p <远端当前sha> -F /tmp/msg.txt)
+python3 build/push_via_api.py <远端当前sha> $newc
+```
+
+**注意**：`-m` 里的长文本若含反引号或特殊字符，用 `-F 文件` 而不是 `-m`，
+否则会被 shell 解释（实测 `bash: defer: command not found`）。
+
+**推完必须核 tree**（不要信退出码）：
+```bash
+# 远端 commit 的 tree vs git rev-parse master^{tree}，必须相等
+```
