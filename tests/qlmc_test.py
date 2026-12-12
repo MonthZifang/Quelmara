@@ -475,6 +475,16 @@ CASES = [
     # `--heap-mb 8` 跑同一份夹具（修前 0.1 s 内必红）—— 小堆参数是泄漏类测试
     # 的加速写法，见 v4.282 CHANGELOG。
     ("now_ns_heap", "tests/selfhost/s91_now_ns_heap.qma"),
+    # v4.284：把 `tests/` 根目录里**已修的真分叉**纳入门禁 —— 这三条修好之后
+    # 却仍不在任何差分门禁里（等于白修），是 v4.279/v4.280 能藏十几个版本的
+    # 同一形状。根目录 228 个不可能全注册（多数是 qlmc 不支持的子集边界），
+    # 缺口清单由 `tools/dev/cases_cover.py` 持续给出。
+    #   * t44_str  —— 字符串工具：v4.279 转义表（`\r` 等 7 项）的直接回归
+    #   * t46_json —— JSON 空白/转义路径：v4.279 的 `\r`/`\f`（ws 判定）
+    #   * t129_ds  —— std/ds：v4.280 的 `OP_CSUBNS` 累加器溢出退化（扩容后升序）
+    ("t44_str", "tests/t44_str.qma"),
+    ("t46_json", "tests/t46_json.qma"),
+    ("t129_ds", "tests/t129_ds.qma"),
 ]
 
 npass = 0

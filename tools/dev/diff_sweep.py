@@ -53,6 +53,9 @@ stage-1 = `bootstrap/qlmc/qlmc.qma`）之间的全部语义/平台分叉，方�
     # 任意目录下的探针
     python3 tools/dev/diff_sweep.py --dir build/harness/negative
 
+    # tests/ 根目录那 228 个（只扫顶层，不进 selfhost/ —— 那批由 CASES 管）
+    python3 tools/dev/diff_sweep.py --dir tests
+
     # 只跑名字含某子串的（可给多次）
     python3 tools/dev/diff_sweep.py --only f64 --only map
 
@@ -218,8 +221,13 @@ def _run(argv, timeout, env, cwd=ROOT):
 # --------------------------------------------------------------------------
 # 发现
 # --------------------------------------------------------------------------
-def discover(files, dir_path, only):
-    """收集要扫的 `.qma`：显式文件 + `--dir`（或默认 tests/selfhost/s*.qma）。"""
+def discover(files, dir_path, only, recursive=False):
+    """收集要扫的 `.qma`：显式文件 + `--dir`（或默认 tests/selfhost/s*.qma）。
+
+    `--dir` 默认**只扫顶层**（`*.qma`）—— `--dir tests` 因此正好覆盖
+    `tests/` 根目录那 228 个（selfhost 子目录由 CASES 管，不该被重复扫）；
+    加 `--recursive` 才递归（`**/*.qma`）。
+    """
     found = []
     if files:
         for f in files:
@@ -227,7 +235,9 @@ def discover(files, dir_path, only):
             found.append(os.path.abspath(p))
     if dir_path:
         d = dir_path if os.path.isabs(dir_path) else os.path.join(ROOT, dir_path)
-        found.extend(os.path.abspath(p) for p in glob.glob(os.path.join(d, "*.qma")))
+        pat = "**/*.qma" if recursive else "*.qma"
+        found.extend(os.path.abspath(p)
+                     for p in glob.glob(os.path.join(d, pat), recursive=recursive))
     elif not files:
         found.extend(os.path.abspath(p) for p in glob.glob(os.path.join(SELFHOST, "s*.qma")))
 
@@ -550,7 +560,9 @@ def main(argv=None):
                "格图例：rcN=运行退出码  F=编译失败  T=运行超时  E=无法执行  -=平台不支持\n"
                "判据图例：OK=逐字节一致  DIFF=分叉（红）  SKIP=两侧都编不过/都超时（无分叉可测）")
     ap.add_argument("files", nargs="*", help="直接给源文件（省略则按 --dir 或默认 tests/selfhost/s*.qma）")
-    ap.add_argument("--dir", help="扫该目录下的 *.qma")
+    ap.add_argument("--dir", help="扫该目录下的 *.qma（默认只扫顶层；加 --recursive 递归）")
+    ap.add_argument("--recursive", action="store_true",
+                    help="--dir 时递归进子目录（默认 False；--dir tests 顶层=228 个）")
     ap.add_argument("--only", action="append", default=[], metavar="子串",
                     help="只跑相对路径含该子串的夹具，可重复")
     ap.add_argument("--qlmc", default=DEFAULT_QLMC, help="qlmc 产物（默认 build/qlmc.exe）")
@@ -567,7 +579,7 @@ def main(argv=None):
     ap.add_argument("--verbose", "-v", action="store_true", help="打印每个格的命令与耗时")
     args = ap.parse_args(argv)
 
-    files = discover(args.files, args.dir, args.only)
+    files = discover(args.files, args.dir, args.only, args.recursive)
     if args.list:
         for p in files:
             print(_rel(p))
