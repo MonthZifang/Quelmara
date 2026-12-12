@@ -20279,8 +20279,100 @@ fn _bi_substr(fc: FnCtx, nd: Node) -> int {
     return d
 }
 
+/// 内建调用的**期望实参个数**（v4.267）。`-1` = 本表不管（已有自己的校验／
+/// stage-0 也不校验／内部内建）。
+///
+/// # ⚠️ 新增内建时**必须**在这里加一行
+///
+/// **本函数与 `_lower_builtin` 的分派表是一对，改一处必须改另一处。**
+/// 漏加这一项的后果是：该内建少给实参时**编译器自己崩在 vec 越界**
+/// （v4.267 修的就是这个），而不是干净诊断 —— 而且**测试很可能发现不了**
+/// （崩溃点是个泛化的越界消息，不像"漏了一个断言"那么显眼）。
+///
+/// 这是 v4.256 的教训（§7.58「纪律只写了一半」）：**纪律不写进门禁就会重犯**。
+/// 所以理想形态是加一条文本门禁「`_lower_builtin` 的分派内建数 == 本表项数」
+/// —— 见 `docs/versions/v4.267/CHANGELOG.md` 的待办。在那之前，靠这行注释。
+///
+/// ## 为什么需要这张表
+///
+/// `_lower_builtin` 里几十条分支直接读 `nd.b` / `nd.c` / `nd.n`，**没判空**。
+/// 少给一个实参时那些字段是 `-1`，`_lower_expr(fc, -1)` 会拿 -1 当节点号去
+/// `fc.nodes.get(-1)` —— **编译器自己崩在 `vec index out of bounds`**，
+/// 而 stage-0 给的是干净诊断（`[qlm] 编译错误：tcp_recv 需要 2 个实参`）。
+/// 这是"编译器健壮性"缺陷，不是语义分叉。
+///
+/// 在 `_lower_builtin` 入口**一处收口**（而不是给 59 条分支各补一次判空）：
+/// 新增内建只要在这张表里加一项。表放在**独立函数**里 —— `_lower_builtin`
+/// 的帧贴着 `SLOT_TEMP(416)`（`08-handoff.md` §4.1），表不能是它的局部。
+///
+/// ## 这张表怎么来的（不是抄的，是逐条对出来的）
+///
+/// 1. 静态扫 `_lower_builtin` 每条 `bn ==` 分支读了哪些字段（含跟进
+///    `_bi_*(fc, nd)` 这类 helper），得到"最小实参"；
+/// 2. 再对每个内建用 **stage-0** 编一次 `NAME()`，读它自己的
+///    "需要 N 个实参"诊断逐条对齐 —— 这一步纠正了 4 个推导错误
+///    （`fs_mkdir` / `fs_remove` / `read_text` 是 **1** 而不是 2：
+///    它们共用 `_lower_fs_builtin`，不能按 helper 的字段读法归并）。
+///
+/// ## 有意**不**收进表的（返回 -1）
+///
+/// * 17 个**已有校验**：SIMD 那 16 个（`xmm_load/store/mov/pxor`、`aesenc`、
+///   `aesenclast`、`pclmulqdq`、`pshufb`、`pand`/`por`、`ps*`×6 —— 校验在
+///   `_bi_xmm_*` 里，且还要额外要求"槽号是字面量"）＋ `syscall`（1..6 变长）。
+/// * `cores` / `spin_hint`：**stage-0 接受多余实参**（实测 `cores(1)` 编得过），
+///   qlmc 若拒绝就是**反向新分叉**。
+/// * `args` / `_qlm_argc` / `_qlm_argv_at` / `_qlm_interp_str`：内部/预置内建。
+fn _builtin_arity(bn: str) -> int {
+    // 0 参（stage-0 也拒绝多余实参）
+    if bn == "now_ns" || bn == "thread_yield" || bn == "udp_open" || bn == "udp_open6" || bn == "wall_ms" || bn == "cpu_aes" { return 0 }
+    if bn == "cpu_pclmul" || bn == "target_arch" || bn == "target_os" { return 0 }
+    // 1 参
+    if bn == "chr" || bn == "cstr" || bn == "eprint" || bn == "file_exists" || bn == "file_size" || bn == "fs_mkdir" { return 1 }
+    if bn == "fs_remove" || bn == "mem_alloc" || bn == "mem_load_acq" || bn == "net_config" || bn == "read_text" || bn == "sleep_ms" { return 1 }
+    if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
+    if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
+    // 2 参
+    if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
+    if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
+    if bn == "tcp_recv" || bn == "tcp_send" || bn == "thread_start" || bn == "udp_bind" || bn == "udp_recvfrom" || bn == "udp_recvfrom6" { return 2 }
+    if bn == "write_text" { return 2 }
+    // 3 参
+    if bn == "atomic_cas" || bn == "mem_chr" || bn == "mem_cmp" || bn == "mem_copy" || bn == "mem_diff" || bn == "mem_move" { return 3 }
+    if bn == "mem_store64" || bn == "mem_store8" || bn == "substr" || bn == "tcp_recv_to" || bn == "tcp_send_n" || bn == "udp_recvfrom6_to" { return 3 }
+    if bn == "udp_recvfrom_to" { return 3 }
+    // 4 参
+    if bn == "tcp_send_n_to" || bn == "udp_sendto" || bn == "udp_sendto6" { return 4 }
+    return -1
+}
+
+/// 内建调用实参个数校验（v4.267）：不符就**编译期**报错并 `exit(2)`。
+///
+/// 判据用 `!=` 而**不是** `>`：stage-0 对"多给"同样拒绝
+/// （`tcp_accept(1,2)` / `mem_alloc(1,2)` / `substr(s,0,1,9)` 全报错），
+/// 只查"少给"会留下另一半分叉。
+///
+/// 数个数用现成的 `_call_args`（b/c/n/slot + nx 链）—— 5 个以上实参也数得对。
+/// 单独成函数是为了让 `_lower_builtin` 只多**一条语句、零个局部变量**
+/// （那边贴着 416 帧上限）。
+fn _check_builtin_arity(fc: FnCtx, nd: Node, bn: str) {
+    let want = _builtin_arity(bn)
+    if want < 0 {
+        return
+    }
+    let av = _call_args(fc, nd)
+    if len(av) != want {
+        eprint("qlmc: 内建 " + bn + " 需要 " + want.to_str() +
+               " 个实参，给了 " + len(av).to_str() + " 个")
+        exit(2)
+    }
+}
+
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let bn = fc.names.get(nd.a)
+    // v4.267：实参个数统一校验（一处收口；表在 `_builtin_arity` 里）。
+    // **必须在读 nd.b/nd.c 之前**：少给实参时那些字段是 -1，
+    // 直接 `_lower_expr(fc, -1)` 会让编译器自己崩在 vec 越界。
+    _check_builtin_arity(fc, nd, bn)
     // ---- 诊断 ----
     if bn == "eprint" {
         let a = _lower_expr(fc, nd.b)

@@ -565,6 +565,84 @@ def main():
         bad(f"map.new 合法容量应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
 
+    # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
+    #
+    # 改前：`_lower_builtin` 里几十条分支直接读 `nd.b` / `nd.c` / `nd.n` 且
+    # 没判空，少给一个实参时那些字段是 `-1` —— `_lower_expr(fc, -1)` 拿 -1
+    # 当节点号去 `fc.nodes.get(-1)`，**qlmc 自己崩在**
+    # `quelmara: vec index out of bounds (fail-fast)`（rc=1，看起来像运行期
+    # 错误，其实是编译期崩溃）；stage-0 给的是
+    # `[qlm] 编译错误：tcp_recv 需要 2 个实参`。
+    #
+    # **为什么不写成 tests/selfhost 夹具**：这类用例的目的是让编译**失败**，
+    # 夹具本身编不过就进不了 CASES（CASES 的判据是"两边都能产出 PE 并跑"）。
+    # 所以按 v4.161 `static_word` 越界、v4.259 `map.new` 容量两个先例，
+    # 在这里做**独立断言段**：两个编译器各跑一遍，比 rc 与诊断。
+    #
+    # 判据：两边都拒绝；qlmc 额外要求 **rc=2**（qlmc 的编译期错误约定，
+    # 与 v4.86 用户函数实参检查同款）、stderr 点名内建、带"个实参"。
+    print("== 内建实参个数（编译期拒绝，与 stage-0 同口径） ==")
+    arity_bad = {
+        "tcp_recv":       'fn main() {\n    print(tcp_recv(0))\n}\n',
+        "udp_recvfrom":   'fn main() {\n    print(udp_recvfrom(0))\n}\n',
+        "tcp_send_n":     'fn main() {\n    print(tcp_send_n(0, "x"))\n}\n',
+        "mem_copy":       'fn main() {\n    let p = mem_alloc(8)\n    mem_copy(p, p)\n'
+                          '    print(0)\n}\n',
+        "substr":         'fn main() {\n    print(substr("abc", 0))\n}\n',
+        "fs_mkdir_extra": 'fn main() {\n    print(fs_mkdir("a", "b"))\n}\n',
+        "now_ns_extra":   'fn main() {\n    print(now_ns(1))\n}\n',
+    }
+    for cname, csrc in arity_bad.items():
+        p = os.path.join(BUILD, f"err_arity_{cname}.qma")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(csrc)
+        r0 = subprocess.run([PY, CLI, "build", p, "--target", "win",
+                             "-o", os.path.join(BUILD, f"err_arity_{cname}_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", p, "-o",
+                             os.path.join(BUILD, f"err_arity_{cname}_q1.exe")],
+                            capture_output=True, text=True)
+        bname = cname.split("_extra")[0]
+        q_err = (r1.stdout or "") + (r1.stderr or "")
+        if r0.returncode != 0 and r1.returncode != 0:
+            ok(f"内建实参 {cname}：两个编译器都拒绝"
+               f"（stage0 rc={r0.returncode} qlmc rc={r1.returncode}）")
+        else:
+            bad(f"内建实参 {cname} 应该两边都拒绝："
+                f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+        if r1.returncode == 2 and bname in q_err and "个实参" in q_err:
+            ok(f"内建实参 {cname}：qlmc 诊断点名 {bname} 且带个数（rc=2）")
+        else:
+            bad(f"内建实参 {cname}：qlmc 诊断不合格 rc={r1.returncode} "
+                f"err={q_err[-160:]!r}")
+
+    # 合法实参个数**不能误伤**（1/2/3 参与 0 参各来一个）。
+    print("== 内建实参个数：合法调用不误伤 ==")
+    arity_ok = os.path.join(BUILD, "ok_builtin_arity.qma")
+    with open(arity_ok, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                "    let p = mem_alloc(16)\n"
+                "    mem_store64(p, 0, 7)\n"
+                "    print(mem_load64(p, 0))\n"
+                "    mem_copy(p, p, 8)\n"
+                '    print(substr("abcdef", 1, 3))\n'
+                "    print(chr(65))\n"
+                "    print(to_int(3.9))\n"
+                "    print(now_ns() > 0)\n"
+                "    print(cores() > 0)\n"
+                "}\n")
+    r0 = subprocess.run([PY, CLI, "build", arity_ok, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_builtin_arity_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", arity_ok, "-o",
+                         os.path.join(BUILD, "ok_builtin_arity_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("内建合法实参个数（0/1/2/3 参）：两个编译器都接受")
+    else:
+        bad(f"内建合法实参个数被误伤：stage0 rc={r0.returncode} "
+            f"qlmc rc={r1.returncode}")
+
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
         out0 = os.path.join(BUILD, f"qlmc_{name}_stage0.exe")
