@@ -497,7 +497,15 @@ CASES = [
     # 插入、`del` 删不掉。暴露在 `tests/` 顶层的 t110_session（读 a.user）与
     # t127_kv（重开重放后 len 多 1）两条夹具上（它们的键都是运行期拼的）。
     ("map_str_key", "tests/selfhost/s93_map_str_key.qma"),
+    # v4.287：优化器 `use` 计数配对的回归 —— 相邻拷贝传播（`_opt_copy`）与
+    # f64 多使用者转发（`_opt_copy_f64`）。后者是真缺陷（过计数 1，本版修）：
+    # 过计数只影响 `use==1` 类优化门槛，**运行时输出不可观测**（转发目标本来
+    # 就有真实使用，DCE 不需要删它），所以计数一致性只能由 `--check-opt`
+    # 自检抓（`run_win_tests.py::case_opt_check`，t64_math 是实测触发点）；
+    # 本夹具钉的是这两条路径的**行为**（拷贝链/分支/f64 双消费）。
+    ("opt_copy_use", "tests/selfhost/s93_opt_copy_use.qma"),
 ]
+
 
 npass = 0
 nfail = 0

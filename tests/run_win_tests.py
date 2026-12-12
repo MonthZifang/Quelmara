@@ -343,6 +343,49 @@ def case_now_ns_heap():
             f"out={r2.stdout[-200:]!r} err={r2.stderr[-200:]!r}")
 
 
+def case_opt_check():
+    """优化 pass `use` 计数自检（v4.287，`--check-opt`）。
+
+    优化器改写消费者时必须**成对**维护 `use[]`（旧源 −1、新源 +1）。漏一侧
+    就会让 DCE 在错误计数上删活代码 —— 静默错编，现有 254 条差分不一定触发。
+    qlmc 的 `--check-opt` 在 `_opt_copy` / `_opt_copy_f64` / `_opt_dce` 之后
+    把"增量维护的 use[]"与"按当前 IR 重新扫描"逐 vreg 对比，不一致就 exit(2)。
+
+    选的文件：
+    * `tests/t64_math.qma` —— `_opt_copy_f64` 过计数 1 的实测触发点
+      （修前 `--check-opt` 下 exit(2)；本版修后 rc=0）；
+    * `tests/selfhost/s93_opt_copy_use.qma` —— 拷贝链 / 分支 / f64 双消费；
+    * `tests/t44_str.qma` —— `_opt_copy` 命中密集的大函数（1103 次命中里的大头）。
+
+    自检模式会强制 `-j1`（并行 worker 下自检不稳定，见 v4.287 CHANGELOG）。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.isfile(qlmc):
+        skip("opt 计数自检：qlmc.exe 未构建")
+        return
+    runner = exe_runner(qlmc)
+    if runner is None:
+        skip("opt 计数自检：非 Windows 且无 wine，跳过")
+        return
+    cases = ["tests/t64_math.qma", "tests/selfhost/s93_opt_copy_use.qma",
+             "tests/t44_str.qma"]
+    for rel in cases:
+        src = os.path.join(ROOT, rel)
+        out = os.path.join(ROOT, "build", "win_optcheck_" +
+                           os.path.basename(rel).replace(".qma", ".exe"))
+        try:
+            r = subprocess.run(runner + ["build", rel, "--check-opt", "-o", out],
+                               cwd=ROOT, capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            bad(f"opt 计数自检超时（{rel}）")
+            return
+        if r.returncode != 0:
+            bad(f"opt 计数自检失败（{rel}）rc={r.returncode} "
+                f"{(r.stderr or '')[-300:]}")
+            return
+    ok(f"opt 计数自检：{len(cases)} 个编译单元 --check-opt 全绿（use/ndef 配对）")
+
+
 def case_net_e2e():
     """qlmc 网络内建端到端（v3.42）。
 
@@ -1977,6 +2020,8 @@ def main():
     case_qlmc_aggeq()
     # v4.282：now_ns() 的 PE 堆泄漏（每调用漏 16 B；--heap-mb 8 加速必红）。
     case_now_ns_heap()
+    # v4.287：优化 pass 的 use 计数配对自检（--check-opt；t64_math 是实测触发点）。
+    case_opt_check()
     # v3.42：网络内建端到端。
     # **不能用 case_selfcheck_to**：t186 会阻塞在 tcp_accept 上等客户端，
     # 没人连它就一直挂着。这里交给 net_e2e_test.py —— 它自己拉起 exe、

@@ -6412,6 +6412,26 @@ fn _set_trace(v: int) {
     mem_store64(static_word(SW_TRACE), 0, v)
 }
 
+/// v4.287：优化期 `use` 计数自检（`--check-opt` 打开，1 = 开）。
+///
+/// 每个 pass 改写消费者后都必须"旧源减一 + 新源加一"成对维护 `use[]`；
+/// 一旦有一处漏了，DCE 就会在**错误的计数**上删活着的东西（静默错编）。
+/// 这个自检在关键 pass 之后把"增量维护的 use[]"与"按当前 IR 重新扫描"
+/// 逐 vreg 对比，不一致就 `exit(2)` —— 比写夹具更能防复发（夹具只能覆盖
+/// 造出来的形状，自检覆盖所有编译单元）。
+///
+/// **槽位 59**：0..6 / 7 / 8..55（泛型模板表）/ 56..58 / 63 都已占用，
+/// 59 是安全空闲位（改槽位前先看 `SW_SLOTLIM` 注释里那张占用表）。
+const SW_OPTCHECK = 59
+
+fn _optcheck_on() -> int {
+    return mem_load64(static_word(SW_OPTCHECK), 0)
+}
+
+fn _set_optcheck(v: int) {
+    mem_store64(static_word(SW_OPTCHECK), 0, v)
+}
+
 /// 打一条追踪（只在 `--trace` 时输出，写 stderr 不污染 stdout）。
 fn _tr(msg: str) {
     if _trace_on() == 1 {
@@ -10185,6 +10205,51 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     }
 }
 
+/// v4.287：优化期 `use` 计数自检 —— 对比"增量维护的 use[]"与"按当前 IR 重新扫描"。
+///
+/// 只在 `--check-opt` 时工作（默认零开销：一次 static_word 读）。
+/// 不一致时打印前 8 个 vreg 的 (维护值, 实际值) 后 `exit(2)`：
+/// 这是**编译器内部一致性断言**，不是用户输入错误 —— 宁可编不过，也不能
+/// 拿错误的死代码判定去生成产物。
+///
+/// 判据必须用 `_opt_mark`（与维护侧同一个扫描器）：它包含 v4.285 的
+/// `_opt_b_vreg` 判据（BINI/CMPI/DIVC/JCMPI/CSUBNS 的 b 槽不是 vreg）。
+fn _opt_check_use(ir: vec[Ir], use: vec[int], tag: str) {
+    if _optcheck_on() == 0 {
+        return
+    }
+    let n = len(use)
+    let fresh = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        fresh.push(0)
+        i = i + 1
+    }
+    i = 0
+    while i < len(ir) {
+        _opt_mark(ir.get(i), fresh)
+        i = i + 1
+    }
+    let mut bad = 0
+    i = 0
+    while i < n {
+        if fresh.get(i) != use.get(i) {
+            if bad < 8 {
+                eprint("qlmc[opt-check] " + tag + ": vreg " + i.to_str() +
+                       " 维护=" + use.get(i).to_str() +
+                       " 实际=" + fresh.get(i).to_str())
+            }
+            bad = bad + 1
+        }
+        i = i + 1
+    }
+    if bad > 0 {
+        eprint("qlmc[opt-check] " + tag + ": " + bad.to_str() +
+               " 个 vreg 的 use 计数不一致（优化 pass 计数不配对）")
+        exit(2)
+    }
+}
+
 /// 相邻拷贝传播（v2.57）：`OP_MOV d, a` 后面紧跟**唯一**读 `d` 的那条指令时，
 /// 把那条指令的读操作数换成 `a`，MOV 消成 NOP。
 ///
@@ -10238,6 +10303,16 @@ fn _opt_copy(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
                     }
                     ir.set(ni, Ir { op: nx.op, dst: nx.dst, a: na, b: nb, imm: nx.imm })
                     ir.set(i, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
+                    // v4.287：这里**不需要** `use.set(a, use.get(a) + 1)`。
+                    //
+                    // 看起来"消费者改读 a 了，a 应该 +1"，但被 NOP 掉的
+                    // `MOV d, a` **自己就读过一次 a**（`_opt_mark` 扫描时把它
+                    // 算进了 use[a]）：那次读消失（−1）与消费者新增的读（+1）
+                    // 正好抵消，净变化 0。所以只把 d 清零就是精确的。
+                    // 真加 +1 反而会**过计数** → DCE 少删死代码（退化，不是修复）。
+                    // 判据：`--check-opt` 下 103 个编译单元、1103 次命中，
+                    // 维护值与重新扫描逐 vreg 相等；扩到 240 个单元仍 0 不一致
+                    // （v4.287 CHANGELOG）。
                     use.set(d, 0)
                 }
             }
@@ -10341,8 +10416,13 @@ fn _opt_copy_f64(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
                 }
                 ir.set(i, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
                 use.set(d, 0)
-                // T 现在被 nfwd 条指令读；不补计数会让 DCE 把它的定义删掉。
-                use.set(t, use.get(t) + nfwd)
+                // v4.287：**精确**维护。这条 `MOV d, T` 自己也读过一次 T
+                // （`_opt_mark` 把它算进了 use[T]）；MOV 变 NOP 后那次读消失
+                // （−1），转发后有 nfwd 条指令改读 T（+nfwd）→ 净变化 nfwd − 1。
+                // 以前写成 `+ nfwd`：每次转发都**过计数 1**，DCE 因此不敢删 T 的
+                // 定义（安全但白留指令；`--check-opt` 在 t64_math 上实测
+                // maintained = actual + 1）。这是与 _opt_copy 相反的"该减没减"。
+                use.set(t, use.get(t) + nfwd - 1)
                 if fc.vend.get(t) < furthest {
                     fc.vend.set(t, furthest)
                 }
@@ -12446,10 +12526,12 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     _opt_cse(fc, use, ndef)
     _tri("    opt: cse ir=", len(ir))
     _opt_copy(fc, ir, use, ndef)
+    _opt_check_use(ir, use, "copy1")
     _tri("    opt: copy ir=", len(ir))
     // v4.134：use>=2 的 f64 拷贝转发（判据见 _opt_copy_f64 注释）。必须放在
     // 融合之前，让后续 pass 看到转发后的干净形状。
     _opt_copy_f64(fc, ir, use, ndef)
+    _opt_check_use(ir, use, "copyf64")
     _tri("    opt: copyf64 ir=", len(ir))
     // 融合要用到完整的 use[]，所以放在标记之后、DCE 之前
     _opt_fuse(fc, ir, use, ndef)
@@ -12500,7 +12582,9 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     }
     // 再跑一次拷贝传播：归纳削减插的是 `r = v`，让 `add acc, r` 直接用 `v`
     _opt_copy(fc, ir, use, ndef)
+    _opt_check_use(ir, use, "copy2")
     _opt_dce(fc, use)
+    _opt_check_use(ir, use, "dce2")
     // Late propagation/DCE can expose additional transparent gaps.
     _opt_empty_jumps(ir)
     // v4.154：`(x & M) == 0` → `test x, M`。必须放在这里 —— 前面的
@@ -27455,7 +27539,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -27841,6 +27925,9 @@ fn main() {
         if a[i] == "--no-bounds-check" {
             _set_no_bounds(1)
         }
+        if a[i] == "--check-opt" {
+            _set_optcheck(1)
+        }
         if a[i] == "--heap-mb" && i + 1 < len(a) {
             let mb = a[i + 1].to_int()
             if mb < 1 || mb > 65536 {
@@ -27902,6 +27989,14 @@ fn main() {
             }
         }
         i = i + 1
+    }
+    // v4.287：自检模式**强制单线程**（放在参数循环之后，避免 `-j N` 在
+    // `--check-opt` 之后再覆盖）。-j>1 下自检会与并行 worker 的执行交错
+    // （实测 sse_demo 20 次里 4 次出现计数/内部状态异常，-j1 下 40/40 稳定）；
+    // 自检是 debug 工具，确定性优先于速度。
+    if _optcheck_on() == 1 {
+        want = 1
+        eprint("qlmc: --check-opt 自检模式，强制 -j1")
     }
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
