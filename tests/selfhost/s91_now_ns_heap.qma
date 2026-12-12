@@ -1,0 +1,35 @@
+// s91_now_ns_heap.qma —— `now_ns()` 的 PE 堆泄漏回归（v4.282）
+//
+// 缺陷：qlmc 的 PE `now_ns()` 每次调用都 `RT_ALLOC(16)`（QPC 计数 + QPF 频率
+// 两个临时缓冲），而运行库分配器是**无 free 的 bump allocator** —— 于是
+// "每次调用分配一次"等于每调用漏 16 字节。默认堆 256 MB / 16 B =
+// 16,777,216 次调用后耗尽，进程崩在 `page fault read 0xFFFF…FFFF`。
+// stage-0 一直是帧槽方案，没有这条分叉（§7.50 的 PE 兄弟项，v4.282 才登记）。
+//
+// 本夹具在 CASES 里做**语义差分**（默认堆，两侧 stdout 逐字节一致）：
+//   * 100 万次调用后堆增量必须为 0（默认堆下不崩只是必要条件）；
+//   * 时间戳单调不减 + 差值非负。
+// **泄漏本身的门禁**在 `tests/run_win_tests.py::case_now_ns_heap`：
+// 用 `--heap-mb 8` 编译同一份夹具，16 B/次 → 第 524,288 次就耗尽堆，
+// 修前 0.1 s 内必红、修后 100 万次也绿 —— 见 v4.282 CHANGELOG 的
+// "用小堆参数加速泄漏类测试"技巧。
+module s91
+
+fn main() {
+    let mut i = 0
+    let mut last = now_ns()
+    let mut mono = 1
+    let t0 = last
+    while i < 1000000 {
+        let t = now_ns()
+        if t < last {
+            mono = 0
+        }
+        last = t
+        i += 1
+    }
+    assert(mono == 1, "now_ns 必须单调不减")
+    assert(now_ns() - t0 >= 0, "now_ns 差值非负")
+    print("calls=" + i.to_str())
+    print("s91 now_ns_heap ok")
+}

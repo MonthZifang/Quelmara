@@ -466,6 +466,15 @@ CASES = [
     # 触发条件只是"寄存器压力大到溢出"，所以小夹具永远正确 —— 夹具刻意保留了
     # t129 的压力段（这是实测能红的形状，不是推理出来的）。
     ("csubns_spill", "tests/selfhost/s91_csubns_spill.qma"),
+    # v4.282：**qlmc PE 的 `now_ns()` 每次调用都分配 16 字节堆**（QPC/QPF 临时
+    # 缓冲走 `RT_ALLOC`），而分配器是无 free 的 bump allocator → 每调用漏 16 B，
+    # 默认堆 256 MB 在第 16,777,216 次调用耗尽、崩在 `page fault read 0xFFFF…FFFF`。
+    # stage-0 一直是帧槽方案（§7.50 的 PE 兄弟项，v4.282 才登记）。
+    # 本夹具默认堆下做**语义差分**（单调性 + 100 万次不崩，两侧 stdout 逐字节
+    # 一致）；**泄漏本身的门禁**在 `run_win_tests.py::case_now_ns_heap` 用
+    # `--heap-mb 8` 跑同一份夹具（修前 0.1 s 内必红）—— 小堆参数是泄漏类测试
+    # 的加速写法，见 v4.282 CHANGELOG。
+    ("now_ns_heap", "tests/selfhost/s91_now_ns_heap.qma"),
 ]
 
 npass = 0

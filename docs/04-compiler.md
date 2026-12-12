@@ -217,6 +217,34 @@ SHA     cpuid_sha  sha_rnds2  sha_msg1  sha_msg2  sha_nexte
 平台    syscall(Linux)  winapi / winargs(Windows)
 ```
 
+### 3.1 聚合值的取值约定（一张检查表）
+
+"聚合值 = 区域地址"。任何**可能产生聚合值**的表达式形式，返回值必须是
+`OP_ADDRV` 出来的区域地址 vreg，而不是值变量本身。
+
+| 表达式形式 | 遵守？ | 备注 |
+|---|---|---|
+| `E_VAR`（聚合变量） | ✅ | |
+| `E_STRUCTLIT` | ✅ | |
+| `E_ENUMCTOR` | ✅ | |
+| `E_FIELD` / `E_INDEX` | ✅ | |
+| `E_METHOD`（`.get()` / `.pop()`） | ✅ | v4.263 补了 `pop` 的类型推断 |
+| `E_CALL`（返回聚合） | ✅ | |
+| `E_ARRLIT` | ✅ | |
+| **`E_MATCH`** | ✅ | **v4.278 补**（之前漏了取址：返回了 match 结果变量本身） |
+
+实现位置：`bootstrap/qlmc/qlmc.qma` 的 `_lower_expr` —— 每种形式一个分支，
+新增形式时先在这张表里加一行。
+
+**新增任何产生聚合值的表达式形式时，必须在这张表里加一行并核对两个问题：**
+
+1. 返回值是"区域地址"还是"值本身"？
+2. 下游会把它当什么用（取值 / 再度取址 / 直接传给聚合形参）？
+
+v4.263（`vec[Struct].pop()` 的类型推断）与 v4.278（`E_MATCH` 漏取址）都是
+这张表漏掉的一行；前者推断错、后者取值错 —— **同一个症状（聚合值坏了）可能
+来自这两处，先用帧大小 / `RETAGG` 大小 / IR 里有没有 `OP_ADDRV` 分清再改。**
+
 ## 4. 优化 pass
 
 `qlm_opt.py` 的 `run_pipeline(fns, inline=True, unroll=True)` 依次执行：
