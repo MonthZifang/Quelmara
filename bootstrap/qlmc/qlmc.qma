@@ -19810,33 +19810,37 @@ fn _bi_now_ns_elf(fc: FnCtx) -> int {
 /// `0x8C`（`jl`，**有符号**）单独拦；走到加法时两者已非负，
 /// 此时 `0x87`（`ja`，无符号 >）与有符号比较等价。
 fn _bi_substr(fc: FnCtx, nd: Node) -> int {
-    let sv = _pin(fc, _lower_expr(fc, nd.b))
-    let lo = _pin(fc, _lower_expr(fc, nd.c))
-    let n = _pin(fc, _lower_expr(fc, nd.n))
-    let zero = _map_const(fc, 0)
+    let sv = _lower_expr(fc, nd.b)
+    let lo = _lower_expr(fc, nd.c)
+    let n = _lower_expr(fc, nd.n)
+    // 零常量**先建**：既给两条越界比较用，也给末尾的 NUL 用 —— 省一个槽。
+    let z = _vnew(fc)
+    fc.vty.set(z, TY_INT)
+    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+    let nine = _vnew(fc)
+    fc.vty.set(nine, TY_INT)
+    _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
+    // `sz` 先当 `lo + n` 的暂存，检查完**复用**成分配尺寸。
+    // **不新增槽位**是本函数的设计约束：槽位按 vreg 逐个分配、不复用，
+    // 一个 substr 调用点多 6 个 vreg 就是 6 个槽；std/tls_net、
+    // std/tls_client、std/httpc_net 各有多处 substr 调用，多 24 槽就把
+    // 它们的函数顶过 SLOT_TEMP(416) —— v4.256 第一版就是这么让
+    // qlmc_coverage 从 70/70 掉到 67/70 的。
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
     let lfail = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x8C, lo, zero, lfail)   // lo < 0（有符号）
-    _ir_emit(fc, OP_JCMP, 0x8C, n, zero, lfail)    // n  < 0（有符号）
-    let end = _vnew(fc)
-    fc.vty.set(end, TY_INT)
-    _ir_emit(fc, OP_ADD, end, lo, n, 0)
-    // 原串长度：`OP_LEN` 就是读 `[a-8]`（str 的长度前缀，与 _lower_str_slice 同）。
-    let slen = _vnew(fc)
-    fc.vty.set(slen, TY_INT)
-    _ir_emit(fc, OP_LEN, slen, sv, 0, 0)
-    _ir_emit(fc, OP_JCMP, 0x87, end, slen, lfail)  // lo+n > slen（无符号）
+    _ir_emit(fc, OP_JCMP, 0x8C, lo, z, lfail)     // lo < 0（有符号 jl）
+    _ir_emit(fc, OP_JCMP, 0x8C, n, z, lfail)      // n  < 0（有符号 jl）
+    _ir_emit(fc, OP_ADD, sz, lo, n, 0)            // sz = lo + n（暂存）
+    // `OP_JCMPSTR` 直接比 `[sv-8]`（str 的长度前缀），省掉 OP_LEN 的一个槽。
+    _ir_emit(fc, OP_JCMPSTR, 0x87, sz, sv, lfail) // lo+n > len（无符号 ja）
     _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
     _bounds_fail_ir(fc, SID_SUBSTR_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
-    // ---- 分配 + 拷贝（与原实现逐句同构，只是 sv/lo/n 换成了 pin 过的）----
-    let sz = _vnew(fc)
-    fc.vty.set(sz, TY_INT)
-    let nine = _vnew(fc)
-    fc.vty.set(nine, TY_INT)
-    _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
-    _ir_emit(fc, OP_ADD, sz, n, nine, 0)
+    // ---- 分配 + 拷贝（与原实现逐句同构）----
+    _ir_emit(fc, OP_ADD, sz, n, nine, 0)          // sz 复用成 n + 9
     _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
     let q = _vnew(fc)
     fc.vty.set(q, TY_INT)
@@ -19855,9 +19859,6 @@ fn _bi_substr(fc: FnCtx, nd: Node) -> int {
     let endp = _vnew(fc)
     fc.vty.set(endp, TY_INT)
     _ir_emit(fc, OP_ADD, endp, dstp, n, 0)
-    let z = _vnew(fc)
-    fc.vty.set(z, TY_INT)
-    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
     _ir_emit(fc, OP_STORE8, 0, endp, z, 0)
     let d = _vnew(fc)
     fc.vty.set(d, TY_STR)
