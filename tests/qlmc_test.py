@@ -492,7 +492,15 @@ CASES = [
     # `ARG` 使用的 `CONST 24`（vec 头块大小），于是它被抹成 NOP，ARG 读到垃圾。
     # 这也是"为什么必须同时有 vec"：vec 让 5 号 vreg 存在且活跃。
     ("modind_arg", "tests/selfhost/s92_modind_arg.qma"),
+    # v4.287：优化器 `use` 计数配对的回归 —— 相邻拷贝传播（`_opt_copy`）与
+    # f64 多使用者转发（`_opt_copy_f64`）。后者是真缺陷（过计数 1，本版修）：
+    # 过计数只影响 `use==1` 类优化门槛，**运行时输出不可观测**（转发目标本来
+    # 就有真实使用，DCE 不需要删它），所以计数一致性只能由 `--check-opt`
+    # 自检抓（`run_win_tests.py::case_opt_check`，t64_math 是实测触发点）；
+    # 本夹具钉的是这两条路径的**行为**（拷贝链/分支/f64 双消费）。
+    ("opt_copy_use", "tests/selfhost/s93_opt_copy_use.qma"),
 ]
+
 
 npass = 0
 nfail = 0

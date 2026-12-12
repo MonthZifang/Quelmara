@@ -1,0 +1,86 @@
+// s93_opt_copy_use.qma —— 优化器 `use` 计数配对的回归夹具（v4.287）
+//
+// 背景：优化 pass 改写消费者时必须**成对**维护 `use[]`（旧源 −1、新源 +1）。
+// 漏一侧就会让 DCE 在错误计数上删活代码（静默错编）。v4.287 调查了
+// `_opt_copy`（结论：该变换下计数守恒，不需要 +1）与 `_opt_copy_f64`
+// （真缺陷：过计数 1，本版修）。本夹具钉住这两条路径**产出的机器码行为**，
+// 计数一致性本身由 `--check-opt` 自检（`run_win_tests.py::case_opt_check`）保证。
+//
+// 覆盖：
+//   [1] 相邻拷贝传播（`_opt_copy`）的密集形状：let 链 / 中间临时 / 参数搬运
+//   [2] f64 多使用者转发（`_opt_copy_f64`）：同一个 f64 临时值被两条路径各读一次
+//   [3] DCE 收掉死临时后，结果仍然正确（拷贝链 + 死代码交错）
+//   [4] 分支两侧对同一临时值的消费（转发判据里最危险的分支形状）
+
+module s93
+
+/// [1] 拷贝链：降级期产生一串 `MOV`，让 `_opt_copy` 反复命中
+fn copy_chain(a: int, b: int) -> int {
+    let t0 = a + b
+    let t1 = t0
+    let t2 = t1 * 2
+    let t3 = t2
+    let t4 = t3 + t0
+    return t4 - t1
+}
+
+/// [3] 死临时：中间值只被后续拷贝用一次，DCE 收掉后计数仍须一致
+fn dead_temps(n: int) -> int {
+    let a = n * 3
+    let dead1 = a + 1
+    let dead2 = dead1
+    let live = a - 1
+    let out = live + 2
+    return out
+}
+
+/// [2][4] f64 多使用者转发：`t` 是单定义 f64 临时值，被两条路径各读一次。
+/// 修前 `_opt_copy_f64` 过计数 1（安全但白留指令）；本版精确维护。
+fn f64_two_uses(n: int) -> int {
+    let mut s = 0.0
+    let mut d = 1.0
+    let mut i = 0
+    while i < n {
+        let t = 1.0 / d          // MOV t, T（T 是本条表达式的 f64 临时值）
+        s = s + t                // 第一条消费者
+        s = s - t * 0.5          // 第二条消费者（转发到 T）
+        d = d + 2.0
+        i += 1
+    }
+    // 转成整数做确定性比较：f64 运算顺序两侧相同，截断也相同。
+    return (s * 1000.0).to_int()
+}
+
+/// [4] 分支形状：同一临时值在 if/else 两侧各被读一次
+fn branch_use(flag: int) -> int {
+    let base = flag * 10
+    let t = base + 5
+    if flag > 0 {
+        return t + 1
+    }
+    return t - 1
+}
+
+fn main() {
+    // [1] 拷贝链：t0=a+b=7, t2=14, t4=14+7=21 → 21-7=14
+    assert(copy_chain(3, 4) == 14, "[1] 拷贝链")
+    assert(copy_chain(10, 20) == 60, "[1] 拷贝链（另一组）")
+
+    // [3] 死临时：a=3n, live=3n-1, out=3n+1
+    assert(dead_temps(5) == 16, "[3] 死临时")
+    assert(dead_temps(0) == 1, "[3] 死临时（0）")
+
+    // [2] f64 多使用者：确定性整数化（期望值由 stage-0 侧同式算出）
+    let v200 = f64_two_uses(200)
+    let v50 = f64_two_uses(50)
+    assert(v200 != v50, "[2] f64 序列随 n 变化")
+    assert(v200 > 0, "[2] f64 序列为正")
+
+    // [4] 分支两侧
+    assert(branch_use(1) == 16, "[4] then 分支")
+    assert(branch_use(0) == 4, "[4] else 分支")
+
+    print("f64_200=" + v200.to_str())
+    print("f64_50=" + v50.to_str())
+    print("s93 opt_copy_use ok")
+}
