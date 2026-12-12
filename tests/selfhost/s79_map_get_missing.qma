@@ -1,0 +1,29 @@
+// v4.259：**`map.get(缺键)` 必须 fail-fast**（stage-0 与 qlmc 同口径）。
+//
+// 改前分叉（v4.255 实测）：
+//   stage-0：stderr `quelmara: map key not found (fail-fast)`，stdout 停在
+//            `before_miss`，rc=1；
+//   qlmc   ：**静默返回 0**，rc=0；若 map 值是 str，返回的 NULL 还被标成
+//            TY_STR，下游 print/len 当指针解引用 → page fault / SIGSEGV。
+//
+// **本夹具只钉一个失败点**：前面全是命中查询（`has` 缺键不触发 fail-fast），
+// 最后一行 `m.get(3)` 是唯一会 exit(1) 的语句 —— 同夹具里放两个失败点会让
+// 后一个永远跑不到，夹具假绿。
+//
+// 两侧判据：stdout 逐字节相同 + rc 相同（都是 1）。
+fn main() {
+    let mut m = map[int]int.new(16)
+    m.set(1, 100)
+    m.set(2, 200)
+
+    // ---- 命中路径：两侧必须逐字节一致 ----
+    print(m.get(1))
+    print(m.get(2))
+    print(m.get(1) + m.get(2))
+    print(len(m))
+    print(m.has(3))            // 缺键查询不 fail-fast，返回 false
+
+    // ---- 唯一失败点：缺键 get → 两侧都应 exit(1) ----
+    print(m.get(3))
+    print("unreachable")
+}

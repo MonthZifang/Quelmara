@@ -1,0 +1,23 @@
+// v4.259：**`map[K]V.new(cap)` 只校验字面量**，运行期表达式放行
+// （对齐 stage-0 的 `map_lit_cap`：`qlm.py` 只对整数字面量查 2 的幂）。
+//
+// 本夹具正面钉"运行期容量放行 + 能正常存取"，防止把校验做过头：
+//   * 若有人把校验放到运行期（或对所有 new 一律拒绝），这里会编不过/跑不对；
+//   * 字面量非 2 的幂的**编译期拒绝**由 `tests/qlmc_test.py` 的
+//     「map.new 容量字面量」段单独验（编译器拒绝的用例不能进 CASES）。
+//
+// 注意：内部键从 1 开始 —— int 键 0 的静默丢失是 v4.259 **未修**的已知项
+// （见 CHANGELOG「未完成」），本夹具不依赖它。
+fn main() {
+    let c = 4
+    let mut m = map[int]int.new(c)
+    let mut i = 0
+    while i < 4 {
+        m.set(i + 1, i * 10)       // 键 1..4，值 0/10/20/30
+        i = i + 1
+    }
+    print(len(m))
+    print(m.get(1))
+    print(m.get(4))
+    print(m.get(2) + m.get(3))
+}

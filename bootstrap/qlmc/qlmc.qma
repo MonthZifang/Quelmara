@@ -325,6 +325,18 @@ const SID_BOUNDS_FAIL = 5
 /// 第 6 条保留串。对齐 stage-0 的 `__vec_fail`
 /// （`qlm_native.py:7787`），去掉末尾换行。
 const SID_VEC_FAIL = 6
+/// **map 缺键**的诊断消息（v4.259）。
+///
+/// 第 7 条保留串，紧跟 `SID_VEC_FAIL`。对齐 stage-0 的 `__map_get`
+/// 缺键 fail-fast（`qlm_native.py:7628-7645`）：
+/// `"quelmara: map key not found (fail-fast)\n"`，去掉末尾换行
+/// （`RT_EPRINT` 会自己补）。
+///
+/// **为什么必须有**：qlmc 的 `_map_get` 以前缺键时静默返回 0（str 值还会让
+/// 下游把它当 `NULL` 解引用 → page fault），而 stage-0 一直是
+/// 「诊断 + exit(1)」。没有这条消息，两侧 rc 都可能是 1（比如表满那条
+/// `OP_EXIT 1`），但 stage-0 的 stderr 会打出原因、qlmc 什么都没有。
+const SID_MAP_KEY_FAIL = 7
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1885,6 +1897,8 @@ fn _seed_reserved_strs(strs: vec[str]) {
     strs.push("quelmara: index out of bounds (fail-fast)")
     // vec 运行时方法（`.get()` / `.set()`）越界（对齐 stage-0 的 `__vec_fail`）。
     strs.push("quelmara: vec index out of bounds (fail-fast)")
+    // v4.259：map 缺键（`.get()` 缺键 fail-fast，对齐 stage-0 的 `__map_get`）。
+    strs.push("quelmara: map key not found (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -3005,6 +3019,25 @@ fn _primary(p: P, pos: vec[int]) -> int {
         let mut cnt = -1
         if !_is_p(p, pos, P_RPAREN) {
             cnt = _expr(p, pos)
+        }
+        // v4.259：**字面量容量必须是 2 的幂**（对齐 stage-0）。
+        //
+        // stage-0 在 `qlm.py:3457-3462` 用 `map_lit_cap` 只校验**整数字面量**
+        // （运行期表达式放行，没有运行期检查）；qlmc 以前照收任何容量，
+        // 于是 `map[int]int.new(0)` 编得过、运行期直接 page fault
+        // （`_map_slot_of` 的 `cap*16` 为 0，写越界）。
+        // 这里口径与 stage-0 完全一致：**只查字面量**（`E_NUM` 节点）；
+        // 一元负号（`-1`）在 stage-0 的 `map_lit_cap` 里也不是 `num` 字面量，
+        // 同样放行。
+        //
+        // **必须在 `_eat_p(P_RPAREN)` 之前校验**：`_fail` 用的是"当前 token
+        // 的行号"；吃掉了 `)` 之后当前 token 已经是下一条语句，报错行会
+        // 漂到下一行（v4.259 第一版实测：`new(0)` 在第 2 行、报成第 3 行）。
+        if cnt >= 0 {
+            let cnd = p.nodes.get(cnt)
+            if cnd.op == E_NUM && (cnd.a < 1 || (cnd.a & (cnd.a - 1)) != 0) {
+                _fail(p, pos, "map[K]V.new 容量必须是 2 的幂，得到 " + cnd.a.to_str())
+            }
         }
         _eat_p(p, pos, P_RPAREN)
         if cnt < 0 {
@@ -8958,10 +8991,15 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             eprint("qlmc: for k in ... 只支持遍历 vec 与 map")
             exit(2)
         }
-        // ---- map 遍历（v3.55）：遍历所有槽，跳过键为 0 的空槽 ----
+        // ---- map 遍历（v3.55）：遍历**占用前缀** `[0, count)` ----
         //
         // map 布局（与 `_map_slot_of` 一致）：`[0]=cap`、`[8]=count`、
-        // `[16]=base`；每槽 16 字节（key 8 + val 8），**键为 0 表示空槽**。
+        // `[16]=base`；每槽 16 字节（key 8 + val 8）。
+        //
+        // v4.259（收 D-4b）：遍历上限从 `cap` 改成 **`count`**，并且删掉
+        // 原来的「键为 0 → 空槽，跳过本轮」。占用槽是稠密前缀，`count`
+        // 已经是边界；再拿键值判空会把**合法键 0** 当空槽跳掉，表现为
+        // `len(m)` 与遍历次数互相矛盾（D-4b 最坏的形态）。
         //
         // 遍历顺序是**槽序**，不是插入序 —— 与 stage-0 的
         // `qlm_map_cap` / `qlm_map_state` / `qlm_map_key_at` 三个例程同语义。
@@ -8973,7 +9011,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             _ir_emit(fc, OP_MOV, hp2, hv2, 0, 0)
             // kty = 键类型（map 类型编码是 TY_MAP + (K<<8) + V）
             let kty = (hty - TY_MAP) >> 8
-            let cap2 = _pin(fc, _map_cap(fc, hp2))
+            let cnt2 = _pin(fc, _vec_field(fc, hp2, 8))
             let base2 = _pin(fc, _map_base(fc, hp2))
             let idx2 = _new_var(fc, -3, TY_INT)
             let z2 = _vnew(fc)
@@ -8984,9 +9022,8 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             let mtop = _newlab(fc.labs)
             let mcont = _newlab(fc.labs)
             let mend = _newlab(fc.labs)
-            let mskip = _newlab(fc.labs)
             _ir_emit(fc, OP_LAB, 0, 0, 0, mtop)
-            _ir_emit(fc, OP_JCMP, 0x8D, idx2, cap2, mend)
+            _ir_emit(fc, OP_JCMP, 0x8D, idx2, cnt2, mend)
             _loop_push(fc, mcont, mend)
             // 键地址 = base + idx*16（用 ADDRXN 的 imul 形态）
             let ka = _vnew(fc)
@@ -8996,17 +9033,8 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             let keyv = _vnew(fc)
             fc.vty.set(keyv, kty)
             _ir_emit(fc, OP_LOAD, keyv, kp, 0, 8)
-            // 键为 0 → 空槽，跳过本轮
-            let z3 = _vnew(fc)
-            fc.vty.set(z3, TY_INT)
-            _ir_emit(fc, OP_CONST, z3, 0, 0, 0)
-            let isempty = _vnew(fc)
-            fc.vty.set(isempty, TY_INT)
-            _ir_emit(fc, OP_CMP, isempty, keyv, z3, 0x94)     // sete
-            _ir_emit(fc, OP_JNZ, 0, isempty, 0, mskip)
             _ir_emit(fc, OP_MOV, kv, keyv, 0, 0)
             _lower_block(fc, nd.n, ep)
-            _ir_emit(fc, OP_LAB, 0, 0, 0, mskip)
             _loop_pop(fc)
             _ir_emit(fc, OP_LAB, 0, 0, 0, mcont)
             let one2 = _vnew(fc)
@@ -18695,7 +18723,11 @@ fn _pin(fc: FnCtx, v: int) -> int {
     return d
 }
 
-/// map 扩容：容量翻倍 + 拷旧数据 + **清零新槽位**（键 0 表示空槽，不清零会被当成命中）。
+/// map 扩容：容量翻倍 + 拷旧数据 + **清零新槽位**。
+///
+/// v4.259：占用槽是稠密前缀 `[0, count)`，`count` 不变、新容量加倍；
+/// 新数据块**必须清零**——追加位置之后的部分会被 `for k in map` 之外
+/// 的探测读（虽然 `_map_slot_of` 只看前缀，但 `del` 左移后末槽要干净）。
 fn _map_grow(fc: FnCtx, h: int) {
     let hp = _pin(fc, h)
     let cap = _pin(fc, _map_cap(fc, hp))
@@ -18749,25 +18781,38 @@ fn _map_const(fc: FnCtx, v: int) -> int {
     return d
 }
 
-/// 线性扫描，返回**命中的槽地址**或**第一个空槽地址**（满了就 exit(1)）。
-/// 调用方自己再读一次键就能区分"命中"还是"空位"。
+/// 线性扫描**占用前缀** `[0, count)`，返回三种值之一：
+///   * 命中槽地址（`base + i*16`，`i < count`）；
+///   * 末尾空位 `base + count*16`（未命中且**表未满**）；
+///   * `0`（未命中且**满表** —— v2.41 保留的原约定，调用方据此扩容/走冷路径）。
+///
+/// v4.259（收 D-4b）：**不再用「键 == 0」当空槽哨兵**。
+///
+/// qlmc 的 map 本来就是**稠密前缀**：插入永远落在第一个空位，`del` 会把
+/// 后面的槽整体左移 —— 所以「空」就是「下标 >= count」，`count` 本身就是
+/// 边界，哨兵从来不是必需的。哨兵的代价是 **int 键 0 被静默吞掉**：
+/// `set(0, v)` 之后那一槽看起来仍是空槽，后续插入覆盖它、`get(0)` 查不到、
+/// 遍历跳过它，而 `len()` 已经 +1 —— 长度与遍历互相矛盾（最坏的形态）。
+/// 用 count 当边界之后，键 0 与其它键完全平等。
 fn _map_slot_of(fc: FnCtx, h: int, k0: int) -> int {
-    let cap = _vec_field(fc, h, 0)
+    let cap = _pin(fc, _map_cap(fc, h))
+    let cnt = _pin(fc, _vec_field(fc, h, 8))
+    let base = _pin(fc, _map_base(fc, h))
     let sixteen = _pin(fc, _map_const(fc, 16))
+    let k = _pin(fc, k0)
+    let off = _pin(fc, _map_const(fc, 0))
     let c16 = _vnew(fc)
     fc.vty.set(c16, TY_INT)
-    _ir_emit(fc, OP_MUL, c16, cap, sixteen, 0)
-    let cap16 = _pin(fc, c16)
-    let base = _pin(fc, _map_base(fc, h))
-    let off = _pin(fc, _map_const(fc, 0))
-    let zero = _pin(fc, _map_const(fc, 0))
-    let k = _pin(fc, k0)
+    _ir_emit(fc, OP_MUL, c16, cnt, sixteen, 0)
+    let endp = _pin(fc, c16)
     let ltop = _newlab(fc.labs)
+    let lfree = _newlab(fc.labs)
     let lfull = _newlab(fc.labs)
-    let ldone = _newlab(fc.labs)
+    let lfound = _newlab(fc.labs)
     let slot = _pin(fc, _map_const(fc, 0))
     _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
-    _ir_emit(fc, OP_JCMP, 0x83, off, cap16, lfull)
+    // off >= count*16：占用前缀扫完，未命中
+    _ir_emit(fc, OP_JCMP, 0x83, off, endp, lfree)
     let sa = _vnew(fc)
     fc.vty.set(sa, TY_INT)
     _ir_emit(fc, OP_ADD, sa, base, off, 0)
@@ -18775,20 +18820,24 @@ fn _map_slot_of(fc: FnCtx, h: int, k0: int) -> int {
     let key = _vnew(fc)
     fc.vty.set(key, TY_INT)
     _ir_emit(fc, OP_LOAD, key, slot, 0, 8)
-    _ir_emit(fc, OP_JCMP, 0x84, key, zero, ldone)     // 空位 → 就用它
-    _ir_emit(fc, OP_JCMP, 0x84, key, k, ldone)        // 键相同 → 命中
+    _ir_emit(fc, OP_JCMP, 0x84, key, k, lfound)       // 键相同 → 命中
     let nx = _vnew(fc)
     fc.vty.set(nx, TY_INT)
     _ir_emit(fc, OP_ADD, nx, off, sixteen, 0)
     _ir_emit(fc, OP_MOV, off, nx, 0, 0)
     _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfree)
+    // 满表 → 返回 0（由调用方决定：set 扩容 / get 冷路径）
+    _ir_emit(fc, OP_JCMP, 0x83, cnt, cap, lfull)      // cnt >= cap → 满
+    let fa = _vnew(fc)
+    fc.vty.set(fa, TY_INT)
+    _ir_emit(fc, OP_ADD, fa, base, off, 0)            // off == cnt*16
+    _ir_emit(fc, OP_MOV, slot, fa, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lfound)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfull)
-    // 满了且没有这个键 → 返回 0，由调用方决定怎么办（v2.41）。
-    // **不能在这里 exit**：`has` / `get` 在满表上查不存在的键也会走到这儿，
-    // 一次读操作把进程干掉是不合理的。
     let zz = _map_const(fc, 0)
     _ir_emit(fc, OP_MOV, slot, zz, 0, 0)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfound)
     return slot
 }
 
@@ -18802,6 +18851,35 @@ fn _map_cap(fc: FnCtx, h: int) -> int {
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
     _ir_emit(fc, OP_LOAD, d, a, 0, 8)
+    return d
+}
+
+/// 判断 `_map_slot_of` 的返回值是**命中**还是空位/满表（返回 0/1）。
+///
+/// 命中 ⟺ `slot != base+count*16`（末尾空位）且 `slot != 0`（满表）。
+/// **不能再用「读键 == 0」判断** —— 那正是 D-4b（int 键 0 被吞）的根因：
+/// 键 0 是合法键，空槽的判据只能是下标/计数，不能是键值。
+fn _map_hit(fc: FnCtx, h: int, slot: int) -> int {
+    let cnt = _pin(fc, _vec_field(fc, h, 8))
+    let base = _pin(fc, _map_base(fc, h))
+    let sixteen = _pin(fc, _map_const(fc, 16))
+    let c16 = _vnew(fc)
+    fc.vty.set(c16, TY_INT)
+    _ir_emit(fc, OP_MUL, c16, cnt, sixteen, 0)
+    let endp = _vnew(fc)
+    fc.vty.set(endp, TY_INT)
+    _ir_emit(fc, OP_ADD, endp, base, c16, 0)
+    let sp = _pin(fc, slot)
+    let z1 = _vnew(fc)
+    fc.vty.set(z1, TY_INT)
+    _ir_emit(fc, OP_CMP, z1, sp, endp, 0x95)          // setne: slot != 末尾空位
+    let z2 = _vnew(fc)
+    fc.vty.set(z2, TY_INT)
+    let zero = _map_const(fc, 0)
+    _ir_emit(fc, OP_CMP, z2, sp, zero, 0x95)          // setne: slot != 0（满表）
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_AND, d, z1, z2, 0)
     return d
 }
 
@@ -18838,21 +18916,20 @@ fn _map_new(fc: FnCtx, nd: Node) -> int {
     return h
 }
 
-/// 把 kp/vp 写进 `slot`（slot 必须来自 `_map_slot_of`）：空槽就先落键并 count++，
-/// 非空就只覆盖值。
+/// 追加：`slot` 必须是**末尾空位**（`_map_slot_of` 未命中且表未满时的返回值）。
+/// 写键 → count++ → 写值。
+///
+/// v4.259：拆成 `_map_put_new` / `_map_put_over` 两个函数，调用方用
+/// `_map_hit` 决定走哪条。以前靠"读键 == 0"决定插入/覆盖 —— 那是 D-4b
+/// （int 键 0 被吞）的另一半根因：键 0 落进槽里之后，下一次 set 会把它
+/// 当成空位再插一遍。
 ///
 /// 单独抽成函数是**故意的**：`_map_set` 里不能写"先 `let slot = f()`、在 if 里
 /// `slot = g()`、出来再用 slot"——qlmc 的分配器会把这两次定义合并成同一个变量的
 /// 前后两个定义，跳过 if 的那条路上读到的是**未初始化的帧槽**（v2.43 实测：反汇编
 /// 里 `jne lhave` 直接跳到读 `[rbp-0x98]`，那里还是 0，于是 `[0]` 段错误）。
 /// 用"两个只定义一次的变量 + 两条路各插一次"就没有 join。
-fn _map_put(fc: FnCtx, slot: int, kp: int, vp: int, h: int) {
-    let old = _vnew(fc)
-    fc.vty.set(old, TY_INT)
-    _ir_emit(fc, OP_LOAD, old, slot, 0, 8)
-    let zero = _map_const(fc, 0)
-    let lskip = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x85, old, zero, lskip)     // 非空 → 只覆盖值
+fn _map_put_new(fc: FnCtx, slot: int, kp: int, vp: int, h: int) {
     _ir_emit(fc, OP_STORE, 0, slot, kp, 8)
     let cnt = _vec_field(fc, h, 8)
     let one = _map_const(fc, 1)
@@ -18863,242 +18940,169 @@ fn _map_put(fc: FnCtx, slot: int, kp: int, vp: int, h: int) {
     fc.vty.set(ca, TY_INT)
     _ir_emit(fc, OP_ADDRF, ca, h, 0, 8)
     _ir_emit(fc, OP_STORE, 0, ca, nc, 8)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
     let va = _vnew(fc)
     fc.vty.set(va, TY_INT)
     _ir_emit(fc, OP_ADDRF, va, slot, 0, 8)
     _ir_emit(fc, OP_STORE, 0, va, vp, 8)
 }
 
-/// m.set(k, v)：空位就插入并 count++，已有就覆盖；表满且键不存在就先扩容
-/// （v2.43，对齐 stage-0 的自动扩容）。
+/// 覆盖：`slot` 必须是**命中槽**。只写值，count 不变。
+fn _map_put_over(fc: FnCtx, slot: int, vp: int) {
+    let va = _vnew(fc)
+    fc.vty.set(va, TY_INT)
+    _ir_emit(fc, OP_ADDRF, va, slot, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, va, vp, 8)
+}
+
+/// m.set(k, v)：命中就覆盖；未命中就追加（满表先扩容，v2.43 与 stage-0 同口径）。
 fn _map_set(fc: FnCtx, nd: Node, h: int) -> int {
     let k = _lower_expr(fc, nd.c)
     let v = _lower_expr(fc, nd.n)
     let hp = _pin(fc, h)
     let kp = _pin(fc, k)
     let vp = _pin(fc, v)
-    let s1 = _map_slot_of(fc, hp, kp)
-    let z0 = _map_const(fc, 0)
-    let lgo = _newlab(fc.labs)
+    let s1 = _pin(fc, _map_slot_of(fc, hp, kp))
+    let hit = _pin(fc, _map_hit(fc, hp, s1))
+    let zero = _map_const(fc, 0)
+    let lover = _newlab(fc.labs)
+    let lhave = _newlab(fc.labs)
     let lend = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x85, s1, z0, lgo)          // s1 != 0 → 直接插入
-    // 满表：扩容后重找，插入；然后跳过另一条路
+    _ir_emit(fc, OP_JCMP, 0x85, hit, zero, lover)     // 命中 → 覆盖
+    // 未命中：s1 == 0 表示满表（先扩容再取空位）；否则 s1 就是末尾空位
+    _ir_emit(fc, OP_JCMP, 0x85, s1, zero, lhave)      // s1 != 0 → 已有空位
     _map_grow(fc, hp)
-    let s2 = _map_slot_of(fc, hp, kp)
-    _map_put(fc, s2, kp, vp, hp)
+    let s2 = _pin(fc, _map_slot_of(fc, hp, kp))
+    _map_put_new(fc, s2, kp, vp, hp)
     _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lgo)
-    _map_put(fc, s1, kp, vp, hp)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lhave)
+    _map_put_new(fc, s1, kp, vp, hp)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lover)
+    _map_put_over(fc, s1, vp)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
     let d = _map_const(fc, 0)
     return d
 }
 
-/// m.get(k)：命中读值，空位返回 0
+/// m.get(k)：命中读值；**缺键 fail-fast**（v4.259，对齐 stage-0 的 `__map_get`）。
+///
+/// 以前缺键静默返回 0：
+///   * int 值看不出问题（0 恰好是"空"的自然值），但和 stage-0 的
+///     `quelmara: map key not found (fail-fast)` + exit(1) 直接分叉；
+///   * **str 值更糟**：返回的 0 被标成 `TY_STR`，下游 `print`/`len` 把它当
+///     `NULL` 解引用 → page fault（PE）/ SIGSEGV（ELF），而 stage-0 是干净
+///     的诊断 + exit(1)。
+///
+/// 现在两条缺键路径（表满 `slot==0`、扫描到空位）都走同一条冷路径：
+/// `_bounds_fail_ir` 打印 `SID_MAP_KEY_FAIL` 后 `OP_EXIT 1`。冷路径在
+/// 函数体外、只出现在死路上，命中路径只多一条 `jne` 到加载。
 fn _map_get(fc: FnCtx, nd: Node, vty: int, h: int) -> int {
     let k = _lower_expr(fc, nd.c)
-    let slot = _map_slot_of(fc, h, k)
-    // slot == 0：满表 + 键不存在 → 退 1（stage-0 那边是 fail-fast 退 1，口径一致）
-    let z1 = _map_const(fc, 0)
-    let lhit = _newlab(fc.labs)
-    let lout = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x85, slot, z1, lhit)
-    let one1 = _map_const(fc, 1)
-    _ir_emit(fc, OP_EXIT, 0, one1, 0, 0)
-    _ir_emit(fc, OP_JMP, 0, 0, 0, lout)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lhit)
-    let old = _vnew(fc)
-    fc.vty.set(old, TY_INT)
-    _ir_emit(fc, OP_LOAD, old, slot, 0, 8)
+    let hp = _pin(fc, h)
+    let slot = _pin(fc, _map_slot_of(fc, hp, k))
+    let hit = _pin(fc, _map_hit(fc, hp, slot))
     let zero = _map_const(fc, 0)
+    let lhit = _newlab(fc.labs)
+    let lfail = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x85, hit, zero, lhit)      // 命中 → 读值
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lhit)
     let d = _vnew(fc)
     fc.vty.set(d, vty)
-    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-    let lmiss = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x84, old, zero, lmiss)
     let va = _vnew(fc)
     fc.vty.set(va, TY_INT)
     _ir_emit(fc, OP_ADDRF, va, slot, 0, 8)
     _ir_emit(fc, OP_LOAD, d, va, 0, 8)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lmiss)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lout)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    _bounds_fail_ir(fc, SID_MAP_KEY_FAIL)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
     return d
 }
 
-/// m.has(k) → 1/0
-/// `m.del(k)`：删一个键（v3.55）。
+/// m.del(k)：删一个键（v3.55）。返回值**恒 0**（与 stage-0 一致）。
 ///
-/// ## 为什么不能只把键清 0
+/// v4.259（收 D-4b）：删除改成**整体左移一格**。
 ///
-/// qlmc 的 map 布局是 `[0]=cap [8]=count [16]=base`，每槽 16 字节
-/// （key 8 + val 8），**键 0 表示空槽**。而 `_map_slot_of` 的线性扫描
-/// 一遇到"键为 0"就判定"这是插入位"并**停止**。
+/// 以前的做法是"把该槽清 0，后面的槽逐个摘下重新插入"，因为「键 == 0」
+/// 既是空槽标记又是探测终止条件。现在占用槽是稠密前缀 `[0, count)`，
+/// 「空」= 下标 >= count，所以删除就是最自然的 `memcpy(slot, slot+16,
+/// (count-1-i)*16)` + 末槽清零 + `count--`：一条 memcpy 代替 O(后段)
+/// 的摘/插循环，而且**任何键值（包括 0）都不再影响结构**。
 ///
-/// 所以直接清 0 会把探测链切断：排在后面的键再也找不到。
-/// v3.55 实测：`m.set(1,..) m.set(2,..) m.set(3,..)` 之后 `m.del(2)`，
-/// 再 `m.has(3)` 返回 **false**、`m.get(3)` 返回 **0** —— 数据没丢，但
-/// 找不到。这正是 `std/kv` 注释里写的"边遍历边删会破坏探测链"。
-///
-/// ## 采用的做法：删完重建后半段
-///
-/// stage-0 用**墓碑**（状态槽写 2）解决，但那需要每槽多一个状态字 ——
-/// qlmc 的布局没有这个空间，加字段会牵动 `_map_slot_of` / `_map_put` /
-/// `_map_grow` 全部路径，风险远大于收益。
-///
-/// 这里改成**删后把该槽之后的连续非空槽逐个摘下来重新插入**：搬完之后
-/// 探测链重新连续，语义与墓碑等价。代价是删除变成 O(后段长度)，但
-/// `std/kv` / `std/set` 的 `del` 都不在热路径上（都是 `_clear` 里的收尾）。
-///
-/// 返回值与 stage-0 一致：**永远 0**（stage-0 的 `__map_del` 命中路径
-/// 末尾也是 `ret 0`，它的文档没写返回值语义）。这里照抄，否则差分对不上 ——
-/// 而"能不能差分"比"返回值更合理"重要：语言缺陷不该单方面偏离基准。
+/// **末槽必须清零**：残留的旧 key/val 在 count-- 之后虽不会被 `_map_slot_of`
+/// 读到（它只扫 `[0,count)`），但 `for k in map` 之外的下一次追加会落在
+/// 这一槽 —— 键会被覆盖、值不会，留着旧值就是隐蔽的脏数据来源。
 fn _map_del(fc: FnCtx, nd: Node, h: int) -> int {
     let k = _lower_expr(fc, nd.c)
     let hp = _pin(fc, h)
     let kp = _pin(fc, k)
     let slot = _pin(fc, _map_slot_of(fc, hp, kp))
-    let z0 = _map_const(fc, 0)
+    let hit = _pin(fc, _map_hit(fc, hp, slot))
     // 返回值是 **int**（恒 0，与 stage-0 一致）。
     //
-    // 以前标成 `TY_BOOL` —— 那是错的：`map.del()` 返回的是"命中与否"的
-    // 整数值，stage-0 的 `__map_del` 也确实按 int 处理。标成 bool 的直接
-    // 后果是 v4.239 加插值字符串时，`.to_str()` 一度想按 bool 渲染成
-    // "true"/"false"，把 `del_hit=` 从 `0` 变成 `false` 打红了差分夹具
-    // `s33_mapiter`。类型标注对齐之后这类下游歧义不再存在。
+    // 以前标成 `TY_BOOL` —— 那是错的：stage-0 的 `__map_del` 所有 return
+    // 路径都 `ret 0`。标成 bool 会让 `.to_str()` 渲染成 "true"/"false"，
+    // v4.239 实测打红过 `s33_mapiter`。
     let d = _map_const(fc, 0)
     fc.vty.set(d, TY_INT)
+    let zero = _map_const(fc, 0)
     let lmiss = _newlab(fc.labs)
     let ldone = _newlab(fc.labs)
-    // slot == 0 → 表满（_map_slot_of 满时返回 0）
-    _ir_emit(fc, OP_JCMP, 0x84, slot, z0, lmiss)
-    // 读键；为 0 说明走到空位了，没命中
-    let old = _vnew(fc)
-    fc.vty.set(old, TY_INT)
-    _ir_emit(fc, OP_LOAD, old, slot, 0, 8)
-    let zero = _map_const(fc, 0)
-    _ir_emit(fc, OP_JCMP, 0x84, old, zero, lmiss)
-
-    // ---- 命中：先把该槽清 0，再重建后半段 ----
-    //
-    // **返回值恒 0**，与 stage-0 完全一致 —— 这是刻意的。
-    //
-    // v4.239 一度在这里改成"命中置 1"（因为夹具注释写着"命中返回 1"），
-    // 结果差分当场打红：stage-0 的 `__map_del` **所有 return 路径都是
-    // `ret 0`**（见 `qlm_native.py:7725`），它从来就没实现过"返回命中"。
-    //
-    // 夹具注释是**未实现的意图**，不是契约。这里的取舍与 `_map_del` 的
-    // 文档注释同源：能不能差分比"返回值更合理"重要 —— 单方面改一侧就是
-    // 制造分叉。真要改语义，得两侧一起改，且先改夹具注释。
-    let zz = _map_const(fc, 0)
-    _ir_emit(fc, OP_STORE, 0, slot, zz, 8)
-
-    let cap = _pin(fc, _map_cap(fc, hp))
+    _ir_emit(fc, OP_JCMP, 0x84, hit, zero, lmiss)     // 未命中 → 返回 0
+    // ---- 命中：整段左移，末槽清零，count-- ----
+    let cnt = _pin(fc, _vec_field(fc, hp, 8))
     let base = _pin(fc, _map_base(fc, hp))
     let sixteen = _pin(fc, _map_const(fc, 16))
-    // cur 从被删槽的**下一个**开始
-    let cur = _new_var(fc, -2, TY_INT)
-    let nxt = _vnew(fc)
-    fc.vty.set(nxt, TY_INT)
-    _ir_emit(fc, OP_ADD, nxt, slot, sixteen, 0)
-    _ir_emit(fc, OP_MOV, cur, nxt, 0, 0)
-    // end = base + cap*16
     let c16 = _vnew(fc)
     fc.vty.set(c16, TY_INT)
-    _ir_emit(fc, OP_MUL, c16, cap, sixteen, 0)
-    let end = _pin(fc, _vnew(fc))
-    fc.vty.set(end, TY_INT)
-    _ir_emit(fc, OP_ADD, end, base, c16, 0)
-    let rtop = _newlab(fc.labs)
-    let rnext = _newlab(fc.labs)
-    let rskip = _newlab(fc.labs)
-    let rend = _newlab(fc.labs)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, rtop)
-    let cv = _vnew(fc)
-    fc.vty.set(cv, TY_INT)
-    _ir_emit(fc, OP_MOV, cv, cur, 0, 0)
-    _ir_emit(fc, OP_JCMP, 0x83, cv, end, rend)        // cur >= end → 结束
-    let ckp = _pin(fc, cv)
-    // 读键；为 0 说明后面全空，结束
-    let ck = _vnew(fc)
-    fc.vty.set(ck, TY_INT)
-    _ir_emit(fc, OP_LOAD, ck, ckp, 0, 8)
-    let z4 = _map_const(fc, 0)
-    _ir_emit(fc, OP_JCMP, 0x84, ck, z4, rend)
-    // 摘下 (key, val)
-    let kv2 = _pin(fc, ck)
-    let va = _vnew(fc)
-    fc.vty.set(va, TY_INT)
-    _ir_emit(fc, OP_ADDRF, va, ckp, 0, 8)
-    let vv = _pin(fc, _vnew(fc))
-    fc.vty.set(vv, TY_INT)
-    _ir_emit(fc, OP_LOAD, vv, va, 0, 8)
-    // 清掉原槽
-    let z5 = _map_const(fc, 0)
-    _ir_emit(fc, OP_STORE, 0, ckp, z5, 8)
-    // 重新插入到新位置
-    let ns = _pin(fc, _map_slot_of(fc, hp, kv2))
-    _map_put(fc, ns, kv2, vv, hp)
-    // 刚才的 _map_put 让 count +1，这里补回来（净不变）
-    let cn = _pin(fc, _vec_field(fc, hp, 8))
-    let one3 = _map_const(fc, 1)
+    _ir_emit(fc, OP_MUL, c16, cnt, sixteen, 0)
+    let endp = _pin(fc, _vnew(fc))
+    fc.vty.set(endp, TY_INT)
+    _ir_emit(fc, OP_ADD, endp, base, c16, 0)
+    // rem = end - slot - 16（被删槽之后的字节数）
+    let rem0 = _vnew(fc)
+    fc.vty.set(rem0, TY_INT)
+    _ir_emit(fc, OP_SUB, rem0, endp, slot, 0)
+    let rem = _pin(fc, _vnew(fc))
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_SUB, rem, rem0, sixteen, 0)
+    let srcp = _vnew(fc)
+    fc.vty.set(srcp, TY_INT)
+    _ir_emit(fc, OP_ADD, srcp, slot, sixteen, 0)
+    // 前向拷贝：dst = slot < src = slot+16，重叠安全
+    _ir_emit(fc, OP_MEMCPYN, rem, slot, srcp, 0)
+    let lastp = _vnew(fc)
+    fc.vty.set(lastp, TY_INT)
+    _ir_emit(fc, OP_SUB, lastp, endp, sixteen, 0)
+    _ir_emit(fc, OP_ZERON, 0, lastp, sixteen, 0)
+    // count--
+    let cnt2 = _pin(fc, _vec_field(fc, hp, 8))
+    let one = _map_const(fc, 1)
     let nc = _vnew(fc)
     fc.vty.set(nc, TY_INT)
-    _ir_emit(fc, OP_SUB, nc, cn, one3, 0)
+    _ir_emit(fc, OP_SUB, nc, cnt2, one, 0)
     let ca = _vnew(fc)
     fc.vty.set(ca, TY_INT)
     _ir_emit(fc, OP_ADDRF, ca, hp, 0, 8)
     _ir_emit(fc, OP_STORE, 0, ca, nc, 8)
-    _ir_emit(fc, OP_JMP, 0, 0, 0, rnext)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, rnext)
-    let nx2 = _vnew(fc)
-    fc.vty.set(nx2, TY_INT)
-    _ir_emit(fc, OP_ADD, nx2, cur, sixteen, 0)
-    _ir_emit(fc, OP_MOV, cur, nx2, 0, 0)
-    _ir_emit(fc, OP_JMP, 0, 0, 0, rtop)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, rend)
-
-    // count -= 1（真正的那一次）
-    let cn2 = _pin(fc, _vec_field(fc, hp, 8))
-    let one = _map_const(fc, 1)
-    let nc2 = _vnew(fc)
-    fc.vty.set(nc2, TY_INT)
-    _ir_emit(fc, OP_SUB, nc2, cn2, one, 0)
-    let ca2 = _vnew(fc)
-    fc.vty.set(ca2, TY_INT)
-    _ir_emit(fc, OP_ADDRF, ca2, hp, 0, 8)
-    _ir_emit(fc, OP_STORE, 0, ca2, nc2, 8)
     _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lmiss)
     _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
     return d
 }
 
+/// m.has(k) → bool：命中判据只来自 `_map_hit`（下标/计数），不再读键 == 0。
 fn _map_has(fc: FnCtx, nd: Node, h: int) -> int {
     let k = _lower_expr(fc, nd.c)
-    let slot = _map_slot_of(fc, h, k)
-    let d0 = _map_const(fc, 0)
-    fc.vty.set(d0, TY_BOOL)
-    let z2 = _map_const(fc, 0)
-    let lhit2 = _newlab(fc.labs)
-    let lout2 = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x85, slot, z2, lhit2)
-    _ir_emit(fc, OP_JMP, 0, 0, 0, lout2)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lhit2)
-    let old = _vnew(fc)
-    fc.vty.set(old, TY_INT)
-    _ir_emit(fc, OP_LOAD, old, slot, 0, 8)
-    let zero = _map_const(fc, 0)
-    let d = _map_const(fc, 0)
+    let hp = _pin(fc, h)
+    let slot = _pin(fc, _map_slot_of(fc, hp, k))
+    let hit = _pin(fc, _map_hit(fc, hp, slot))
+    let d = _vnew(fc)
     fc.vty.set(d, TY_BOOL)
-    let lmiss = _newlab(fc.labs)
-    _ir_emit(fc, OP_JCMP, 0x84, old, zero, lmiss)
-    let one = _map_const(fc, 1)
-    _ir_emit(fc, OP_MOV, d, one, 0, 0)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lmiss)
-    _ir_emit(fc, OP_MOV, d0, d, 0, 0)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lout2)
-    return d0
+    _ir_emit(fc, OP_MOV, d, hit, 0, 0)
+    return d
 }
 
 // ---- vec 运行时辅助（v2.19；放在文件末尾，避免扰动既有函数的代码布局）----

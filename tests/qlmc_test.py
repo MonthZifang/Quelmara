@@ -288,6 +288,21 @@ CASES = [
     #
     # 注册后自动进入 elf_diff.py（ELF 侧逐字节对拍）与 qlmc_test（PE 侧）。
     ("fs_builtins", "tests/selfhost/s51_fs.qma"),
+    # v4.259：**`map.get(缺键)` 必须 fail-fast**（收 D-4a）。
+    # 改前：stage-0 是「诊断 + exit(1)」，qlmc 静默返回 0；map 值为 str 时
+    # qlmc 返回的 NULL 还会被下游当指针解引用，PE page fault / ELF SIGSEGV。
+    # 夹具把两个唯一失败点合并成一条：命中查询全在前，最后一行缺键 get
+    # 是唯一 exit(1)（两编译器 stdout 逐字节相同 + rc 都是 1 才算过）。
+    ("map_get_missing", "tests/selfhost/s79_map_get_missing.qma"),
+    # v4.259：**`map.new(cap)` 只校验字面量**（收 D-4d 的"别做过头"那一半）。
+    # 运行期容量表达式两侧都放行；字面量非 2 的幂的编译期拒绝在下面
+    # 「map.new 容量字面量」段单独验（拒绝型用例不能进 CASES）。
+    ("map_cap_runtime", "tests/selfhost/s80_map_cap_runtime.qma"),
+    # v4.259：**int 键 0 必须与普通键平等**（收 D-4b）。
+    # 改前 qlmc 用「键 == 0」当空槽哨兵：len 报 1、has(0)=false、get(0)=0、
+    # 遍历 0 次。夹具里有一条 `assert(n == len(m))` 钉住"遍历次数 == len()"
+    # —— D-4b 最坏的形态就是长度与遍历互相矛盾（不崩不报错）。
+    ("map_key0", "tests/selfhost/s81_map_key0.qma"),
 ]
 
 npass = 0
@@ -395,6 +410,52 @@ def main():
         ok("static_word(63)：两个编译器都接受（边界不误伤）")
     else:
         bad(f"static_word(63) 应该两边都接受：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+
+    # v4.259：`map[K]V.new(cap)` 的**字面量**容量校验必须与 stage-0 同口径。
+    # 改前：stage-0 在 parse 期拒绝 `new(0)` / `new(3)`，qlmc 照收 ——
+    # `new(0)` 编得过、运行期 `_map_slot_of` 的 `cap*16` 为 0 写越界，
+    # 直接 page fault。判据是**编译期**拒绝：两侧 rc 都必须非 0。
+    print("== map.new 容量字面量（与 stage-0 同口径，编译期拒绝） ==")
+    cap_bad = {
+        "cap0": "fn main() {\n    let mut m = map[int]int.new(0)\n"
+                "    m.set(1, 10)\n    print(len(m))\n}\n",
+        "cap3": "fn main() {\n    let mut m = map[int]int.new(3)\n"
+                "    m.set(1, 10)\n    print(len(m))\n}\n",
+    }
+    for cname, csrc in cap_bad.items():
+        p = os.path.join(BUILD, f"err_map_{cname}.qma")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(csrc)
+        r0 = subprocess.run([PY, CLI, "build", p, "--target", "win",
+                             "-o", os.path.join(BUILD, f"err_map_{cname}_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", p, "-o",
+                             os.path.join(BUILD, f"err_map_{cname}_q1.exe")],
+                            capture_output=True, text=True)
+        if r0.returncode != 0 and r1.returncode != 0:
+            ok(f"map.new {cname}：两个编译器都在编译期拒绝")
+        else:
+            bad(f"map.new {cname} 应该两边都拒绝：stage0 rc={r0.returncode} "
+                f"qlmc rc={r1.returncode}")
+    # 合法容量（2 的幂 / 省略）两边都必须**接受**，2 的幂校验不能误伤。
+    cap_ok = os.path.join(BUILD, "ok_map_cap_lit.qma")
+    with open(cap_ok, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                "    let mut a = map[int]int.new(1)\n    a.set(1, 10)\n"
+                "    let mut b = map[int]int.new(16)\n    b.set(1, 20)\n"
+                "    let mut c = map[int]int.new()\n    c.set(1, 30)\n"
+                "    print(a.get(1) + b.get(1) + c.get(1))\n}\n")
+    r0 = subprocess.run([PY, CLI, "build", cap_ok, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_map_cap_lit_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", cap_ok, "-o",
+                         os.path.join(BUILD, "ok_map_cap_lit_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("map.new 合法容量（1/16/省略）：两个编译器都接受")
+    else:
+        bad(f"map.new 合法容量应该两边都接受：stage0 rc={r0.returncode} "
+            f"qlmc rc={r1.returncode}")
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
