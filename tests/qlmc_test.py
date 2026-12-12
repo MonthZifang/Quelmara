@@ -372,6 +372,13 @@ CASES = [
     # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
     # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
     ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
+    # v4.261：**vec 元素读取必须保留元素类型**（收 D-3，stage-0 侧）。
+    # `v[i]` / `.get()` / `.pop()` 三条路径 × int/str/bool/f64/vec[vec]/vec[map]
+    # 六种元素：改前 stage-0 只有 `.get()` 的 f64 是对的，`v[i]`/`pop` 把 f64
+    # 打成 IEEE 位模式、bool 三条全打 `1/0`；`v[0] * 2.0` 直接算错
+    # （9.218868e+18 而不是 3）。夹具既做差分，也用 assert 钉死正确答案。
+    # 注意 `for x in vec[f64]`/`vec[bool]` 是另一条分叉（qlmc 侧拒绝），不在此列。
+    ("vec_elem_types", "tests/selfhost/s82_vec_elem_types.qma"),
 ]
 
 npass = 0

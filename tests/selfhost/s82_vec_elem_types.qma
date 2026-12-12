@@ -1,0 +1,113 @@
+// s82_vec_elem_types.qma —— vec 元素读取必须保留元素类型（v4.261，收 D-3）
+//
+// ## 为什么需要它
+//
+// stage-0 的 vec 元素读取有三条路径：`v[i]` / `.get(i)` / `.pop()`。
+// v3.82（收 §7.28b）只给 `.get()` 补了 f64 标记，另外两条没补；bool 三条
+// **全部**没补（连 `_vec_tag_of` 都把 bool 当 "标量" 返回 None）。于是：
+//
+//   stage-0：`print(v[0])` 打 IEEE 位模式（`4609434218613702656`）或 `1/0`
+//   qlmc   ：`1.5` / `true`（一直正确）
+//
+// 而且不只是打印口径：`let x = v[0] * 2.0` 实测得 `9.218868e+18`（把位模式
+// 当整数再转 double），qlmc 得 `3` —— **是数值错**。本夹具因此既做差分，
+// 也用 assert 把正确答案钉死（不依赖任何一侧的旧输出）。
+//
+// ## 覆盖
+//
+// 六种元素类型 × 三条路径：int / str / bool / f64 / vec[vec[int]] / vec[map]。
+// 注意：`for x in vec[f64]` / `vec[bool]` 是另一条分叉（qlmc 侧编译期拒绝），
+// 本版不修、本夹具不覆盖。
+fn first_f(v: vec[f64]) -> f64 { return v[0] }
+fn get_b(v: vec[bool]) -> bool { return v.get(1) }
+fn pop_f(v: vec[f64]) -> f64 { return v.pop() }
+
+fn main() {
+    // ---- [1] int：三条路径 ----
+    let mut vi = vec[int].new(2)
+    vi.push(7)
+    vi.push(8)
+    print(vi[0])                      // 7
+    print(vi.get(1))                  // 8
+    print(vi.pop())                   // 8
+
+    // ---- [2] str ----
+    let mut vs = vec[str].new(2)
+    vs.push("aa")
+    vs.push("bb")
+    print(vs[0])                      // aa
+    print(vs.get(1))                  // bb
+    print(vs.pop())                   // bb
+
+    // ---- [3] bool：三条路径 + `!` / `if` 两条下游 ----
+    let mut vb = vec[bool].new(2)
+    vb.push(true)
+    vb.push(false)
+    print(vb[0])                      // true（改前 1）
+    print(vb.get(1))                  // false（改前 0）
+    print(vb.pop())                   // false（改前 0）
+    // 弹出后 vb = [true]
+    print(!vb[0])                     // false（`!true`）
+    if vb.get(0) { print("yes") } else { print("no") }   // yes
+    let bb = vb[0]
+    assert(bb == true, "vec[bool][i] 不是 bool")
+    print("bool-ok")
+
+    // ---- [4] f64：三条路径 + 数值 ----
+    let mut vf = vec[f64].new(2)
+    vf.push(1.5)
+    vf.push(2.25)
+    print(vf[0])                      // 1.5（改前 4609434218613702656）
+    print(vf.get(1))                  // 2.25
+    print(vf.pop())                   // 2.25（改前 4612248968380809216）
+    let x = vf[0] * 2.0               // 改前 9.218868e+18
+    print(x)                          // 3
+    assert(x == 3.0, "vec[f64][i] 算术")
+    let y = vf.get(0) + 0.5           // get 路径改前就对
+    print(y)                          // 2
+    let z = vf.pop() - 0.5            // 改前 4.609434e+18
+    print(z)                          // 1
+    assert(z == 1.0, "vec[f64].pop() 算术")
+    print("f64-ok")
+
+    // ---- [5] vec[vec[int]]：三种取法都要保住内层句柄标签 ----
+    let mut rows = vec[vec[int]].new(2)
+    let mut r0 = vec[int].new(2)
+    r0.push(5)
+    r0.push(6)
+    let mut r1 = vec[int].new(2)
+    r1.push(7)
+    rows.push(r0)
+    rows.push(r1)
+    let a0 = rows[0]
+    print(a0.len())                   // 2
+    print(a0[1])                      // 6
+    let a1 = rows.get(1)
+    print(a1.len())                   // 1
+    let a2 = rows.pop()
+    print(a2[0])                      // 7
+
+    // ---- [6] vec[map[int]int]：三种取法都要保住 map 句柄标签 ----
+    let mut ms = vec[map[int]int].new(2)
+    let mut m = map[int]int.new(8)
+    m.set(1, 10)
+    m.set(2, 20)
+    ms.push(m)
+    let h0 = ms[0]
+    print(h0.get(1))                  // 10
+    let h1 = ms.get(0)
+    print(h1.get(2))                  // 20
+    let h2 = ms.pop()
+    print(h2.has(1))                  // true
+
+    // ---- [7] 经形参进函数的 vec[f64] / vec[bool]（标签走形参通道） ----
+    let mut pf = vec[f64].new(2)
+    pf.push(1.5)
+    pf.push(2.5)
+    print(first_f(pf))                // 1.5（改前位模式）
+    let mut pb = vec[bool].new(2)
+    pb.push(false)
+    pb.push(true)
+    print(get_b(pb))                  // true
+    print(pop_f(pf))                  // 2.5（改前位模式）
+}
