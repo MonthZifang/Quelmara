@@ -9270,3 +9270,67 @@ python3 tools/dev/cases_cover.py --qlmc build/qlmc.exe -j 4      # 当前未覆�
 在这版之前，"`tests/` 顶层没差分覆盖"是一句**定性描述**；有了 `cases_cover.py`，
 它变成一个**会变的数字（141 可差分 / 26 已覆盖 / 115 未覆盖）** ——
 与 `qlmc_coverage.py` 的 `BASELINE = 70` 是同一个思路：**让退化可见**。
+
+---
+
+## v4.285 — use 计数判据不一致：`CONST` 被误删、`ARG` 读到垃圾寄存器
+
+```quelmara
+let mut v = vec[int].new(4)
+let mut i = 0
+while i < 10 { v.push((i * 37) % 300)  i += 1 }
+print("ok")
+```
+
+**编译 rc=0，产物运行期 page fault**（`read 0xFFFFFFFFFFFFFFFF`）。**N=1 就崩**，
+不是边界问题；无 `vec` 不崩、无 `%` 不崩、**两者都有才崩**。
+
+### 根因：不是"插入位置"，是 **use 计数判据不一致**
+
+1. `vec[int].new(3)` 的头块大小是 `CONST dst=5 imm=24` —— **5 号 vreg**；
+2. 取模归纳把 `DIVC` 换成 `MOV` 后，`t = i*37` 那条 `BINI` **变成死代码**；
+3. 第二次 `_opt_dce` 抹它时**把 `b` 槽也当 vreg 递减** —— 而它的 `b` 是
+   **子操作码 `OP_MUL = 5`** → `use[5]` 从 1 误减到 0；
+4. 同一个**倒序** DCE 随后扫到仍在被 `ARG` 使用的 `CONST dst=5`，
+   见 `use == 0` 就抹成 NOP → **`ARG` 读垃圾寄存器**。
+
+`irdump` + 临时插桩证据：`AFTER-COPY2 use[5]=1` → `AFTER-DCE2` 时 `CONST` 消失、
+而 `ARG a=5` 仍在。
+
+**"必须有 vec"** 是因为判据是"子操作码数字恰好等于某个**活跃 vreg** 编号" ——
+vec 让 5 号 vreg 存在且活跃。
+
+### 修法：抽出单一判据
+
+`_opt_b_vreg(op)`（`BINI` / `CMPI` / `DIVC` / `JCMPI` / `CSUBNS` 的 `b` **不是** vreg），
+`_opt_mark`（加法侧）/ `_opt_dce` / `_opt_cse` **三处统一用它**。
+`_opt_jcmpi` 不动（`JCMP` 的 `b` 本就是 vreg）。
+
+> **这正是 v4.279 那条教训的又一次应用**：同一个判据在多处出现，必须抽成函数，
+> 否则改一处漏一处就是静默错编。这次是**三个 pass 各自用各自的判据**。
+
+### 安全插入点规则（写给下一个改优化管线的人）
+
+| 位置 | 安全？ |
+|---|---|
+| preheader / 循环尾 / 语句边界 | ✅ |
+| **调用实参序列中间** | ❌ |
+| 指令与其消费者之间 | ❌ |
+| 分支两侧 | ❌ |
+| 调用过 `_ir_insert` 的 pass 之后再使用**插入前**的下标 | ❌ |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 新夹具 `s92_modind_arg` | **PE / ELF 都 IDENTICAL**（`modind arg ok`） |
+| 改前必红 | 基线产物 PE **page fault**（rc=5） |
+| 回归 | `s90_str_escapes` / `s91_csubns_spill` / `t129_ds` / `t44_str` / `t46_json` 全绿 |
+| `qlmc_test` | **PASS=248 FAIL=0**（worktree base 是 v4.282，合并到含 v4.284 的 HEAD 后为 252+2） |
+| 基线二进制同一套 CASES | PASS=245 **FAIL=3**（= `s92` + `str_escapes` + `csubns_spill`）→ **改前必红** |
+| `std -lib` / selfhost | 70/70 / 88 个仅 `s50_syscall` |
+| `bootstrap --strict` | **PASS**，`[2]` **87/87 组**逐字节、不动点成立 |
+
+**发现但未修（已登记）**：`_opt_copy` 把消费者 `b` 从 `d` 换成 `a` 时只
+`use.set(d, 0)`、**没有 `use.set(a, use[a]+1)`** —— 与本次同类（计数不配对），
+现有 248 条差分没触发。
