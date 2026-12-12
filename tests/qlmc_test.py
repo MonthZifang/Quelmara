@@ -372,6 +372,15 @@ CASES = [
     # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
     # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
     ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
+    # v4.263：`let c = vec[Struct].pop()` 绑到的是 **vec 头块**，不是元素
+    # （收 §7.61 ③）。根因：`_ty_of_expr` 的 `E_METHOD` 分支只给 `get` 推元素
+    # 类型、漏了 `pop` → 推断 TY_INT → `c` 按标量分配 1 个帧槽，`_lower_into`
+    # 走兜底 `MOV dst, 元素地址`。症状是 `c.a` = `header[0]`（数据块首地址）、
+    # `c.b` = `header[1]`（pop 后 0），不崩不报错、纯静默错值（§4.3）。
+    # **必须是差分用例**：修前这条路径在 PE/ELF 上都错，且无任何诊断；
+    # 夹具按"读全部字段 / 传参 / 再入容器 / 循环 pop / enum 载荷"钉住，
+    # 同时包含显式类型标注、赋值、get、下标、标量 pop 等不回归路径。
+    ("struct_pop", "tests/selfhost/s84_struct_pop.qma"),
 ]
 
 npass = 0

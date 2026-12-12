@@ -8599,7 +8599,22 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
             return TY_INT
         }
         if rty >= TY_VEC && rty < TY_ARRAY {
-            if m == "get" {
+            // v4.263：**`pop` 必须和 `get` 在这里并列**（收 §7.61 ③）。
+            //
+            // 两者都返回"元素值"，类型推断必须一致。以前只有 `get`，于是
+            // `let c = v.pop()` 的推断落到末尾 `return TY_INT`：
+            //   * `c` 按**标量**分配 1 个帧槽（而不是元素大小的区域）；
+            //   * `_lower_into` 见 `dty` 不是聚合 → 走 `_lower_into_raw` 的
+            //     兜底 `MOV dst, t`，把**元素地址**当成标量值存进那 1 个槽。
+            // 结果 `c.a` 读到的是槽里的地址（vec 数据块首地址 = `header[0]`），
+            // `c.b` 读到相邻槽的垃圾 —— 不崩不报错、静默错值（§4.3）。
+            // `let c = v.pop()` 与 `let c = v.get(i)` 的 IR 对照见
+            // `docs/versions/v4.263/CHANGELOG.md`。
+            //
+            // 修在**类型推断**这一处而不是 `_lower_into` 的兜底：那条兜底是
+            // 标量语义的公共路径（`let x = <任意表达式>` 都走），动它会波及
+            // 每一个标量绑定；而类型推断本来就是"这里该是什么类型"的唯一出处。
+            if m == "get" || m == "pop" {
                 return _vtypes_elem(fc.stt, rty)
             }
         }

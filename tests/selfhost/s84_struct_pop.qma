@@ -1,0 +1,152 @@
+// s84_struct_pop.qma —— `vec[Struct].pop()` 的 `let` 绑定（v4.263，收 §7.61 ③）
+//
+// 缺陷（修前 qlmc）：`let c = v.pop()` 绑到的是 **vec 头块**，不是元素 ——
+// `c.a` = `header[0]`（数据块首地址）、`c.b` = `header[1]`（pop 后为 0）。
+// 根因是 `_ty_of_expr` 的 `E_METHOD` 分支只给 `get` 推元素类型、漏了 `pop`：
+// 推断落到 `TY_INT` → `c` 按**标量**分配 1 个帧槽，`_lower_into` 走兜底
+// `MOV dst, 元素地址`。不崩不报错、静默错值（§4.3）。
+//
+// 判据：stdout 与退出码逐字节 == stage-0（PE + ELF）。覆盖：
+//   [1] struct pop 的 let 绑定，读全部字段 + `len()`（主缺陷的最小复现）
+//   [2] 多字段 struct（含 f64 字段）的 pop 绑定
+//   [3] enum pop 的 let 绑定（int / str 载荷，经 match 取值）
+//   [4] pop 之后传参 / 再入容器 / 读字段
+//   [5] 多元素时 pop 取**最后一个**（不是第一个）
+//   [6] 循环里逐个 pop（绑定 + 读字段）
+//   [7] 不回归：pop 直接当实参 / get / 下标绑定 / 标量（int、str）pop
+//   [8] 不回归：**显式类型标注**的 let（走另一条路径，本来是对的）
+//   [9] 不回归：赋值给已有聚合变量（不是 let）
+//   [10] pop 结果直接取字段（修前这条连编译都过不去："这个表达式不能取地址"）
+module s84
+
+struct P { a: int, b: str }
+struct Q { a: int, b: str, c: f64 }
+
+enum Cmd {
+    Stop
+    Add(n: int)
+    Tag(s: str)
+}
+
+fn take(p: P) -> int {
+    return p.a + len(p.b)
+}
+
+fn main() {
+    // [1] 主缺陷：struct pop 的 let 绑定，读全部字段
+    let mut v = vec[P].new(2)
+    v.push(P { a: 5, b: "hi" })
+    let c = v.pop()
+    print(c.a)          // 5
+    print(c.b)          // hi
+    print(len(v))       // 0
+    print(len(c.b))     // 2
+
+    // [2] 多字段 struct（含 f64）
+    let mut vq = vec[Q].new(2)
+    vq.push(Q { a: 11, b: "q", c: 2.5 })
+    let q = vq.pop()
+    print(q.a)          // 11
+    print(q.b)          // q
+    print(q.c)          // 2.5
+
+    // [3] enum pop 的 let 绑定（带 int / str 载荷）
+    let mut ve = vec[Cmd].new(4)
+    ve.push(Cmd.Stop)
+    ve.push(Cmd.Add(n: 41))
+    let e2 = ve.pop()
+    print(match e2 {
+        Cmd.Add(n) => n + 1
+        _ => 0
+    })                  // 42
+    let e1 = ve.pop()
+    print(match e1 {
+        Cmd.Stop => 1000
+        _ => -2
+    })                  // 1000
+    let mut vs = vec[Cmd].new(2)
+    vs.push(Cmd.Tag(s: "hey"))
+    let es = vs.pop()
+    match es {
+        Cmd.Tag(s) => {
+            print(len(s))   // 3
+        }
+        _ => {
+            print(-1)
+        }
+    }
+
+    // [4] pop 之后：传参 / 再入容器 / 读全部字段
+    let mut v4 = vec[P].new(2)
+    v4.push(P { a: 7, b: "yo" })
+    let p4 = v4.pop()
+    print(take(p4))     // 7 + 2 = 9
+    let mut out = vec[P].new(4)
+    out.push(p4)
+    let back = out.get(0)
+    print(back.a)       // 7
+    print(back.b)       // yo
+
+    // [5] 多元素：pop 取最后一个
+    let mut v5 = vec[P].new(4)
+    v5.push(P { a: 1, b: "a" })
+    v5.push(P { a: 2, b: "bb" })
+    let last = v5.pop()
+    print(last.a)       // 2
+    print(last.b)       // bb
+    print(len(v5))      // 1
+
+    // [6] 循环里逐个 pop（绑定 + 读字段）
+    let mut v6 = vec[P].new(4)
+    v6.push(P { a: 10, b: "x" })
+    v6.push(P { a: 20, b: "yy" })
+    v6.push(P { a: 30, b: "zzz" })
+    let mut total = 0
+    while len(v6) > 0 {
+        let it = v6.pop()
+        total = total + it.a + len(it.b)
+    }
+    print(total)        // 60 + 1 + 2 + 3 = 66
+    print(len(v6))      // 0
+
+    // [7] 不坏路径：pop 直接当实参 / get / 下标绑定 / 标量 pop
+    let mut v7 = vec[P].new(2)
+    v7.push(P { a: 9, b: "zz" })
+    print(take(v7.pop()))          // 9 + 2 = 11
+    let mut vg = vec[P].new(2)
+    vg.push(P { a: 8, b: "g" })
+    let g = vg.get(0)
+    print(g.a)                     // 8
+    let ix = vg[0]
+    print(ix.a)                    // 8
+    let mut vi = vec[int].new(2)
+    vi.push(77)
+    let i = vi.pop()
+    print(i)                       // 77
+    let mut vt = vec[str].new(2)
+    vt.push("strpop")
+    let t = vt.pop()
+    print(t)                       // strpop
+
+    // [8] 显式类型标注的 let（走另一条路径，不该回归）
+    let mut v8 = vec[P].new(2)
+    v8.push(P { a: 6, b: "ann" })
+    let c8: P = v8.pop()
+    print(c8.a)                    // 6
+    print(c8.b)                    // ann
+
+    // [9] 赋值给已有聚合变量（不是 let）
+    let mut v9 = vec[P].new(2)
+    v9.push(P { a: 4, b: "asg" })
+    let mut p9 = P { a: 0, b: "" }
+    p9 = v9.pop()
+    print(p9.a)                    // 4
+    print(p9.b)                    // asg
+
+    // [10] pop 结果直接取字段（不经过 let）
+    let mut va = vec[P].new(2)
+    va.push(P { a: 3, b: "direct" })
+    print(va.pop().a)              // 3
+
+    print("s84 struct_pop ok")
+}
