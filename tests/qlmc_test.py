@@ -363,6 +363,15 @@ CASES = [
     # 遍历 0 次。夹具里有一条 `assert(n == len(m))` 钉住"遍历次数 == len()"
     # —— D-4b 最坏的形态就是长度与遍历互相矛盾（不崩不报错）。
     ("map_key0", "tests/selfhost/s81_map_key0.qma"),
+    # v4.260：`defer` 的另外两个触发点 —— `break` / `continue` 跳出块。
+    # **必须是差分用例**：qlmc 以前只实现"块正常结束 / return"两个触发点，
+    # `break`/`continue` 直接发 JMP，跳过被跳出块里已登记的 defer —— 静默少跑
+    # 清理，不崩不报错。判据只来自语言定义（`02-language.md` §8.6：「块正常结束、
+    # return、break、continue」）与 stage-0；夹具用 assert 钉顺序 / 层次（只跑
+    # 循环体帧及以内，函数帧留到函数尾）/ 登记语义，任何一层跑错都翻红。
+    # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
+    # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
+    ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
 ]
 
 npass = 0

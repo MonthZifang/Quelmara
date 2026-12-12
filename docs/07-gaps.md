@@ -4403,7 +4403,7 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 | ③ | qlmc | `let c = vec[Struct].pop()` | 绑定到的是 **vec 头块**（`c.a`=data 指针、`c.b`=len），不是元素 | 静默错值 |
 | ④ | qlmc | ✅ **v4.257 已修**：`fs_mkdir` 失败路径 | `GetFileAttributesA` 返 DWORD 未符号扩展 → 真失败返 0。修后四格全 `-1` | 静默错值 |
 | ⑤ | qlmc | `_sext32()` 用 `OP_SHR` 而非 `OP_SAR` | 不做符号扩展 → `tcp_connect` 失败被当成成功（返回 fd=80、rc=0） | 静默错值 |
-| ⑥ | qlmc | `defer` 在 `break`/`continue` 跳出时**不执行** | 规范 §8.6 明写三个触发点，只实现了两个 | 静默行为分叉 |
+| ⑥ | qlmc | ✅ **v4.260 已修**：`defer` 在 `break`/`continue` 跳出时不执行 | 规范 §8.6 明写三个触发点，改前只实现了两个。修后四个形态 PE+ELF 全绿，`t91_defer` 从 `assert failed: c6 len` 变 `defer ok` | 静默行为分叉 |
 | ⑦ | qlmc | ✅ **v4.258 已修**：f64 字面量 `10^k` 编译期溢出 | k≥19 静默错值、k≥62 编译期挂死。负指数那一整档已真收掉（k=19..61 从 33/61 DIV 到 0/61 DIV）；仍回退的三类见 §4.6b | 静默错值/挂死 |
 | ⑧ | stage-0 | `vec[f64]`/`vec[bool]` 元素读取丢类型 | `v[i]`/`.pop()` 把 f64 打成 IEEE 位模式、bool 打成 1/0（`.get()` 对 f64 是对的） | 静默错值 |
 | ⑨ | qlmc | `for x in vec[T]` 只支持 `int`/`str` | 其余元素类型**编译期拒绝**；stride 还硬编码 8（u8/struct 即使放开类型读也会错） → **未实现，不是设计边界**（§1.11 的 S20 表根本没有这一行） | 编译期 |

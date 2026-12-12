@@ -5738,6 +5738,19 @@ const C_FNUM_CACHE0 = 51
 // 最多 32 条 × 2 格 = 64 格 → 占到 115，200 留足余量。
 // `_cell_set` 会自动扩容，所以不占 `_new_fc` 的初始 10 格。
 const C_FMOD = 200
+// v4.260：`loops` 的**平行数据区** —— 每循环深度一格，记"进入循环体块时的
+// defer 栈深度"（= `_lower_block` 给循环体块记的 base）。break/continue 只跑
+// 到这个下界以上：循环体帧及以内的 defer 要跑，函数帧的留到 return/函数尾
+// （`02-language.md` §8.6；`tests/t91_defer.qma` c10 钉这条）。
+//
+// **为什么不用新 struct 字段**：FnCtx 是**聚合形参**（`_lower_fn` 把聚合形参
+// 按值拷进函数自己的帧），加一个 vec 字段 = 每个收 `fc` 的函数帧 +1 槽。
+// `_lower_builtin` 正好贴着 416，实测冷编出来的 stage-2 当场报
+// "需要 417 个槽" —— 与 `08-handoff.md` §4.1/§4.7 的记录完全一致：
+// **加字段最贵，塞进已有容器的空余区最便宜**。
+// 300 起是高位空区（f64 字面量缓存在 51..114、XMM 121..139、f64 常量 141..180），
+// `_cell_ensure` 会按需扩容，不占 `_new_fc` 的初始 10 格。
+const C_LDBASE = 300
 // v2.55：f64 的 XMM 变量寄存器用了几个（0..N_XMMVAR）
 const C_NXF = 120
 // v2.55：每个 XMM 变量寄存器的保存槽（-1 = 没用到）。由 `_alloc` 在**临时池之前**
@@ -8886,6 +8899,17 @@ fn _loop_push(fc: FnCtx, cont: int, brk: int) {
         fc.loops.push(cont)
         fc.loops.push(brk)
     }
+    // v4.260：记下"进入循环体块时的 defer 栈深度"。
+    //
+    // **取值点**：`_loop_push` 之后紧跟循环体的 `_lower_block`（5 处调用点已逐个
+    // 核对：while / for range / parfor 退化 / for k in map / for x in vec），中间
+    // 只发 IR、不登记 defer —— 所以此刻的 `C_DEF` 就是 `_lower_block` 将要用的
+    // base（两者必须相等，否则 break 会跑错层：要么漏跑，要么跑到函数帧）。
+    //
+    // 存在 `cells` 的高位区（C_LDBASE + 深度），不新增 struct 字段：理由见
+    // C_LDBASE 的注释。`_loop_pop` 只减 `C_LD`，按深度索引读不到陈旧值。
+    let base_def = fc.cells.get(C_DEF)
+    _cell_set(fc, C_LDBASE + d, base_def)
     fc.cells.set(C_LD, d + 1)
 }
 
@@ -8903,6 +8927,39 @@ fn _emit_defers(fc: FnCtx, base: int, ep: int) {
         i = i - 1
     }
     fc.cells.set(C_DEF, base)
+}
+
+/// `break` / `continue`：先跑完**被跳出的块**里已登记的 defer，再返回跳转标签。
+///
+/// 语义（`docs/02-language.md` §8.6）：defer 的四个触发点是"块正常结束 /
+/// `return` / `break` / `continue` 跳出该块"。而且 —— 这是最容易做错的一条 ——
+/// **break/continue 只跑到循环体帧，函数帧的 defer 留到 `return`/函数尾**
+/// （`tests/t91_defer.qma` 的 c10 专门钉这条）。
+///
+/// 下界取 `cells[C_LDBASE + C_LD - 1]`（进入循环体块时的 defer 栈深度），所以
+/// `[base, C_DEF)` 恰好是"循环体帧 + 它里面所有嵌套块"已登记的 defer，
+/// 逆序发射即 LIFO；外层块（含函数帧）的 defer 不在区间里，不会被提前跑。
+///
+/// **发完必须把 `C_DEF` 回滚**：它是编译期栈深度，同一块里 break 之后还可能
+/// 有 defer 语句要登记；而 `_emit_defers` 收尾会把 `C_DEF` 写成 base。
+///
+/// 单独抽函数是不啃 `_lower_stmt` 的 416 帧槽余量（§4.1）。
+fn _lower_loop_exit(fc: FnCtx, want_cont: int, ep: int) -> int {
+    let d = fc.cells.get(C_LD)
+    if d < 1 {
+        eprint("qlmc: break / continue 不在循环里")
+        exit(2)
+    }
+    let base = fc.cells.get(C_LDBASE + d - 1)
+    let cur = fc.cells.get(C_DEF)
+    if cur > base {
+        _emit_defers(fc, base, ep)
+        fc.cells.set(C_DEF, cur)        // 回滚编译期深度（见上）
+    }
+    if want_cont == 1 {
+        return fc.loops.get((d - 1) * 2)
+    }
+    return fc.loops.get((d - 1) * 2 + 1)
 }
 
 fn _lower_block(fc: FnCtx, head: int, ep: int) {
@@ -9390,15 +9447,14 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_BREAK || nd.op == S_CONTINUE {
-        let d = fc.cells.get(C_LD)
-        if d < 1 {
-            eprint("qlmc: break / continue 不在循环里")
-            exit(2)
-        }
-        let mut l = fc.loops.get((d - 1) * 2 + 1)
+        // v4.260：break/continue 也是块退出点 —— 必须先跑被跳出块的 defer
+        // （循环体帧及以内），再跳。逻辑全在 `_lower_loop_exit` 里，本处只
+        // 保留"取标签 + 发 JMP"，不占 `_lower_stmt` 的帧槽余量（§4.1）。
+        let mut want = 0
         if nd.op == S_CONTINUE {
-            l = fc.loops.get((d - 1) * 2)
+            want = 1
         }
+        let l = _lower_loop_exit(fc, want, ep)
         _ir_emit(fc, OP_JMP, 0, 0, 0, l)
         return
     }
