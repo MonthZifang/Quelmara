@@ -404,6 +404,13 @@ CASES = [
     # 夹具按"读全部字段 / 传参 / 再入容器 / 循环 pop / enum 载荷"钉住，
     # 同时包含显式类型标注、赋值、get、下标、标量 pop 等不回归路径。
     ("struct_pop", "tests/selfhost/s84_struct_pop.qma"),
+    # v4.264：`cores()` 的 PE 真实现（侦察报告 D-5b）。
+    # 改前 qlmc 的 PE 后端把 `cores()` 发成编译期常量 4，而 stage-0 是
+    # `os.cpu_count()` 立即数 —— 同一份源码两边打出不同的核数（静默错值），
+    # 且 PE 的 parfor 块数也被钉成 4（与 `print(cores())` 自相矛盾）。
+    # 现在 PE 也走 `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`，
+    # 两后端统一 `RT_NCORES`。**必须是差分用例**：核数错了不崩不报错。
+    ("cores", "tests/selfhost/s85_cores.qma"),
 ]
 
 npass = 0
