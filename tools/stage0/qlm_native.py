@@ -8427,10 +8427,6 @@ class Lower:
                 gid_nf = self.intern_str(msg_n)
                 f = Fn("__net_fail_" + tag)
                 f.emit("args", [])
-                if self.platform == "windows":
-                    err = f.new_v()
-                    f.emit("winapi", err, "WSAGetLastError", [])
-                    f.emit("call", None, "__print_i64", [err])   # stdout 错误码
                 bp = f.new_v()
                 f.emit("movaddr", bp, gid_nf)
                 self.emit_write(f, 2, bp, ("imm", len(msg_n.encode("utf-8"))))

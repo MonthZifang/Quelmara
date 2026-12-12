@@ -346,6 +346,18 @@ const SID_SUBSTR_FAIL = 7
 /// 「诊断 + exit(1)」。没有这条消息，两侧 rc 都可能是 1（比如表满那条
 /// `OP_EXIT 1`），但 stage-0 的 stderr 会打出原因、qlmc 什么都没有。
 const SID_MAP_KEY_FAIL = 8
+/// **`tcp_connect` 失败**的消息（v4.262）。
+///
+/// 第 **9** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__net_fail_connect`（`qlm_native.py:8426` 生成的
+/// `"quelmara: tcp_connect() failed (fail-fast)\n"`），去掉末尾换行
+/// （`RT_EPRINT` 会自己补）。
+///
+/// **为什么需要**：qlmc 的 `tcp_connect` 失败时原来是 `exit(2/3/9/…)` 这类
+/// 自定义退出码，而 stage-0 是**统一 `exit(1)` + 一条消息**。v4.262 先把
+/// `tcp_connect` 这一条对齐（其余网络内建留给后续版本）；没有这条消息，
+/// 两侧 rc 都是 1 时 stderr 仍然分叉（stage-0 有原因，qlmc 什么都没有）。
+const SID_TCP_CONNECT_FAIL = 9
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1911,6 +1923,9 @@ fn _seed_reserved_strs(strs: vec[str]) {
     strs.push("quelmara: substr() range out of bounds (fail-fast)")
     // v4.259：map 缺键（`.get()` 缺键 fail-fast，对齐 stage-0 的 `__map_get`）。
     strs.push("quelmara: map key not found (fail-fast)")
+    // v4.262：`tcp_connect` 失败（对齐 stage-0 的 `__net_fail_connect`）。
+    // 在**末尾** push —— 前面的 SID 一个都不位移。
+    strs.push("quelmara: tcp_connect() failed (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -22220,6 +22235,9 @@ fn _bi_udp_open(fc: FnCtx, af: int) -> int {
 ///    `eax`，`SOCKET_ERROR` 在 64 位寄存器里是 `0x00000000FFFFFFFF`，
 ///    直接和 -1 比会永远不等 —— 必须 `shl 32` / `sar 32` 再比。
 fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
+    // v4.262：三个失败出口（`_tcp_connect_fail_if`）共用的零常量。
+    // 每个出口各建一份会多占 3 个 vreg，这里建一次传下去。
+    let cfz = _const_v(fc, 0)
     // ---- WSAStartup(0x202, &wsa) ----
     let wsz = _vnew(fc)
     fc.vty.set(wsz, TY_INT)
@@ -22332,15 +22350,16 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     fc.vty.set(gr, TY_INT)
     _ir_emit(fc, OP_CALLIAT, gr, 0, 0, I_GETADDRINFO)
     _emit_call_free(fc, gstk)
-    // **getaddrinfo 成功是 0，失败是 EAI_* 正数** —— 判 != 0
-    _net_fail_if_nonzero(fc, gr, 11)
+    // **getaddrinfo 成功是 0，失败是 EAI_* 正数** —— 判 != 0。
+    // v4.262：失败口径改成 stage-0 的「exit(1) + 同一条消息」，不再用自定义码 11。
+    _tcp_connect_fail_if(fc, gr, 0x84, cfz)     // gr == 0 算成功（JE）
     // ---- head = *res ----
     let head = _new_var(fc, -2, TY_INT)
     _ir_emit(fc, OP_LOAD, head, rp, 0, 8)
     let hd = _vnew(fc)
     fc.vty.set(hd, TY_INT)
     _ir_emit(fc, OP_MOV, hd, head, 0, 0)
-    _net_fail_if_zero(fc, hd, 12)
+    _tcp_connect_fail_if(fc, hd, 0x85, cfz)     // hd != 0 算成功（JNE）
     // ---- 端口高低字节（网络序），一次算好两个家族共用 ----
     let m255 = _vnew(fc)
     fc.vty.set(m255, TY_INT)
@@ -22374,7 +22393,7 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     let aiv = _vnew(fc)
     fc.vty.set(aiv, TY_INT)
     _ir_emit(fc, OP_MOV, aiv, ai, 0, 0)
-    _net_fail_if_zero(fc, aiv, 13)
+    _tcp_connect_fail_if(fc, aiv, 0x85, cfz)    // ai != 0 算成功（JNE）
     let aip = _pin(fc, aiv)
     // fam = ai[4]（load8）、sty = ai[8]、pro = ai[12]、alen = ai[16]（load）
     let f8 = _vnew(fc)
@@ -22488,14 +22507,21 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
     return cs
 }
 
-/// `int` 返回值符号扩展成 64 位（v3.54）。
+/// `int` 返回值符号扩展成 64 位（v3.54；v4.262 修正操作码）。
 ///
-/// Win64 的 `int` 返回值只写 `eax`，高 32 位是垃圾。`SOCKET_ERROR` 是 -1，
-/// 但在 64 位寄存器里表现为 `0x00000000FFFFFFFF` —— 直接和 -1 比永远不等。
-/// `shl 32` / `sar 32` 把低 32 位符号扩展上去，之后才能正确判 -1。
+/// Win64 的 `int` 返回值只写 `eax`，高 32 位**不保证**是符号扩展。
+/// `SOCKET_ERROR` 是 -1，但在 64 位寄存器里表现为 `0x00000000FFFFFFFF` ——
+/// 直接和 -1 比永远不等。`shl 32` / **`sar 32`** 把低 32 位符号扩展上去，
+/// 之后才能正确判 -1。
 ///
-/// 这个坑在 v3.42 的 `tcp_listen` 上踩过（§7.x），是所有 Winsock
-/// `int` 返回值的通例。
+/// **v4.262 修的正是这里**：注释一直写 "sar 32"，代码发的却是 `OP_SHR`
+/// （**逻辑**右移、高位补 0）—— 那不做符号扩展，`0x00000000FFFFFFFF`
+/// 左移再逻辑右移又变回原值，等于**什么都没做**。症状是 `tcp_connect`
+/// 连不上时被当成成功：返回一个坏 fd、rc=0（stage-0 是 rc=1 + 诊断）。
+///
+/// 同文件的 `_net_fail_if_neg1` 用的是同一套 `shl` + `OP_SAR`，那边一直是
+/// 对的 —— 只有这里写错了操作码。这个坑在 v3.42 的 `tcp_listen` 上踩过，
+/// 是所有 Winsock `int` 返回值的通例。
 fn _sext32(fc: FnCtx, v: int) -> int {
     let t32 = _vnew(fc)
     fc.vty.set(t32, TY_INT)
@@ -22505,7 +22531,9 @@ fn _sext32(fc: FnCtx, v: int) -> int {
     _ir_emit(fc, OP_SHL, s1, v, t32, 0)
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
-    _ir_emit(fc, OP_SHR, d, s1, t32, 0)
+    // **必须是 OP_SAR（算术右移，符号位扩展）**。写成 OP_SHR（逻辑右移）
+    // 等于没做符号扩展 —— 那正是 v4.262 之前的 bug。
+    _ir_emit(fc, OP_SAR, d, s1, t32, 0)
     return d
 }
 
@@ -24262,6 +24290,37 @@ fn _net_fail_if_nonzero(fc: FnCtx, v: int, code: int) {
     fc.vty.set(cd, TY_INT)
     _ir_emit(fc, OP_CONST, cd, 0, 0, code)
     _ir_emit(fc, OP_EXIT, 0, cd, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// **`tcp_connect` 专用**的失败出口（v4.262）：与 stage-0 同一条消息 + `exit(1)`。
+///
+/// ## 为什么不复用上面三个 `_net_fail_if_*`
+///
+/// 那三个是**共享**辅助函数（跨 socket/bind/listen/accept/send/recv/udp/
+/// file_*，本版之前几十个调用点），失败口径是"自定义退出码 + 什么都不打"
+/// （2/3/4/5/6/7/8/9/10/11/12/13…）。
+/// v4.262 只对齐 `tcp_connect` 这一条（其余网络内建留给后续版本），
+/// 所以**单开一个只给 tcp_connect 用的出口**，共享函数一行不改。
+///
+/// ## `okcc` 是"跳成功"的条件码
+///
+///   * `0x84`（JE） —— `v == 0` 算成功（`getaddrinfo` 失败是 EAI_* 正数）
+///   * `0x85`（JNE）—— `v != 0` 算成功（`head` / `ai` 非 0）
+///
+/// ## 与 stage-0 的对齐
+///
+/// stage-0 的 `__tcp_connect` 把**所有**失败（getaddrinfo / head 为空 /
+/// addrinfo 走完仍连不上）都汇到同一个 `l_fail` → `__net_fail_connect`
+/// —— 一条消息 + `exit(1)`。三个出口用同一个消息正是为了复刻这一点。
+///
+/// 复用 `_bounds_fail_ir` 的「打一条保留串 + exit(1)」形状：它本来就是
+/// 这个公共实现（名字带 bounds 是历史，v4.259 起 map 缺键也在用）。
+/// 退出码常量由 `_bounds_fail_ir` 自己发，这里不用再传。
+fn _tcp_connect_fail_if(fc: FnCtx, v: int, okcc: int, zc: int) {
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, okcc, v, zc, lok)
+    _bounds_fail_ir(fc, SID_TCP_CONNECT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 

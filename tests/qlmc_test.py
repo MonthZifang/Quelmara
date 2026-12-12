@@ -372,6 +372,22 @@ CASES = [
     # （`tests/t91_defer.qma` 的 c6 早就在 stage-0 上过、在 qlmc 上挂，但 t91
     # 不是差分夹具，所以从未进过门禁 —— 与 v4.254 的 s51_fs 同一个失败形态。）
     ("defer_exit", "tests/selfhost/s71_defer_exit.qma"),
+    # v4.262：`tcp_connect` 连不上时 qlmc 把它当成成功（返回坏 fd、rc=0）。
+    #
+    # 两条独立缺陷合起来造成这个分叉：
+    #   ① qlmc：`_sext32()` 的后半步发的是 `OP_SHR`（逻辑右移）而不是
+    #      `OP_SAR`（算术右移）→ 没做符号扩展。`SOCKET_ERROR` 在 64 位
+    #      寄存器里是 `0x00000000FFFFFFFF`，和 -1 比永远不等。
+    #   ② stage-0：`__net_fail_<tag>` 在 Windows 上把 `WSAGetLastError()`
+    #      的十进制值打到 **stdout**（`__print_i64` 硬编码 fd 1），而同文件
+    #      `__read_fail` / `__write_fail` 都只打 stderr；ELF 分支也没有这行。
+    #      于是 stage-0 自己的 PE/ELF 就分叉，且 CASES 的 stdout 逐字节判据
+    #      没法用。本版一并删掉。
+    #
+    # 修后三方一致：stdout = "before\n"、stderr = 同一条消息、rc=1。
+    # **PE-only**：qlmc 的 ELF 后端没有网络能力（`tcp_connect` 编译期拒绝，
+    # 见 07-gaps §7.61），所以只在 CASES（PE 差分）里跑，不进 ELF 门禁。
+    ("tcp_connect_fail", "tests/selfhost/s83_tcp_connect_fail.qma"),
 ]
 
 npass = 0
