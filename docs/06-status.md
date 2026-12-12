@@ -8350,3 +8350,148 @@ str / agg / 窄标量 / f64 / vecinner / mapinner 六个分支。而三条读取
 **改"基准侧"（stage-0）时的判据必须比平时强一档**：平时是"两侧一致"，
 这时要"两侧一致 **且** 等于独立 oracle"，否则把基准改成另一个错值时，
 差分反而会"全绿"。
+
+---
+
+## v4.262 — `tcp_connect` 连不上被当成成功（两条独立缺陷叠加）
+
+```
+tcp_connect("127.0.0.1", 1)        # 无监听端口
+改前 qlmc-PE : rc=0  stdout=[before|after|80]   ← 返回一个坏句柄继续跑
+改前 s0-PE   : rc=1  stdout=[before|10061]      ← 诊断码打到 stdout
+改后 三方     : rc=1  stdout=[before]  stderr=quelmara: tcp_connect() failed (fail-fast)
+```
+
+### 缺陷一（qlmc）：`_sext32` 用错操作码，等于没做符号扩展
+
+`_sext32()` 的注释写的是 `shl 32` + **`sar 32`**（算术右移、保留符号位），
+代码发的却是 **`OP_SHR`（逻辑右移）**。`shl 32` 再把高半清零后，逻辑右移
+32 位就**把原值原样移回来** —— 这个"符号扩展"辅助函数**从来没有扩展过任何东西**。
+
+后果：`connect()` 返回的 `SOCKET_ERROR`（`-1`，在 64 位里是
+`0x00000000FFFFFFFF`）没能扩展成 `0xFFFFFFFFFFFFFFFF`，与 `-1` 比较**永不相等**
+→ socket 失败被当成成功 → 返回一个坏句柄（实测 `80`）继续跑。
+
+**修法：一个操作码 `OP_SHR → OP_SAR`。**
+（`OP_SAR = 44` 存在且发射器两处都支持：立即数形态 `15630`、寄存器形态 `15770`，`0xD3 /7`。）
+
+> 这个形状和 v4.257 的 `fs_mkdir` 是**同一族、方向相反**：
+> `GetFileAttributesA` 的 `0xFFFFFFFF` 当 `-1` 比要**符号**扩展；
+> 而核数/长度这类当**无符号数**用时要**零**扩展。两者都属于"Win64 的
+> 32 位返回值高 32 位未定义"，写辅助函数时必须明确方向。
+
+### 缺陷二（stage-0）：`WSAGetLastError()` 被打到 stdout
+
+`__net_fail_<tag>`（socket/bind/listen/accept/connect 五个共用）在
+`if self.platform == "windows"` 下多发了一条：
+
+```python
+err = f.new_v()
+f.emit("winapi", err, "WSAGetLastError", [])
+f.emit("call", None, "__print_i64", [err])   # ← __print_i64 硬编码 fd 1
+```
+
+三条证据表明这是 v1.4 IOCP 的调试遗留、本意不是打 stdout：
+
+1. 紧邻的消息用 `self.emit_write(f, 2, ...)`（**stderr**）—— 同一个函数里 fd 用对了；
+2. 同文件 `__read_fail`（8182）与 `__write_fail`（8258，注释明写 "stderr + exit 1"）
+   **都只打 stderr**；net 这批的注释自述"与 `__read_fail` 同款"；
+3. **ELF 分支没有这行** —— 也就是说 **stage-0 自己的 PE/ELF 就是分叉的**。
+
+全仓搜 `10061` / 网络失败路径的 stdout 断言：**没有任何依赖**。
+
+**修法：删 4 行**（v1.4 遗留）。删后 stage-0 的 PE 与 ELF 自己先统一了。
+
+### 夹具
+
+`s83_tcp_connect_fail.qma`：**改前必红**已在真门禁上验过 ——
+基线编译器跑 CASES 得 `PASS=206 FAIL=1`（唯一 FAIL 就是它，`rc 1 vs 0`），
+新编译器得 `PASS=207 FAIL=0`。
+
+**qlmc 的 ELF 目标没有 `tcp_connect`**（编译期拒绝，`槽 19 = WSAStartup`）——
+既有能力缺口，本版 **PE-only**，夹具头与 CHANGELOG 都登记了。
+
+### 顺带发现：`t198` 的"坏域名必须 fail-fast"是**空断言**
+
+夹具自己注释"这里不能真调"，Python 端也只 grep 字符串 —— **不断言任何行为**。
+这就是这条失败路径**十几年零覆盖**的原因：夹具在，断言是空的，门禁绿着。
+（与 v4.257 的 `s51_fs` 只测成功路径是同一族问题：**覆盖了但没断言**。）
+
+---
+
+## v4.263 — `let c = vec[Struct].pop()` 绑到 vec 头块（静默错值）
+
+```quelmara
+struct P { a: int, b: str }
+let mut v = vec[P].new(2); v.push(P { a: 5, b: "hi" })
+let c = v.pop()
+print(c.a)   // stage-0: 5    qlmc 改前: 9175064   ← 正好是 header[0] = 数据块指针
+print(c.b)   // stage-0: hi   qlmc 改前: ""        ← 正好是 header[1] = len（pop 后 0）
+```
+
+**不崩、不报错、只是数据不对。** `c` 指向 vec 头块本身。
+
+### 真因比预想的小得多：**1 行**
+
+`_ty_of_expr` 的 `E_METHOD` 分支**只给 `get` 推元素类型，漏了 `pop`**：
+
+→ `let c = v.pop()` 的元素类型推断落到 `TY_INT`
+→ `c` 按**标量只分 1 个帧槽**（struct 要 2 槽）
+→ `_lower_into` 见 `dty` 非聚合，走 `_lower_into_raw` 的兜底 `MOV dst, 元素地址`
+→ `c` 的槽里存的是**地址**
+
+**IR 对照**（`irdump`，同一段 `let` + 读字段）：
+
+```
+修前 let c = v.pop()   (frame=96B，c 只有 1 槽)
+   90  MOV    dst=70 a=69            ; 元素地址 → 临时
+   91  MOV    dst=59(s5) a=70        ; ★ 地址当标量存进 c 的 1 个槽
+   92  ADDRV  dst=71 imm=5
+   94  LOADD  dst=73 a=71 imm=0      ; c.a = [槽5+0] = 元素地址
+
+正确 let c = v.get(0)  (frame=104B)
+   MOV 66(s7) → ADDRV 67(s8) imm=6 → COPY 16 字节 → ADDRV imm=6 → LOADD
+
+修后 let c = v.pop()   (frame=104B)
+   MOV 70(s7) → ADDRV 71(s8) imm=6 → COPY 16 字节 → 与 get 逐条同形
+```
+
+**修法**：`if m == "get" || m == "pop"`。
+
+**为什么不改 `_lower_into_raw` 的兜底**：那条 `MOV dst, t` 是**标量绑定公共路径**，
+动它会波及每一个标量 `let`。"这个表达式是什么类型"的唯一出处本来就是类型推断 ——
+在推断处修，影响面最小。
+
+**同根因的第二种表现**：`v.pop().a`（对 pop 结果直接取字段）修前**连编译都过不去** ——
+`_addr_of` 的判据正是 `_ty_is_agg(_ty_of_expr(...))`，推断成 int 就报
+`qlmc: 这个表达式不能取地址`。一并修好。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 决定性 repro（`c.a`/`c.b`）PE+wine / ELF | 两侧逐字节一致（`5` / `hi`） |
+| 五条"不坏路径"（`take(v.pop())` / `.get()` 绑定 / `v[i]` 绑定 / 标量 pop / len） | 基线 == stage-0 == 修后：`7 7 7 42 ok 0` |
+| 新夹具 `s84_struct_pop`（10 组 ~30 断言：struct / 多字段含 f64 / **enum 载荷** / pop→传参→再入容器 / 循环 pop / 显式标注 / 赋值 / pop 直接取字段） | PE+ELF 双绿 |
+| `qlmc_test.py --qlmc`（分支内） | **PASS=207 FAIL=0**（基线 205 + `s84` 的 2 条） |
+| `bootstrap_test.py --strict`（分支内） | **PASS**：stage-2 7.7 s；产物 **75/75 逐字节一致**；**不动点成立** |
+| **零回归字节**（基线 v4.260 vs 修后编同一夹具 md5） | **74/74 可比夹具逐字节相同** |
+| `tests/selfhost/s*.qma` 全编 | 76 文件 / 75 编过（`s50_syscall` 平台性拒绝） |
+
+**修前红证据**（修后全消失）：`c.a` = `9175064`；enum 载荷 match = `0`（应 42）；
+循环 pop 累加 = `135264146030616`（应 10）；pop 后再入容器读回 = `135463941701656`（应 7）；
+`v.pop().a` = 编译期 `这个表达式不能取地址`。
+**显式标注 `let c: P = v.pop()` 修前就对** —— 已钉进夹具防回归。
+
+### 教训
+
+**"类型推断漏了一条路径"的症状可以伪装成"聚合 ABI 坏了"。**
+第一眼看到"绑到了 vec 头块"，最自然的猜测是"聚合值绑定/拷贝路径错了"；
+实际是**类型推断少了一个 case**，下游全部按标量处理。**追错方向会白改一天。**
+
+**辨别的办法是看帧大小**：修前 `frame=96B`、修后 `104B` —— 差 8 字节 = 少了一个槽。
+`irdump` 里"帧大小 + 有没有 `COPY 16`"就能一眼区分"ABI 错"和"类型推断错"。
+
+**顺带记一条潜在雷区**：`vec[str].pop()` 一直"碰巧对"（str 与 int 都是 1 槽，
+兜底 `MOV` 正好把指针存对了）。**碰巧对是最危险的绿** —— 它掩盖了同一条路径上
+另外四种元素类型的错。

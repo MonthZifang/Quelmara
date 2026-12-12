@@ -4416,7 +4416,7 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 |---|---|---|---|---|
 | ① | qlmc | ✅ **v4.259 已修**：`map.get(缺键)` 无诊断 | 改前静默 0 / str 值 page fault；现与 stage-0 一样「诊断 + exit(1)」 | 静默错值/崩溃 |
 | ② | qlmc | ✅ **v4.259 已修**：int 键 0 被静默吞掉 | 改前 `len` 报 1 但 `has`/`get`/遍历都看不到它；现与普通键完全平等 | 静默错值 |
-| ③ | qlmc | `let c = vec[Struct].pop()` | 绑定到的是 **vec 头块**（`c.a`=data 指针、`c.b`=len），不是元素 | 静默错值 |
+| ③ | qlmc | ✅ **v4.263 已修**：`let c = vec[Struct].pop()` 绑到 vec 头块 | 真因小得多：`_ty_of_expr` 的 `E_METHOD` 分支只给 `get` 推元素类型、漏了 `pop` → 推断落 `TY_INT` → `c` 只分 1 个标量槽（struct 要 2 槽）→ 兜底 `MOV dst, 元素地址`。于是 `c.a` 读 `header[0]`、`c.b` 读相邻槽 —— 不崩不报错纯静默错值。修法：`if m == "get" || m == "pop"`（1 行）。顺带修好 `v.pop().a` 的编译错误 | 静默错值 |
 | ④ | qlmc | ✅ **v4.257 已修**：`fs_mkdir` 失败路径 | `GetFileAttributesA` 返 DWORD 未符号扩展 → 真失败返 0。修后四格全 `-1` | 静默错值 |
 | ⑤ | qlmc | `_sext32()` 用 `OP_SHR` 而非 `OP_SAR` | 不做符号扩展 → `tcp_connect` 失败被当成成功（返回 fd=80、rc=0） | 静默错值 |
 | ⑥ | qlmc | ✅ **v4.260 已修**：`defer` 在 `break`/`continue` 跳出时不执行 | 规范 §8.6 明写三个触发点，改前只实现了两个。修后四个形态 PE+ELF 全绿，`t91_defer` 从 `assert failed: c6 len` 变 `defer ok` | 静默行为分叉 |
