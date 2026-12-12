@@ -2542,15 +2542,6 @@ fn _call_node(p: P, pos: vec[int], op: int, nid: int) -> int {
     return cid
 }
 
-/// 把十进制浮点字面量算成 IEEE-754 double 的**位模式**（编译期）。
-///
-/// 只在"能被 double 精确表示"时返回位模式，否则返回 -1，降级期退回运行时
-/// `strtod`（正确性优先）。覆盖范围：
-///   · 正指数：mantissa * 10^k 且乘积 < 2^53；
-///   · 负指数：mantissa 能被 5^k 除尽（k = 小数位数），此时
-///     m/10^k = (m/5^k) * 2^(-k)，分子分母都精确 → 结果精确。
-/// 也就是 `1.0` / `0.5` / `2.5` / `100.0` / `1e3` 这些"整齐"的字面量。
-/// `3.14` / `0.1` 这种不精确的仍然走 strtod —— 宁可慢，也不能错。
 /// 整数的二进制位长（0 返回 0）。`_f64_bits` 的逐位长除法要用。
 fn _bitlen(v: int) -> int {
     let mut n = 0
@@ -2562,6 +2553,264 @@ fn _bitlen(v: int) -> int {
     return n
 }
 
+/// ---------------------------------------------------------------------------
+/// v4.258：f64 字面量编译期折叠的 **大十进制标度路径**（k ≥ 19）。
+///
+/// 背景（docs/07-gaps §4.6b）：
+///   · 旧版 `_f64_bits` 的舍入路径拿 `den = 10^k` 当分母，而 **10^19 已超
+///     int64**（INT64_MAX ≈ 9.22e18）—— k ≥ 19 时 den 静默溢出，逐位长除
+///     用了垃圾分母，**算出一个完全合法但错误的 f64**（静默错值，没有诊断）；
+///   · k ≥ 62 时 den 归一化后的 `dd` 溢出成 0，循环条件
+///     `while m >= dd*2 && dd <= 2^62` 恒真 → **编译期无限循环**
+///     （`1.0e-100` 实测 rc=124，CPU 100%，PE/ELF 两个后端都中）。
+///
+/// 本路径用 base-2^32 大数把 `(m << sh) / 10^k` 的**精确商与余数**算出来，
+/// 再按 round-half-to-even 舍入成 53 位尾数：
+///   1) den = 10^k 用大数表示（k ≤ 339 时 ≤ 37 个 limb，逐次 ×10 构造）；
+///   2) 被除数 N = m << sh **不落地**：N 的二进制位就是 m 的位后接 sh 个 0，
+///      直接逐位长除（rem = rem*2 + bit，rem ≥ den 就减）得 q 与精确 rem；
+///   3) sh 初值用定点 log2(10) = 217706/65536 ≈ 3.32193 估，再按
+///      `_bitlen(q) == 53` 步进 ±1 收敛（初值最多差 1，至多 3 轮）；
+///   4) rem vs den/2 决定 round-half-to-even；尾数溢出到 2^53 时归一到 2^52；
+///   5) e 小于最小正规数时走**次正规**分支（mant = round(value * 2^1074)）；
+///      深下溢（k ≥ 340 时任何 m ≤ 2^53 都 < 2^-1075）直接返回 0。
+///
+/// 为什么不用「逐次 ÷10」或浮点近似：那些做法带二次舍入，会给 ULP 级静默
+/// 错值；这里的商/余数是**精确整数**，整个转换只舍入一次。
+///
+/// 为什么单开函数：`_f64_bits` 本来就贴着自己那一档帧预算（`08-handoff.md`
+/// §4.1 的纪律：加逻辑先抽函数），而这里要开 vec 存临时大数；抽出来之后
+/// 调用方只多一个局部变量。
+/// ---------------------------------------------------------------------------
+
+/// base-2^32 大数比较：`a[0..n)` 与 `b[0..n)` 按数值比，返回 -1 / 0 / 1。
+fn _f64_bn_cmp(a: vec[int], b: vec[int], n: int) -> int {
+    let mut i = n - 1
+    while i >= 0 {
+        let x = a.get(i)
+        let y = b.get(i)
+        if x > y {
+            return 1
+        }
+        if x < y {
+            return -1
+        }
+        i = i - 1
+    }
+    return 0
+}
+
+/// `a[0..n) = a[0..n) * 2 + bit`（base-2^32；调用方保证总位宽 < 32*n）。
+fn _f64_bn_mul2(a: vec[int], n: int, bit: int) {
+    let mut carry = bit
+    let mut i = 0
+    while i < n {
+        let t = a.get(i) * 2 + carry
+        a.set(i, t & 4294967295)
+        carry = t >> 32
+        i = i + 1
+    }
+}
+
+/// `a[0..n) = a[0..n) - b[0..n)`（base-2^32；要求 a ≥ b）。
+fn _f64_bn_sub(a: vec[int], b: vec[int], n: int) {
+    let mut borrow = 0
+    let mut i = 0
+    while i < n {
+        let t = a.get(i) - b.get(i) - borrow
+        if t < 0 {
+            a.set(i, t + 4294967296)
+            borrow = 1
+        } else {
+            a.set(i, t)
+            borrow = 0
+        }
+        i = i + 1
+    }
+}
+
+/// `out[0..n) = a[0..n) / 2`（base-2^32，向下取整）。
+fn _f64_bn_half(a: vec[int], out: vec[int], n: int) {
+    let mut rem = 0
+    let mut i = n - 1
+    while i >= 0 {
+        let cur = rem * 4294967296 + a.get(i)
+        let half = cur / 2
+        out.set(i, half)
+        rem = cur - half * 2
+        i = i - 1
+    }
+}
+
+/// 编译期把 `m / 10^k` 正确舍入成 IEEE754 binary64 的位模式（k ≥ 19）。
+///
+/// 调用方保证 `m ≥ 1`；`m > 2^53`（有效数字超过约 16 位）由本函数自己判出并
+/// 返回 -1。返回值是**不含符号位**的位模式（≥ 0），或 -1 表示"本函数不处理，
+/// 调用方回落运行期 strtod"。对应 stage-0 的 `float()` 语义：正确舍入、
+/// 次正规、下溢到 ±0。
+fn _f64_round_bits(m: int, k: int) -> int {
+    if m > 9007199254740992 {
+        return -1
+    }
+    // 任何 m ≤ 2^53 时 m / 10^340 < 2^-1075（最小次正规的一半）→ 必舍入到 0。
+    // 这条同时也是**硬上界**：k 再大（如 `0.000…1` 写了上万个 0）也立刻返回，
+    // 不会像旧代码那样在归一化循环里空转。
+    if k >= 340 {
+        return 0
+    }
+    // ---- den = 10^k，base-2^32 大数。k ≤ 339 时 limb 数 ≤ 37。 ----
+    let cap = k / 9 + 3
+    let den = vec[int].new(cap)
+    let mut i = 0
+    while i < cap {
+        den.push(0)
+        i = i + 1
+    }
+    den.set(0, 1)
+    let mut dn = 1
+    let mut j = 0
+    while j < k {
+        let mut carry = 0
+        i = 0
+        while i < dn {
+            let t = den.get(i) * 10 + carry
+            den.set(i, t & 4294967295)
+            carry = t >> 32
+            i = i + 1
+        }
+        if carry > 0 {
+            den.set(dn, carry)
+            dn = dn + 1
+        }
+        j = j + 1
+    }
+    let rl = dn + 1                       // rem 比 den 至多多一个 limb
+    i = dn
+    while i < rl {
+        den.set(i, 0)
+        i = i + 1
+    }
+    let rem = vec[int].new(rl)
+    i = 0
+    while i < rl {
+        rem.push(0)
+        i = i + 1
+    }
+    // ---- 求 sh，使 q = floor((m << sh) / den) 恰有 53 位 ----
+    let mbits = _bitlen(m)
+    let mut sh = 52 - ((mbits - 1) - (k * 217706) / 65536)
+    let mut q = 0
+    let mut qb = 0
+    while qb != 53 {
+        i = 0
+        while i < rl {
+            rem.set(i, 0)
+            i = i + 1
+        }
+        q = 0
+        let total = sh + mbits
+        let mut pos = total - 1
+        while pos >= 0 {
+            if pos >= sh {
+                let bit = (m >> (pos - sh)) & 1
+                _f64_bn_mul2(rem, rl, bit)
+            } else {
+                _f64_bn_mul2(rem, rl, 0)
+            }
+            q = q * 2
+            if _f64_bn_cmp(rem, den, rl) >= 0 {
+                _f64_bn_sub(rem, den, rl)
+                q = q + 1
+            }
+            pos = pos - 1
+        }
+        qb = _bitlen(q)
+        if qb > 53 {
+            sh = sh - 1
+        } else if qb < 53 {
+            sh = sh + 1
+        }
+    }
+    // ---- 次正规 / 下溢（e = 52 - sh < -1022）----
+    if 52 - sh < 0 - 1022 {
+        let t = sh - 1074
+        if t >= 64 {
+            return 0
+        }
+        let base = q >> t
+        let dropped = q - (base << t)
+        let half = 1 << (t - 1)
+        let mut mant = base
+        if dropped > half {
+            mant = base + 1
+        } else if dropped < half {
+            mant = base
+        } else {
+            // 恰好落在半个 ulp 上：看被除数余数是否为零，再按 round-half-to-even。
+            let mut nz = 0
+            i = 0
+            while i < rl {
+                if rem.get(i) != 0 {
+                    nz = 1
+                }
+                i = i + 1
+            }
+            if nz == 1 {
+                mant = base + 1
+            } else if base - (base / 2) * 2 == 1 {
+                mant = base + 1
+            }
+        }
+        return mant
+    }
+    // ---- 正规数：round-half-to-even 到 53 位 ----
+    let halfv = vec[int].new(rl)
+    i = 0
+    while i < rl {
+        halfv.push(0)
+        i = i + 1
+    }
+    _f64_bn_half(den, halfv, rl)
+    let c = _f64_bn_cmp(rem, halfv, rl)
+    let mut mfin = q
+    if c > 0 {
+        mfin = q + 1
+    } else if c == 0 && q - (q / 2) * 2 == 1 {
+        mfin = q + 1
+    }
+    let mut be = 0 - sh
+    if mfin == 9007199254740992 {
+        mfin = 4503599627370496
+        be = be + 1
+    }
+    let mut h = 0
+    let mut t2 = mfin
+    while t2 > 1 {
+        t2 = t2 >> 1
+        h = h + 1
+    }
+    let e = h + be + 1023
+    if e < 1 || e > 2046 {
+        return -1
+    }
+    let mant2 = (mfin << (52 - h)) & 4503599627370495
+    return (e << 52) | mant2
+}
+
+/// 把十进制浮点字面量算成 IEEE-754 double 的**位模式**（编译期）。
+///
+/// ## 三条路径（按 k = 小数位数 - 十进制指数 分流）
+///
+/// 1) **精确路径**（k > 0 且 m 能被 5^k 除尽）：`m/10^k = (m/5^k) * 2^(-k)`，
+///    分子分母都精确 → 结果精确（`1.0` / `0.5` / `2.5` / `1e3` 这类）。
+/// 2) **舍入路径 · 小 k**（1 ≤ k ≤ 18）：`den = 10^k` 还在 int64 内，逐位
+///    长除 + round-half-to-even（v4.242 实现；这条路径**不再改动**）。
+/// 3) **舍入路径 · 大 k**（k ≥ 19）：`10^k` 已超 int64，整段交给
+///    `_f64_round_bits`（v4.258，base-2^32 大数逐位长除，任意 k 都有硬上界）。
+///    旧版在这里用溢出的 den 硬算 → k ≥ 19 静默错值、k ≥ 62 编译期挂死。
+///
+/// 返回 -1 = 编译期算不出（回落运行期 strtod：PE 正确；ELF 没有 IAT，
+/// 由 lowering 层给明确诊断，见 `_primary` 里 `fc.target == 1` 那段）。
 fn _f64_bits(s: str) -> int {
     let n = len(s)
     let mut i = 0
@@ -2656,7 +2905,12 @@ fn _f64_bits(s: str) -> int {
     //        q = round(m * 2^(52-ex) / den)        （round-half-to-even）
     //        be = ex - 52
     //
-    // ⚠️ 三个已经踩过的坑：
+    // 注意：第 2 步的单字（int64）实现**只对 k ≤ 18 成立** —— `10^19` 已超
+    // INT64_MAX。k ≥ 19 在下面 `if k > 18` 处整段分流到 `_f64_round_bits`
+    // （v4.258），不会再走这条路径的任何一行；精确路径（第 1 步）不依赖 10^k，
+    // 因此仍然对任意 k 生效。
+    //
+    // ⚠️ 三个已经踩过的坑（k ≤ 18 路径）：
     //   · 归一化**不能用整数除法**（`num /= 2` 截断丢精度）→ `9.99` 变 `9.92`；
     //   · 不能把 m 左移到 2^62（下游 `mant = (m << (52-h))` 与 `m > 2^53`
     //     的检查都假定 m ≤ 2^53）→ 连 `1.5` 都崩；
@@ -2681,6 +2935,22 @@ fn _f64_bits(s: str) -> int {
             be = 0 - k
         } else {
             // ---- 2) 舍入路径 ----
+            //
+            // v4.258：**k ≥ 19 时 10^k 已溢出 int64**（10^19 > INT64_MAX），
+            // 下面这段"`den = den * 10` + 整数分母长除"只对 k ≤ 18 成立。
+            // 旧版不分流：k ≥ 19 用溢出的 den 算 → 静默错值；k ≥ 62 时
+            // den 归一化后的 `dd` 溢出成 0，`while m >= dd*2 && dd <= 2^62`
+            // 恒真 → 编译期挂死。现在 k ≥ 19 整段交给 `_f64_round_bits`。
+            if k > 18 {
+                let big = _f64_round_bits(m, k)
+                if big < 0 {
+                    return -1
+                }
+                if neg == 1 {
+                    return big | (0 - 9223372036854775807 - 1)   // 符号位
+                }
+                return big
+            }
             let mut den = 1
             j = 0
             while j < k {
@@ -7379,18 +7649,27 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         // ELF 没有 IAT 表，回填成 0 → `call [rip+0]` → 跳到文件头的字符串
         // 数据区（崩溃 ip 处正好是 `"strtod"` 这几个字节）→ SIGSEGV。
         //
-        // v4.242 之后 `_f64_bits` 已能解析 `k ≤ 18` 的所有字面量，这里只剩
-        // `k > 18`（要 19 位以上小数，如 `1e-20`）。那种情况**明确报错远好过
-        // 静默崩溃**：崩溃时用户只看到 SIGSEGV、根本不知道是哪个字面量。
+        // 明确报错远好过静默崩溃：崩溃时用户只看到 SIGSEGV、不知道是哪个字面量。
+        //
+        // v4.258 之后剩下的回退类别（**既有的、已登记的能力缺口**，不是缓释）：
+        //   ① 有效数字超过约 16 位（m > 2^53，如 `123456789.123456789`）；
+        //   ② 正指数大幂：`k < 0` 分支把 5^r 乘进 m，m > 2^53/5 即回退
+        //      （如 `1e300`、`1.5e30`）；
+        //   ③ 十进制指数 > 400；
+        //   ④ 非法字面量形态。
+        // 负十进制指数（k ≥ 19）现在全部能编译期折叠（含次正规与下溢到 0），
+        // 不再属于缺口。
         //
         // v4.236 的发射期门禁只判 IR 层的 `OP_CALLIAT`，抓不到 `_gen_fparse`
         // 这种**手写机器码**里的 IAT 引用 —— 所以这道检查必须加在这里。
         if fc.target == 1 {
             // 不能打字符串内容：`FnCtx` 里没有 `strs`（见 v4.239 的注释）。
-            eprint("qlmc: 这个 f64 字面量需要 19 位以上小数，ELF 后端暂不支持")
-            eprint("  原因：编译期算不出位模式时会落到运行库 strtod，而 ELF 没有 IAT 表。")
-            eprint("  绕过：改写成一个能精确表示的字面量，或用 std/f64 的 f64_parse()。")
-            eprint("  见 docs/07-gaps.md §4.6。")
+            eprint("qlmc: 这个 f64 字面量编译期算不出 IEEE 位模式，而 ELF 后端没有运行时 strtod")
+            eprint("  剩余三类：① 有效数字超过约 16 位（|m| > 2^53，如 123456789.123456789）")
+            eprint("            ② 正指数使 5^r 溢出 64 位（如 1e300；负指数现在任意位数都支持）")
+            eprint("            ③ 十进制指数超过 400")
+            eprint("  绕过：用 std/f64 的 f64_parse(\"...\")，或改写成可折叠的字面量")
+            eprint("  见 docs/07-gaps.md §4.6b")
             exit(2)
         }
         // v2.55：槽里存的是 8 字节位模式（f64 已是标量）。每次求值只要一条
