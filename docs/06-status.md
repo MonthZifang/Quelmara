@@ -7844,3 +7844,55 @@ stage-0 POSIX 分支同口径重写；Windows `fs_mkdir` 改
 §4.2b 立的纪律"新增内建必须同时加 ELF 夹具"只写了一半 ——
 **夹具必须真的注册**。写了不注册比没写更坏，因为它制造"已覆盖"的错觉。
 建议加门禁：扫 `tests/selfhost/*.qma` 检查每个都在 `CASES` 里。
+
+---
+
+## v4.255 — `parfor` 的 PE 三处缺陷 + 运行库例程缺失改成编译期 fail-fast
+
+§7.59 收口。v4.254 把 `s57_parfor` 注册进 `run_win_tests.py` 后 CI 转红，
+顺着那条 `rc=1` 挖出**三个互不相干的缺陷**，叠在 parfor 的同一条 PE 路径上。
+
+### 三个缺陷
+
+| # | 位置 | 缺陷 | 症状 |
+|---|---|---|---|
+| ① | parfor 降低 | 无条件发 `OP_CALLRT RT_NCORES`，而 `_gen_ncores_elf` 只在 ELF 分支生成 | PE 上 `rt_pos` 取默认 **0** → `call <text_base+0>` = **入口点** → 重入 `main` 无限递归（`A 4 B A 4 B …`） |
+| ② | `_emit_spawn_call` | 裸发 6 条 `OP_ARG`，不走 `_emit_call_args` | 破坏 Win64 ABI（`rsp` 16 字节对齐 + 32 字节 shadow space）→ `CreateThread` 写穿 `main` 栈帧 |
+| ③ | `_emit_spawn_call` | PE 侧返回裸句柄，而 `RT_JOIN` 按 `[handle, bp]` 记录取值 | `[rcx+8]` 读到垃圾（实测 `0x50`）→ 解引用 page fault |
+
+`_lower_spawn`（`spawn` 语法）与 `_bi_thread_start` 一直是**对的**——
+它们都走 `_emit_call_args` / `_emit_call_free`，只有 `_emit_spawn_call` 漏了。
+
+### 顺带补的门禁
+
+根因是 `_target_of` 里 `rt_pos` 的默认值为 **0**，而 0 是**完全合法的代码
+偏移**：某个 target 少生成一个例程时会安静地变成 `call <text_base+0>`。
+改成初值 **-1** 作哨兵，取到负值即 `eprint` 点名 `RT_<号>` 并 `exit(2)`。
+
+这条补上了 `OP_CALLRT` 这一层——v4.236 的发射期门禁只挡 `OP_CALLIAT`，
+运行库调用一直是裸奔的。已反向验证：去掉 `_gen_ncores_elf` 的调用，
+编译期当场报错，而不是发出 `call 0`。
+
+### 验证
+
+`s57_parfor` 六行在 qlmc → PE 上与 stage-0 逐字节一致（修复前 `rc=1`、零输出）：
+
+```
+stage-0 → PE : 45 20 30 10 0 7   rc=0
+qlmc    → PE : 45 20 30 10 0 7   rc=0
+```
+
+| 项 | 结果 |
+|---|---|
+| 本地 `s57_parfor` 四格（PE/ELF × stage-0/qlmc） | **4/4 一致** |
+| `check_docs.py` | **PASS** |
+| 其余门禁 | 见 CI（`ci.yml` / `bench.yml`） |
+
+### 教训
+
+**"位置表不许用 0 当默认值"**——0 在这类语境里是合法值，做不了哨兵。
+所有"查表拿偏移/编号"的地方都该照这条核一遍。
+
+另外，"夹具存在但没进对应门禁"已是第 N 次（v4.254 的 `s51_fs`、这次的
+`s57_parfor`）。这次范围更大：不是某个夹具漏注册，而是 **parfor 这条路径
+在 PE 后端上从来没有过任何夹具**。

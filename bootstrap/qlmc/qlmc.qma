@@ -3894,7 +3894,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
     let rt_pos = vec[int].new(RT_COUNT)
     let mut r0 = 0
     while r0 < RT_COUNT {
-        rt_pos.push(0)
+        // -1 = 未生成（0 是合法代码偏移，做不了哨兵）
+        rt_pos.push(0 - 1)
         r0 = r0 + 1
     }
     let fc = _new_fc(nodes, names, fns, rt_pos, stt)
@@ -8740,7 +8741,31 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             // 中小负载上不划算，所以按 1:1。
             let nch = _vnew(fc)
             fc.vty.set(nch, TY_INT)
-            _ir_emit(fc, OP_CALLRT, nch, 0, 0, RT_NCORES)
+            // v4.255 修：**必须按 target 分叉**（与 `cores()` 内建同口径）。
+            //
+            // `_gen_ncores_elf` 只在 ELF 分支里生成（见 `_gen_runtime` 的
+            // `if tgt == 1`），PE 侧**根本没有这个例程**。无条件发
+            // `OP_CALLRT RT_NCORES` 时，`ctx.rt_pos.get(RT_NCORES)` 取默认值
+            // **0**，于是发射出 `call <text_base + 0>` —— 那正好是 PE 的
+            // **入口点**（`_gen_entry`：`call main; ExitWithProcess`）。
+            //
+            // 症状因此极具欺骗性：`parfor` 一进入就 `call` 回入口 →
+            // 重入 `main` → 再 `parfor` → 无限递归。实测打印
+            // `A 4 B A 4 B …` 无限重复；只有 `print(s)` 的版本则一行不出、
+            // 退出码 1。**编译期无任何告警**，产物是合法 PE。
+            //
+            // 为什么一直没发现：`parfor` 的 PE 产物从来没被门禁验证过
+            // （§7.59）——`s57_parfor` 只在 `run_native_tests.sh` 里跑，
+            // 而那脚本用的是 stage-0 native。
+            //
+            // PE 侧与 `cores()` 内建保持一致（编译期常量 4）。把 PE 的
+            // `ncores` 做成真实现（`GetActiveProcessorCount`）要占新的 IAT
+            // 槽，会让 ws2_32 整组后移 —— 那是独立的一版，不夹在这里。
+            if fc.target == 1 {
+                _ir_emit(fc, OP_CALLRT, nch, 0, 0, RT_NCORES)
+            } else {
+                _ir_emit(fc, OP_CONST, nch, 0, 0, 4)
+            }
             // nch = max(1, min(nch, 64)) —— 防止异常环境给出过大值
             let one_c = _vnew(fc)
             fc.vty.set(one_c, TY_INT)
@@ -16378,7 +16403,8 @@ fn _cmd_irdump(nodes: vec[Node], names: vec[str], fns: vec[Fn],
     let rt_pos = vec[int].new(RT_COUNT)
     let mut si2 = 0
     while si2 < RT_COUNT {
-        rt_pos.push(0)
+        // -1 = 未生成（0 是合法代码偏移，做不了哨兵）
+        rt_pos.push(0 - 1)
         si2 = si2 + 1
     }
     let fc = _new_fc(nodes, names, fns, rt_pos, stt)
@@ -19410,8 +19436,9 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     }
     let h = _vnew(fc)
     fc.vty.set(h, TY_INT)
-    _ir_emit(fc, OP_ARG, 0, bp, 0, 0)
     if fc.target == 1 {
+        // ELF：`RT_SPAWN_ELF(bp)` 只一个实参，单条 OP_ARG 就够。
+        _ir_emit(fc, OP_ARG, 0, bp, 0, 0)
         _ir_emit(fc, OP_CALLRT, h, 0, 0, RT_SPAWN_ELF)
     } else {
         let entry = _vnew(fc)
@@ -19420,16 +19447,68 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         let zz = _vnew(fc)
         fc.vty.set(zz, TY_INT)
         _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
-        let a3 = _vnew(fc)
-        fc.vty.set(a3, TY_INT)
-        _ir_emit(fc, OP_CONST, a3, 0, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, zz, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, zz, 0, 1)
-        _ir_emit(fc, OP_ARG, 0, entry, 0, 2)
-        _ir_emit(fc, OP_ARG, 0, bp, 0, 3)
-        _ir_emit(fc, OP_ARG, 0, zz, 0, 4)
-        _ir_emit(fc, OP_ARG, 0, a3, 0, 5)
+        // v4.255 修：**必须走 `_emit_call_args` / `_emit_call_free`**。
+        //
+        // 这里原来直接把 6 个 `OP_ARG` 摊开发出去 —— 在 ELF 目标上永远
+        // 走不到（上面的 `fc.target == 1` 分支先 return 了），所以这个
+        // 缺陷**只在 PE 上暴露**，而且从 v4.92 起一直没人碰到，因为
+        // parfor 的 PE 产物从来没被任何门禁验证过（§7.59）。
+        //
+        // 为什么裸 OP_ARG 必错（Win64 ABI）：
+        //   · `call` 那一刻 rsp 必须 ≡ 0 (mod 16)；
+        //   · 调用者必须预留 **32 字节 shadow space**（[rsp+0..31]），
+        //     被调方有权直接往那儿写；
+        //   · 第 5、6 个实参放在 [rsp+32] / [rsp+40]。
+        // 裸 OP_ARG 既不压栈也不留影子空间，于是 CreateThread 一进门就
+        // 往**我们自己的栈帧**里写 —— 把 main 的局部变量/返回地址冲掉。
+        // 症状极具误导：程序不崩，而是**反复重跑 main**（实测打印
+        // `A 4 B A 4 B …` 无限重复），看上去像控制流错乱。
+        //
+        // `_lower_spawn`（`spawn` 语法）和 `_bi_thread_start` 一直是
+        // 对的 —— 它们都用 `_emit_call_args`。这一个漏了。
+        let cargs = vec[int].new(6)
+        cargs.push(zz)
+        cargs.push(zz)
+        cargs.push(entry)
+        cargs.push(bp)
+        cargs.push(zz)
+        cargs.push(zz)
+        let stk = _emit_call_args(fc, cargs, 0)
         _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATE)
+        _emit_call_free(fc, stk)
+        // v4.255 修：**PE 侧必须像 `_lower_spawn` 一样构造 `[handle, bp]`
+        // 记录**，不能直接返回裸 CreateThread 句柄。
+        //
+        // `RT_JOIN` 的 PE 实现按记录布局取值：
+        //     mov rbx, [rcx+8]     ; bp = rec[1]
+        //     ...
+        //     mov rax, [rbx]       ; 返回值 = [bp]
+        // 而 `_emit_spawn_call` 以前 `return h`（裸句柄）。parfor 把句柄存进
+        // hbuf、再 `join(hbuf[j])`，于是 `[rcx+8]` 读到的是**别的内存**
+        // （实测 rbx = 0x50）→ 解引用即 page fault：
+        //     Unhandled exception: page fault on read access to 0x50
+        //     => 0x1400014b8  movq (%rbx), %rcx
+        // 只在 PE 上炸：ELF 分支的 `RT_SPAWN_ELF` 本来就返回记录。
+        //
+        // 这段与 `_lower_spawn` 的收尾逐条同构（也是它一直正确的原因）。
+        let hp = _pin(fc, h)
+        let r16 = _vnew(fc)
+        fc.vty.set(r16, TY_INT)
+        _ir_emit(fc, OP_CONST, r16, 0, 0, 16)
+        _ir_emit(fc, OP_ARG, 0, r16, 0, 0)
+        let rec = _vnew(fc)
+        fc.vty.set(rec, TY_INT)
+        _ir_emit(fc, OP_CALLRT, rec, 0, 0, RT_ALLOC)
+        let rp = _pin(fc, rec)
+        let b0 = _vnew(fc)
+        fc.vty.set(b0, TY_INT)
+        _ir_emit(fc, OP_ADDRF, b0, rp, 0, 0)
+        _ir_emit(fc, OP_STORE, 0, b0, hp, 8)
+        let b1 = _vnew(fc)
+        fc.vty.set(b1, TY_INT)
+        _ir_emit(fc, OP_ADDRF, b1, rp, 0, 8)
+        _ir_emit(fc, OP_STORE, 0, b1, bp, 8)
+        return rec
     }
     return h
 }
@@ -25954,7 +26033,27 @@ fn _target_of(ctx: Ctx, id: int, kind: int, rdata_rva: int, bss_rva: int,
     if kind == FK_BSS {
         return bss_rva + id - text_base
     }
-    return ctx.rt_pos.get(id)
+    // v4.255：**运行库例程缺失必须编译期 fail-fast**，不能静默发 `call 0`。
+    //
+    // `rt_pos` 的初值是 **-1**（"没生成"）。以前是 0，而 0 是一个完全合法
+    // 的代码偏移 —— 于是"某个 target 少生成一个例程"会安静地变成
+    // `call <text_base + 0>`，在 PE 上那正好是**入口点**：
+    //
+    //   · 实测（v4.254 遗留的 §7.59）：`parfor` 的降低代码无条件发
+    //     `OP_CALLRT RT_NCORES`，而 `_gen_ncores_elf` 只在 ELF 分支里
+    //     生成 —— PE 上 `call 0` 跳回入口点、重入 `main`，表现为
+    //     `A 4 B A 4 B …` 无限递归。**编译期零告警，产物是合法 PE。**
+    //   · v4.248 的 `RT_EPRINT` 是同一个形状（ELF 实现写好了没接线），
+    //     那次靠人肉读代码发现。
+    //
+    // 这条门禁把它变成"编译期点名例程号"，与 §4.2b 的 IAT 门禁同口径。
+    let rtp = ctx.rt_pos.get(id)
+    if rtp < 0 {
+        eprint("qlmc: 内部错误：运行库例程 RT_" + id.to_str()
+               + " 在当前 target 上从未生成（缺少 _gen_* 调用或 target 分支）")
+        exit(2)
+    }
+    return rtp
 }
 
 fn resolve_seq(ctx: Ctx, rdata_rva: int, bss_rva: int, iat: vec[int],

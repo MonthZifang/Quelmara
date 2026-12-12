@@ -1959,6 +1959,18 @@ def main():
     case_selfcheck("prime_parallel", "examples/prime_parallel.qma")
     case_selfcheck("game_loop", "examples/game_loop.qma")
     case_selfcheck("t10", "tests/t10.qma")
+    # v4.255：**parfor 的隐式 `+=` 归约**（v4.244 在 qlmc 上实现）。
+    #
+    # 这条以前只在 `run_native_tests.sh` 里跑，而那个脚本走的是 **stage-0
+    # native** —— qlmc 的 **PE** 产物从来没被验证过。补上之后立刻暴露两个
+    # 叠在一起的缺陷（§7.59）：`RT_NCORES` 在 PE 上没生成（`call 0` 跳回
+    # 入口点重入 main）、`_emit_spawn_call` 返回裸句柄而 `RT_JOIN` 按
+    # `[handle, bp]` 记录取值（page fault）。
+    #
+    # 期望值取自 stage-0 的行为（`02-language.md` 的归约定义），不是从
+    # 某一侧的产物抄的。
+    case_output("parfor_reduce", "tests/selfhost/s57_parfor.qma",
+                ["45", "20", "30", "10", "0", "7"])
     case_output("spawn", "tests/t13_spawn.qma", ["6765", "81", "110", "spawn ok"])
     case_output("chan", "tests/t15_chan.qma", ["749500", "chan ok"])
     case_selfcheck("chan_close", "tests/t25_chan_close.qma")

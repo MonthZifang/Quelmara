@@ -4266,7 +4266,7 @@ qlmc 补 `_bi_file_size_elf`（`openat` + `lseek(SEEK_END)` + `close`，
 扫 `tests/selfhost/*.qma`，对每个文件检查 `CASES` 里是否有对应条目，
 缺失即报错。**尚未实现**（v4.254 只修缺陷，不扩门禁）。
 
-### 7.59 🟡 待修（v4.254 登记）：`parfor` 隐式 `+=` 归约在 **qlmc 的 PE 后端**上运行期空转
+### 7.59 ✅ 已修（v4.255）：`parfor` 隐式 `+=` 归约在 **qlmc 的 PE 后端**上运行期空转
 
 把 `s57_parfor`（v4.244 的夹具）加进 Windows PE 回归时发现的既有分叉：
 
@@ -4298,9 +4298,49 @@ qlmc 的 PE 产物从来没经过这道夹具 —— 又一条"夹具存在但�
 （期望值取自 stage-0 的行为，不是从某一侧产物抄）。**这会让 CI 红**，
 是有意的 —— 红着才能被修。
 
-**待查方向**（按可能性排序）：
-1. PE 后端的 `CreateThread` 归约路径与 ELF 的 `clone` 路径不同（前者走
-   `RT_SPAWN` 蹦床、后者走 `RT_SPAWN_ELF`），归约结果的回读地址可能对不上；
-2. worker 函数在 PE 侧被内联/去重后，`reduce` 槽的帧偏移算错；
-3. `exit(1)` 来自运行库的某个 fail-fast（越界 / 分配失败）—— 需要先确认
-   是哪一条 `exit` 触发的（给 PE 产物加 `--dbg-info` 或用调试器定位）。
+### 修法：三个独立缺陷叠在同一条路径上
+
+当时列的"待查方向"猜中了大方向（spawn 路径与 ELF 不同），但实际是
+**三个互不相干的缺陷叠在一起**，修掉前一个后一个才露脸：
+
+| # | 位置 | 缺陷 | 症状 |
+|---|---|---|---|
+| ① | parfor 降低 | 无条件发 `OP_CALLRT RT_NCORES`，而 `_gen_ncores_elf` 只在 ELF 分支生成 | PE 上 `rt_pos` 取默认 0 → `call <text_base+0>` = **入口点** → 重入 `main` 无限递归（`A 4 B A 4 B …`） |
+| ② | `_emit_spawn_call` | 裸发 6 条 `OP_ARG`，不走 `_emit_call_args` | 破坏 Win64 ABI（`rsp` 16 字节对齐 + 32 字节 shadow space）→ `CreateThread` 写穿 `main` 栈帧 |
+| ③ | `_emit_spawn_call` | PE 侧返回裸句柄，而 `RT_JOIN` 按 `[handle, bp]` 记录取值 | `[rcx+8]` 读到垃圾（实测 `0x50`）→ 解引用 page fault |
+
+`_lower_spawn`（`spawn` 语法）与 `_bi_thread_start` 一直是**对的** ——
+它们都走 `_emit_call_args` / `_emit_call_free`。**只有 `_emit_spawn_call` 漏了。**
+
+### 顺带补的门禁：运行库例程缺失改成编译期 fail-fast
+
+根因是 `_target_of` 里 `rt_pos` 的默认值是 **0**，而 0 是一个**完全合法的
+代码偏移** —— 于是"某个 target 少生成一个例程"会安静地变成
+`call <text_base + 0>`。改成初值 **-1** 作哨兵，取到负值即
+`eprint` 点名 `RT_<号>` 并 `exit(2)`。
+
+这条与 §4.2b 的 IAT 发射期门禁同口径，**补上了 `OP_CALLRT` 这一层**
+（v4.236 只挡 `OP_CALLIAT`，运行库调用一直是裸奔的）。
+v4.248 的 `RT_EPRINT`（ELF 实现写好了没接线）是同一个形状，那次靠人肉读代码发现。
+
+### 验证
+
+`s57_parfor` 六行在 qlmc → PE 上与 stage-0 **逐字节一致**：
+
+```
+stage-0 → PE : 45 20 30 10 0 7   rc=0
+qlmc    → PE : 45 20 30 10 0 7   rc=0
+```
+
+修复前是 `rc=1`、stdout 为空。门禁已反向验证：去掉 `_gen_ncores_elf`
+的调用，编译期当场报 `运行库例程 RT_<号> 在当前 target 上从未生成`。
+
+### 教训
+
+**"位置表不许用 0 当默认值"**。0 在这类语境里是合法值，做不了哨兵。
+所有"查表拿偏移/编号"的地方都该照这条核一遍。
+
+另外，"夹具存在但没进对应门禁"已经是第 N 次（v4.254 的 `s51_fs`、这次的
+`s57_parfor`）。这次范围更大：不是某个夹具漏注册，而是 **parfor 这条路径
+在 PE 后端上从来没有过任何夹具**。§7.58 提的那条"扫 `tests/selfhost/*.qma`
+检查是否都进 `CASES`"的门禁仍然**尚未实现**。
