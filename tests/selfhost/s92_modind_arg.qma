@@ -1,0 +1,61 @@
+// s92_modind_arg —— 取模归纳值**直接作调用实参**时编译器崩（v4.283）
+//
+// ## 被钉住的 bug
+//
+// v3.90 的"取模归纳"会把循环里的 `(i * C) % D` 改写成
+// 「`v += C`；`OP_CSUBNS v, v, 0, D`（>= D 才减）」，并把原 DIVC 换成 `r = v`。
+//
+// 这个改写**插入**了 3～4 条指令（循环头前的 `v = k` 初始化、循环尾的
+// BINI/CSUBNS/LAB）。插入本身没问题 —— 但 **`_ir_insert` 会让 `>= at` 的
+// 下标整体后移**，而同一趟 `_opt` 里后面还有几个按**下标**工作的 pass
+// （第二次 `_opt_copy` / `_opt_dce`、`_opt_divc_unsigned`、`_opt_rotate`……）。
+// 只要有一个 pass 拿着**插入前的下标/使用计数**继续扫，就会改到错的指令上。
+//
+// 实测症状（基线 v4.282）：**编译器产出的 PE 一启动就 `page fault on read
+// access to 0xFFFFFFFFFFFFFFFF`** —— 因为 `vec[int].new(3)` 的第一条
+// `CONST dst=<size> imm=24`（给 "分配 vec 头块" 的那个 `ARG` 用）被第二个
+// `_opt_dce` 抹成了 `NOP`，`ARG` 于是读到一个垃圾寄存器。
+//
+// ## 触发条件（缺一不可）
+//
+// * 循环里有 `(i * C) % D` 且能命中归纳（`C < D`、`i` 是常量初值的计数循环）；
+// * 同一个函数里**还有 vec**（`vec[int].new(...)`）—— 它带来"两个同值 CONST"
+//   和更多 vreg，让归纳插入后的下标偏移踩到东西；
+// * 归纳值被**当作实参/被读**（`big.push(...)`、`print(...)` 都行）。
+//
+// 单纯 `print((i*37)%300)`（没有 vec）**不崩**；单纯 `big.push(i)`（没有 `%`）
+// 也不崩 —— 所以这条夹具刻意保留"vec + 归纳"这个组合。
+//
+// ## 判据
+//
+// 逐元素断言 `big[k] == (37k) % 300`（用**手工递推**算期望值，不走同一个
+// `%`，避免"两边一起错"），再断言总和 44850（37 与 300 互素 → 是 0..299 的排列）。
+module s92_modind_arg
+
+fn main() {
+    let mut big = vec[int].new(3)
+    let mut i = 0
+    while i < 300 {
+        // 归纳值直接作 `push` 的实参 —— 就是崩的那一条
+        big.push((i * 37) % 300)
+        i += 1
+    }
+    assert(len(big) == 300, "len 300")
+
+    let mut sum = 0
+    let mut expect = 0
+    i = 0
+    while i < 300 {
+        let v = big.get(i)
+        assert(v == expect, "elem")
+        sum = sum + v
+        // 期望值用手工递推（等价于 +37 mod 300），不依赖编译器的 `%`
+        expect = expect + 37
+        if expect >= 300 {
+            expect = expect - 300
+        }
+        i += 1
+    }
+    assert(sum == 44850, "sum")
+    print("modind arg ok")
+}

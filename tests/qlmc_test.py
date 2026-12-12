@@ -485,6 +485,13 @@ CASES = [
     ("t44_str", "tests/t44_str.qma"),
     ("t46_json", "tests/t46_json.qma"),
     ("t129_ds", "tests/t129_ds.qma"),
+    # v4.283：**取模归纳值直接作调用实参**时编译器产出的 PE 一启动就 page fault。
+    # 根因不在归纳变换本身，而在 `_opt_dce`/`_opt_cse` 递减 use 计数时**没排除
+    # 子操作码槽**：归纳把 `t = i*C` 变成死代码后，DCE 杀那条 `BINI ..., b=OP_MUL`
+    # 时把 `use[5]`（OP_MUL 的编号恰好是 5）递减了 —— 而 5 号 vreg 是一条仍在被
+    # `ARG` 使用的 `CONST 24`（vec 头块大小），于是它被抹成 NOP，ARG 读到垃圾。
+    # 这也是"为什么必须同时有 vec"：vec 让 5 号 vreg 存在且活跃。
+    ("modind_arg", "tests/selfhost/s92_modind_arg.qma"),
 ]
 
 npass = 0
