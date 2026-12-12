@@ -4445,3 +4445,31 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
   两个编译器各自一致 → 平台差异。
 - qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
   而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。
+
+### 7.62 🟡 待修（v4.290 登记）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
+
+`t40_mem` 有一条 `assert(b == a, "free list reuse")`：`mem_free(a, 256)` 之后
+再 `mem_alloc(256)`，期望**复用同一块**。stage-0 有真正的空闲链，能复用；
+qlmc 的 `mem_free` 是**空操作**（`qlmc.qma` 里 `bn == "mem_free"` 分支只对
+实参求值保持副作用次序，然后返回 0），分配器是纯 bump：
+
+```
+fn mem_alloc:  RT_ALLOC（只 bump）
+fn mem_free:   求值实参 → 返回 0    ← 不回收
+```
+
+所以 `t40_mem` 在 qlmc 上会红在 `free list reuse` 这一条，而**其余断言全过**。
+这是**实现差异**（qlmc 侧为了编译器自身构建速度选的 bump），不是新引入的
+回归 —— `t40_mem` 因此**不该**进 `CASES` 差分门禁，除非先把 qlmc 的分配器
+改成带空闲链。
+
+**复核方式**：
+```bash
+python3 tools/dev/diff_sweep.py --dir tests --only t40_mem --qlmc build/qlmc.exe
+# 期望：PE/ELF 都 DIFF，stderr 是 `assert failed: free list reuse`
+```
+
+**要修的话**（下一版候选）：`RT_ALLOC` 加"按尺寸类回收"的空闲链，
+`mem_free(p, n)` 把块头插回对应尺寸类。风险：改的是**所有分配**的路径
+（编译器自身构建、`std` 全部容器），必须重跑 `bootstrap --strict` 不动点 +
+性能基准（REQ：`bench/speed/run.py --only b1_int b8_threads1`）。

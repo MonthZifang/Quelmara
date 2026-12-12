@@ -1,0 +1,121 @@
+// s94_zero_copy_len —— `mem_zero` / `mem_copy` 必须**只碰 n 字节**（v4.290）
+//
+// ## 被钉住的 bug
+//
+// `__zero` 与 `__memcpy` 的运行时例程都是「16B 块 → 8B 块 → 尾字节」三级：
+//
+//     qwords = n / 16（或 n / 8）
+//     尾部 = n & 7            ← 按字节
+//
+// 两处都把 `and rcx,7`（尾部掩码）写在了标签 `lb` **之后**，而"没有整块"的
+// 分支 `jz .bytail` 的目标正是 `lb` —— 于是**跳过掩码**，尾部按 `rcx`
+// （= 剩余全部字节数）而不是 `rcx & 7` 循环：
+//
+// * `__zero`：n 是 16 的倍数时**清 2n 字节**（n=32 清 64）。实测抹掉了
+//   `std/mem` 的 slab 下一个槽的自由链 next 指针 → `slab_alloc` 第三次就
+//   返回 -1（`t41_mem_lib` 的「slab 顺序分配」）。
+// * `__memcpy`：n >= 8 时尾部多搬 n 字节（37 → 搬 69），**越界踩坏相邻堆块**
+//   → `t40_mem` 的「free list reuse」（以及任何越界破坏都可能是它引起的）。
+//
+// 修法：把 `_setlab(..., lb)` 挪到掩码**之前**。本夹具逐字节钉住边界：
+//
+// * `mem_zero(p, n)` 之后，`p[0..n)` 全 0、**`p[n]` 必须保持原值**
+//   （覆盖 n = 0/1/7/8/15/16/17/24/31/32/33/40/48/64）；
+// * `mem_copy(dst, src, n)` 之后，`dst[0..n) == src[0..n)`、**`dst[n]` 必须
+//   保持原值**（覆盖 n = 1/7/8/9/16/17/32/33/37 —— 37 正是 t40 里那条）。
+module s94_zero_copy_len
+
+/// 用 0xFF 填前 nbytes 字节
+fn fill_ff(p: int, nbytes: int) {
+    let mut i = 0
+    while i < nbytes {
+        mem_store8(p, i, 255)
+        i = i + 1
+    }
+}
+
+/// 用 0xEE 填前 nbytes 字节（作为"不应被碰"的哨兵）
+fn fill_ee(p: int, nbytes: int) {
+    let mut i = 0
+    while i < nbytes {
+        mem_store8(p, i, 238)
+        i = i + 1
+    }
+}
+
+/// 前 nbytes 字节里第一个非零字节的下标（没有返回 nbytes）
+fn first_nonzero(p: int, nbytes: int) -> int {
+    let mut i = 0
+    while i < nbytes {
+        if mem_load8(p, i) != 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return nbytes
+}
+
+fn main() {
+    let p = mem_alloc(256)
+
+    // ---- mem_zero：清 n 字节，第 n 字节必须原样留着 ----
+    let zns = vec[int].new(16)
+    zns.push(0)
+    zns.push(1)
+    zns.push(7)
+    zns.push(8)
+    zns.push(15)
+    zns.push(16)
+    zns.push(17)
+    zns.push(24)
+    zns.push(31)
+    zns.push(32)
+    zns.push(33)
+    zns.push(40)
+    zns.push(48)
+    zns.push(64)
+    let mut k = 0
+    while k < len(zns) {
+        let n = zns.get(k)
+        fill_ff(p, 128)
+        mem_zero(p, n)
+        assert(first_nonzero(p, 128) == n, "zero 只清 n 字节")
+        assert(mem_load8(p, n) == 255, "zero 不能碰第 n 字节")
+        k = k + 1
+    }
+
+    // ---- mem_copy：搬 n 字节，第 n 字节必须原样留着 ----
+    let src = mem_alloc(256)
+    let dst = mem_alloc(256)
+    let mut i = 0
+    while i < 128 {
+        mem_store8(src, i, (i % 251) + 1)
+        i = i + 1
+    }
+    let cpns = vec[int].new(12)
+    cpns.push(1)
+    cpns.push(7)
+    cpns.push(8)
+    cpns.push(9)
+    cpns.push(16)
+    cpns.push(17)
+    cpns.push(32)
+    cpns.push(33)
+    cpns.push(37)
+    cpns.push(64)
+    let mut j = 0
+    while j < len(cpns) {
+        let n = cpns.get(j)
+        fill_ee(dst, 128)
+        mem_copy(dst, src, n)
+        let mut t = 0
+        while t < n {
+            assert(mem_load8(dst, t) == mem_load8(src, t), "copy 内容")
+            t = t + 1
+        }
+        assert(mem_load8(dst, n) == 238, "copy 不能碰第 n 字节")
+        j = j + 1
+    }
+
+    print("zero/copy len ok")
+}
