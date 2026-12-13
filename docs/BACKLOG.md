@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=16
+direct=268 prereq=136 done=17
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -26,9 +26,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 10 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 11 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **16** |
+| **合计** | | **404** | **268** | **136** | **17** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -510,7 +510,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；真仓库基线全绿（数字见 06-status/CI）；✅ 005ce5c | PRE-C | M | ✅ |
-| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py --self-test && python3 tests/lexdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/lexdiff.py；`--self-test`（7 条伪造 token 差异：同 KIND 异文 / 行号 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ adcf3e3 | PRE-C | M | ✅ |
 | E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py --self-test && python3 tests/irdiff.py` | tests/irdiff.py；`--self-test`（7 条伪造归一化/判定）；真仓库基线全绿（数字见 06-status/CI）；✅ 822afbd | PRE-C | M | ✅ |
 | E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
