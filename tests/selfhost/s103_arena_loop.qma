@@ -1,0 +1,81 @@
+// s103 —— **arena：10 万次"请求"后全局堆一个字节都不长**（v4.306）
+//
+// 这是"能跑几小时的 HTTP 服务"的直接证明：每请求在 arena 里分配
+// （1 KB 头 + 4 KB body + 64×32 B 小对象），请求结束 `arena_reset` 整体释放。
+//
+// **warmup 必须先做一次 32 KB 分配**：否则 arena 一直待在首块里，
+// `heap_used() == h0` 只证明"没走增长路径"，不证明"增长后能复用"。
+//
+// 判据（两条，缺一不可）：
+//   ① `heap_used()` 在 10 万轮前后**相等**（全局堆不增长）；
+//   ② **打印绝对值**，让人肉眼确认它不是"恒定在错误值上" —— 同时
+//      `arena_bytes_used` 每轮 reset 后必须归零。
+// debug 段验证 reset 后的旧指针读到毒值 0xDD（use-after-reset 立刻暴露）。
+import std.core
+import std.region
+
+fn request(a: int, i: int) -> int {
+    let hdr = arena_alloc(a, 1024)
+    let body = arena_alloc(a, 4096)
+    mem_store64(hdr, 0, i)
+    mem_store64(body, 0, i * 2 + 1)
+    let mut acc = 0
+    let mut k = 0
+    while k < 64 {
+        let p = arena_alloc(a, 32)
+        mem_store64(p, 0, i * 1000000 + k)
+        acc = acc + mem_load64(p, 0)
+        k = k + 1
+    }
+    if mem_load64(hdr, 0) != i {
+        acc = acc + 1
+    }
+    if mem_load64(body, 0) != i * 2 + 1 {
+        acc = acc + 2
+    }
+    if arena_bytes_used(a) <= 0 {
+        acc = acc + 4
+    }
+    return acc
+}
+
+fn main() {
+    let a = arena_new(8192)
+    // warmup：把 arena 撑到第二块（覆盖"增长路径"）
+    let big = arena_alloc(a, 32768)
+    mem_store64(big, 0, 12345)
+    assert(mem_load64(big, 0) == 12345, "大块可读写")
+    let w = request(a, 0)
+    assert(w > 0, "warmup 请求")
+    arena_reset(a)
+    assert(arena_bytes_used(a) == 0, "reset 后 used 归零")
+
+    let h0 = heap_used()
+    let mut i = 1
+    let mut total = 0
+    while i <= 100000 {
+        total = total + request(a, i)
+        arena_reset(a)
+        i = i + 1
+    }
+    let h1 = heap_used()
+    // 打印**跨编译器可比**的形态：绝对值只到 KB（两侧 print/启动的自身分配
+    // 不同，精确字节数不可差分），外加 0 差值 —— 让"恒定在错误值上"无处藏身。
+    print("heap0_eq_heap1=" + (h0 == h1).to_str())
+    print("heap_kb=" + (h1 / 1024).to_str())
+    print("heap_delta=" + (h1 - h0).to_str())
+    print("bytes_used_after_reset=" + arena_bytes_used(a).to_str())
+    assert(h1 == h0, "10 万请求后全局堆不增长")
+    assert(h1 > 1024, "堆不是恒定在 0（warmup+arena 已占若干 KB）")
+    assert(arena_bytes_used(a) == 0, "最后一次 reset 后 used 归零")
+    assert(total > 0, "请求总校验和")
+
+    // debug 毒值：reset 后旧指针必须读到 0xDD（221）
+    let _d = arena_debug(a, 1)
+    let p = arena_alloc(a, 16)
+    mem_store64(p, 0, 777)
+    arena_reset(a)
+    assert(mem_load8(p, 0) == 221, "use-after-reset 读到毒值 0xDD")
+    let _d2 = arena_debug(a, 0)
+    print("arena loop ok")
+}

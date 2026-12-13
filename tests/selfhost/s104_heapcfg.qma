@@ -1,0 +1,31 @@
+// s104 —— `heap_*` 五个内建的**两侧语义**差分夹具（v4.306）
+//
+// 两侧默认预留量不同（qlmc HEAP_SIZE=256 MB / stage-0 配置默认 512 MB），
+// 所以**只断言关系与语义、不打印绝对值**（见 docs/07-gaps §7.63）：
+//   * `heap_reserved_mb()` = "当前编译配置的预留量"（语义一致）；
+//   * `heap_set_limit_mb(n)` 运行期收紧生效上限，`n=0` 恢复预留量；
+//   * `heap_used()` = 已用字节（首次分配前 0）。
+// **必须是差分用例**：两侧都实现了这 5 个内建，任何一侧语义漂移都会被它抓到。
+import std.core
+
+fn main() {
+    print("used0=" + heap_used().to_str())
+    let p = mem_alloc(64)
+    print("p_nonzero=" + (p != 0).to_str())
+    let u = heap_used()
+    print("used_ge64=" + (u >= 64).to_str())
+    print("used_mb_ok=" + ((u >> 20) == heap_used_mb()).to_str())
+    print("limit_pos=" + (heap_limit_mb() > 0).to_str())
+    print("res_ge_limit=" + (heap_reserved_mb() >= heap_limit_mb()).to_str())
+    // 运行期收紧：32 MB
+    let ap = heap_set_limit_mb(32)
+    print("applied_le32=" + (ap > 0 && ap <= 32).to_str())
+    print("limit_le32=" + (heap_limit_mb() <= 32).to_str())
+    // 再收紧到 8 MB，然后 n=0 恢复预留量
+    let ap2 = heap_set_limit_mb(8)
+    print("applied2_le8=" + (ap2 > 0 && ap2 <= 8).to_str())
+    let back = heap_set_limit_mb(0)
+    print("restore_eq_res=" + (back == heap_reserved_mb()).to_str())
+    print("lim_eq_res=" + (heap_limit_mb() == heap_reserved_mb()).to_str())
+    print("heapcfg ok")
+}
