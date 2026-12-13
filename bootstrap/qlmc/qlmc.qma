@@ -17339,6 +17339,53 @@ fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_stored(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+    // 值是 ins.dst（STORE* 不写寄存器，dst 槽空着）；CL 是最稳的 8 位寄存器。
+    let mut isbyte = 0
+    if op == OP_STORE8D || op == OP_STORE8X {
+        isbyte = 1
+    }
+    let mut idx = 0
+    if op == OP_STOREX || op == OP_STORE8X {
+        idx = _idx_reg(fc, ins.b)
+    }
+    // 基址已在寄存器里就直接寻址（同 LOAD*）
+    let aloc = fc.vloc.get(ins.a)
+    let mut base = RAX
+    if aloc > 0 {
+        base = aloc - 1
+    } else {
+        _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
+    }
+    _to_reg(fc, RCX, ins.dst)
+    if op == OP_STORED || op == OP_STORE8D {
+        if isbyte == 1 {
+            _rex_full(code, 0, RCX, 0, base)
+            _b(code, 0x88)
+            _modrm_mem(code, 2, RCX, base)
+            _w32(code, ins.imm)
+        } else {
+            _rex_full(code, 1, RCX, 0, base)
+            _b(code, 0x89)
+            _modrm_mem(code, 2, RCX, base)
+            _w32(code, ins.imm)
+        }
+    } else {
+        if isbyte == 1 {
+            _rex_full(code, 0, RCX, idx, base)
+            _b(code, 0x88)
+            _modrm_sibidx(code, 2, RCX, base, idx, 3)
+            _w32(code, 0)
+        } else {
+            _rex_full(code, 1, RCX, idx, base)
+            _b(code, 0x89)
+            _modrm_sibidx(code, 2, RCX, base, idx, 3)
+            _w32(code, 0)
+        }
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -18002,50 +18049,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
-        // 值是 ins.dst（STORE* 不写寄存器，dst 槽空着）；CL 是最稳的 8 位寄存器。
-        let mut isbyte = 0
-        if op == OP_STORE8D || op == OP_STORE8X {
-            isbyte = 1
-        }
-        let mut idx = 0
-        if op == OP_STOREX || op == OP_STORE8X {
-            idx = _idx_reg(fc, ins.b)
-        }
-        // 基址已在寄存器里就直接寻址（同 LOAD*）
-        let aloc = fc.vloc.get(ins.a)
-        let mut base = RAX
-        if aloc > 0 {
-            base = aloc - 1
-        } else {
-            _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
-        }
-        _to_reg(fc, RCX, ins.dst)
-        if op == OP_STORED || op == OP_STORE8D {
-            if isbyte == 1 {
-                _rex_full(code, 0, RCX, 0, base)
-                _b(code, 0x88)
-                _modrm_mem(code, 2, RCX, base)
-                _w32(code, ins.imm)
-            } else {
-                _rex_full(code, 1, RCX, 0, base)
-                _b(code, 0x89)
-                _modrm_mem(code, 2, RCX, base)
-                _w32(code, ins.imm)
-            }
-        } else {
-            if isbyte == 1 {
-                _rex_full(code, 0, RCX, idx, base)
-                _b(code, 0x88)
-                _modrm_sibidx(code, 2, RCX, base, idx, 3)
-                _w32(code, 0)
-            } else {
-                _rex_full(code, 1, RCX, idx, base)
-                _b(code, 0x89)
-                _modrm_sibidx(code, 2, RCX, base, idx, 3)
-                _w32(code, 0)
-            }
-        }
-        return
+        return _emit_ir_case_stored(fc, i, ins, code, op)
     }
     if op == OP_DIVC {
         _emit_divc(fc, code, ins, i)
