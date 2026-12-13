@@ -68,8 +68,13 @@ def probe(item):
     except OSError as exc:
         return relp, [], f"读取失败：{exc}"
     with tempfile.TemporaryDirectory(prefix="annot_") as td:
+        # @ffi / @extern("C") 的文件只有 PE 后端能编（ELF 是静态可执行、
+        # 没有动态链接器）。注解检查与后端无关，换 win 目标只是让它跑到
+        # lowering，别在平台门禁提前失败。
+        need_win = ("@ffi(" in text) or ('@extern("C")' in text)
         if "fn main" in text:
-            cmd = [sys.executable, CLI, "build", path, "--target", "native",
+            cmd = [sys.executable, CLI, "build", path,
+                   "--target", "win" if need_win else "native",
                    "-o", os.path.join(td, "a.out")]
         else:
             cmd = [sys.executable, CLI, "build", path, "--target", "win",

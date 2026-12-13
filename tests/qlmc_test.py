@@ -701,6 +701,19 @@ def parfor_msg_body(text):
     return ""
 
 
+def type_annot_msg_body(text):
+    """截出 `error: line N: 类型不匹配：…` 整行（v5.3）。
+
+    两侧**消息正文逐字一致**（含反引号里的 `let x: int = ...`），只有 CLI
+    前缀不同：stage-0 是 `[qlm] 编译错误：error: …`，qlmc 直接 `error: …`。
+    """
+    for line in (text or "").splitlines():
+        i = line.find("error: line ")
+        if i >= 0:
+            return line[i:].rstrip()
+    return ""
+
+
 def main():
     global QLMC
     ap = argparse.ArgumentParser(description=__doc__)
@@ -881,6 +894,47 @@ def main():
     else:
         bad(f"parfor 嵌套单归约应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
+
+    # v5.3：`let x: T = <初值>` 的**类型注解检查**。
+    #
+    # 判据（与 v4.317 parfor 同款）：两个编译器都拒绝，且**消息正文逐字相同**
+    # —— stage-0 的 CLI 前缀是 `[qlm] 编译错误：`、qlmc 直接打 `error: ...`，
+    # 前缀是既有风格差异，只比从 `error:` 开始的部分。
+    # 负向夹具同时由 `tools/dev/check_bad.py` 扫到（不靠本段单独养）。
+    print("== let 类型注解（两侧都拒绝、消息体逐字相同） ==")
+    annot_src = os.path.join(ROOT, "tests", "bad", "type_annot_mismatch.qma")
+    r0 = subprocess.run([PY, CLI, "build", annot_src, "--target", "win",
+                         "-o", os.path.join(BUILD, "err_annot_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", annot_src, "-o",
+                         os.path.join(BUILD, "err_annot_q1.exe")],
+                        capture_output=True, text=True)
+    want_annot = ("error: line 4: 类型不匹配：注解为 int，实际为 str"
+                  "（`let x: int = ...`）")
+    m0 = type_annot_msg_body((r0.stdout or "") + (r0.stderr or ""))
+    m1 = type_annot_msg_body((r1.stdout or "") + (r1.stderr or ""))
+    # qlmc 的编译期错误约定是 rc=2（与不可变绑定/内建实参同款）。
+    if (r0.returncode != 0 and r1.returncode == 2
+            and m0 == want_annot and m1 == want_annot):
+        ok("type_annot_mismatch：两个编译器都拒绝，消息体逐字相同")
+    else:
+        bad(f"type_annot_mismatch：期望两侧都拒绝且消息体相同\n"
+            f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+            f"      qlmc   rc={r1.returncode} msg={m1!r}")
+    # 正向对照：合法注解（int→f64 强制 / 定长数组 / 窄整数）两侧都必须接受
+    # —— 否则就是检查误报。s59_f64coerce 已在 CASES 里跑产物比对，这里只钉
+    # "能编过"。
+    ok_annot = os.path.join(ROOT, "tests", "selfhost", "s59_f64coerce.qma")
+    r0 = subprocess.run([PY, CLI, "build", ok_annot, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_annot_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ok_annot, "-o",
+                         os.path.join(BUILD, "ok_annot_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("合法注解（s59_f64coerce）：两个编译器都接受")
+    else:
+        bad(f"合法注解被误报：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
     #
