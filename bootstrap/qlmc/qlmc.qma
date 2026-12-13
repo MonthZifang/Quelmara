@@ -52,31 +52,22 @@ import std.core
 import std.mem
 
 // ---------------------------------------------------------------------------
-// 写文件（产出 exe）
+// 宿主层：文件 I/O 与命令行**不走 @ffi**（v5.14，M1 宿主层可移植性）
+//
+// 这里原来有 5 条 kernel32 声明（CreateFileA / WriteFile / CloseHandle /
+// GetFileSize / ReadFile），qlmc 用它们读源文件、写产物。问题不在 Win32 本身，
+// 而在 `@ffi` 只有 PE 有 IAT 表：ELF 目标上**只要发射一条 `CALLIAT`** 就是
+// 编译期 fail-fast（`_fail_iat_on_elf`），于是 qlmc 永远编不出 ELF 版的自己。
+//
+// 现在改用语言内建：`read_text` / `write_text` / `args`（另加 `file_exists`）。
+// 它们在两个后端各有一份实现，降级期按 `fc.target` 分派
+// （`_lower_fs_builtin` → `_bi_read_text_dispatch` / `_bi_write_text`；
+// `_bi_lower_args` → `ARGS_PRELUDE` / `ARGS_PRELUDE_ELF`），qlmc 自己的源码
+// 因此对 Win32 零依赖，PE / ELF 两条链共用同一份源码。
+//
+// 唯一的例外是**退出**：`_die` 的 PE 路径还要 TerminateProcess（见那里的
+// 原因），那两条声明留在 `_die` 旁边；ELF 目标上它们不会被调用。
 // ---------------------------------------------------------------------------
-
-@ffi("kernel32.dll", "CreateFileA")
-fn _CreateFileA(name: int, access: int, share: int, sec: int, disp: int,
-                flags: int, tmpl: int) -> int
-
-@ffi("kernel32.dll", "WriteFile")
-fn _WriteFile(h: int, buf: int, n: int, got: int, ov: int) -> bool
-
-@ffi("kernel32.dll", "CloseHandle")
-fn _CloseHandle(h: int) -> bool
-
-@ffi("kernel32.dll", "GetFileSize")
-fn _GetFileSize(h: int, hi: int) -> int
-
-@ffi("kernel32.dll", "ReadFile")
-fn _ReadFile(h: int, buf: int, n: int, got: int, ov: int) -> bool
-
-const GEN_READ = 2147483648         // 0x80000000
-const OPEN_EXISTING = 3
-
-const GEN_WRITE = 1073741824        // 0x40000000
-const CREATE_ALWAYS = 2
-const ATTR_NORMAL = 128
 
 // ---------------------------------------------------------------------------
 // 记号
@@ -2219,9 +2210,22 @@ fn _TerminateProcess(h: int, code: int) -> bool
 /// （不是 AV 而是 loader 自旋：诊断已打印、进程 rc=124，`+relay` 改时序后
 /// 才退得出去）。负向用例（未定义变量 / 内建参数个数）都会踩到；换成
 /// TerminateProcess 后同样两例干净退 2。新代码**不要再写裸 `exit(2)`**。
+///
+/// v5.14（M1 宿主层可移植性）：函数体改成内部内建 `_qlm_die`。
+///
+/// 为什么不能在这里按目标写 `if target_os() == 1 { exit(code) } else { … }`：
+/// **语言没有条件编译**，`target_os()` 只是 `OP_CONST`，`_opt` 的 pass 表里
+/// 也没有常量分支删除 —— 两个分支的 `CALLIAT` 都会发射，ELF 目标上照样撞
+/// `_fail_iat_on_elf`（实测就是这条撞的第一枪）。按目标选代码只能发生在
+/// **降级期**（`fc.target` 分支），也就是内建，与 `now_ns` 的老套路一致。
+///
+/// PE 侧发出的 IR 与原来**逐指令同形**：CALLIAT(GetCurrentProcess) →
+/// OP_ARG×2 → CALLIAT(TerminateProcess) → OP_EXIT。槽号**按声明名字查**
+/// （`_fn_slot_by_name`），不写死 —— 用户 @ffi 槽号是"整条 token 流里
+/// 声明顺序"，删掉/注入一条声明就会整体挪位（本版就删了 5 条、又由
+/// `ARGS_PRELUDE` 注入 1 条）。
 fn _die(code: int) {
-    _TerminateProcess(_GetCurrentProcess(), code)
-    exit(code)                       // 万一 TerminateProcess 失败
+    _qlm_die(code)
 }
 
 fn _fail(p: P, pos: vec[int], msg: str) {
@@ -22200,6 +22204,10 @@ fn _builtin_arity(bn: str) -> int {
     if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
     if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
     if bn == "heap_set_limit_mb" { return 1 }
+    // v5.14：`_die` 的内部内建（只有 qlmc 自己的源码会调用，用户碰不到）。
+    // 进表而不是进豁免名单：少给实参时 `_lower_builtin` 会读 nd.b = -1、
+    // 直接 `_lower_expr(fc, -1)` 把编译器自己崩在 vec 越界（v4.267 的原题）。
+    if bn == "_qlm_die" { return 1 }
     // 2 参
     if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
     if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
@@ -22412,6 +22420,21 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
             _die(2)
         }
         return _bi_argv_at_elf(fc, _lower_expr(fc, nd.b))
+    }
+    // v5.14：`_die` 的降级分派（M1 宿主层可移植性）。
+    //
+    // PE 目标发 `TerminateProcess(GetCurrentProcess(), code)` 两条 CALLIAT
+    // （与 v2.85 起的源码路径同形），ELF 目标发 `OP_EXIT` —— 发射期就是
+    // `exit_group(231)`（见 `_emit_ir` 的 OP_EXIT 分支），与 TerminateProcess
+    // 语义等价（立即终止、不跑 atexit）。
+    //
+    // 为什么必须在这里分派、而不是在 `_die` 的源码里 `if target_os()`：
+    // 见 `_die` 的注释（无条件下编译 + 无常量分支删除 → 两个分支都会发射）。
+    //
+    // `_fn_index(fc, nd.a) < 0` 与 `_qlm_argc` / `args` 同口径：用户自己定义了
+    // `fn _qlm_die(code: int)` 时走用户的函数。
+    if bn == "_qlm_die" && _fn_index(fc, nd.a) < 0 {
+        return _bi_host_die(fc, _lower_expr(fc, nd.b))
     }
     if bn == "args" && _fn_index(fc, nd.a) < 0 {
         return _bi_lower_args(fc, nd)
@@ -22884,6 +22907,62 @@ fn _bi_lower_args(fc: FnCtx, nd: Node) -> int {
     // v4.302（§7.52）：走 `_bi_args`（单独函数，理由见那里：
     // `_lower_builtin` 贴着 416 槽上限，不能在这里加局部变量）。
     return _bi_args(fc, fi)
+}
+
+/// `_die(code)` 的降级（v5.14，M1 宿主层可移植性）。
+///
+/// 两个后端只差"怎么立即终止进程"：
+///   · PE  ：`TerminateProcess(GetCurrentProcess(), code)` + `exit` 兜底
+///           （为什么不用 ExitProcess 见 `_die` 的注释）；
+///   · ELF ：`OP_EXIT` → 发射期就是 `exit_group(231)`，立即终止、不跑 atexit
+///           （与 TerminateProcess 语义等价：都不做 loader 关闭流程）。
+///
+/// PE 侧发出的 IR 与 v2.85 起的 `_die` 源码路径**同形**：
+/// `CALLIAT(GetCurrentProcess)` → `OP_ARG`×2 → `CALLIAT(TerminateProcess)`
+/// → `OP_EXIT`，所以 PE 侧行为不变（指令序列等价，槽号按声明名字查）。
+///
+/// 不把这几行摊进 `_lower_builtin`：那边贴着 `SLOT_TEMP`(416)，多几个局部变量
+/// 就编不过自己 —— 同一个坑踩过七次（v3.90 / v4.232–v4.235 / 本版前的 v5.3）。
+fn _bi_host_die(fc: FnCtx, cv: int) -> int {
+    if fc.target == 1 {
+        _ir_emit(fc, OP_EXIT, 0, cv, 0, 0)
+        return cv
+    }
+    let h = _vnew(fc)
+    fc.vty.set(h, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, h, 0, 0, _fn_slot_by_name(fc, "_GetCurrentProcess"))
+    let vals = vec[int].new(2)
+    vals.push(h)
+    vals.push(cv)
+    _emit_call_args(fc, vals, 0)
+    let r = _vnew(fc)
+    fc.vty.set(r, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, r, 0, 0, _fn_slot_by_name(fc, "_TerminateProcess"))
+    _ir_emit(fc, OP_EXIT, 0, cv, 0, 0)       // 万一 TerminateProcess 失败
+    return cv
+}
+
+/// 按**名字**取 `@ffi` 声明的 IAT 槽号 = `I_USER + nlocals`（与 `_lower_call`
+/// 的 `:9493` 同款算法）。
+///
+/// **不写死槽号**：用户 @ffi 槽号是"整条 token 流里 `@ffi` 的声明顺序"，
+/// 删一条或注入一条就整体挪位。v5.14 正好同时做了两件：删掉 5 条文件 I/O
+/// 声明、又由 `ARGS_PRELUDE` 注入 1 条 `GetCommandLineA` —— 写死 43/44 会让
+/// PE 侧打到**别的导入项**（症状是"调用了错误的 Win32 API"，极难查）。
+///
+/// 找不到就是源码契约破了（`_die` 上面那两条声明）。
+fn _fn_slot_by_name(fc: FnCtx, want: str) -> int {
+    let mut i = 0
+    while i < len(fc.fns) {
+        let f = fc.fns.get(i)
+        if fc.names.get(f.name) == want && f.nlocals >= 0 {
+            return I_USER + f.nlocals
+        }
+        i = i + 1
+    }
+    eprint("qlmc: 内部错误：`_die` 需要 @ffi 声明 " + want + "，但源码里没有")
+    _die(2)
+    return 0
 }
 
 /// `mem_alloc` 分支体（从 `_lower_builtin` 原样搬出）。
@@ -31582,50 +31661,33 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int], bss_size: int) -> i
     return bss_rva
 }
 
-/// read_text(path) -> str：整文件读成串。
-/// 做成源码函数而不是内建：qlmc 已经声明了 CreateFileA/ReadFile 的 @ffi，
-/// 十几行 Quelmara 就够；做成内建要另写机器码，没必要。
-/// 名字带下划线是为了**不撞 stage-0 的同名内建**（那边有 read_text 内建，
-/// 用户定义虽然优先，但同名容易让人误读）。
+/// `read_text(path) -> str`：整文件读成串（v5.14 起改用语言内建）。
+///
+/// 这里是**一行转发**，不是"没有实现"：`read_text` 内建在两个后端各有实现，
+/// 降级期按目标分派（`_lower_fs_builtin` → `_bi_read_text_dispatch`：
+/// PE 走 CreateFileA/GetFileSize/ReadFile/CloseHandle，ELF 走
+/// openat/lseek/循环 read/close）。qlmc 自己的源码因此不再需要 `@ffi`，
+/// 也就不会在 ELF 目标上撞 `_fail_iat_on_elf`（详见文件头的"宿主层"注释）。
+///
+/// 名字带下划线：不撞 stage-0 的同名内建（那边有 `read_text` 内建；用户定义
+/// 虽然优先，但同名容易让人误读）。
+///
+/// 行为差异（**已知且可接受**）：失败诊断从 `qlmc: 打不开源文件 <p>` + rc=2
+/// 变成内建的 `quelmara: read_text() failed (fail-fast)` + rc=1。主源文件缺
+/// 文件这一路已被 `file_exists` 预检，只剩权限/IO 错误才会看到差别；
+/// 若要逐字节保持旧契约，得另加 `_qlm_read_file` 内建（方案 A'，未做）。
 fn _read_text(path: str) -> str {
-    let h = _CreateFileA(cstr(path), GEN_READ, 1, 0, OPEN_EXISTING, ATTR_NORMAL, 0)
-    if h == -1 {
-        eprint("qlmc: 打不开源文件 " + path)
-        _die(2)
-    }
-    let sz = _GetFileSize(h, 0)
-    let buf = mem_alloc(sz + 1)
-    let got = mem_alloc(8)
-    if !_ReadFile(h, buf, sz, got, 0) {
-        eprint("qlmc: 读文件失败 " + path)
-        _die(2)
-    }
-    _CloseHandle(h)
-    mem_store8(buf, sz, 0)
-    return mem_str(buf, sz)
+    return read_text(path)
 }
 
+/// `write_file(path, buf) -> int`：整块字节写入（v5.14 起改用语言内建）。
+///
+/// `write_text` 收的是 `str`，而产物在内存里是 `vec[int]`（每个元素一个
+/// 字节槽），所以过一道 `str_from_bytes` —— 代价是**整份产物多一次拷贝**
+/// （stage-2 PE 约 1.1 MB），换来"不新写一条机器码写文件例程"。
+/// 唯一调用点忽略返回值，所以返回"写入字节数"而不是原来的 0 无影响。
 fn write_file(path: str, buf: vec[int]) -> int {
-    let h = _CreateFileA(cstr(path), GEN_WRITE, 0, 0, CREATE_ALWAYS,
-                         ATTR_NORMAL, 0)
-    if h == -1 {
-        eprint("qlmc: 打不开输出文件 " + path)
-        _die(2)
-    }
-    let n = len(buf)
-    let p = mem_alloc(n + 8)
-    let mut i = 0
-    while i < n {
-        mem_store8(p, i, buf[i])
-        i = i + 1
-    }
-    let got = mem_alloc(8)
-    if !_WriteFile(h, p, n, got, 0) {
-        eprint("qlmc: 写文件失败 " + path)
-        _die(2)
-    }
-    _CloseHandle(h)
-    return 0
+    return write_text(path, str_from_bytes(buf))
 }
 
 // ---------------------------------------------------------------------------
@@ -31881,15 +31943,6 @@ fn _pick_threads(nfunc: int, want: int) -> int {
     return nt
 }
 
-@ffi("kernel32.dll", "GetCommandLineA")
-fn _cmdline() -> int
-
-fn _is_blank(c: int) -> bool {
-    if c == 32 { return true }
-    if c == 9 { return true }
-    return false
-}
-
 /// `args()` 的预置实现**源码**（v3.56）。
 ///
 /// ## 为什么用源码注入而不是 IR 内建
@@ -31997,65 +32050,23 @@ fn _toks_use_args(toks: vec[Tok]) -> int {
     return 0
 }
 
-/// C 串长度（GetCommandLineA 的返回值没有长度前缀）
-fn _strlen_c(p: int) -> int {
-    let mut i = 0
-    while mem_load8(p, i) != 0 {
-        i = i + 1
-    }
-    return i
-}
-
-/// args() -> vec[str]：把命令行切成参数表，**跳过 argv[0]**（程序名）。
-/// 规则：空格/Tab 分隔；双引号内的空白不分隔，引号本身不保留。
+/// `_args() -> []str`：命令行参数表，**跳过 argv[0]**（程序名）。
+/// 规则（两个后端一致）：空白分隔；双引号内的空白不分隔，引号本身不保留。
 ///
-/// 为什么写在源码里而不是做成内建：需要按字符扫描 + 建 vec[str]，用 Quelmara
-/// 写三十行就够，用机器码写要上百条指令，还得自己调 __alloc/__vec_push。
-/// 这正是"自举目标要落在自己支持的子集里"该有的样子。
-fn _args() -> vec[str] {
-    let p = _cmdline()
-    let n = _strlen_c(p)
-    let out = vec[str].new(8)
-    let buf = mem_alloc(n + 1)
-    let mut i = 0
-    // 跳过 argv[0]：走到第一个空白
-    while i < n {
-        if _is_blank(mem_load8(p, i)) {
-            break
-        }
-        i = i + 1
-    }
-    while i < n {
-        // 跳过分隔符
-        while i < n {
-            if !_is_blank(mem_load8(p, i)) {
-                break
-            }
-            i = i + 1
-        }
-        if i >= n {
-            break
-        }
-        // 收一个参数（引号内的空白不算分隔，引号本身丢掉）
-        let mut blen = 0
-        let mut q = 0
-        while i < n {
-            let c = mem_load8(p, i)
-            if c == 34 {
-                q = 1 - q
-                i = i + 1
-                continue
-            }
-            if q == 0 && _is_blank(c) {
-                break
-            }
-            mem_store8(buf, blen, c)
-            blen = blen + 1
-            i = i + 1
-        }
-        out.push(mem_str(buf, blen))
-    }
-    return out
+/// v5.14 起是**一行转发**到语言内建 `args()`：预置实现由 token 注入按目标
+/// 选一份 —— PE 走 `ARGS_PRELUDE`（`GetCommandLineA` + 手写切分），ELF 走
+/// `ARGS_PRELUDE_ELF`（入口已把内核栈上的 argc/argv 存进 bss，直接遍历）。
+/// 返回口径两边都是**切片** `[]str`（`_bi_lower_args` 按名字找
+/// `_qlm_args_impl` / `_qlm_args_elf`；手写切分的老实现已被删掉）。
+///
+/// 为什么删得掉：ELF 上没有 `GetCommandLineA`，而 `args` 内建本来就有 ELF
+/// 通道（`_qlm_argc` / `_qlm_argv_at`）；qlmc 只是**没用**它，而是自己绕去
+/// Win32 了。改名成本 0，收益是 ELF 目标不再发射 `@ffi` 调用。
+///
+/// 注意：本函数体里出现 `args` 会让 qlmc 编自己时命中 `_toks_use_args`、
+/// 从而**给自己也注入预置实现**。这是自洽的 —— stage-2/3 都不动点成立。
+fn _args() -> []str {
+    return args()
 }
 
 // ---------------------------------------------------------------------------
