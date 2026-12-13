@@ -67,7 +67,7 @@ $ wine build/impl/qlmc_hot.exe build std/<mod>.qma -lib --target elf -o /tmp/_x.
 |---|---:|---:|---|
 | **`--target elf`（Linux 产品链路）** | **53 / 71** | **18 / 71** | 见 1.3 三类根因 |
 | `--target pe`（Windows 基线） | 70 / 71 | 1 / 71 | 唯一失败 `std/park_linux`（**按设计**：`syscall()` 在 PE 上声明期拒绝，与 `std/park` 在 ELF 上互为镜像） |
-| `--target macho`（修前，仅容器） | **70 / 71** | 1 / 71 | 只有 `std/park_linux` 失败 —— 即 **@ffi/网络模块在 macho 上全部"静默成功"**，这正是 §0 ① 要堵的 |
+| `--target macho`（**修前**，仅容器） | **70 / 71** | 1 / 71 | 只有 `std/park_linux` 失败 —— 即 **@ffi/网络模块在 macho 上全部"静默成功"**，这正是 §0 ① 要堵的；**本版起 `--target macho` 全部明确拒绝（rc=2）**，不再有这一列"覆盖率" |
 
 **一句话结论（原文，audit 的核心）**：
 > **54 个"纯计算"分类里有 52 个真的编得过，2 个卡在编译器而不是平台。**
@@ -358,7 +358,11 @@ Linux 上的 `std/fs`/`std/http`/`std/tls_net`（18/71 实测），而 macOS 目
 | 正常目标不回归 | `--target pe` / `--target elf` / stage-0 Linux native 编译+运行实测正常 |
 | ELF 53/71、PE 70/71 实测表 | 由 `build/impl/audit_std.py`（临时脚本）生成，命令见 §1.1 |
 | 纯模块四格运行期抽样 | ✅ 7 个纯模块探针四格 stdout 逐字节一致（§1.4） |
-| 冷编复跑 | 冷编产物到手后复跑 §1 表（预期相同；冷编排队中，若冷编结果有任何差异会在此处更新） |
+| 冷编（stage-0 编新 qlmc，`-o build/impl/qlmc.exe`） | **PASS，5m04.6 s**，6,690,304 字节，md5 `44c7a7175cdd65b06aa8a0799fef86f1` |
+| 冷编产物复跑 §1 的 ELF 表 | **53 / 71 编得过、18 编不过，失败集合与热编表逐项相同**（f64/fs/http/httpc_net/kv/logfile/math/net/net-addr/net-core/net-dns/net-reactor/net-udp/net-udp6/park/sse/tls_net/ws）—— 表是冷编口径，不是热编 |
+| 冷编产物：macho 拒绝 | `--target macho` **rc=2、无产物**；对照 `--target pe` / `--target elf` 均 rc=0 且产物存在 |
+| `python3 tests/qlmc_test.py --qlmc build/impl/qlmc.exe` | **PASS=286 FAIL=0**（含新增的 4 条目标平台门禁断言，全 PASS） |
+| 自举不动点（`qlmc_gate` 编自己） | **stage-2 == stage-3 逐字节相同**（md5 `63f024be…`） |
 | 文本门禁 | `check_cases --strict` / `check_names` / `check_origin` PASS；`check_docs` 仅 VERSION 未对齐（按分工不动） |
 
 ## 8. 待决问题（需要 Lead 拍板，影响后续 1–2 个版本的排法）
