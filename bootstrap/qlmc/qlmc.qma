@@ -18744,6 +18744,12 @@ fn _gen_str_to_int(ctx: Ctx) {
     // 症状同样误导：`to_int("abc")` 的**错误消息能正常打出来**
     // （那部分走 `RT_EPRINT`，早已有 ELF 分支），紧接着才崩，退出码 139
     // 而不是约定的 1。
+    //
+    // v4.300：**PE 侧此前完全没有消息**（只有 ExitProcess(1)）—— 同一句
+    // 诊断 stage-0 在 PE 上会打印、qlmc 在 PE 上静默。v4.299 的 stderr
+    // 契约扫描抓到了它（4 条 CASES 命中：str2int / to_int_empty /
+    // to_int_overflow / to_int_trailing）。下面 PE 侧的补法与 ELF 分支
+    // 逐句同构，只把 `exit_group` 换成 IAT 的 `ExitProcess`。
     if ctx.target == 1 {
         // 先打错误消息（与 stage-0 同一条），再退 1。
         //
@@ -18761,6 +18767,13 @@ fn _gen_str_to_int(ctx: Ctx) {
         _ret(code)
         return
     }
+    // v4.300：**PE 侧先打同一条诊断，再 ExitProcess(1)**（v4.299 审计发现）。
+    // 消息文本不带 `\n`：RT_EPRINT 会补一个换行（与 stage-0 同口径）。
+    // RT_EPRINT 的 PE 实现是 `_gen_eprint_str`（GetStdHandle(-12) + WriteFile）。
+    let at2 = len(code) + 3
+    _lea_rip(code, RCX, 0)
+    _addfix(ctx.fixes, at2, SID_STR2INT_FAIL, FK_STR)
+    _call_rt(ctx, RT_EPRINT)
     _b(code, 0xB9)                             // mov ecx, 1
     _w32(code, 1)
     let p9 = _call_rip(code)                   // ExitProcess(1)
