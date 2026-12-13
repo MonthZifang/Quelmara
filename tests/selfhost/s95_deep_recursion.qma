@@ -1,0 +1,34 @@
+// s95_deep_recursion —— PE 栈预留必须够深递归（v4.292）
+//
+// ## 被钉住的差异
+//
+// qlmc 产物的 PE `SizeOfStackReserve` 一直是 **1 MB**，stage-0 是 **16 MB**
+// （`tools/stage0/qlm_pe.py:424`，注释写明：参考实现的帧更大，编译器自身的
+// 递归 lowering 超过 Windows 默认 1 MB 栈 → STACK_OVERFLOW）。
+//
+// 后果：**深递归在 qlmc 产物上栈溢出，在 stage-0 产物上正常** —— 而且这个
+// 分叉跟"程序对不对"无关，是**产物头**决定的。1 MB / 每帧几十字节 ≈ 几千层
+// 就到顶；16 MB 能到十万量级。
+//
+// 本夹具递归 **10000 层**（每层一个 int 局部 + 表达式，帧远大于 8 字节；
+// 1 MB 下必溢出、16 MB 下轻松通过），并把结果钉死：
+//   sum(1..10000) = 50005000
+//
+// 注：两侧都必须能跑 —— 这正是"产物头对拍"的运行时背面。
+module s95_deep_recursion
+
+fn down(n: int) -> int {
+    if n <= 0 {
+        return 0
+    }
+    // 每层多留两个局部，确保帧远大于 8 字节（1 MB 下更早溢出）
+    let a = n * 2
+    let b = a - n
+    return b + down(n - 1)
+}
+
+fn main() {
+    let s = down(10000)
+    assert(s == 50005000, "深递归 10000 层求和")
+    print("deep recursion ok")
+}

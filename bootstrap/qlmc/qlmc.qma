@@ -27390,10 +27390,21 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int]) -> int {
     _w32(blob, 0)
     _w16(blob, 3)
     _w16(blob, 0x0100)
-    _w64(blob, 0x100000)
-    _w64(blob, 0x1000)
-    _w64(blob, 0x100000)
-    _w64(blob, 0x1000)
+    // v4.293：`SizeOfStackReserve` 从 **1 MB 改成 16 MB**，与 stage-0 对齐。
+    //
+    // stage-0 的 `tools/stage0/qlm_pe.py:424` 就写 0x1000000（16 MB），
+    // 理由在相邻注释里：**参考实现的帧比 qlmc 大，编译器自身的递归 lowering
+    // 超过 Windows 默认 1 MB 栈 → STACK_OVERFLOW**；只保留虚拟地址空间，
+    // commit 仍是 4 KB（按需分页，不浪费物理内存）。
+    //
+    // qlmc 侧一直写 1 MB，后果是 qlmc 产物的**递归深度上限很低**（1 MB /
+    // 每帧字节数 ≈ 几百到一两千层），深递归程序在 qlmc 产物上崩而 stage-0
+    // 产物正常 —— 与 stage-0 的 "16 MB" 直接分叉。
+    // 改动只动一个 u64 字段；commit 保持 0x1000 与 stage-0 一致。
+    _w64(blob, 0x1000000)               // SizeOfStackReserve = 16 MB
+    _w64(blob, 0x1000)                  // SizeOfStackCommit  = 4 KB
+    _w64(blob, 0x100000)                // SizeOfHeapReserve = 1 MB
+    _w64(blob, 0x1000)                  // SizeOfHeapCommit  = 4 KB
     _w32(blob, 0)
     _w32(blob, 16)
     _w32(blob, 0)
