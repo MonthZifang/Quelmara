@@ -17,7 +17,7 @@
 | 合计 | 800 | 100% | |
 
 **最刺眼的一条**：`H-audit` 的 255 项、`G-flow` 的 79 项、`F-doc` 的 72 项
-加起来 406 项，全部是"模板 × 序号"展开的。它们不是 406 个任务，是 4 个任务
+加起来 406 项，全部是"模板 × 序号"展开的。它们不是 406 个任务，是 3 类任务
 被复制了 406 遍。清单里真正可执行的东西，基本都在 `A/B/C/D/E` 五类里。
 
 ## 1. 分类口径
@@ -66,7 +66,7 @@
 
 - 直接带 `@ffi(` 的模块 4 个：`std/fs`、`std/net/reactor`、`std/park`、`std/rand_cs`；
 - 沿 import 闭包再拖进 7 个：`std/http`、`std/httpc_net`、`std/kv`、`std/logfile`、
-  `std/net/reactor` 的上游、`std/sse`、`std/tls_net`、`std/ws`（去重后共 11 个）。
+  `std/sse`、`std/tls_net`、`std/ws`（4 + 7 = 11 个）。
 
 因此：
 
@@ -104,10 +104,11 @@
 > "夹具被某个档引用"，**不能证明 stage-0 vs qlmc 的差分覆盖**。这两个口径
 > 应该分开命名，否则会拿前者冒充后者。
 
-24 个"零引用"夹具（可直接开始）：`dbg2`、`kv_fixture`、`s_lcg_branch_sound`、
-`s_tail_ret0`、`selftest`、`t118_iface_own`、`t119_doc`、`t13`、`t130_router_dispatch`、
-`t14`、`t140_net6`、`t151`–`t157`（interp 系列）、`t187`、`t188`、`t192`、`t193`、
-`t198`、`t2`。
+24 个夹具在任何门禁里都是零引用；其中 23 个是纯夹具，可直接开始：
+`dbg2`、`kv_fixture`、`s_lcg_branch_sound`、`s_tail_ret0`、`selftest`、
+`t118_iface_own`、`t119_doc`、`t13`、`t130_router_dispatch`、`t14`、
+`t151`–`t157`（interp 系列）、`t187`、`t188`、`t192`、`t193`、`t198`、`t2`。
+剩下的 `t140_net6` 归平台前置（见下段）。
 
 24 个平台前置项（示例）：`net_connect_linux`、`net_echo_linux`、`t172_park_linux`、
 `t185_qlmc_winsock`、`t186_qlmc_tcp`、`t15_chan`、`t170_wg_park`。
