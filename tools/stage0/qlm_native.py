@@ -5522,6 +5522,175 @@ class Lower:
                 f"函数 {name} 的第 {i + 1} 个形参期望 {want}，实参是 {got}"
                 f"（v3.31 起调用点做标量类型比对；这以前会静默按位重解释）")
 
+    # ------------------------------------------------------------------
+    # v5.3：`let` 类型注解检查
+    #
+    # 判据与 qlmc 的 `_check_type_annot` **逐字节同文**：
+    #   error: line N: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）
+    #
+    # 设计取向沿用 `_check_arg_types`（v3.31）：**能确定的才报，不确定就放行**
+    # —— 宁可漏报也不能误报，误报会把正确程序编不过。因此：
+    #   * 实际类型来自**降级后值的标签**（str/float/bool/struct/array/vec/
+    #     map/slice/chan/rc），标签缺失时按 int（Quelmara 里非聚合值就是
+    #     64 位整数；聚合一律有标签）；
+    #   * 合法的隐式转换**放行**：
+    #       - 任意整数宽度 ↔ int（窄整数在存储点截断，v3.91 语义）
+    #       - int → f64（v4.246 的 `let x: f64 = <int 表达式>` 强制）
+    #       - int ↔ bool（与 `_check_arg_types` 同口径：0/1 当 bool 是既成写法）
+    #       - 具体 struct/enum → 接口（v1.81 隐式装箱；只在注解是接口时放行）
+    #   * 容器只比**类别**（vec/map/slice/array/chan/rc），不查元素类型 ——
+    #     元素推断在两侧口径不同，比下去会制造假阳性。
+    #
+    # 不改 `Infer` / `_ast_scalar_ty`：这是**一条独立检查**，关闭/回退只动
+    # 这一个函数与它的调用点。
+    # ------------------------------------------------------------------
+    ANNOT_INT_NAMES = frozenset((
+        "int", "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "byte"))
+
+    @staticmethod
+    def _annot_type_text(ty):
+        """注解类型元组 -> 源码写法（只用于错误消息）。"""
+        if not isinstance(ty, tuple) or not ty:
+            return str(ty)
+        k = ty[0]
+        if k == "named":
+            return ty[1]
+        if k == "vec":
+            return "vec[" + Lower._annot_type_text(ty[1]) + "]"
+        if k == "slice":
+            return "[]" + Lower._annot_type_text(ty[1])
+        if k == "array":
+            return f"[{ty[1]}]" + Lower._annot_type_text(ty[2])
+        if k == "chan":
+            return "chan[" + Lower._annot_type_text(ty[1]) + "]"
+        if k == "rc":
+            return "rc[" + Lower._annot_type_text(ty[1]) + "]"
+        if k == "map":
+            return ("map[" + Lower._annot_type_text(ty[1]) + "]"
+                    + Lower._annot_type_text(ty[2]))
+        if k == "ref":
+            return "&" + Lower._annot_type_text(ty[1])
+        return str(ty)
+
+    def _annot_kind_of(self, ty):
+        """注解类型元组 -> (类别, 消息文本, 细节)。
+
+        类别：int / f64 / bool / str / void / agg / vec / map / slice /
+        array / chan / rc / closure / ref；未知形状返回 (None, ...) → 不检查。
+        """
+        if not (isinstance(ty, tuple) and ty):
+            return None, str(ty), None
+        text = self._annot_type_text(ty)
+        k = ty[0]
+        if k == "named":
+            n = ty[1]
+            if n in self.ANNOT_INT_NAMES:
+                return "int", n, None
+            if n in ("f64", "float", "f32"):
+                return "f64", n, None
+            if n == "bool":
+                return "bool", "bool", None
+            if n == "str":
+                return "str", "str", None
+            if n == "void":
+                return "void", "void", None
+            if n == "closure":
+                return "closure", "closure", n
+            # struct / enum / 接口：细节留名字，struct→struct 时同名才算过
+            return "agg", n, n
+        if k in ("vec", "map", "slice", "array", "chan", "rc", "ref"):
+            return k, text, None
+        return None, text, None
+
+    def _actual_annot_kind(self, e, spec, fn):
+        """初始值表达式/降级结果 -> (类别, 消息文本, 细节)，见上。"""
+        # 字面量先判：`true`/`false` 与 `1.5` 在 IR 里可能只是立即数，
+        # 没有运行期标签可查。
+        if isinstance(e, tuple) and e:
+            if e[0] == "bool":
+                return "bool", "bool", None
+            if e[0] == "str":
+                return "str", "str", None
+            if e[0] == "fnum":
+                return "f64", "f64", None
+            if e[0] == "num":
+                return "int", "int", None
+        if self._is_str(fn, spec):
+            return "str", "str", None
+        if self._float_of(fn, spec):
+            return "f64", "f64", None
+        if isinstance(spec, int) and spec in getattr(fn, "boolv", set()):
+            return "bool", "bool", None
+        sn = self._struct_of(fn, spec)
+        if sn is not None:
+            return "agg", sn, sn
+        if self._arr_of(fn, spec) is not None:
+            return "array", "array", None
+        if self._is_vec(fn, spec):
+            return "vec", "vec", None
+        if self._map_of(fn, spec) is not None:
+            return "map", "map", None
+        if self._is_slice(fn, spec):
+            return "slice", "slice", None
+        if self._rc_of(fn, spec) is not None:
+            return "rc", "rc", None
+        if self._is_chan(fn, spec):
+            return "chan", "chan", None
+        return "int", "int", None
+
+    def _annot_compatible(self, ak, aex, vk, vex):
+        """注解类别 ak 与实际类别 vk 是否相容；见本节头注释的放行表。"""
+        if ak is None or vk is None:
+            return True
+        if ak == "void":
+            return True
+        if ak in ("int", "f64", "bool", "str"):
+            if vk in ("int", "f64", "bool", "str"):
+                if ak == vk:
+                    return True
+                if ak == "f64" and vk == "int":
+                    return True                    # v4.246 int → f64 强制
+                if {ak, vk} == {"int", "bool"}:
+                    return True                    # 0/1 当 bool（既有写法）
+                return False
+            return False                           # 聚合值 → 标量注解
+        if vk in ("int", "f64", "bool", "str"):
+            return False                           # 标量值 → 容器/聚合注解
+        if ak == "agg":
+            if vk != "agg":
+                return False
+            if aex and self._is_iface(aex):
+                return True                        # 具体类型 → 接口：隐式装箱
+            return aex == vex
+        if ak == "closure":
+            # 闭包专门检查在 let 降级里已有（初值不是闭包时给更具体的原因），
+            # 这里放过，避免两条消息抢同一现场。
+            return True
+        if ak == "ref":
+            return True                            # 引用目前无运行期标签，不查
+        if ak == "slice":
+            return vk in ("slice", "array")        # slice_of(数组) 是合法来源
+        return ak == vk
+
+    def _check_type_annot(self, name, anno, init, spec, fn, line):
+        """`let x: T = init` 的注解检查（独立函数；失败 rc=1 + SyntaxError）。
+
+        `QLM_ANNOT_REPORT=1` 时**只报告不失败**（collector 用），格式：
+            ANNOT-MISMATCH|<line>|<注解>|<实际>|<变量名>
+        """
+        ak, atext, aex = self._annot_kind_of(anno)
+        if ak is None:
+            return
+        vk, vtext, vex = self._actual_annot_kind(init, spec, fn)
+        if self._annot_compatible(ak, aex, vk, vex):
+            return
+        if os.environ.get("QLM_ANNOT_REPORT"):
+            print(f"ANNOT-MISMATCH|{line}|{atext}|{vtext}|{name}", file=sys.stderr)
+            return
+        raise SyntaxError(
+            f"error: line {line}: 类型不匹配：注解为 {atext}，实际为 {vtext}"
+            f"（`let {name}: {atext} = ...`）")
+
     def box_iface(self, fn, spec, sname, iname):
         """把具体结构体装箱成接口值；spec 已经是接口值则只复制。
 
@@ -5878,6 +6047,11 @@ class Lower:
             spec = self.eval(s[3], fn, env)
             if len(s) > 4 and s[4][0] == "as":
                 at = s[4][1]
+                # v5.3：注解检查放在**任何截断/装箱之前**——比的是声明类型
+                # 与初值的真实类型（截断后信息就丢了：u8 的 300 → 44）。
+                self._check_type_annot(
+                    s[2], at, s[3], spec, fn,
+                    s[4][2] if len(s[4]) > 2 else (fn.line if hasattr(fn, "line") else 0))
                 nb = self.narrow_of(at)
                 if nb is not None:
                     spec = self.trunc_to(fn, spec, nb)
