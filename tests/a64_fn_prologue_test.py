@@ -293,6 +293,19 @@ def parse_objdump(text):
     return out
 
 
+def _norm_asm(s):
+    """把 binutils 的等价写法归一，避免版本差异造成假红。
+
+    * 偏移 0 的 `[sp, #0]` 与 `[sp]` 是同一编码，不同版本显示不同；
+    * `add x29, sp, #0` 的别名是 `mov x29, sp`（默认开别名，`-M no-aliases`
+      会显示前者）。两者都证明"SP → x29"，本测试钉的是编码字段（第 2 层），
+      这里只归一显示。
+    """
+    s = s.replace("[sp, #0]", "[sp]")
+    s = s.replace("add x29, sp, #0x0", "mov x29, sp")
+    return s
+
+
 def probe_objdump(objdump, raw, want_addr=ELF_BASE + ELF_ENTRY_OFF):
     r = subprocess.run([objdump, "-D", "-b", "binary", "-m", "aarch64",
                         f"--adjust-vma=0x{want_addr:x}", raw],
@@ -309,8 +322,8 @@ def probe_objdump(objdump, raw, want_addr=ELF_BASE + ELF_ENTRY_OFF):
             fails.append(f"#{i} 字 {word:08X}≠{GOLDEN_WORDS[i]:08X}")
         if addr != want_addr + i * 4:
             fails.append(f"#{i} 地址 {addr:#x}")
-        got = (mnem + " " + ops).strip()
-        if got != GOLDEN_ASM[i]:
+        got = _norm_asm((mnem + " " + ops).strip())
+        if got != _norm_asm(GOLDEN_ASM[i]):
             fails.append(f"#{i} 反汇编 {got!r}≠{GOLDEN_ASM[i]!r}")
     if fails:
         return False, "；".join(fails[:6])
