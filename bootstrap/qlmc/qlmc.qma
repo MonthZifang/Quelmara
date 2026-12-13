@@ -6958,7 +6958,10 @@ fn _node_line(fc: FnCtx, nid: int) -> int {
         }
     }
     eprint("qlmc: 内部错误：节点 " + nid.to_str() + " 缺少行号")
-    exit(2)
+    // **必须 `_die`（TerminateProcess），不能裸 `exit`（ExitProcess）**：
+    // 从深层函数调 ExitProcess 会走 loader 关闭流程并 AV（§7.34），
+    // 实测 stage-0 产物先打印诊断再退成 0xC0000005（wine rc=5）。
+    _die(2)
     return 0
 }
 
@@ -6977,7 +6980,9 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
         eprint("error: line " + line.to_str() + ": 不可变绑定 "
                + fc.names.get(nid) + " 不能重新赋值（若需重绑定请写成 `let mut "
                + fc.names.get(nid) + "`）")
-        exit(2)
+        // 同 `_node_line`：编译期诊断一律走 `_die`（TerminateProcess），
+        // 裸 `exit` 从 lowering 深处调会在 loader 关闭阶段 AV（§7.34）。
+        _die(2)
     }
 }
 
