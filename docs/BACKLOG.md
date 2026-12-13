@@ -509,10 +509,10 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py` | tools/dev/check_type_annot.py；`--self-test`（真编坏样本）；✅ 5c9e9ee | — | S | ✅ |
 | E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；基线 PASS=135 SKIP=4 KNOWN-RED=1 FAIL=0；✅ 005ce5c | PRE-C | M | ✅ |
+| E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；真仓库基线全绿（数字见 06-status/CI）；✅ 005ce5c | PRE-C | M | ✅ |
 | E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py --self-test && python3 tests/irdiff.py` | tests/irdiff.py；`--self-test`（7 条伪造归一化/判定）；基线 PASS=133 FAIL=0 SKIP=117；✅ 822afbd | PRE-C | M | ✅ |
+| E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py --self-test && python3 tests/irdiff.py` | tests/irdiff.py；`--self-test`（7 条伪造归一化/判定）；真仓库基线全绿（数字见 06-status/CI）；✅ 822afbd | PRE-C | M | ✅ |
 | E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 PRE-C 产物 / wine） | tests/bodydiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 
