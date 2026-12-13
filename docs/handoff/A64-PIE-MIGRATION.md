@@ -105,6 +105,23 @@ rc=0
 `ADRP+ADD` 即可——因为在单 PT_LOAD 模型里它们同属一个连续映像，
 地址差是编译期常量，与 load_bias 无关。
 
+### (b2) 只翻 `e_type`：旧后端真实产物当场崩，模拟器却判绿
+
+拿旧后端（**一个字节都不改**）产出的 `t1`，只把 ELF 头 offset 16 的 `e_type`
+从 2 改成 3：
+
+```
+$ qemu-aarch64 /tmp/t1_orig           # ET_EXEC
+1                                     rc=0
+$ python3 -c "只改 e_type=3" && qemu-aarch64 /tmp/t1_dyn
+--- SIGSEGV {si_signo=SIGSEGV, si_code=1, si_addr=0x401c60} ---   rc=139
+$ python3 tests/a64_emu.py /tmp/t1_dyn     # 固定基址模拟器
+1                                     rc=0   ← 假绿
+```
+
+这条把两件事同时钉死：**旧后端的产物不能只翻字段**；**固定基址模拟器对这类
+bug 100% 假绿**（详见 §6）。
+
 ### (c) vtable 槽：唯一真正需要 image_base 的地方
 
 `.data` 里放一个 8 字节函数绝对地址槽、用 `BLR` 调用：
