@@ -758,6 +758,28 @@ CASES = [
     ("t7", "tests/t7.qma"),
     ("t8", "tests/t8.qma"),
     ("t28_toint", "tests/t28_toint.qma"),         # to_int 边界/非法输入
+    # ---- BACKLOG B-diff（bl5）：12 条直接档根夹具 ----
+    #
+    # 同一形状：夹具只被 `run_win_tests.py` 的 stage-0 轨道引用，qlmc 侧
+    # 没有任何差分门禁看它。逐条先跑 `tools/dev/diff_sweep.py` 四格
+    # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），stdout + rc 全一致
+    # 后才注册；不是批量猜绿。
+    #
+    # 同批探测里 t154_interp_vec（stage-0 不支持 vec 下标赋值）、
+    # t157_interp_closure（qlmc 无 closure 类型）、t176_slot0_share
+    # （qlmc ELF 撞 IAT 槽 48）四格有真分叉，故**不注册**，见 BACKLOG。
+    ("t14", "tests/t14.qma"),                     # 结构体/枚举返回值 + match
+    ("t29_args", "tests/t29_args.qma"),           # args() / arg(i)（无参路径）
+    ("t31_logic", "tests/t31_logic.qma"),         # 逻辑短路 + let 值语义
+    ("t32_bits", "tests/t32_bits.qma"),           # 位运算优先级
+    ("t33_subslice", "tests/t33_subslice.qma"),   # 区间子切片
+    ("t35_iter", "tests/t35_iter.qma"),           # for in map/vec
+    ("t37_vecagg", "tests/t37_vecagg.qma"),       # vec[struct] 按值进出
+    ("t38_callr", "tests/t38_callr.qma"),         # callr / 函数值
+    ("t128_mainret", "tests/t128_mainret.qma"),   # void 早退的 RAX 归零
+    ("t141_vecindex", "tests/t141_vecindex.qma"), # vec[T] 下标
+    ("t142_exitcode", "tests/t142_exitcode.qma"), # 运行期 exit 码（rc=42）
+    ("t151_interp_arith", "tests/t151_interp_arith.qma"),  # 解释器算术差分
 ]
 
 
