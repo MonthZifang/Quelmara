@@ -638,6 +638,15 @@ CASES = [
     # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
     # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
     ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
+    # v5.4（P0）：**static_word 槽位别名** —— 源码里只要有 1 个泛型模板，
+    # qlmc 就**静默关掉 str 下标的越界检查**。根因见 s109 头部：64 槽时代
+    # `SW_GT_BASE = 8` 的模板表前 4 个槽正好是 `SW_HEAPMB=8` /
+    # `SW_NOBOUNDS=9` / `SW_TRACE=10` / `SW_LOOPALIGN=11`；`_gt_add` 在
+    # parse 期覆盖它们，lowering 期 `_no_bounds()` 读到的就不再是 0。
+    # 改前：qlmc rc=0（越界字节被静默打印），stage-0 rc=1 + 诊断。
+    # **必须是差分用例**：越界字节随串池布局变（实测 52），判据只能是
+    # rc=1 + `index out of bounds` 诊断。
+    ("gen_oob", "tests/selfhost/s109_gen_oob.qma"),
 ]
 
 
@@ -741,14 +750,15 @@ def main():
     # v4.161：`static_word(<字面量>)` 的编译期越界检查必须与 stage-0 同口径。
     # 这条以前两边不一致：stage-0 有（v3.23 加的）、qlmc 没有 ——
     # 于是越界下标在 qlmc 下会**静默**算出静态区之外的地址。
+    # v5.4：槽位 64 → 128（编译器私有槽搬到 64..127），边界值随之 63 → 127。
     print("== static_word 越界（与 stage-0 同口径） ==")
     sw_bad = os.path.join(BUILD, "err_static_word_oob.qma")
     with open(sw_bad, "w", encoding="utf-8") as f:
-        f.write("fn main() {\n    let p = static_word(64)\n"
+        f.write("fn main() {\n    let p = static_word(128)\n"
                 "    mem_store64(p, 0, 1)\n}\n")
     sw_ok = os.path.join(BUILD, "ok_static_word_edge.qma")
     with open(sw_ok, "w", encoding="utf-8") as f:
-        f.write("fn main() {\n    let p = static_word(63)\n"
+        f.write("fn main() {\n    let p = static_word(127)\n"
                 "    mem_store64(p, 0, 1)\n    print(mem_load64(p, 0))\n}\n")
     r0 = subprocess.run([PY, CLI, "build", sw_bad, "--target", "win",
                          "-o", os.path.join(BUILD, "err_sw0.exe")],
@@ -757,10 +767,10 @@ def main():
                          os.path.join(BUILD, "err_sw1.exe")],
                         capture_output=True, text=True)
     if r0.returncode != 0 and r1.returncode != 0:
-        ok("static_word(64)：两个编译器都拒绝")
+        ok("static_word(128)：两个编译器都拒绝")
     else:
-        bad(f"static_word(64) 应该两边都拒绝：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
-    # 边界值 63 必须两边都**接受**
+        bad(f"static_word(128) 应该两边都拒绝：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+    # 边界值 127 必须两边都**接受**
     r0 = subprocess.run([PY, CLI, "build", sw_ok, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_sw0.exe")],
                         capture_output=True, text=True)
@@ -768,9 +778,9 @@ def main():
                          os.path.join(BUILD, "ok_sw1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        ok("static_word(63)：两个编译器都接受（边界不误伤）")
+        ok("static_word(127)：两个编译器都接受（边界不误伤）")
     else:
-        bad(f"static_word(63) 应该两边都接受：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+        bad(f"static_word(127) 应该两边都接受：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
 
     # v4.259：`map[K]V.new(cap)` 的**字面量**容量校验必须与 stage-0 同口径。
     # 改前：stage-0 在 parse 期拒绝 `new(0)` / `new(3)`，qlmc 照收 ——

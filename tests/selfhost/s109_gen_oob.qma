@@ -1,0 +1,42 @@
+// s109_gen_oob —— **有泛型也必须守 str 边界**（v5.4，P0：static_word 槽位别名）
+//
+// 背景：`bootstrap/qlmc/qlmc.qma` 的 static_word 表 64 槽，编译器私有槽和
+// 泛型模板表用了同一批槽号：
+//
+//     SW_HEAPMB   = 8     SW_NOBOUNDS = 9
+//     SW_TRACE    = 10    SW_LOOPALIGN = 11
+//     SW_GT_BASE  = 8     （模板表 = GT_BASE + t*4 + k，t = 0..11）
+//
+// ⇒ 槽 8..11 同时是"目标程序的 --heap-mb / --no-bounds-check / --trace
+// 开关"和"泛型模板第 0 项的 4 个字段"。`_gt_add` 在 **parse 期**写槽 8..11，
+// `_no_bounds()` 在 **lowering 期**读槽 9 —— 于是**只要源码里有 1 个泛型
+// 模板**，str 下标的 fail-fast 整段被跳过（静默读越界字节）。
+//
+// 本夹具的形状**必须保留 `module` 行**：`_gt_add` 存的 tok_lo 是模板
+// `fn` 前面的记号下标；`module s109` 让 tok_lo = 2 ≠ 0。若泛型 `fn` 是
+// 文件最开头的记号（tok_lo = 0），槽 9 恰好仍是 0，别名不显形 —— 这也是
+// 它潜伏到 v5.3 的原因之一。**别为了"简化"删掉 module 行。**
+//
+// 改前（v5.3 及以前构建的 qlmc）：rc=0，stdout = "3\n98\n52\n"
+//   98 = s[1]；52 = 越界读到的相邻字节（随串池布局变化，**不构成判据**，
+//   判据是 rc 与诊断）
+// 改后：rc=1，stdout = "3\n98\n"，stderr 有
+//   "quelmara: index out of bounds (fail-fast)"
+//
+// stage-0 一直是"打印 3 / 98 + 诊断 + rc=1"，所以本夹具在 `CASES` 里
+// 是真正的差分（不是自证）。
+module s109
+
+fn pick[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    // 泛型在 parse 期登记模板（登记就会覆盖槽 8..11，不调用也会）；
+    // 这里保留一次调用，覆盖"模板展开 + 边界检查同存"的真实形状。
+    print(pick(3, 7))
+    let s = "abc"
+    print(s[1])
+    print(s[9])
+}

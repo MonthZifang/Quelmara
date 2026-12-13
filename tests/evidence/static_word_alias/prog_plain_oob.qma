@@ -1,0 +1,13 @@
+// 对照组：没有泛型模板 ⇒ 槽 9 保持 0 ⇒ str 下标越界 fail-fast（rc=1 + 诊断）。
+module sw_ev_oob_plain
+
+fn pick(a: int, b: int) -> int {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    let s = "abc"
+    print(s[1])
+    print(s[9])
+}

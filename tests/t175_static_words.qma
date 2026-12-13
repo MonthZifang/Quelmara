@@ -6,6 +6,8 @@
 // 症状是 log_info 之后再无任何输出，进程直接死掉，没有报错。
 //
 // v3.23 把静态字区从 32 扩到 64，并把 log 的 9 个槽位整体挪到 32–39。
+// v5.4 再扩到 128：0..63 留给目标程序 ABI（std 用 0..39、heap 内建用 60/61），
+// 编译器私有槽（`bootstrap/qlmc/qlmc.qma` 的 `SW_*`）搬到 64..127。
 // 现在这里必须同时用 log / timer / rand / 内存分配，全部正常收尾。
 
 import std.core
@@ -48,7 +50,7 @@ fn main() {
     }
 
     // 5. 越界必须**编译期**报错（运行期会静默踩内存）
-    //    这里不写 static_word(64)，因为那会让整个夹具编译失败；
+    //    这里不写 static_word(128)，因为那会让整个夹具编译失败；
     //    由 tools/dev/check_static_words.py 与编译器共同把关。
 
     // 6. 槽位边界内仍可正常读写
@@ -57,9 +59,9 @@ fn main() {
         print("FAIL: static_word(0) 读写失败")
         return
     }
-    mem_store64(static_word(63), 0, 99)
-    if mem_load64(static_word(63), 0) != 99 {
-        print("FAIL: static_word(63) 读写失败（最后一个槽位）")
+    mem_store64(static_word(127), 0, 99)
+    if mem_load64(static_word(127), 0) != 99 {
+        print("FAIL: static_word(127) 读写失败（最后一个槽位）")
         return
     }
 

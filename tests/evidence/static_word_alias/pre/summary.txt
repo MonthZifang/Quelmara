@@ -1,0 +1,12 @@
+# static_word 槽位别名 —— 症状实测（qlmc = /root/Quelmara/wt-staticw/build/impl/qlmc.exe）
+# 采集时间: 2026-12-13T13:21:37Z
+# qlmc sha256: 22e6b671c7c8a0cfd5794e24ce25b547e85b3e297c6fc519f1aa1f4f8df5eb04
+
+[1] trace/gen: --trace 输出 [trace] 行数 = 0（原始 stderr: trace_gen.stderr）
+[1] trace/plain: --trace 输出 [trace] 行数 = 38（原始 stderr: trace_plain.stderr）
+
+[2] heap/gen: --heap-mb 123 → 程序打印 heap_limit_mb() = 256（rc=0，原始: heap_gen.stdout）
+[2] heap/plain: --heap-mb 123 → 程序打印 heap_limit_mb() = 123（rc=0，原始: heap_plain.stdout）
+
+[3] oob/gen: rc=0 stdout=[98|52|] 诊断行数=0
+[3] oob/plain: rc=1 stdout=[98|] 诊断行数=1

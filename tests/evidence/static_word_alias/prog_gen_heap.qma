@@ -1,0 +1,15 @@
+// 症状 2（--heap-mb 被吃掉）：泛型模板第 0 项的 nid 写进槽 8 = SW_HEAPMB。
+// 这个程序里泛型函数是**第一个被 intern 的名字**，所以 nid = 0 ⇒
+// `_cur_heap_mb()` 返回 0 ⇒ `_heap_bytes()` 退回编译期默认 HEAP_SIZE
+// （qlmc = 256 MB），`--heap-mb 123` 被静默忽略。
+module sw_ev_heap
+
+fn pick[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    print(heap_limit_mb())
+    print(pick(3, 7))
+}

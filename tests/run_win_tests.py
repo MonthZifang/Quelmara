@@ -742,15 +742,16 @@ def case_static_word_oob():
     以前越界是静默的：`static_word(120)` 写到静态区之外，
     踩别的全局数据或直接崩，编译器一句话都不说。
     v3.22 的测试夹具就这么崩过一次，所以这里锁住"必须报错"。
+    v5.4：槽位 64 → 128（编译器私有槽搬到 64..127），越界探针跟着改成 128。
     """
     src = os.path.join(ROOT, "build", "_oob_probe.qma")
     with open(src, "w", encoding="utf-8") as f:
         f.write('import std.core\nfn main() {\n'
-                '    mem_store64(static_word(64), 0, 1)\n'
+                '    mem_store64(static_word(128), 0, 1)\n'
                 '    print("unreachable")\n}\n')
     try:
         qlm_pe.transpile_win(src)
-        bad("static_word(64) 越界没有在编译期报错（会静默踩内存）")
+        bad("static_word(128) 越界没有在编译期报错（会静默踩内存）")
     except SyntaxError as e:
         ok(f"static_word 越界编译期报错（{e}）") if "越界" in str(e) \
             else bad(f"static_word 越界报错信息不对：{e}")

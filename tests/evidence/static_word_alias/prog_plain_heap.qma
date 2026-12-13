@@ -1,0 +1,12 @@
+// 对照组：没有泛型模板 ⇒ 槽 8 保持 `--heap-mb 123` 写入的值。
+module sw_ev_heap_plain
+
+fn pick(a: int, b: int) -> int {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    print(heap_limit_mb())
+    print(pick(3, 7))
+}

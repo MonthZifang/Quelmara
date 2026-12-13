@@ -1,0 +1,13 @@
+// 对照组：与 prog_gen_trace.qma 只差"有没有泛型"，其余（模块名外的形状、
+// 主函数内的两次 print 路径）保持一致 —— 用来证明 trace 变 0 行的触发器
+// 是泛型模板登记，而不是程序形状。
+module sw_ev_trace_plain
+
+fn pick(a: int, b: int) -> int {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    print(pick(3, 7))
+}
