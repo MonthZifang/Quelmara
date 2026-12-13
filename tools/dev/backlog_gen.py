@@ -236,7 +236,7 @@ def enum_diff():
     items = []
     for idx, r in enumerate(sorted(unregistered, key=lambda x: x["name"]), 1):
         if r["zero_ref"]:
-            evidence = "无任何门禁引用（全仓 grep 零命中）"
+            evidence = "无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）"
         else:
             win = [x for x in r["refs"] if x["file"] == "tests/run_win_tests.py"
                    and x["fn"] in ("case_selfcheck", "case_selfcheck_to")]

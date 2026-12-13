@@ -417,6 +417,16 @@ def scan_other_text(text, gate, known_stems=None):
         sides = _script_sides(tree, text)
         tier = ("both" if sides == {"stage0", "qlmc"}
                 else "qlmc" if sides == {"qlmc"} else "other")
+        # 裸基名只认"夹具清单里的元素"（`FIXTURES = ["t151...qma"]` 或
+        # `for name in ("s_tail_ret0", ...)`）；调用实参里的普通短串
+        # （例如 `m.get("dbg")`）不是夹具引用。
+        container_ids = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.List, ast.Tuple)):
+                for element in node.elts:
+                    if (isinstance(element, ast.Constant)
+                            and isinstance(element.value, str)):
+                        container_ids.add(id(element))
         for node in ast.walk(tree):
             if id(node) in docs:
                 continue
@@ -434,9 +444,12 @@ def scan_other_text(text, gate, known_stems=None):
             # 夹具名反查。只有精确等于某个真实夹具名才算引用。
             if known_stems and isinstance(node, ast.Constant) and isinstance(node.value, str):
                 base = _norm(node.value)
-                if base.endswith(".qma"):
+                is_qma = base.endswith(".qma")
+                if is_qma:
                     base = base[:-4]
-                if "/" not in base and base in known_stems:
+                if "/" in base or not (is_qma or id(node) in container_ids):
+                    continue
+                if base in known_stems:
                     for prefix in ("tests/", "tests/selfhost/"):
                         rel = prefix + base + ".qma"
                         if os.path.isfile(os.path.join(ROOT, rel)):
