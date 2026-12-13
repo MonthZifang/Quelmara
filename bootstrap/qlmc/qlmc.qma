@@ -10888,7 +10888,23 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 _ir_emit(fc, OP_ADDRV, addr, 0, 0, -fc.vloc.get(v) - 1)
                 vals.push(addr)
             } else {
-                vals.push(_lower_expr(fc, av.get(ai)))
+                // v5.32：**数组实参 → `[]T` 形参必须在调用点转成视图**。
+                //
+                // 形参是切片时，它要的是 16 字节切片头的区域地址；数组的
+                // 区域是元素数据。以前这里无条件 `_lower_expr`，于是被调方
+                // 把 a[0]/a[1] 当 ptr/len（`tests/t21_slice.qma` 的 SIGSEGV /
+                // PE `page fault read 0x65`，最小复现见 `_lower_arr_view`）。
+                // stage-0 一直在实参编组处做这个转换（`qlm.py:7241`）。
+                //
+                // 只有"形参是切片 && 实参是定长数组"才转：切片/vec/str 的
+                // 实参走原路径，行为不变。`_ty_of_expr` 放在短路之后，避免
+                // 给每个标量实参都做一次类型推断。
+                let an = av.get(ai)
+                if pty >= TY_SLICE && pty < TY_FN && _ty_of_expr(fc, an) >= TY_ARRAY {
+                    vals.push(_lower_arr_view(fc, an))
+                } else {
+                    vals.push(_lower_expr(fc, an))
+                }
             }
             ai = ai + 1
         }
@@ -22552,6 +22568,51 @@ fn _lower_slice_of(fc: FnCtx, nd: Node) -> int {
     fc.vty.set(la2, TY_INT)
     _ir_emit(fc, OP_ADDRF, la2, va, 0, 8)
     _ir_emit(fc, OP_STORE, 0, la2, n, 8)
+    fc.vty.set(va, ty)
+    return va
+}
+
+/// **数组实参 → `[]T` 形参**的视图构造（v5.32 修 t21_slice 的 SIGSEGV）。
+///
+/// `[]T` 是两字聚合（`{ptr, len}`）。按"聚合值 = 区域地址"的约定，形参收到的
+/// 是**切片头**的区域地址；而定长数组的"区域"是**元素数据**。直接把数组地址
+/// 当切片头传过去，被调方入口的参数拷贝（`COPY 16`）会把 `a[0]` 当 `ptr`、
+/// `a[1]` 当 `len` —— `s[i]` 于是从"元素值"当地址解引用。
+///
+/// 实测（修前，最小复现）：
+///     fn f(s: []int) { let x = s[0] }
+///     f([1, 2])                  // ELF SIGSEGV / PE page fault read 0x1
+/// `tests/t21_slice.qma` 里 `bump_head(s)` 先把 `a[0]` 改成 101，PE 的故障地址
+/// 就是 **0x65**；stage-0 四格一直是 0。IR 指纹：调用方 `ADDRV &a` 直接
+/// `ARG`，被调方 `PARAM` → `COPY 16`。
+///
+/// **只在调用点做**，与 stage-0 同口径（`tools/stage0/qlm.py:7241` 的
+/// `((QlmSliceX){ (void*)(base), n })`）。赋值 / 返回 / 字段初始化不做隐式
+/// 转换：数组→切片不是值拷贝能表达的，qlmc 对那几处本来就编译期拒绝。
+///
+/// 与 `_lower_slice_of`（显式 `slice_of(a)`）的差别只是**接受任意数组
+/// lvalue**：那一条要求实参必须是数组变量（零拷贝语义的显式承诺），这里
+/// 走 `_addr_of`，`f(st.arr)` / `f(m[i])` 与临时区域同样成立。
+/// 长度取**编译期数组长度**（`_ty_arr_len`）——整数组视图不可能越界，
+/// 不需要 `_lower_slice` 那两条运行期检查。
+///
+/// 生命周期：视图头是**调用方帧**里的临时聚合，只在本次调用期间需要；
+/// 与 `a[lo..hi]` 的临时头同源。被调方按聚合形参既有语义拷进自己的帧。
+fn _lower_arr_view(fc: FnCtx, nid: int) -> int {
+    let aty = _ty_of_expr(fc, nid)
+    let elem = _ty_elem(aty)
+    let base = _addr_of(fc, nid)
+    let n = _map_const(fc, _ty_arr_len(aty))
+    let ty = TY_SLICE + elem
+    let v = _new_var(fc, -1, ty)
+    let va = _vnew(fc)
+    fc.vty.set(va, TY_INT)
+    _ir_emit(fc, OP_ADDRV, va, 0, 0, -fc.vloc.get(v) - 1)
+    _ir_emit(fc, OP_STORE, 0, va, base, 8)
+    let la = _vnew(fc)
+    fc.vty.set(la, TY_INT)
+    _ir_emit(fc, OP_ADDRF, la, va, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, la, n, 8)
     fc.vty.set(va, ty)
     return va
 }
