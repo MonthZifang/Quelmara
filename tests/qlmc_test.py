@@ -705,6 +705,22 @@ CASES = [
     # 带注解与不带注解两条路，重点是不带注解的那几条 —— 旧 qlmc 会静默
     # 打印 1 / 指针 / f64 位模式，只有两侧逐字节差分能抓。
     ("tyinfer_gaps", "tests/selfhost/s115_tyinfer_gaps.qma"),
+    # ---- BACKLOG B-diff（bl3）：6 条"已有夹具、未进 CASES"的根测试 ----
+    #
+    # 形状与 v4.254（s51_fs 从未注册）/ v4.256（13 条只在 stage-0 轨道）同一个：
+    # 夹具存在、只被 `run_win_tests.py`（stage-0 的 PE 回归）引用，于是
+    # stage-0 vs qlmc 的差分门禁对它们全盲 —— 这正是 B-diff 清单要收的口子。
+    #
+    # 注册前逐条跑过 `tools/dev/diff_sweep.py`（四格：stage-0 PE / qlmc PE /
+    # stage-0 ELF / qlmc ELF）：stdout + rc 全一致；三条负向夹具的 fail-fast
+    # 诊断在两侧也逐字节相同，且 qlmc 产物每次运行确定性一致。所以是
+    # **纯扩覆盖**，不引入新红；红了就说明有真分叉。
+    ("array_bounds", "tests/array_bounds.qma"),   # 切片下标越界 → rc=1 + 诊断
+    ("dbg", "tests/dbg.qma"),
+    ("dbg2", "tests/dbg2.qma"),
+    ("divmod", "tests/divmod.qma"),               # 正负数除法/取模截断语义
+    ("map_bounds", "tests/map_bounds.qma"),       # 缺键 fail-fast → rc=1 + 诊断
+    ("str_bounds", "tests/str_bounds.qma"),       # str 下标越界 → rc=1 + 诊断
 ]
 
 
