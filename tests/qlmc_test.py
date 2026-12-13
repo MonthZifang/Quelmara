@@ -724,6 +724,7 @@ CASES = [
     # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）与尾调用返回 0
     # 两条 s_* 夹具也只有 stage-0 轨道在跑；四格实测全一致后注册。
     ("lcg_branch", "tests/s_lcg_branch_sound.qma"),
+    ("tail_ret0", "tests/s_tail_ret0.qma"),       # 尾调用返回 0 的 IR 形态
 ]
 
 
