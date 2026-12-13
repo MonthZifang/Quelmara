@@ -586,6 +586,13 @@ CASES = [
     # setsockopt。判据是 loopback 真发真收 + 0 长度包 + 超时返回空串，
     # PE/ELF 两侧 stdout 逐字节相同 —— 只有"真发出去"才能打出 4/ping。
     ("udp_loopback", "tests/selfhost/s107_udp_loopback.qma"),
+    # v4.323：**ELF 后端的 IPv4/IPv6 TCP 裸 syscall**（客户端 + 服务端）。
+    # 修前 qlmc ELF 没有 tcp_* 内建（全部撞 IAT 发射期门禁）；本版补
+    # socket/connect/accept/sendto/recvfrom/bind/listen/getpeername/poll/
+    # setsockopt/close。判据是同一进程内 listen+connect+accept 会合、双向
+    # 往返、零拷贝收发（tcp_send_n / tcp_send_n_to）、接收超时返回空串，
+    # PE/ELF 两侧 stdout 逐字节相同 —— 只有真发真收才能打出 ping/pong。
+    ("tcp_loopback", "tests/selfhost/s108_tcp_loopback.qma"),
     # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
     # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
     # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
@@ -1236,6 +1243,71 @@ def main():
     else:
         bad(f"irdump --target elf 不符：CALLIAT={n_iat} nums={sorted(nums)}"
             f"（应 CALLIAT=0 且含 {sorted(need)}）")
+
+    # ---- v4.323：ELF TCP 内建的正例 + IR 层证据 ----
+    #
+    # 与 UDP 同一纪律：**"编得过"不算数**，要机器可验证"真走裸 syscall"。
+    # 这里只做编译期/IR 期断言（qlmc_test 在 Windows CI 上也跑，不能 execve
+    # ELF）；ELF 产物的运行时逐字节差分由 `tests/elf_diff.py` 的
+    # `tcp_loopback` 用例负责。
+    print("== ELF TCP：std/net 编得过 / IR 无 CALLIAT + syscall 号 ==")
+    for rel in ("std/net.qma",           # tcp_listen/listen6/connect/send/recv...
+                "std/net/addr.qma"):     # tcp_peer_raw（peer_ip / peer_port）
+        out = os.path.join(BUILD, "tcp_lib_" + os.path.basename(rel) + ".bin")
+        if os.path.exists(out):
+            os.remove(out)
+        r = subprocess.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
+                                                "-lib", "--target", "elf",
+                                                "-o", out],
+                           cwd=ROOT, capture_output=True, text=True)
+        have = os.path.exists(out)
+        if r.returncode == 0 and have:
+            ok(f"{rel} -lib --target elf：rc=0 有产物（ELF TCP 内建生效）")
+        else:
+            bad(f"{rel} -lib --target elf 应成功：rc={r.returncode} "
+                f"artifact={have} {(r.stdout + r.stderr)[-160:]!r}")
+
+    def _elf_ir_probe(tag, src, need):
+        """irdump --target elf：CALLIAT 必须 0，SYSCALL 号集合必须含 need。"""
+        r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, "main",
+                                                "--target", "elf"],
+                           cwd=ROOT, capture_output=True, text=True)
+        ir = r.stdout or ""
+        n = len([ln for ln in ir.splitlines() if "CALLIAT" in ln])
+        got = set()
+        for ln in ir.splitlines():
+            toks = ln.split()
+            if len(toks) < 3 or toks[1] not in ("SYSARG", "SYSCALL") or "imm=" not in ln:
+                continue
+            try:
+                v = int(ln.rsplit("imm=", 1)[1].split()[0])
+            except (ValueError, IndexError):
+                continue
+            if toks[1] == "SYSCALL":
+                got.add(v & 0xFFFF)
+        if n == 0 and need.issubset(got):
+            ok(f"irdump --target elf（{tag}）：CALLIAT=0 且 SYSCALL 含 "
+               f"{sorted(need)}（真裸 syscall）")
+        else:
+            bad(f"irdump --target elf（{tag}）不符：CALLIAT={n} "
+                f"nums={sorted(got)}（应 CALLIAT=0 且含 {sorted(need)}）")
+
+    # ① 四格夹具：listen/connect/accept/send/recv/recv_to/send_n/send_n_to/
+    #    close 用到的 syscall 号一个不少（socket 41 / connect 42 / accept 43 /
+    #    sendto 44 / recvfrom 45 / bind 49 / listen 50 / poll 7 /
+    #    setsockopt 54 / close 3）。
+    _elf_ir_probe("s108", os.path.join(ROOT, "tests/selfhost/s108_tcp_loopback.qma"),
+                  {3, 7, 41, 42, 43, 44, 45, 49, 50, 54})
+    # ② `tcp_peer_raw`（getpeername 52）**放不进四格夹具**：stage-0 的 native
+    #    后端把它发成 winapi getpeername（Linux 上编不出），四格无法对齐。
+    #    所以单独用一条 IR 探针钉住它；运行期证据见 v4.323 CHANGELOG。
+    _elf_ir_probe("peer_raw", _write_snip(
+        "v4323_tcp_peer_ir",
+        "fn main() {\n"
+        "    let fd = tcp_connect(\"127.0.0.1\", 9)\n"
+        "    let raw = tcp_peer_raw(fd)\n"
+        "    print(len(raw))\n"
+        "}\n"), {41, 42, 52})
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)

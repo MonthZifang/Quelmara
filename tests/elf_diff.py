@@ -23,13 +23,15 @@ qlmc_test.py。v4.271 起由 `.github/workflows/ci.yml` 的 `elfdiff` job 调用
 
 ## 已知红（`--allow-known-red`，CI 用）
 
-有**两条已登记的能力缺口**，在缺口修好前会稳定 FAIL。CI 用
-`--allow-known-red` 把它们记为 KNOWN-RED、不计失败；**但如果哪天它们通过了，
-会记 `[FIXED]` 并 FAIL** —— 棘轮：豁免清单必须跟着现实走，不能变成黑洞
-（与本仓 `check_cases.py` 的 HELPER_OK、`qlmc_coverage.py` 的
-PLATFORM_SPECIFIC 同一条纪律）。
+v4.322 之前有两条**网络**能力缺口（`sendtimeout` / `tcp_connect_fail`）：
+qlmc 的 `--target elf` 没有网络能力、撞 IAT 发射期门禁。**v4.323 补完
+ELF 的 TCP 裸 syscall 后两条都已转绿**（实测 `PASS=2`），条目按棘轮删掉。
+表里只剩 `s22_f64print`（ELF 没有运行时 strtod，与网络无关）：
 
-不用 `--allow-known-red` 时（本地手动跑）这两条仍然是 FAIL，提醒"现状是有红的"。
+CI 用 `--allow-known-red` 把表里的用例记为 KNOWN-RED、不计失败；**但如果
+哪天它们通过了，会记 `[FIXED]` 并 FAIL** —— 棘轮：豁免清单必须跟着现实走，
+不能变成黑洞（与本仓 `check_cases.py` 的 HELPER_OK、`qlmc_coverage.py` 的
+PLATFORM_SPECIFIC 同一条纪律）。
 
 ## CASES 来源（v4.271 修）
 
@@ -68,21 +70,9 @@ KNOWN_RED = {
         "（stage-0 native 有运行时解析）。属**既有能力缺口**，见 docs/07-gaps §4.6b。",
         "07-gaps §4.6b",
     ),
-    "sendtimeout": (
-        "qlmc 的 `--target elf` 没有网络能力：`t167_sendtimeout.qma` 里的 "
-        "`tcp_send_n_to` 会撞 IAT 发射期门禁、**编译期拒绝**（与 `tcp_connect_fail` 同因）；"
-        "stage-0 native 有 POSIX 分支所以编得过 → 记「能力分叉」。"
-        "v4.294 把该夹具注册进 `CASES` 后才被 `elf_diff` 看见（它按 `CASES` 取用例），"
-        "属**既有能力缺口**，不是新回归。",
-        "07-gaps §7.61（ELF 网络能力缺口）",
-    ),
-    "tcp_connect_fail": (
-        "qlmc 的 `--target elf` 没有网络能力：`tcp_connect` 会撞 v4.236 的 IAT "
-        "发射期门禁、**编译期拒绝**（槽 19 = WSAStartup）；stage-0 native 有 POSIX "
-        "分支所以编得过 → 记「能力分叉」。属**既有能力缺口**（第三阶段才做 ELF 网络），"
-        "v4.262 的 s83 夹具头注释已登记。",
-        "07-gaps §7.61（ELF 网络能力缺口）",
-    ),
+    # v4.323：`sendtimeout` / `tcp_connect_fail` 已删除 —— ELF 的 TCP 裸
+    # syscall 补齐后两条都 PASS（棘轮：已知红转绿必须删条目）。
+    # `tcp_connect_fail` 的判据现在是三格同 rc=1 + 同一条 stderr 消息。
 }
 
 
