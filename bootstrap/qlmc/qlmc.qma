@@ -17362,7 +17362,7 @@ fn _fail_iat_on_elf(slot: int) {
     _die(2)
 }
 
-fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
     let sub = ins.b
     let dloc = fc.vloc.get(ins.dst)
@@ -17427,7 +17427,7 @@ fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
-fn _emit_ir_case_stored(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // 值是 ins.dst（STORE* 不写寄存器，dst 槽空着）；CL 是最稳的 8 位寄存器。
     let mut isbyte = 0
     if op == OP_STORE8D || op == OP_STORE8X {
@@ -17507,7 +17507,7 @@ fn _emit_ir_case_ret(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
-fn _emit_ir_case_loadd(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_loadd(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // 一条搞定：`mov d, [base+disp]` / `mov d, [base+idx*8]`
     // （LOAD8* 是 `movzx d, byte [...]`）。原来要 lea+mov+mov 三条算地址。
     let dloc = fc.vloc.get(ins.dst)
@@ -17576,7 +17576,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_BINI {
-        return _emit_ir_case_bini(fc, i, ins, code, op)
+        return _emit_ir_case_bini(fc, ins, code, op)
     }
     if op == OP_CSUBNS {
         // 抽成独立函数：`_emit_ir` 的帧已经贴着 `SLOT_TEMP` 上限，
@@ -18100,7 +18100,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOADD || op == OP_LOADX || op == OP_LOAD8D || op == OP_LOAD8X {
-        return _emit_ir_case_loadd(fc, i, ins, code, op)
+        return _emit_ir_case_loadd(fc, ins, code, op)
     }
     if op == OP_LOAD8I {
         // dst = 零扩展 [a + b]（SIB scale=0 即 ×1）
@@ -18145,7 +18145,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
-        return _emit_ir_case_stored(fc, i, ins, code, op)
+        return _emit_ir_case_stored(fc, ins, code, op)
     }
     if op == OP_DIVC {
         _emit_divc(fc, code, ins, i)
