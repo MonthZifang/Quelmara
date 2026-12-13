@@ -5566,9 +5566,10 @@ const ELF_EHDR = 64              // ELF64 头长度
 const ELF_PHDR = 56              // 程序头长度
 const ELF_ENTRY_OFF = ELF_EHDR + ELF_PHDR   // 代码起点（= 0x78）
 const ELF_TEXT_RVA = ELF_ENTRY_OFF
-// v5.21（A64-0）：ELF `e_machine`。容器写入器**只实现 x86-64**（见 `build_elf`
-// 的入口判据）；183 先作为参数铺好，A64-1 才真正往里填 AArch64 的入口/
-// 重定位（ADRP+ADD 两字窗口、B imm26 / B.cond imm19）。
+// v5.21（A64-0）：ELF `e_machine`。v5.22（A64-C）起 `build_elf` 两个都认：
+// 62 = x86-64（ET_EXEC / p_align 4 KB），183 = aarch64（ET_DYN / p_align 16 KB）。
+// 选哪个由 `_cur_e_machine()` 从 arch 轴算出来；指令发射仍受 `_emit_fn_a64`
+// stub 拦截，所以容器可用 ≠ 产品可用。
 const EM_X86_64 = 0x3E
 const EM_AARCH64 = 0xB7
 
@@ -8396,8 +8397,9 @@ fn _set_arch(a: int) {
 
 /// 当前架构对应的 ELF `e_machine`。
 ///
-/// v5.21（A64-0）：只给容器层用。`build_elf` 本版只实现 x86-64，
-/// 返回值 183 会在那里被明确拒绝（见它的入口判据）。
+/// v5.21（A64-0）：只给容器层用（把 arch 轴翻译成机器号）。
+/// v5.22（A64-C）：`build_elf` 已经两个值都实现 —— 62 → ET_EXEC/4 KB，
+/// 183 → ET_DYN/16 KB。**本函数只管"选哪个"**，能不能发射是另一道闸。
 fn _cur_e_machine() -> int {
     if _cur_arch() == ARCH_A64 {
         return EM_AARCH64
@@ -32947,25 +32949,33 @@ fn _write_segname(blob: vec[int], s: str) {
 
 /// ELF64 容器写出器。
 ///
-/// v5.21（A64-0）：`e_machine` 变成**参数**（以前硬编码 0x3E），这样 A64-1
-/// 接容器时不用再动签名。但**本版只实现 x86-64**：其余值在入口就明确拒绝。
+/// v5.21（A64-0）：`e_machine` 变成**参数**（以前硬编码 0x3E），这样容器层
+/// 可以按 arch 分叉而不用反复改签名。当时入口只放 x86-64 过。
 ///
-/// 为什么拒绝而不是"先写个 e_machine=183 的头上去"：ELF 的机器码、入口、
-/// 重定位（现在是 rel32 / RIP 相对）全部是 x86-64 形状，换个 machine 字段
-/// 只会产出"头说 AArch64、体是 x86"的文件 —— 那是**静默错码**，比报错坏得多
-/// （同 `--target macho` 的 v4.306 结论）。A64-1 会在这里按 arch 分叉：
-/// 入口 0x400078 不变，但 rel32 回填要换成 ADRP+ADD 两字窗口与 imm26/imm19。
+/// v5.22（A64-C）：**真正实现第二个架构**。机器相关的三个字段按 `e_machine`
+/// （`_cur_e_machine()` 由 arch 轴算出来）分叉，互不牵连：
+///
+/// | 字段 | x86-64 | aarch64 |
+/// |---|---|---|
+/// | `e_machine` | 62 | **183** |
+/// | `e_type` | `ET_EXEC`(2) | **`ET_DYN`(3)**（PIE；Android 5.0+ 要求） |
+/// | `p_align` | `0x1000` | **`0x4000`**（16 KB 页；Android 15+ 要求） |
+///
+/// 入口 / 基址 / 单 PT_LOAD 布局**不变**（`ELF_BASE + ELF_ENTRY_OFF`）：
+/// ET_DYN 下 `e_entry` 与 `p_vaddr` 都是链接期口径，加载器统一加 load_bias
+/// （实证见 `docs/handoff/A64-PIE-MIGRATION.md` §1 的 A4/A5 与 §2）。
+///
+/// **本函数只写容器，不负责"这个目标能不能发射"**：`_emit_fn_a64` 仍是
+/// rc=2 的 stub 时，产品路径在调用本函数**之前**就拒绝 `--target arm64`
+/// （见 main 里的第二道闸）。空 AArch64 头只由 `qlmc a64-elf-selftest`
+/// 直接调用本函数生成（容器级自检，见 `tests/a64_elf_container_test.py`）。
 fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
              blob: vec[int], e_machine: int) -> int {
-    if e_machine != EM_X86_64 {
-        // 这道闸是**第二道**：第一道在 `_emit_fn`（arch==A64 → stub → _die）。
-        // 保留它是因为"没有函数可发射"的源（`-lib` 的纯常量模块）根本不会
-        // 走到 `_emit_fn`，只在容器这一层才会露出 —— 少了这道闸，那种源
-        // 会写出一个 x86 容器冒充 arm64。
-        eprint("qlmc: build_elf 只实现 e_machine=" + EM_X86_64.to_str() +
-               "（本次要 " + e_machine.to_str() + "）")
-        eprint("       --target arm64 在 A64-0 只落地了 arch 轴骨架，")
-        eprint("       AArch64 容器与重定位层尚未实现（A64-1），不产出任何文件。")
+    if e_machine != EM_X86_64 && e_machine != EM_AARCH64 {
+        // 走到这里说明**机器号本身**不认识（不是"发射层没实现"）：那是
+        // 调用方传错了，直接报错，绝不写出半成品。
+        eprint("qlmc: build_elf 不认识的 e_machine=" + e_machine.to_str() +
+               "（只支持 " + EM_X86_64.to_str() + " / " + EM_AARCH64.to_str() + "）")
         _die(2)
     }
     let text_len = len(code)
@@ -32982,8 +32992,14 @@ fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
     _b(blob, 1)                      // EI_VERSION = EV_CURRENT
     _b(blob, 0)                      // EI_OSABI = SYSV
     _zero(blob, 8)                   // EI_PAD
-    _w16(blob, 2)                    // e_type = ET_EXEC
-    _w16(blob, e_machine)            // e_machine（参数；本版只实现 EM_X86_64）
+    // v5.22（A64-C）：aarch64 必须是 PIE（ET_DYN）；x86-64 保持 ET_EXEC。
+    // 两条口径分开写死，改一边绝不带另一边 —— x86 产物逐字节不变是硬门禁。
+    if e_machine == EM_AARCH64 {
+        _w16(blob, 3)                // ET_DYN（PIE，Android 5.0+ 要求）
+    } else {
+        _w16(blob, 2)                // ET_EXEC（x86-64 现状，不动）
+    }
+    _w16(blob, e_machine)            // e_machine（62 / 183，由 arch 轴选）
     _w32(blob, 1)                    // e_version
     _w64(blob, ELF_BASE + ELF_ENTRY_OFF)   // e_entry
     _w64(blob, ELF_EHDR)             // e_phoff
@@ -33003,7 +33019,13 @@ fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
     _w64(blob, ELF_BASE)             // p_paddr
     _w64(blob, total)                // p_filesz
     _w64(blob, memsz)                // p_memsz（> filesz 的部分内核补零）
-    _w64(blob, 0x1000)               // p_align
+    // v5.22（A64-C）：aarch64 按 16 KB 页声明对齐（Android 15+ 要求）；
+    // x86-64 保持 stage-0 的 4 KB 口径。
+    if e_machine == EM_AARCH64 {
+        _w64(blob, 0x4000)           // 16 KB 页
+    } else {
+        _w64(blob, 0x1000)           // 4 KB 页（x86-64 现状，不动）
+    }
     // ---- 代码 + 数据 ----
     let mut i = 0
     while i < text_len {
@@ -33176,6 +33198,35 @@ fn write_file(path: str, buf: vec[int]) -> int {
     return write_text(path, str_from_bytes(buf))
 }
 
+/// v5.22（A64-C）：**AArch64 ELF 容器自检** —— 只写 ehdr + phdr，不写代码。
+///
+/// 为什么要一条独立命令：发射层是 stub 时，产品路径必须继续拒绝
+/// `--target arm64`（第二道闸在 main 里，见 `build_elf` 前面的注释），
+/// 所以容器层没法从 `build` 走通。这条命令直接调 `build_elf`，让
+/// "容器头是否合法"在**没有 AArch64 发射器**时也能独立验证 ——
+/// `tests/a64_elf_container_test.py` 用 `readelf -h` 判 Machine/Type，
+/// 并直接解析 ehdr/phdr 判 e_machine=183 / ET_DYN / p_align=0x4000。
+///
+/// 参数：`-o <path>`（缺省 `build/a64_empty.elf`），其余忽略。
+fn _a64_elf_selftest(a: vec[str]) {
+    let mut out = "build/a64_empty.elf"
+    let mut i = 1
+    while i < len(a) {
+        if a[i] == "-o" && i + 1 < len(a) {
+            out = a[i + 1]
+            i = i + 1
+        }
+        i = i + 1
+    }
+    let code = vec[int].new(1)
+    let rdata = vec[int].new(1)
+    let blob = vec[int].new(256)
+    let total = build_elf(code, rdata, 0, blob, EM_AARCH64)
+    let _ok = write_file(out, blob)
+    print("[qlmc] 空 AArch64 ELF 容器 -> " + out + " (" + len(blob).to_str() +
+          " 字节, ehdr+phdr=" + total.to_str() + ")")
+}
+
 // ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
@@ -33247,7 +33298,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -34056,6 +34107,12 @@ fn main() {
         _a64_selftest()
         return
     }
+    // A64-C：AArch64 ELF **容器**自检（不是 IR→A64 发射）。产品路径仍然
+    // 拒绝 --target arm64；这条命令只写 ehdr+phdr，给容器头一个独立判据。
+    if a[0] == "a64-elf-selftest" {
+        _a64_elf_selftest(a)
+        return
+    }
     if len(a) < 2 {
         _usage()
         _die(2)
@@ -34669,6 +34726,24 @@ _gen_memcmp(ctx)
     while fi < nfunc {
         resolve_fn(ctx, arb, fi, fnpos.get(fi), rdata_rva, real_bss, iat, text_base)
         fi = fi + 1
+    }
+
+    // v5.22（A64-C）：**第二道闸**。容器层已经能写 AArch64 头，但发射层
+    // 仍是 `_emit_fn_a64` 的 rc=2 stub。
+    //
+    // 有函数的源在第一道闸（`_emit_fn_a64`）就退出了；这里兜住"一个函数都
+    // 没有"的源（`-lib` 的纯常量模块）—— 少了这道闸，它会一路走到
+    // `build_elf` 并写出一个没有代码的 arm64 容器，等于给"能编 arm64"
+    // 一个假成功信号（A64-0 handoff 里记的正是这个形态）。
+    //
+    // 空 AArch64 容器只由 `qlmc a64-elf-selftest` 直接调 `build_elf` 生成，
+    // 不经过这里的 arch 轴（容器自检，见 tests/a64_elf_container_test.py）。
+    if _cur_arch() == ARCH_A64 {
+        eprint("qlmc: --target arm64 的发射层尚未实现（A64-0 stub 未变；A64-C 只完成 ELF 容器）")
+        eprint("       容器头可以写（e_machine=183 / ET_DYN / p_align=0x4000），")
+        eprint("       但 AArch64 指令发射、帧/ABI 与运行库属于 A64-1 后半..A64-4，")
+        eprint("       明确不产出文件。空容器自检：qlmc a64-elf-selftest -o <out>")
+        _die(2)
     }
 
     let blob = vec[int].new(8192)
