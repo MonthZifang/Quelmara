@@ -13202,9 +13202,24 @@ fn _rebuild_temp_ends(fc: FnCtx) {
         let mut en = last.get(v)
         if pos.get(v) > en { en = pos.get(v) }
         if en > fc.vend.get(v) { fc.vend.set(v, en) }
+        // v4.296：**单定义标量临时值的区间必须从"真正的定义点"起算** ——
+        // 以前这里要求 `pos >= vstart` 才收缩，于是"把定义**提前**"的优化
+        // （`_opt_mod_fuse` 的 `MOV qdst, qnew`、以及任何把 def 往前挪的 pass）
+        // 会让 vstart 停在 `_vnew` 时的旧末尾位置，区间比真实活跃范围**晚**
+        // 开始 → 分配器把该寄存器提前分给别的临时值 → 静默算错。
+        //
+        // 实测（v4.296，t64_math / t22 类表达式）：
+        //   `((48 + m/10) << 40) | ((48 + m%10) << 48)`（m 是运行期值）
+        //   MOD 融合把 `MOV v12, v16` 提前到 IR[6]，但 vstart[v12] 还是 11，
+        //   于是 IR[7] 的 `CONST v8, 48` 拿到同一个 R9 → v12 被覆盖 →
+        //   `2026-12-13` 打成 `2026-b2-13`（差 49<<40，正好是重复的项）。
+        //
+        // 单定义 + 单块 + 非 pinned 的标量，活跃区间就是 [定义点, 最后读]，
+        // 与"这个 vreg 是 lowering 建的还是优化器插的"无关。往前收缩只会
+        // 让区间**变大**（更保守），不会漏掉任何真实使用。
         if fc.vpin.get(v) == 0 && defs.get(v) == 1 && block.get(v) >= 0 &&
            _ty_is_agg(fc.vty.get(v)) == 0 && fc.vty.get(v) != TY_F64 &&
-           pos.get(v) >= fc.vstart.get(v) {
+           pos.get(v) >= 0 {
             fc.vstart.set(v, pos.get(v))
             fc.vend.set(v, en)
         }

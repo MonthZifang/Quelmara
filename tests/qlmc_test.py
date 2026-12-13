@@ -576,6 +576,18 @@ CASES = [
     # 两条各一个夹具：fail-fast 会退出进程，两个失败点不能放同一程序。
     ("read_text_fail", "tests/selfhost/s100_read_text_fail.qma"),
     ("write_text_fail", "tests/selfhost/s101_write_text_fail.qma"),
+    # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
+    # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
+    # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
+    # 提前分给别的临时值 → `((48+m/10)<<40) | ((48+m%10)<<48)` 静默多算 49<<40
+    # （t64_math 的时间戳把月份 12 打成 "b2" 就是这个）。**必须是差分用例**：
+    # 单侧看不出错，只有逐字节比对才抓得到；本夹具用运行期值，避开常量折叠。
+    ("interval_hoist", "tests/selfhost/s98_interval_hoist.qma"),
+    # v4.296：`cases_cover` 扫出的**干净**可差分夹具（PE + ELF 两格都逐字节
+    # 一致），登记进来把覆盖缺口真正关上（清单 120 → 118）。
+    ("t27_str", "tests/t27_str.qma"),
+    ("t34_vec", "tests/t34_vec.qma"),
+    ("t75_utf8", "tests/t75_utf8.qma"),
 ]
 
 
