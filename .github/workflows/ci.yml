@@ -172,6 +172,17 @@ jobs:
           python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
             --target win -o build/qlmc.exe
 
+      # std 的 60 个可编模块由一条门禁统一保护（v5.24 实测 60/14；见
+      # docs/BACKLOG.md §3）。放在本 job：只有这里同时具备**新构建的**
+      # build/qlmc.exe 与 wine —— `linux`/`windows` job 都不构建 qlmc。
+      # 60 个必过项任何回归都红；`--max-gap 14` 只给 14 个已声明缺口
+      # （PRE-A 的 @ffi 闭包 / f64 与 math 无运行时 strtod / net/udp6）
+      # 做棘轮基线，新增到 15 个就红。
+      - name: std ELF lib 覆盖门禁（60 必过 / 14 已声明，棘轮）
+        run: |
+          python tools/dev/check_std_elf_lib.py --self-test
+          python tools/dev/check_std_elf_lib.py --strict --max-gap 14
+
       - name: ELF 运行时差分（stage-0 native vs qlmc ELF）
         run: python tests/elf_diff.py --allow-known-red
 
