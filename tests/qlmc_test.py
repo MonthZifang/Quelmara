@@ -2182,6 +2182,44 @@ def main():
             print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms"
                   f"（含 {370} ms 量级的进程创建税，见 06-status §3.25）")
 
+    # ---- v5.13：args() / arg(i)（§7.52）----
+    #
+    # 7.52 的返回类型部分 v4.302 已收口（两侧都 `[]str`）；剩下的分叉是
+    # qlmc **没有 `arg(i)` 内建**（t29 在 qlmc 侧编译期就挂）。v5.13 加了
+    # 预置 `_qlm_arg_impl(i)` = `args()[i]`，越界交给切片的运行期检查。
+    # 这里钉成功路径：两侧都编得过、带同一组参数跑出同一份 stdout。
+    print("== args() / arg(i)：带命令行参数两侧逐字节（§7.52） ==")
+    args_src = os.path.join(BUILD, "args_gate.qma")
+    with open(args_src, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                "    print(len(args()).to_str())\n"
+                "    print(arg(0))\n"
+                "    print(arg(1))\n"
+                "}\n")
+    a0 = os.path.join(BUILD, "args_gate_s0.exe")
+    a1 = os.path.join(BUILD, "args_gate_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", args_src, "--target", "win",
+                         "-o", a0], capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", args_src, "-o", a1],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        p0 = subprocess.run(_exe_runner(a0) + ["alpha", "beta"],
+                            capture_output=True)
+        p1 = subprocess.run(_exe_runner(a1) + ["alpha", "beta"],
+                            capture_output=True)
+        want = b"2\nalpha\nbeta\n"
+        if p0.stdout == want and p1.stdout == want and p0.returncode == 0 \
+                and p1.returncode == 0:
+            ok("args()/arg(i) 两侧一致：len=2 / alpha / beta")
+        else:
+            bad(f"args()/arg(i) 输出不符：期望 {want!r}，"
+                f"stage0={p0.stdout!r}(rc={p0.returncode}) "
+                f"qlmc={p1.stdout!r}(rc={p1.returncode})")
+    else:
+        bad(f"args()/arg(i) 编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
+            f"stderr={r1.stderr[-160:]!r}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")

@@ -7883,6 +7883,10 @@ fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
             return TY_SLICE + TY_STR
         }
+        // v5.13（收 §7.52）：`arg(i)` 的返回类型是 str（预置 `_qlm_arg_impl`）。
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "arg" {
+            return TY_STR
+        }
         return 0 - 1
     }
     if nd.op == E_METHOD {
@@ -10156,6 +10160,10 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         // `TY_SLICE + TY_STR` 里，不需要 `_vtypes_str` 的 parse 期预登记。
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
             return TY_SLICE + TY_STR
+        }
+        // v5.13（收 §7.52）：`arg(i)` 的返回类型是 str（预置 `_qlm_arg_impl`）。
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "arg" {
+            return TY_STR
         }
     }
     if nd.op == E_BIN {
@@ -22203,6 +22211,7 @@ fn _builtin_arity(bn: str) -> int {
     if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
     if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
     if bn == "heap_set_limit_mb" { return 1 }
+    if bn == "arg" { return 1 }
     // 2 参
     if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
     if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
@@ -22328,6 +22337,64 @@ fn _bi_args(fc: FnCtx, fi: int) -> int {
     return d
 }
 
+/// `arg(i)` 的分支体（v5.13，收 §7.52）。
+///
+/// 语义与 stage-0 逐条对齐：`arg(i)` == `args()[i]`，返回 str；下标越界由
+/// 切片的运行期检查 fail-fast（`quelmara: index out of bounds (fail-fast)`），
+/// 与 stage-0 的 `emit_bounds` 同一句。实现在预置源码 `_qlm_arg_impl` 里
+/// （`let a = args(); return a[i]`），这里只负责发一次普通调用 ——
+/// `_lower_builtin` 贴着 416 槽上限，不能内联展开。
+fn _bi_lower_arg(fc: FnCtx, nd: Node) -> int {
+    if nd.b < 0 {
+        eprint("qlmc: arg(i) 需要且只需要一个下标")
+        _die(2)
+    }
+    let mut aimpl = -1
+    let mut ni = 0
+    while ni < len(fc.names) {
+        if fc.names.get(ni) == "_qlm_arg_impl" {
+            aimpl = ni
+        }
+        ni = ni + 1
+    }
+    if aimpl < 0 {
+        eprint("qlmc: 内部错误：arg 预置实现缺失")
+        _die(2)
+    }
+    let fi = _fn_index(fc, aimpl)
+    if fi < 0 {
+        eprint("qlmc: 内部错误：arg 预置实现未注册为函数")
+        _die(2)
+    }
+    let fret = fc.fns.get(fi).ret_t
+    let mut argbase = 0
+    let mut sret = 0
+    if _ty_is_agg(fret) {
+        let tmp = _new_var(fc, -1, fret)
+        let sa = _vnew(fc)
+        fc.vty.set(sa, TY_INT)
+        _ir_emit(fc, OP_ADDRV, sa, 0, 0, -fc.vloc.get(tmp) - 1)
+        sret = _pin(fc, sa)
+        argbase = 1
+    }
+    let iv = _lower_expr(fc, nd.b)
+    let vals = vec[int].new(2)
+    vals.push(iv)
+    let stk = _emit_call_args(fc, vals, argbase)
+    if sret != 0 {
+        _ir_emit(fc, OP_ARG, 0, sret, 0, 0)
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, fret)
+    _ir_emit(fc, OP_CALL, d, 0, 0, fi)
+    _emit_call_free(fc, stk)
+    if _ty_is_agg(fret) {
+        fc.vty.set(sret, fret)
+        return sret
+    }
+    return d
+}
+
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let bn = fc.names.get(nd.a)
     // v4.267：实参个数统一校验（一处收口；表在 `_builtin_arity` 里）。
@@ -22418,6 +22485,11 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     if bn == "args" && _fn_index(fc, nd.a) < 0 {
         return _bi_lower_args(fc, nd)
+    }
+    // v5.13（收 §7.52）：`arg(i)` —— 与 stage-0 同口径：等价于 `args()[i]`，
+    // 越界 fail-fast（"index out of bounds"）由切片的运行期检查负责。
+    if bn == "arg" && _fn_index(fc, nd.a) < 0 {
+        return _bi_lower_arg(fc, nd)
     }
     // ---- 内存 ----
     if bn == "mem_alloc" {
@@ -31916,7 +31988,7 @@ fn _is_blank(c: int) -> bool {
 /// `args` 这个名字要留给"识别触发点"：用户写 `args()` 时，
 /// `_lower_builtin` 把它改写成对 `_qlm_args_impl()` 的调用。这样用户自己
 /// 定义 `fn args()` 也不撞（那时 `_fn_index` 能找到，走用户函数）。
-const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> []str {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out[0..len(out)]\n}\n"
+const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> []str {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out[0..len(out)]\n}\nfn _qlm_arg_impl(i: int) -> str {\n    let a = _qlm_args_impl()\n    return a[i]\n}\n"
 
 /// ELF 侧的 `args()` 预置实现（v4.235）。
 ///
@@ -31934,7 +32006,7 @@ const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdli
 /// 直接读 bss：`.bss` 的地址只有 `OP_BSSADDR` 能算，而那是编译器内部
 /// opcode，用户源码写不出来。做成内建正好 —— 它们不是给用户用的，
 /// 名字带 `_qlm_` 前缀，也不在 `docs/02-language.md` 的内建表里。
-const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> []str {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out[0..len(out)]\n}\n"
+const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> []str {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out[0..len(out)]\n}\nfn _qlm_arg_impl(i: int) -> str {\n    let a = _qlm_args_elf()\n    return a[i]\n}\n"
 
 /// 把预置源码 lex 出来的 token **前置**拼进目标流（v3.56）。
 ///
@@ -31988,7 +32060,7 @@ fn _toks_use_args(toks: vec[Tok]) -> int {
     let mut i = 0
     while i + 1 < len(toks) {
         let t = toks.get(i)
-        if t.k == T_NAME && t.s == "args" {
+        if t.k == T_NAME && (t.s == "args" || t.s == "arg") {
             // 后面必须紧跟 `(`（排除 `args_x` 这类同前缀名字）
             let nx = toks.get(i + 1)
             if nx.k == T_PUNCT && nx.n == P_LPAREN {

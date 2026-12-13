@@ -3911,7 +3911,26 @@ $ git log -S_opt_flag_loop --oneline -- bootstrap/qlmc/qlmc.qma
 qlmc 硬编码成 **`vec[str]`**。见下一条（§7.52）。
 
 
-### 7.52 🟡 待修（v4.250 登记）：`args()` 的返回类型两侧不一致
+### 7.52 ✅ 已修（v5.13）：`args()` 的返回类型两侧不一致
+
+#### 收口（v5.13）
+
+- **返回类型**：v4.302 已按 v4.253 的实测把 qlmc 的 `ARGS_PRELUDE` /
+  `ARGS_PRELUDE_ELF` 都改成 `-> []str`（`return out[0..len(out)]`），
+  `_ty_of_expr` / `_ty_annot_actual` 的 `args` 特判返回 `TY_SLICE + TY_STR`。
+  越界消息两侧实测都是 `quelmara: index out of bounds (fail-fast)`。
+- **`arg(i)`**：v5.13 补齐 qlmc 侧的内建（此前只有 stage-0 有，t29 在 qlmc
+  侧直接"未定义函数 arg"）。做法与 `args()` 同源：预置 `_qlm_arg_impl(i)`
+  = `let a = <args impl>(); return a[i]`，`_lower_builtin` 只发一次普通调用
+  （`_lower_builtin` 贴着 416 槽上限，不内联）；`_toks_use_args` 的注入开关
+  同时认 `args` / `arg`。
+- **门禁**：`tests/qlmc_test.py` 新增 args 段（带 `alpha beta` 两侧各跑一次，
+  逐字节比 `2\nalpha\nbeta\n` 的 stdout）；D03 的判据
+  `diff_sweep.py --dir tests --only args` 四格全 OK（t29 + t200）。
+- **复核**：`python3 tools/dev/diff_sweep.py --dir tests --only args
+  --qlmc build/qlmc.exe` → 8 格 ok / 0 分叉；`arg(99)` 两侧同文 fail-fast。
+
+#### 原始登记（v4.250）
 
 | 后端 | `args()` 返回 | 依据 |
 |---|---|---|
@@ -3969,10 +3988,9 @@ wine build/bootstrap/stage2.exe build <同一文件> --target elf -o /tmp/b
    stage-0 的 `args()` 返回的同样是切片（不可增长），所以**两侧口径仍然一致**；
    但需要确认有没有现有夹具对 `args()` 返值做 `push`（实测 t29/t200/s52 都没有）。
 
-**仍未做**：3 处改动牵涉 PE/ELF 两套预置 + `_lower_builtin`，属"两侧一起改"
-的类型收敛，值得单独一版 + 全门禁，不宜夹在别的改动里。
-修的方向**应当是把 qlmc 改成 slice**（native 是差分基准），
-而不是反过来改 native。
+**v5.13 已做**：按上面的方向把 qlmc 改成 slice（v4.302 落地返回类型，
+v5.13 补 `arg(i)`），PE/ELF 两套预置 + `_lower_builtin` 一起改，
+并加了 `tests/qlmc_test.py` 的 args 门禁。
 
 ### 7.53 ✅ 已修（v4.250）：IAT 名字表少一项，ws2_32 整组错位
 
