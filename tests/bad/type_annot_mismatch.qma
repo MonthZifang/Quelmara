@@ -1,0 +1,6 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// `let x: int = "hello"`：v5.8 起两侧都必须报类型错误（消息正文逐字一致）。
+fn main() {
+    let x: int = "hello"
+    print(x)
+}

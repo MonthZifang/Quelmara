@@ -23,6 +23,7 @@
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
+| 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) |
 
 ## 文档清单
 
@@ -45,6 +46,7 @@
 | `BACKLOG.md` | **800 项任务清单**：从 `std/` 模块表、`tests/` 文件表、`qlmc.qma` 内建名、`07-gaps` 条目、门禁清单、文档清单等真实枚举展开。执行规则=完成一项立刻派下一项、始终 5 路并行 | — |
 | `BACKLOG.md` | **原始 800 项**任务清单与逐项状态；只做可执行项 | 分类理由与取舍（读 BACKLOG-AUDIT） |
 | `BACKLOG-AUDIT.md` | 800 项**可执行性分类**（可直接执行/需要前置/太大/已过时/不可执行）、证据、改进建议 | 具体执行记录（读 BACKLOG / versions） |
+| `BACKLOG.md` | 800 项任务的枚举清单与派发顺序（v5.7） | 能力论证、实测数字（引用 06） |
 | `versions/vX.Y.Z/CHANGELOG.md` | 该版本的任务、改动、验证 | 当前状态口径 |
 
 ## 三条硬规则

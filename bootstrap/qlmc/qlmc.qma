@@ -7270,6 +7270,294 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v5.8：`let x: T = init` 的类型注解检查
+//
+// 判据与 stage-0 的 `Lower._check_type_annot` **逐字节同文**：
+//   error: line N: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）
+//
+// 为什么是独立函数（独立于 `_lower_stmt` / `_ty_of_expr`）：
+//   * `_lower_stmt` 的帧贴着 416 上限（§4.1）—— 检查只能在里面留一行调用；
+//   * `_ty_of_expr` 是"布局用"的类型推断，v5.8 审计发现它有已知漏项
+//     （E_BIN 的比较/字符串拼接、E_METHOD 的 str 方法、E_NUM 的 true/false、
+//     E_ARRLIT 的元素类型、接口装箱）。**本版不修 `_ty_of_expr`**（那是
+//     另一条根因），而是在这里做**只判"能确定"的保守分类**：拿不准就返回
+//     `-1`（AK_UNKNOWN）放行。宁可漏报，不能误报 —— 误报会把正确程序编不过。
+//
+// 放行的合法隐式转换（与 stage-0 同表）：
+//   * 任意整数宽度 ↔ int（存储点截断，v3.91 语义）；
+//   * int → f64（v4.246 `let x: f64 = <int 表达式>` 强制）；
+//   * int ↔ bool（0/1 当 bool 是既成写法，与 v3.31 `_check_arg_types` 同口径）；
+//   * 容器只比**类别**（vec/map/slice/array/chan/rc），不比元素类型；
+//   * `&T` 引用没有运行期标签 → 不查；`closure` 已有更具体的专项检查。
+// ---------------------------------------------------------------------------
+
+/// 注解/实际类型的**类别**（与 stage-0 `_annot_kind_of` 一一对应）。
+/// 负数 = 未知（不检查）。
+const AK_UNKNOWN = 0 - 1
+const AK_INT = 0
+const AK_F64 = 1
+const AK_BOOL = 2
+const AK_STR = 3
+const AK_AGG = 4      // struct / enum（比较用完整类型码）
+const AK_VEC = 5
+const AK_MAP = 6
+const AK_SLICE = 7
+const AK_ARRAY = 8
+const AK_CHAN = 9
+const AK_RC = 10
+const AK_CLOSURE = 11
+const AK_REF = 12
+
+fn _annot_kind(ty: int) -> int {
+    if ty == TY_INT { return AK_INT }
+    if ty == TY_F64 { return AK_F64 }
+    if ty == TY_BOOL { return AK_BOOL }
+    if ty == TY_STR { return AK_STR }
+    if ty == TY_BYTE { return AK_INT }
+    if ty >= TY_NARROW && ty <= TY_I32 { return AK_INT }
+    if ty >= TY_STRUCT && ty < TY_ENUM { return AK_AGG }
+    if ty >= TY_ENUM && ty < TY_VEC { return AK_AGG }
+    if ty >= TY_VEC && ty < TY_MAP { return AK_VEC }
+    if ty >= TY_MAP && ty < TY_SLICE { return AK_MAP }
+    // **顺序要紧**：TY_FN(0x30000) / TY_REF(0x40000) 夹在 TY_SLICE(0x20000)
+    // 与 TY_ARRAY(0x100000) 之间，先判它们，否则会被 slice 区间吃掉。
+    if ty >= TY_FN && ty < TY_REF { return AK_CLOSURE }
+    if ty >= TY_REF && ty < TY_REF + RTYPES_MAX { return AK_REF }
+    if ty >= TY_SLICE && ty < TY_FN { return AK_SLICE }
+    if ty >= TY_ARRAY { return AK_ARRAY }
+    return AK_UNKNOWN
+}
+
+/// struct 类型码的名字（只给消息与 `closure` 等价判断用）。
+fn _annot_st_name(fc: FnCtx, ty: int) -> str {
+    if ty >= TY_STRUCT && ty < TY_ENUM {
+        let si = ty - TY_STRUCT
+        return fc.names.get(fc.stt.get(1 + si * ST_STRIDE))
+    }
+    return ""
+}
+
+fn _annot_st_is(fc: FnCtx, ty: int, s: str) -> bool {
+    return _annot_st_name(fc, ty) == s
+}
+
+/// 类型码 -> 源码写法（注解一侧；只用于错误消息）。
+fn _annot_text(fc: FnCtx, ty: int) -> str {
+    if ty == TY_INT { return "int" }
+    if ty == TY_BOOL { return "bool" }
+    if ty == TY_STR { return "str" }
+    if ty == TY_VOID { return "void" }
+    if ty == TY_F64 { return "f64" }
+    if ty == TY_BYTE { return "byte" }
+    if ty == TY_U8 { return "u8" }
+    if ty == TY_U16 { return "u16" }
+    if ty == TY_U32 { return "u32" }
+    if ty == TY_I8 { return "i8" }
+    if ty == TY_I16 { return "i16" }
+    if ty == TY_I32 { return "i32" }
+    if ty >= TY_STRUCT && ty < TY_VEC { return _annot_st_name(fc, ty) }
+    if ty >= TY_VEC && ty < TY_MAP {
+        return "vec[" + _annot_text(fc, _vtypes_elem(fc.stt, ty)) + "]"
+    }
+    if ty >= TY_MAP && ty < TY_SLICE {
+        let k = (ty - TY_MAP) >> 8
+        return "map[" + _annot_text(fc, k) + "]"
+               + _annot_text(fc, (ty - TY_MAP) & 0xFF)
+    }
+    if ty >= TY_FN && ty < TY_REF { return "closure" }
+    if ty >= TY_REF && ty < TY_REF + RTYPES_MAX {
+        return "&" + _annot_text(fc, _rtypes_base(fc.stt, ty))
+    }
+    if ty >= TY_SLICE && ty < TY_FN { return "[]" + _annot_text(fc, ty - TY_SLICE) }
+    if ty >= TY_ARRAY {
+        return "[" + _ty_arr_len(ty).to_str() + "]" + _annot_text(fc, _ty_elem(ty))
+    }
+    return "t" + ty.to_str()
+}
+
+/// 实际类型码 -> 消息文本（聚合用名字，容器用类别名）。
+fn _annot_actual_text(fc: FnCtx, ty: int) -> str {
+    let k = _annot_kind(ty)
+    if k == AK_INT { return "int" }
+    if k == AK_F64 { return "f64" }
+    if k == AK_BOOL { return "bool" }
+    if k == AK_STR { return "str" }
+    if k == AK_AGG { return _annot_st_name(fc, ty) }
+    if k == AK_VEC { return "vec" }
+    if k == AK_MAP { return "map" }
+    if k == AK_SLICE { return "slice" }
+    if k == AK_ARRAY { return "array" }
+    if k == AK_CHAN { return "chan" }
+    if k == AK_RC { return "rc" }
+    if k == AK_CLOSURE { return "closure" }
+    return "?"
+}
+
+/// 初始值表达式的**实际类型码**；拿不准返回 -1（放行）。
+///
+/// 这里的每一条分支都只覆盖"类型是确定的"形态；`_ty_of_expr` 的已知漏项
+/// 用**显式分支**兜住（比较/逻辑 → bool、str 拼接 → str、bool 字面量 →
+/// bool、`vec.get/pop` 元素、`map.get/has`、用户函数返回类型……），
+/// 其余（内建函数调用、str 接收者方法、未知字段/下标）一律 -1。
+fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 - 1 }
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM {
+        // true/false 在 parse 期是 E_NUM + ty=TY_BOOL（v4.239 的 `_node_bool`）
+        if nd.ty == TY_BOOL { return TY_BOOL }
+        return TY_INT
+    }
+    if nd.op == E_FNUM { return TY_F64 }
+    if nd.op == E_STR { return TY_STR }
+    if nd.op == E_VAR {
+        let vv = _try_var(fc, nd.a)
+        if vv >= 0 && vv < len(fc.vty) { return fc.vty.get(vv) }
+        if _fn_index(fc, nd.a) >= 0 { return TY_INT }     // 函数名作值 = 代码地址
+        return _let_ty(fc, nd.a)
+    }
+    if nd.op == E_BIN {
+        if nd.a == P_EQ || nd.a == P_NE || nd.a == P_LT || nd.a == P_LE ||
+           nd.a == P_GT || nd.a == P_GE || nd.a == P_AND || nd.a == P_OR {
+            return TY_BOOL
+        }
+        if nd.a == P_PLUS {
+            // 字符串拼接：`"a" + s` / `s + "a"`。`_ty_of_expr` 不认这条，
+            // 会把结果报成 int —— 那正是本检查需要先判 str 的原因。
+            if _ty_annot_actual(fc, nd.b) == TY_STR ||
+               _ty_annot_actual(fc, nd.c) == TY_STR {
+                return TY_STR
+            }
+        }
+        if _ty_annot_actual(fc, nd.b) == TY_F64 ||
+           _ty_annot_actual(fc, nd.c) == TY_F64 {
+            return TY_F64
+        }
+        return TY_INT
+    }
+    if nd.op == E_UN {
+        if nd.a == P_MINUS {
+            if _ty_annot_actual(fc, nd.b) == TY_F64 { return TY_F64 }
+            return TY_INT
+        }
+        if nd.a == P_TILDE { return TY_INT }
+        return TY_BOOL
+    }
+    if nd.op == E_FIELD {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty >= TY_STRUCT && bty < TY_ENUM {
+            let fi = _st_field_idx(fc, bty - TY_STRUCT, nd.b)
+            if fi >= 0 { return _st_field_type(fc, bty - TY_STRUCT, fi) }
+        }
+        return 0 - 1
+    }
+    if nd.op == E_INDEX {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty >= TY_VEC && bty < TY_MAP { return _vtypes_elem(fc.stt, bty) }
+        if bty >= TY_ARRAY { return _ty_elem(bty) }
+        if bty >= TY_SLICE && bty < TY_FN { return bty - TY_SLICE }
+        if bty == TY_STR { return TY_INT }               // str[i] = 该字节
+        return 0 - 1
+    }
+    if nd.op == E_SLICE {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty == TY_STR { return TY_STR }
+        if bty >= TY_VEC && bty < TY_MAP {
+            return TY_SLICE + _vtypes_elem(fc.stt, bty)
+        }
+        if bty >= TY_ARRAY { return TY_SLICE + _ty_elem(bty) }
+        if bty >= TY_SLICE && bty < TY_FN { return bty }
+        return 0 - 1
+    }
+    if nd.op == E_CALL {
+        let fi = _fn_index(fc, nd.a)
+        if fi >= 0 { return fc.fns.get(fi).ret_t }
+        // args() 与 `_ty_of_expr` 同口径：[]str（v4.302）
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
+            return TY_SLICE + TY_STR
+        }
+        return 0 - 1
+    }
+    if nd.op == E_METHOD {
+        let rty = _ty_of_expr(fc, nd.a)
+        if nd.b < 0 || nd.b >= len(fc.names) { return 0 - 1 }
+        let m = fc.names.get(nd.b)
+        if rty >= TY_VEC && rty < TY_MAP {
+            if m == "get" || m == "pop" { return _vtypes_elem(fc.stt, rty) }
+            if m == "len" { return TY_INT }
+            return 0 - 1
+        }
+        if rty >= TY_MAP && rty < TY_SLICE {
+            if m == "get" { return (rty - TY_MAP) & 0xFF }
+            if m == "has" { return TY_BOOL }
+            return 0 - 1
+        }
+        return 0 - 1
+    }
+    if nd.op == E_MATCH {
+        if nd.b >= 0 && nd.b < len(fc.nodes) {
+            return _ty_annot_actual(fc, fc.nodes.get(nd.b).c)
+        }
+        return 0 - 1
+    }
+    if nd.op == E_STRUCTLIT { return TY_STRUCT + nd.a }
+    if nd.op == E_ENUMCTOR { return TY_ENUM + nd.a }
+    if nd.op == E_VECNEW { return nd.a }
+    if nd.op == E_MAPNEW { return TY_MAP + (nd.a << 8) + nd.c }
+    // 数组字面量：元素类型在 AST 里没有存（`_ty_of_expr` 也硬编码 int），
+    // 只报"是数组"这一层；元素宽度由 let 降级的截断路径负责。
+    if nd.op == E_ARRLIT { return TY_ARRAY + (nd.b << 8) + TY_INT }
+    if nd.op == E_CLOSURE { return TY_FN }
+    if nd.op == E_SPAWN { return TY_INT }
+    return 0 - 1
+}
+
+/// 注解类型 `ann` 与实际类型 `act` 是否相容（见本节头的放行表）。
+fn _annot_compat(fc: FnCtx, ann: int, act: int) -> bool {
+    let ak = _annot_kind(ann)
+    let vk = _annot_kind(act)
+    if ak < 0 || vk < 0 { return true }      // void / 未知：不查
+    if ak == AK_REF { return true }          // 引用没有运行期标签
+    if ak == AK_INT { return vk == AK_INT || vk == AK_BOOL }
+    if ak == AK_F64 { return vk == AK_F64 || vk == AK_INT }
+    if ak == AK_BOOL { return vk == AK_BOOL || vk == AK_INT }
+    if ak == AK_STR { return vk == AK_STR }
+    if ak == AK_AGG {
+        if vk == AK_CLOSURE { return _annot_st_is(fc, ann, "closure") }
+        if vk != AK_AGG { return false }
+        if ann == act { return true }
+        // `let f: closure = ...`：注解是 struct closure，实际是 TY_FN
+        if _annot_st_is(fc, ann, "closure") && act == TY_FN { return true }
+        return false
+    }
+    if ak == AK_VEC { return vk == AK_VEC }
+    if ak == AK_MAP { return vk == AK_MAP }
+    if ak == AK_SLICE { return vk == AK_SLICE || vk == AK_ARRAY }
+    if ak == AK_ARRAY { return vk == AK_ARRAY }
+    if ak == AK_CHAN { return vk == AK_CHAN }
+    if ak == AK_RC { return vk == AK_RC }
+    if ak == AK_CLOSURE { return true }      // 闭包有更具体的专项检查（见 S_LET）
+    return true
+}
+
+/// v5.8：`let x: T = init` 的检查入口（`_lower_stmt` 里只有一行调用）。
+///
+/// `sid` 是 S_LET 节点：`a` = 名字 id，`b` = 初值，`slot` = 有无注解，
+/// `ty` = 注解类型码。无注解 / 无初值 / 推不出实际类型 → 直接返回。
+fn _check_type_annot(fc: FnCtx, sid: int, line: int) {
+    let nd = fc.nodes.get(sid)
+    if nd.slot != 1 || nd.b < 0 { return }
+    let act = _ty_annot_actual(fc, nd.b)
+    if act < 0 { return }
+    if _annot_compat(fc, nd.ty, act) { return }
+    let an = _annot_text(fc, nd.ty)
+    eprint("error: line " + line.to_str() + ": 类型不匹配：注解为 " + an
+           + "，实际为 " + _annot_actual_text(fc, act) + "（`let "
+           + fc.names.get(nd.a) + ": " + an + " = ...`）")
+    // 与 `_check_immutable` 同因：编译期诊断只能走 `_die`（TerminateProcess）。
+    _die(2)
+}
+
 /// 查函数序号；**按模块作用域解析**（v3.62）。
 ///
 /// 规则与 `_struct_index` 一致：
@@ -9671,6 +9959,11 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         if nd.b >= 0 && nd.slot == 0 {
             // 无类型标注：按初值推类型（聚合要据此决定"区域"还是"寄存器"）
             ty = _ty_of_expr(fc, nd.b)
+        }
+        // v5.8：**有注解时**比对注解类型与初值的实际类型（`slot` = 有无注解，
+        // 与 v5.0 的 `n` = mut 位分开）。独立函数，_lower_stmt 里只有这一行。
+        if nd.b >= 0 && nd.slot == 1 {
+            _check_type_annot(fc, id, _node_line(fc, id))
         }
         let d = _new_var(fc, nd.a, ty)
         // v5.0：`let` = 不可变绑定（`Node.n` 在 parse 期存了 mut 位：
