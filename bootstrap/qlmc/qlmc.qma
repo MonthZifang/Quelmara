@@ -480,8 +480,7 @@ const RTYPES_BASE = VTYPES_BASE + 1 + VTYPES_MAX
 const RTYPES_MAX = 2048
 const TBL_SIZE = RTYPES_BASE + 1 + RTYPES_MAX
 
-// v3.73：泛型模板数上限（std/gen 有 9 个；v5.4 起模板表在 74..121：
-// SW_GT_BASE(74) + GT_MAX*GT_STRIDE(12*4) = 122 ≤ STATIC_SLOTS(128)）
+// v3.73：泛型模板数上限（std/gen 有 9 个；SW_GT_BASE + 12*4 = 122 ≤ 128）
 const GT_MAX = 12
 
 struct Fn {
@@ -1151,28 +1150,33 @@ struct P {
 //   * `static_word` 是进程级单值，正好匹配"当前正在 parse 哪个模块"
 //     这个天然全局的状态（parse 是单线程、不递归进模块）。
 //
-// **槽位分配（v5.4：64 → 128 槽）**：
+// ---------------------------------------------------------------------------
+// static_word 槽号定义表（**唯一权威**；门禁 tools/dev/check_static_words.py）
+// ---------------------------------------------------------------------------
 //
-//   0..63   —— **目标程序 ABI**，编译器私有状态一个都不许放这里：
-//               0..39  std 模块（登记表见 tools/dev/check_static_words.py）
-//               60/61  SW_HEAPSET / SW_HEAPRES（生成的目标程序才用）
-//               其余空闲
-//   64..127 —— **编译器私有**（正好 64 个，本版全部占满）：
-//               64..73   十个开关
-//               74..121  泛型模板表（12 × 4）
-//               122/123  hoist 两轴
-//               124..127 自检 / 行号 / 空闲链 / 展开标志
+//   0..63   目标程序 ABI —— 写进**被编译程序自己**的 .bss：
+//             0..39  std/ 模块（见 check_static_words.py 的 REGISTRY）
+//             60/61  heap_set_limit_mb / heap_reserved_mb 的运行时槽（v4.306）
+//             其余   空闲，留给用户程序
+//   64..127 编译器私有 —— 只属于 qlmc 自己的进程；被编译的目标程序不会碰
+//             这些槽（目标程序的 static_word(i) 按它自己的 .bss 算）。
 //
-// v5.4 之前编译器私有槽与泛型模板表混在 0..63 里，而 `SW_GT_BASE = 8` 让
-// 模板表**前 4 个槽**与 `SW_HEAPMB=8` / `SW_NOBOUNDS=9` / `SW_TRACE=10` /
-// `SW_LOOPALIGN=11` 同号。`_gt_add` 在 parse 期写槽 8..11，lowering 期
-// `_no_bounds()` 读同一个槽 9 —— 于是**源码里只要有 1 个泛型模板，str
-// 下标的 fail-fast 就被静默关掉**（P0，见 tests/selfhost/s109_gen_oob.qma）。
-// 现在用**槽号硬隔开**：目标程序怎么用 0..63 都碰不到编译器状态。
+// 编译器私有槽分配（64..127，共 64 个）：
+//   64 MOD_ID        65 GT_TNAME       66 GT_BIND       67 GT_N
+//   68 TARGET        69 SLOTLIM        70 HEAPMB        71 NOBOUNDS
+//   72 TRACE         73 LOOPALIGN
+//   74..121 泛型模板表（74 + 12*4 = 122）
+//   122 HOISTN       123 HOISTDC       124 OPTCHECK     125 STMTLINE
+//   126 USESFREE     127 GT_EXPANDING
 //
-// **改槽位前先跑 `python3 tools/dev/check_static_words.py`** —— 它会从
-// `SW_GT_BASE` 推导模板表区间并断言与任何其它 `SW_*` 不重叠（人工列清单
-// 会漏掉"模板表起点撞上 4 个独立槽"这类问题，公式推导不会）。
+// **为什么 64 起**：0..63 在 v5.2 已经一个不剩（std ABI + 模板表 + 运行时
+// 槽混在一起）。v5.3 一次扩到 128 个槽，把编译器私有状态整体搬到 64..：
+// ① 以后加编译器开关不用再抢目标 ABI 的槽；② 不会再出现 v4.306 的
+// SW_HEAPMB=8 与 SW_GT_BASE=8 这种"两个名字一个槽"的静默覆盖 ——
+// 实测用了泛型后 --heap-mb / --trace / str 越界检查会全部失效。
+//
+// 加新槽位：先改这张表，再改 check_static_words.py 的 QLMC_SLOT_NAMES；
+// 门禁会拒绝同一槽号两个名字、拒绝越界、拒绝编译器私有槽落回 0..63。
 const SW_MOD_ID = 64      // 当前 parse 的模块号（0 = 主文件，1.. = 模块）
 // v3.73：**泛型模板表**（收 §7.44）。
 //
@@ -1182,14 +1186,13 @@ const SW_MOD_ID = 64      // 当前 parse 的模块号（0 = 主文件，1.. = �
 //
 // 存哪：`static_word`。parse 期单线程，安全；`P` 已 16 字段不能加（v3.62 教训）。
 // 布局：SW_GT_N 存条数，每模板 4 个槽（nid, tok_lo, tok_hi, tname_nid）
-// 从 SW_GT_BASE 起。第 4 槽是**登记时**存下的泛型参数名 id —— 早先版本
-// 靠事后扫 token 区间反查（`_gt_tname_nid`），但 `[T: 约束]` 的区间里
+// 从 SW_GT_BASE 起（74..121）。第 4 槽是**登记时**存下的泛型参数名 id ——
+// 早先版本靠事后扫 token 区间反查（`_gt_tname_nid`），但 `[T: 约束]` 的区间里
 // `[` 之后第一个 `T_NAME` 未必是 `T`，反查会失败（实测 `[T: Ord]` 报
 // "未知类型 T"）。登记时手里正好有它，存下来最可靠。
 // v3.94：**当前目标容器**（0 = PE32+, 1 = ELF64）。编译期常量，但
 // `_new_fc` 在很深的调用链里（`_compile_range` → 工作线程），再穿一层参数
 // 会波及十几个函数签名，所以用 static_word（编译期单值，与 SW_MOD_ID 同理）。
-// 槽 68/69（v5.4 前是 6/7）。
 const SW_TARGET = 68
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
@@ -1211,10 +1214,9 @@ const SW_TRACE = 72
 /// `[build] slot_limit` 读出来传进去。上限仍是 `MAX_SLOT`(512)，
 /// 因为分配器的临时槽池按它开（再大要同时改 `MAX_SLOT`）。
 ///
-/// **槽位 69**（v5.4 前是 7）：那时 64 槽已被 std 与编译器私有槽占满，7 是
-/// 0..10 里唯一还能塞进模板表缝隙的空位；v4.155 第一版写成 11，直接踩进
-/// 模板表，自举不动点当场 FAIL（模板表被覆盖 → 泛型展开位置错乱）。
-/// v5.4 把编译器私有状态整体搬到 64..127 后，这种"找缝"不再需要。
+/// **槽位 69**：v4.155 第一版曾写成 11，直接踩进模板表，自举不动点当场
+/// FAIL（模板表被覆盖 → 泛型展开位置错乱）。v5.3 起编译器私有槽统一在
+/// 64..127，模板表在 74..121；加槽位前先看上面的定义表。
 const SW_SLOTLIM = 69
 const SW_GT_N = 67
 const SW_GT_BASE = 74
@@ -1237,11 +1239,10 @@ const SW_GT_EXPANDING = 127   // 必须在模板表区间之外（74 + 12*4 = 12
 // 帧本来就紧）。parse 是**单线程**的（泛型展开也在 parse 期完成），
 // 所以这个"当前语句"状态天然是进程级单值。
 //
-// **槽位 125**（v5.4 前是 60）：v5.0 当时 64 槽全满，60 与目标程序的
-// `SW_HEAPSET` 同号，注释里写成"有意的别名"（qlmc 自己从不调用 heap 内建，
-// 所以进程内只承载行号）。**v5.4 起别名消失** —— 编译器私有槽搬到 64..127，
-// 目标程序的 60/61 与 qlmc 的行号彻底分开；将来 qlmc 运行期要用 heap 内建
-// 也不会踩到自己的状态。
+// **槽位 125**：v5.0 曾在 60 —— 与目标程序 ABI 的 SW_HEAPSET 同槽，当时
+// 靠"qlmc 自己从不调用 heap 内建"侥幸不撞。v5.3 起编译器私有槽统一在
+// 64..127，125 与任何目标 ABI 槽都不重叠；即便将来 qlmc 运行期要用
+// heap 内建，也不会再静默覆盖语句行号。
 const SW_STMTLINE = 125
 
 fn _gt_bind() -> int {
@@ -1383,7 +1384,6 @@ fn _gt_find(nid: int) -> int {
     }
     return -1
 }
-
 /// 读当前模块号。
 fn _cur_mod() -> int {
     return mem_load64(static_word(SW_MOD_ID), 0)
@@ -6221,6 +6221,8 @@ const MAX_SLOT = 512
 
 /// v4.167：循环头对齐字节数（0 = 关闭）。由 `--loop-align N` 设置；
 /// 0 表示**没设过**，此时用编译期默认 `LOOP_ALIGN_DEF`。
+/// 槽位 73（编译器私有段）—— v5.2 时曾是 11，正好落在模板 0 的 tname 槽上，
+/// 用了泛型后 `--loop-align` 会读到模板的 token 边界（实测静默失效）。
 const SW_LOOPALIGN = 73
 const LOOP_ALIGN_DEF = 16
 
@@ -6235,16 +6237,12 @@ const LOOP_ALIGN_DEF = 16
 /// 最优 —— 固定在源码里只能靠重编编译器来试。现在由
 /// `Quelmara.toml [build] hoist_per_head / hoist_dcnt` 或
 /// `qlmc --hoist-per-head N / --hoist-dcnt M` 设置，便于在夹具里调参。
-// **槽位 122/123**（v5.4 前是 56/57）：v5.4 起编译器私有槽在 64..127，
-// 模板表占 74..121（`SW_GT_BASE(74) + i*GT_STRIDE(4)`，i = 0..11），
-// 之后依次是 122/123 hoist、124 OPTCHECK、125 STMTLINE、126 USESFREE、
-// 127 GT_EXPANDING。
-//
-// v4.172 的教训仍在：当时槽位写成 12/13，而模板表起点是 8、步长 4，
-// 12 恰好是**第 1 个泛型模板的起始槽** —— 写它会覆盖模板的 name id，
-// 让泛型实例化错乱（且只在"第一次遇到泛型"时暴露）。所以新槽位必须
-// **从 `SW_GT_BASE` 推导区间**再判重叠（`tools/dev/check_static_words.py`
-// 会对公式推导结果做断言），不能只靠"我数了一下没撞"。
+// **槽位必须是 122/123**，不能落进模板表：模板表象是
+//   `SW_GT_BASE(74) + i*GT_STRIDE(4)`，i = 0..GT_MAX-1(0..11)
+//   ⇒ 槽位 74, 78, 82, …, 118（模板 11 占 118..121）
+// 所以写 74..121 中任何一槽都会覆盖某个模板的字段，让泛型实例化错乱
+// （且只在"第一次遇到泛型"时暴露）。模板表之后是 122；122..124 为
+// hoist 两轴与 OPTCHECK，125 STMTLINE，126 USESFREE，127 GT_EXPANDING。
 const SW_HOISTN = 122
 const SW_HOISTDC = 123
 const HOISTN_DEF = 1
@@ -6766,8 +6764,7 @@ fn _fc_reset(fc: FnCtx) {
     // （本树里是 317/476/555..634）里一个聚合返回函数都没有 → `C_SRET`
     // 一直是 0。所以 `-j2`/`-j4`/`-j8` 彼此相同、只和 `-j1` 差。
     // 复现定位：`_uses_free_now`（唯一受影响的函数），其 vreg 1 是被
-    // `_opt_strength` 折进 `add reg, SW_USESFREE*8` 的常量（v4.302 定位时
-    // 槽位是 62 ⇒ 偏移 496；v5.4 搬到槽 126 ⇒ 偏移 1008），
+    // `_opt_strength` 折进 `add reg, 496` 的常量 `SW_USESFREE=62`，
     // 区间 [0,4] 是**空的**，正常不该占寄存器。
     //
     // 修法：所有"跨函数复用"的状态在 `_fc_reset` 里全部归零。**判据是
@@ -6877,10 +6874,8 @@ fn _set_trace(v: int) {
 /// 逐 vreg 对比，不一致就 `exit(2)` —— 比写夹具更能防复发（夹具只能覆盖
 /// 造出来的形状，自检覆盖所有编译单元）。
 ///
-/// **槽位 124**（v5.4 前是 59）：v5.4 起编译器私有槽统一在 64..127，
-/// 模板表占 74..121，124 是表里分配的固定位置。改槽位前先在
-/// `SW_MOD_ID` 上面那张 64..127 分配表里划，并跑
-/// `tools/dev/check_static_words.py`。
+/// **槽位 124**：编译器私有段（64..127）里模板表之后的固定位；改槽位前
+/// 先看 `SW_MOD_ID` 上方那张定义表 / 门禁 QLMC_SLOT_NAMES。
 const SW_OPTCHECK = 124
 
 fn _optcheck_on() -> int {
@@ -19739,15 +19734,7 @@ const HEAP_SIZE = 0x10000000      // 256 MB，VirtualAlloc / mmap 按需分页
 // 为什么放 bss 而不是堆：静态字是**进程级**状态，std/ 的模块在初始化时
 // 拿它的地址、之后长期持有；放堆里要惰性分配 + 一个已分配标志槽，
 // 多两条分支还多一次间接。bss 本来就是零初始化，正好。
-//
-// v5.4：**64 → 128 槽**（bss +512 B）。分区见 `SW_MOD_ID` 上面那张表：
-//   0..63   目标程序 ABI（std 0..39、heap 内建 60/61、其余空闲）
-//   64..127 编译器私有（`SW_*` 全部落在这里，与目标 ABI 用槽号硬隔开）
-// 这条边界是**结构性的**：两边共用一段槽时，泛型模板表第 0 项会把
-// `--heap-mb`/`--no-bounds-check`/`--trace` 三个开关连同 str 边界检查
-// 一起吃掉（v5.4 P0，见 s109_gen_oob）。`tools/dev/check_static_words.py`
-// 会校验本常量与 stage-0 的 STATIC_SLOTS 一致。
-const STATIC_SLOTS = 128         // 与 stage-0 的 STATIC_SLOTS 一致
+const STATIC_SLOTS = 128         // 与 stage-0 的 STATIC_SLOTS 一致（v5.3）
 const STATICW_BSS_OFF = 32       // 静态字区在 .bss 里的偏移
 // v4.224：时钟校准区（24 字节）跟在静态字区之后：
 //   [CLOCK_BSS_OFF + 0] = ns/tick 的 32.32 定点比例（0 = 还没校准）
@@ -19789,7 +19776,7 @@ const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 24 + 16
 // 表头放在**现有 BSS 之后**（不在中间插）：既有 bss 偏移全部不变 →
 // uses_free=0 的程序连 bss 布局都不变（机器码零变化）。
 const FREE_CLASSES = 32
-const FREE_HEADS_OFF = BSS_SIZE              // 1096（= 32 + 128*8 + 24 + 16）
+const FREE_HEADS_OFF = BSS_SIZE              // 584
 const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
 
 /// v4.305：main 在发射运行库**之前**扫 AST 的结果（1 = 程序用过 mem_free）。
@@ -19797,18 +19784,15 @@ const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
 /// 为什么用静态字而不是 FnCtx 字段：① 运行库在 lowering 之前发射，
 /// 决定要不要发 `RT_FREE` 必须在 lowering 之前知道（v4.295 §二的架构级
 /// 发现）；② FnCtx 字段数敏感（坑表：加字段会连锁改 `_new_fc`/`_fc_reset`），
-/// 一个只读的进程级标志用静态字最省。**槽位 126**（v5.4 前是 62）：
-/// v5.4 起编译器私有槽统一在 64..127，62 留给目标程序的 ABI 区。
+/// 一个只读的进程级标志用静态字最省。槽 126（编译器私有段）。
 const SW_USESFREE = 126
 
 /// v4.306：`heap_set_limit_mb(n)` 的**运行时请求**（MB，0 = 未设置）。
 /// 程序可能在第一次分配之前调用它，所以先记账、由 `__alloc` 初始化时应用。
 ///
-/// **这两个是目标程序 ABI 槽，不是编译器私有槽**：只有 qlmc **生成的**
-/// 目标程序会在运行期读写它们（30 号/31 号槽是 bss 里的 heap set/res，
-/// 源码里的 `heap_set_limit_mb` / `heap_reserved_mb` 走
-/// `_bi_heap_set_limit_mb` 发射到**产物**里）。qlmc 进程自己不读不写，
-/// 所以它们必须留在 0..63（v5.4 的 128 槽分配表），不能被搬进 64..127。
+/// **目标程序 ABI 槽（60）**：这两个常量只用于给**被编译程序**的 .bss 算
+/// 偏移，qlmc 自己运行期从不读写它们。v5.3 起编译器私有状态全部在 64..127，
+/// 与 60/61 不再有同名不同义的别名。
 const SW_HEAPSET = 60
 /// v4.306：预留量（MB，首次初始化后写入）。`heap_reserved_mb()` 读它；
 /// 运行期只能把 limit 调到**不超过**它（要更大预留必须重编译 `--heap-mb`）。

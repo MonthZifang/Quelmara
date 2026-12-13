@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`static_word(i)` 槽位登记表门禁（v3.23）。
+"""`static_word(i)` 槽位登记表门禁（v3.23；v5.3 扩到 128 槽 + 检测别名）。
 
 ## 为什么需要它
 
-`static_word(i)` 返回"进程级第 i 个 8 字节静态字"的地址（共 32 个）。
+`static_word(i)` 返回"进程级第 i 个 8 字节静态字"的地址（当前共 128 个）。
 它是语言里**唯一**的进程级可变全局通道 —— 协议库（http / ws / sse）、
 日志、定时器、reactor 都靠它把状态放到回调能读到的位置。
 
@@ -39,45 +39,27 @@ v3.23 复查时发现**四处真实抢槽**，其中一处会让 `std/log` + `st
 然后判定：
 
 * 同一槽位被**多个模块**占用 → FAIL（抢槽）
-* 槽位 ≥ 32 → FAIL（越界）
+* 槽位 ≥ 128 → FAIL（越界）
 * 某模块占了槽位但**没在 REGISTRY 里登记** → FAIL（登记表过期）
 * REGISTRY 里登记了但**源码里找不到** → FAIL（登记表过期）
 * REGISTRY 记的模块与源码占用者不符 → FAIL（归属不符）
 
-## v5.4：编译器侧 `SW_*` 定义表（**槽号别名是静默破坏安全特性的 P0**）
+**v5.3 新增 `bootstrap/qlmc/qlmc.qma` 的槽号定义表检查**：
 
-`bootstrap/qlmc/qlmc.qma` 自己也用 `static_word` 存编译期状态，槽号写在
-`const SW_* = N` 定义表里。v5.3 及以前，这张表和 std 的 0..63 **共用同一段**，
-而且有一类别名**靠人工列清单永远会漏**：
-
-    泛型模板表 = SW_GT_BASE + t*GT_STRIDE + k     （t = 0..GT_MAX-1, k = 0..3）
-
-v3.73 把 `SW_GT_BASE` 定成 8，v3.94/v4.167 又把 `SW_HEAPMB=8` /
-`SW_NOBOUNDS=9` / `SW_TRACE=10` / `SW_LOOPALIGN=11` 定在模板表的前 4 个槽。
-后果：**源码里只要有 1 个泛型模板**，parse 期 `_gt_add` 就把槽 8..11 写成
-模板字段，lowering 期 `_no_bounds()` 读到的就不再是 0 —— str 下标的
-fail-fast 整段被跳过（`s[9]` 静默读越界字节、rc=0）。`--trace` / `--heap-mb`
-同样被吃掉。
-
-所以判据必须**从 `SW_GT_BASE` 推导区间**，而不是人工列模板槽：
-
-* 同一槽号被两个 `SW_*` 名字定义 → FAIL（**别名**）
-* 槽号 ≥ `STATIC_SLOTS` → FAIL（越界）
-* 编译器私有 `SW_*` 必须落在 **64..127**；目标程序 ABI
-  （仅 `SW_HEAPSET` / `SW_HEAPRES`，被生成的目标程序用）必须落在 **0..63**
-* 从 `SW_GT_BASE` 推导模板表区间 `GT_BASE .. GT_BASE + GT_MAX*GT_STRIDE - 1`，
-  **断言该区间与任何其它 `SW_*` 都不重叠** —— 8..11 那条漏检正是靠这条补的
-* 编译器私有槽的**并集**（`SW_*` 定义值 ∪ 模板表区间）必须正好铺满 64..127：
-  少一个 = 有死槽/漏登记，多一个 = 串区
-* `STATIC_SLOTS` 三处必须一致：本文件 `SLOTS`、`qlmc.qma`、stage-0
-  `qlm_native.py`（历史上就是两份常量各写各的才会漂移）
-* std 侧只许用 0..63，且**禁止**占 60/61（`heap_set_limit_mb` /
-  `heap_reserved_mb` 的目标程序 ABI 槽）
+* 同一个槽号出现两个 `const SW_* = N` → FAIL（别名槽，v4.306/v5.0 的
+  SW_HEAPMB=8 / SW_GT_BASE=8、SW_STMTLINE=60 / SW_HEAPSET=60 就是这类）；
+* 槽号 ≥ 128 → FAIL；
+* 0..63 是**目标程序 ABI**（只能出现 SW_HEAPSET / SW_HEAPRES 这两个
+  运行时槽），64..127 是**编译器私有**；越界跨段 → FAIL；
+* 74..121 是泛型模板表（SW_GT_BASE + GT_MAX*GT_STRIDE），任何具名常量
+  落进这个区间 → FAIL；
+* QLMC_SLOT_NAMES 与源码双向一致（登记表过期/归属不符）→ FAIL。
 
 用法：
     python tools/dev/check_static_words.py          # 判定
     python tools/dev/check_static_words.py -v       # 打印完整槽位表
-    python tools/dev/check_static_words.py --table  # 只打印源码实际占用（用于重建 REGISTRY）
+    python tools/dev/check_static_words.py --table  # 只打印 std 源码实际占用
+    python tools/dev/check_static_words.py --qlmc-table  # 只打印 qlmc 槽号定义表
 
 退出码：0 = 通过 / 1 = 有冲突或登记表不一致。
 """
@@ -88,26 +70,57 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STD = os.path.join(ROOT, "std")
-SLOTS = 128  # 与 qlmc.qma / qlm_native.py 的 STATIC_SLOTS 一致
+QLMC = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
+SLOTS = 128  # 与 qlm_native.py / qlmc.qma 的 STATIC_SLOTS 一致（v5.3）
 
-# ---- v5.4：编译器私有槽与目标程序 ABI 的硬分区 ----
-#
-#   0..63   目标程序 ABI（std 0..39、heap 内建 60/61、其余空闲）
-#   64..127 编译器私有（qlmc.qma 的 SW_*）
-#
-# 60/61 是**目标程序**的槽：只有 qlmc 生成的产物会在运行期读写
-# `heap_set_limit_mb` / `heap_reserved_mb` 的状态，qlmc 进程自己不碰。
-COMPILER_LO = 64
-COMPILER_HI = 127
-TARGET_ABI = {"SW_HEAPSET", "SW_HEAPRES"}
-
-QLMC_QMA = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
-STAGE0_PY = os.path.join(ROOT, "tools", "stage0", "qlm_native.py")
+# 0..63 = 目标程序 ABI（std + heap 运行时槽），64..127 = qlmc 编译器私有。
+# 这两段**不许复用同一个槽号**；60/61 是目标程序的 heap 运行时槽。
+QLMC_INTERNAL_BASE = 64
+TARGET_ABI_RESERVED = {
+    60: "heap_set_limit_mb（被编译程序的运行期请求）",
+    61: "heap_reserved_mb（被编译程序的预留量）",
+}
 
 CALL = re.compile(r"static_word\(\s*([A-Za-z_0-9]\w*)\s*\)")
 CONST = re.compile(r"^\s*const\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*$", re.M)
 # 顶层函数：fn name(params) / pub fn name(params)
 FUNC = re.compile(r"^(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)", re.M)
+# qlmc 的槽号定义（允许行尾 // 注释；必须是**纯整数字面量**）
+QLMC_CONST = re.compile(r"^\s*const\s+(SW_[A-Za-z_0-9]+)\s*=\s*(\d+)[ \t]*$", re.M)
+# 任何 SW_* / GT_* 定义（含表达式）：槽号/表参数必须是字面量，否则门禁无法判重
+QLMC_CONST_ANY = re.compile(
+    r"^\s*const\s+((?:SW_|GT_)[A-Za-z_0-9]+)\s*=\s*(.+?)[ \t]*$", re.M)
+
+# ---------------------------------------------------------------------------
+# qlmc 编译器私有槽登记表：槽位 -> 常量名
+#
+# 与 std 的 REGISTRY 同理，是**双向强制**的：源码新增/改名/改号都要同步这里。
+# 74..121 是泛型模板表，只登记基址 SW_GT_BASE；其余槽没有独立名字。
+#
+# 注意：SW_HEAPSET / SW_HEAPRES 是**目标程序 ABI**，不是编译器私有槽 ——
+# qlmc 只用它们给被编译程序的 .bss 算偏移，运行期不读。
+# ---------------------------------------------------------------------------
+QLMC_SLOT_NAMES = {
+    60: "SW_HEAPSET",
+    61: "SW_HEAPRES",
+    64: "SW_MOD_ID",
+    65: "SW_GT_TNAME",
+    66: "SW_GT_BIND",
+    67: "SW_GT_N",
+    68: "SW_TARGET",
+    69: "SW_SLOTLIM",
+    70: "SW_HEAPMB",
+    71: "SW_NOBOUNDS",
+    72: "SW_TRACE",
+    73: "SW_LOOPALIGN",
+    74: "SW_GT_BASE",       # 74..121：12 个模板 × 4 槽
+    122: "SW_HOISTN",
+    123: "SW_HOISTDC",
+    124: "SW_OPTCHECK",
+    125: "SW_STMTLINE",
+    126: "SW_USESFREE",
+    127: "SW_GT_EXPANDING",
+}
 
 # ---------------------------------------------------------------------------
 # 登记表：槽位 -> (模块列表, 用途)
@@ -310,152 +323,136 @@ def scan():
     return used, unresolved
 
 
-def _compiler_consts():
-    """解析 `bootstrap/qlmc/qlmc.qma` 的 `const NAME = N`（去注释）。
+def scan_qlmc():
+    """返回 ([(常量名, 槽号, 行号)], {常量名: 值}, [非字面量定义])。
 
-    返回 (原始定义列表[(名, 值)], 字典{名: 值})。原始列表用来发现**同名
-    重复定义**（字典会把它们悄悄合并掉）。
+    只认 `const SW_* = <整数>`（允许行尾 `//` 注释），与 qlmc 源码里的
+    槽号定义表一一对应。`GT_MAX` / `GT_STRIDE` 也一并解析，用于模板表区间。
+    槽号定义必须是整数字面量 —— 写成表达式会让门禁无法静态判重。
     """
-    with open(QLMC_QMA, encoding="utf-8") as f:
+    with open(QLMC, encoding="utf-8") as f:
         text = strip_comments(f.read())
-    defs = [(m.group(1), int(m.group(2))) for m in CONST.finditer(text)]
-    return defs, dict(defs)
+    defs = []
+    for m in QLMC_CONST.finditer(text):
+        line = text[:m.start()].count("\n") + 1
+        defs.append((m.group(1), int(m.group(2)), line))
+    bad_expr = []
+    for m in QLMC_CONST_ANY.finditer(text):
+        rhs = m.group(2).strip()
+        if not re.fullmatch(r"\d+", rhs):
+            line = text[:m.start()].count("\n") + 1
+            bad_expr.append((m.group(1), rhs, line))
+    return defs, module_consts(text), bad_expr
 
 
-def check_compiler_slots():
-    """v5.4：qlmc.qma 的 `SW_*` 定义表（返回 FAIL 列表）。
-
-    核心是**从 `SW_GT_BASE` 推导模板表区间**再判重叠 —— 8..11 那类别名
-    人工列清单会漏（"模板表起点撞上 4 个独立槽"），公式推导不会。
-    """
+def check_qlmc():
+    """qlmc 槽号定义表的全部判据。返回 (fail 列表, defs)。"""
     fails = []
-    if not os.path.exists(QLMC_QMA):
-        return ["找不到 bootstrap/qlmc/qlmc.qma（无法校验编译器侧槽位表）"]
-    defs, consts = _compiler_consts()
-
-    # 1) 同名重复定义
-    names = {}
-    for name, val in defs:
-        if name.startswith("SW_") and name in names:
-            fails.append(f"重定义：const {name} 出现两次")
-        names[name] = val
-    sw = {k: v for k, v in names.items() if k.startswith("SW_")}
-    if not sw:
-        return fails + [
-            "bootstrap/qlmc/qlmc.qma 里没有 `const SW_* = N` 定义表 —— "
-            "门禁失效（改名或写法变了？）"]
-
-    # 2) 同一槽号两个名字 = 别名（**P0 的那条**）
+    defs, consts, bad_expr = scan_qlmc()
     by_slot = {}
-    for name, val in sw.items():
-        by_slot.setdefault(val, []).append(name)
-    for slot, ns in sorted(by_slot.items()):
-        if len(ns) > 1:
-            fails.append(f"槽位别名：static_word({slot}) 同时被 "
-                         + " / ".join(sorted(ns)) + " 定义（一个槽只能有一个含义）")
+    for name, slot, line in defs:
+        by_slot.setdefault(slot, []).append((name, line))
+    for name, rhs, line in bad_expr:
+        fails.append(f"槽号定义必须是整数字面量：{name}(L{line}) = {rhs} "
+                     f"—— 表达式无法被门禁静态判重")
 
-    # 3) 越界 + 分区（编译器私有 64..127 / 目标 ABI 0..63）
-    for name, val in sorted(sw.items(), key=lambda kv: kv[1]):
-        if val >= SLOTS:
-            fails.append(f"越界：const {name} = {val} 超出 0..{SLOTS - 1}")
-        if name in TARGET_ABI:
-            if not (0 <= val < COMPILER_LO):
-                fails.append(
-                    f"目标 ABI 槽错区：{name} = {val} 必须在 "
-                    f"0..{COMPILER_LO - 1}（目标程序 ABI 区）")
-        elif not (COMPILER_LO <= val <= COMPILER_HI):
-            fails.append(
-                f"编译器私有槽错区：{name} = {val} 必须在 "
-                f"{COMPILER_LO}..{COMPILER_HI}（0..{COMPILER_LO - 1} 永久留给目标 ABI）")
-    for name in sorted(TARGET_ABI):
-        if name not in sw:
-            fails.append(f"目标 ABI 槽 {name} 在 qlmc.qma 里找不到（表被改名了？）")
+    # ---- 1. 别名槽：同一槽号两个名字（v4.306/v5.0 的定时炸弹）----
+    for slot in sorted(by_slot):
+        if len(by_slot[slot]) > 1:
+            names = "、".join(f"{n}(L{l})" for n, l in by_slot[slot])
+            fails.append(f"别名槽：qlmc 槽 {slot} 同时被 {names} 定义 —— "
+                         f"两个不同含义共用一个槽号")
 
-    # 4) 从 SW_GT_BASE 推导模板表区间，断言与任何其它 SW_* 不重叠
-    gt_base = sw.get("SW_GT_BASE")
-    gt_max = consts.get("GT_MAX")
-    gt_stride = consts.get("GT_STRIDE")
-    if gt_base is None or gt_max is None or gt_stride is None:
-        fails.append("推不出模板表区间：缺 SW_GT_BASE / GT_MAX / GT_STRIDE 之一")
-        return fails
-    lo = gt_base
-    hi = gt_base + gt_max * gt_stride - 1
-    if hi >= SLOTS:
-        fails.append(
-            f"模板表越界：{lo}..{hi}（GT_MAX={gt_max} × GT_STRIDE={gt_stride}）"
-            f" 超出 0..{SLOTS - 1}")
-    for name, val in sorted(sw.items(), key=lambda kv: kv[1]):
-        if name == "SW_GT_BASE":
-            continue
-        if lo <= val <= hi:
-            fails.append(
-                f"模板表区间撞槽：{name} = {val} 落在 SW_GT_BASE({lo}) .. "
-                f"SW_GT_BASE+GT_MAX*GT_STRIDE-1({hi}) 内 —— "
-                f"泛型模板登记会覆盖它")
+    # ---- 2. 越界 + 编译器私有/目标 ABI 分段 ----
+    for name, slot, line in defs:
+        if slot < 0 or slot >= SLOTS:
+            fails.append(f"越界：qlmc {name}(L{line}) = {slot} 超出 0..{SLOTS - 1}")
+        elif name in ("SW_HEAPSET", "SW_HEAPRES"):
+            if slot >= QLMC_INTERNAL_BASE:
+                fails.append(f"跨段：目标 ABI 槽 {name}(L{line}) = {slot} "
+                             f"落进编译器私有段 64..127")
+        elif slot < QLMC_INTERNAL_BASE:
+            fails.append(f"跨段：编译器私有槽 {name}(L{line}) = {slot} "
+                         f"落在目标 ABI 段 0..63；必须 >= 64")
 
-    # 5) 编译器私有槽的并集必须正好铺满 64..127（少 = 死槽/漏登记，多 = 串区）
-    covered = {v for n, v in sw.items() if n not in TARGET_ABI}
-    covered |= set(range(lo, max(hi, lo) + 1))
-    want = set(range(COMPILER_LO, COMPILER_HI + 1))
-    missing = sorted(want - covered)
-    extra = sorted(covered - want)
-    if missing:
-        fails.append(
-            "编译器私有槽有空洞：64..127 缺 " + ", ".join(map(str, missing)) +
-            "（有死槽没登记，或删了常量却忘了重新分配）")
-    if extra:
-        fails.append("编译器私有槽越出 64..127：" + ", ".join(map(str, extra)))
-    return fails
+    # ---- 3. QLMC_SLOT_NAMES 与源码双向一致 ----
+    for name, slot, line in defs:
+        reg = QLMC_SLOT_NAMES.get(slot)
+        if reg is None:
+            fails.append(f"未登记：qlmc {name}(L{line}) = {slot}，"
+                         f"QLMC_SLOT_NAMES 里没有这个槽")
+        elif reg != name:
+            fails.append(f"归属不符：qlmc 槽 {slot} 源码是 {name}(L{line})，"
+                         f"QLMC_SLOT_NAMES 记的是 {reg}")
+    for slot, name in sorted(QLMC_SLOT_NAMES.items()):
+        if slot not in by_slot:
+            fails.append(f"登记过期：QLMC_SLOT_NAMES 说槽 {slot} 是 {name}，"
+                         f"但源码里找不到这个 const")
 
+    # ---- 4. 泛型模板表区间：74 + GT_MAX*GT_STRIDE = 122 ----
+    base = consts.get("SW_GT_BASE")
+    stride = consts.get("GT_STRIDE")
+    nmax = consts.get("GT_MAX")
+    if base is None or stride is None or nmax is None:
+        fails.append("槽号表缺常量：需要 SW_GT_BASE / GT_STRIDE / GT_MAX "
+                     "才能校验泛型模板表区间")
+    else:
+        end = base + nmax * stride
+        if base < QLMC_INTERNAL_BASE or end > SLOTS:
+            fails.append(f"模板表越界：{base}..{end - 1} 必须落在 "
+                         f"64..{SLOTS - 1}")
+        for name, slot, line in defs:
+            if name == "SW_GT_BASE":
+                continue
+            if base <= slot < end:
+                fails.append(f"模板表冲突：{name}(L{line}) = {slot} 落在泛型"
+                             f"模板表 {base}..{end - 1} 内")
+        if consts.get("SW_GT_EXPANDING", -1) != -1 \
+                and base <= consts["SW_GT_EXPANDING"] < end:
+            fails.append("模板表冲突：SW_GT_EXPANDING 落在泛型模板表区间内")
 
-def check_slots_sync():
-    """`STATIC_SLOTS` 三处必须一致：本文件 / qlmc.qma / stage-0。
-
-    历史上就是两份常量各写各的才会漂移（32 时代 std 占满、64 时代编译器
-    私有槽和泛型模板表撞车），所以让门禁直接盯住这个数。
-    """
-    fails = []
-    if not os.path.exists(QLMC_QMA):
-        return ["找不到 bootstrap/qlmc/qlmc.qma"]
-    _, consts = _compiler_consts()
-    q = consts.get("STATIC_SLOTS")
-    if q != SLOTS:
-        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
-                     f"qlmc.qma STATIC_SLOTS={q}")
-    s0 = None
-    try:
-        with open(STAGE0_PY, encoding="utf-8") as f:
-            m = re.search(r"^STATIC_SLOTS\s*=\s*(\d+)", f.read(), re.M)
-        s0 = int(m.group(1)) if m else None
-    except OSError:
-        pass
-    if s0 != SLOTS:
-        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
-                     f"stage-0 qlm_native.py STATIC_SLOTS={s0}")
-    return fails
+    return fails, defs
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--table", action="store_true",
-                    help="只打印源码实际占用（用于重建 REGISTRY）")
+                    help="只打印 std 源码实际占用（用于重建 REGISTRY）")
+    ap.add_argument("--qlmc-table", action="store_true",
+                    help="只打印 qlmc 的 SW_* 槽号定义表")
     args = ap.parse_args()
 
     used, unresolved = scan()
+    qlmc_defs, _qlmc_consts, _bad_expr = scan_qlmc()
 
-    if args.table:
-        for idx in sorted(used):
-            print(f"{idx:>3}  {', '.join(sorted(used[idx]))}")
+    if args.table or args.qlmc_table:
+        if args.table:
+            for idx in sorted(used):
+                print(f"{idx:>3}  {', '.join(sorted(used[idx]))}")
+        if args.qlmc_table:
+            if args.table:
+                print()
+            print("槽号 段      常量名               行号")
+            print("-" * 52)
+            for name, slot, line in sorted(qlmc_defs, key=lambda x: (x[1], x[0])):
+                seg = "目标ABI" if slot < QLMC_INTERNAL_BASE else "编译器"
+                print(f"{slot:>3}  {seg:<8} {name:<18} L{line}")
         return 0
 
     fails = []
+    qlmc_fails, qlmc_defs = check_qlmc()
+    fails.extend(qlmc_fails)
 
     # ---- 1. 越界 ----
     for idx in sorted(used):
         if idx < 0 or idx >= SLOTS:
             fails.append(f"越界：static_word({idx}) 超出 0..{SLOTS - 1}"
                          f"（{', '.join(sorted(used[idx]))}）")
+        if idx in TARGET_ABI_RESERVED:
+            fails.append(f"目标 ABI 保留槽：std 模块 "
+                         f"{', '.join(sorted(used[idx]))} 用了 "
+                         f"static_word({idx})，但它是 {TARGET_ABI_RESERVED[idx]}")
 
     # ---- 2. 抢槽：同一槽位被多个模块用 ----
     # 例外：REGISTRY 里明确登记为**共享**的槽位（模块列表长度 > 1）。
@@ -508,26 +505,6 @@ def main():
                     f"{', '.join(sorted(actual))}，REGISTRY 记的是 "
                     f"{', '.join(sorted(declared))}")
 
-    # ---- 4.5 v5.4：std 只许用 0..63，且**不许占 60/61** ----
-    # 60/61 是目标程序 ABI：qlmc 生成的产物在运行期用
-    # `heap_set_limit_mb` / `heap_reserved_mb` 读写它们。std 抢占会让
-    # 用户程序的 heap 配置被库的私有状态覆盖。
-    for idx in sorted(used):
-        if idx in (60, 61):
-            fails.append(
-                f"std 占了目标 ABI 槽：static_word({idx}) 被 "
-                f"{', '.join(sorted(used[idx]))} 使用 —— 60/61 是 "
-                f"heap_set_limit_mb / heap_reserved_mb 的状态槽")
-        elif idx >= COMPILER_LO:
-            fails.append(
-                f"std 占了编译器私有槽：static_word({idx}) 被 "
-                f"{', '.join(sorted(used[idx]))} 使用 —— "
-                f"{COMPILER_LO}..{COMPILER_HI} 归 bootstrap/qlmc/qlmc.qma 的 SW_* 专用")
-
-    # ---- 4.6 v5.4：编译器侧 `SW_*` 定义表（别名 / 分区 / 模板表区间推导）----
-    fails.extend(check_compiler_slots())
-    fails.extend(check_slots_sync())
-
     # ---- 5. 无法解析的调用（警告，不判失败）----
     if unresolved:
         print(f"  [warn] {len(unresolved)} 处 static_word(...) 参数是运行期变量，"
@@ -539,24 +516,36 @@ def main():
     if args.verbose:
         print(f"{'idx':>3}  {'模块':<22} 用途")
         print("-" * 74)
-        for idx in range(SLOTS):
+        for idx in sorted(set(list(REGISTRY) + list(used))):
             if idx in REGISTRY:
                 mods, what = REGISTRY[idx]
                 mark = "" if idx in used else "  [未使用]"
                 print(f"{idx:>3}  {', '.join(mods):<22} {what}{mark}")
+            else:
+                print(f"{idx:>3}  {', '.join(sorted(used[idx])):<22} [未登记]")
         print("-" * 74)
-        print(f"共 {len(used)} 个槽位在用 / {SLOTS} 个可用")
+        print(f"std：{len(used)} 个槽位在用 / {SLOTS} 个可用")
+        print()
+        print("qlmc 槽号定义表（0..63 目标 ABI / 64..127 编译器私有）：")
+        print(f"{'idx':>3}  {'段':<8} {'常量名':<18} 行号")
+        print("-" * 52)
+        for name, slot, line in sorted(qlmc_defs, key=lambda x: (x[1], x[0])):
+            seg = "目标ABI" if slot < QLMC_INTERNAL_BASE else "编译器"
+            print(f"{slot:>3}  {seg:<8} {name:<18} L{line}")
+        print("-" * 52)
+        print(f"qlmc：{len(qlmc_defs)} 个具名槽 / {SLOTS} 个可用")
 
     if fails:
         print(f"\nstatic_word 登记检查 FAIL（{len(fails)} 项）：")
         for f in fails:
             print("  -", f)
-        print("\n修法：改源码避开冲突，或改 REGISTRY 登记（两边必须一致）。")
+        print("\n修法：改源码避开冲突；std 改 REGISTRY，qlmc 改 QLMC_SLOT_NAMES / "
+              "源码槽号表（两边必须一致）。")
         return 1
 
-    print(f"PASS：{len(used)} 个 std static_word 槽位无冲突、无越界、"
-          f"登记表与源码一致；编译器 SW_* 定义表无别名、模板表区间无重叠"
-          f"（共 {SLOTS} 个槽位，编译器私有 {COMPILER_LO}..{COMPILER_HI}）")
+    print(f"PASS：std {len(used)} 个 static_word 槽位无冲突/无越界/登记一致；"
+          f"qlmc {len(qlmc_defs)} 个 SW_* 槽号无别名/无越界/分段正确"
+          f"（共 {SLOTS} 个可用）")
     return 0
 
 

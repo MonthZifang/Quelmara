@@ -1,0 +1,90 @@
+// s110_cb_wait —— v4.325：qlmc 的入向整数回调（RegisterWaitForSingleObject）
+//
+// 与 s109 同一条纪律：**只在 qlmc 上执行**（stage-0 的回调 ABI 是 SysV 形状，
+// Windows 的回调实参在 RCX/RDX，stage-0 从 RDI 读 → 崩溃）。本夹具钉：
+//   1. 6 参出向 `@ffi`（4 寄存器 + 2 栈实参 + 32 B shadow）装对；
+//   2. **2 参回调**的 `ctx`（RCX）与 `fired`（RDX）都读到 —— 单参夹具只证明
+//      第 1 个寄存器，这里证明第 2 个也是 Win64 的；
+//   3. 事件对象/等待句柄都清理。
+//
+// 回调 `WaitOrTimerCallback(PVOID, BOOLEAN)`：手动重置事件被 SetEvent 后
+// `TimerOrWaitFired` 必须是 0（"等到了对象"而不是"超时"）。
+@ffi("kernel32.dll", "CreateEventA")
+fn CreateEventA(a: int, b: int, c: int, d: int) -> int
+
+@ffi("kernel32.dll", "RegisterWaitForSingleObject")
+fn RegisterWaitForSingleObject(a: int, b: int, c: int, d: int, e: int, f: int) -> int
+
+@ffi("kernel32.dll", "SetEvent")
+fn SetEvent(h: int) -> int
+
+@ffi("kernel32.dll", "ResetEvent")
+fn ResetEvent(h: int) -> int
+
+@ffi("kernel32.dll", "UnregisterWaitEx")
+fn UnregisterWaitEx(h: int, completion: int) -> int
+
+@ffi("kernel32.dll", "CloseHandle")
+fn CloseHandle(h: int) -> int
+
+@ffi("kernel32.dll", "Sleep")
+fn Sleep(ms: int)
+
+fn one(v: int) -> int {
+    if v != 0 {
+        return 1
+    }
+    return 0
+}
+
+// 轮询到回调写完为止（上限 3 s）。固定 Sleep 当同步会赌调度。
+fn wait_ctx(p: int) -> int {
+    let mut i = 0
+    while i < 300 {
+        if mem_load64(p, 0) == 789 {
+            return 1
+        }
+        Sleep(10)
+        i = i + 1
+    }
+    return 0
+}
+
+// Windows 从 RCX 传 ctx、RDX 传 TimerOrWaitFired。qlmc 的形参读取同序。
+fn wait_cb(ctx: int, fired: int) -> int {
+    mem_store64(ctx, 0, 789)
+    mem_store64(ctx, 8, fired)
+    return 0
+}
+
+fn main() {
+    let p = mem_alloc(16)
+    mem_store64(p, 0, 0)
+    mem_store64(p, 8, -1)
+
+    let ev = CreateEventA(0, 1, 0, 0)      // 手动重置、初始未触发
+    print(one(ev))
+
+    let ph = mem_alloc(8)
+    let ok = RegisterWaitForSingleObject(ph, ev, wait_cb, p, 1000, 0)
+    print(one(ok))
+
+    Sleep(100)
+    print(one(SetEvent(ev)))               // 唤醒等待 → 回调应被排队
+
+    let fired_ok = wait_ctx(p)
+    assert(fired_ok == 1, "RegisterWaitForSingleObject 的回调没有在 3 s 内跑")
+    print(mem_load64(p, 0))                // 789：ctx（RCX）传对
+    print(mem_load64(p, 8))                // 0：fired（RDX）传对，且不是超时
+
+    // 传句柄值（不是 mem_alloc 出来的槽地址）；-1 = INVALID_HANDLE_VALUE，
+    // 阻塞到回调真正收尾，随后才能安全关事件。
+    // 先复位手动重置事件：它还亮着时线程池可能继续排队同一个回调，
+    // 复位后就没有新的触发源了。
+    let reset = ResetEvent(ev)
+    let unreg = UnregisterWaitEx(mem_load64(ph, 0), -1)
+    let closed = CloseHandle(ev)
+    assert(reset != 0, "ResetEvent 失败")
+    assert(unreg != 0, "UnregisterWait 失败")
+    assert(closed != 0, "CloseHandle(event) 失败")
+}

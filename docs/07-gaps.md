@@ -25,7 +25,7 @@
 | 并发 | ✅ v1.98 | **原子原语双后端**（x86 `lock` 前缀 / A64 `LDAXR`+`STLXR` 重试）：`atomic_add`·`atomic_cas`·`mem_xchg`·`atomic_fence`·`now_cycle` 都能在 A64 上发射并执行；新增 `mem_load_acq`/`mem_store_rel`（x86 零成本 mov、A64 LDAR/STLR）、`thread_yield()`、`cpu_ns()`。**栈 pop 的 ABA 结构性消除**：pop 先取每栈消费者锁再 CAS head，正确性不再依赖"节点地址永不复用"这条隐含前提（单消费者走 `stack_pop_single` 快路径）。**WaitGroup 不再烧核**：三段退避（64 次 `pause` → 1024 次让出 → 1 ms 睡眠）。边界：A64 仍无线程（`spawn`/`parfor`），那里的并发原语只能单线程用；`wg_wait` 不是 futex park，长等待唤醒粒度 = 一个 `sleep_ms(1)`（本机实测见 `06-status.md` §3.5b） | 高竞争场景不必再加保护；要更低唤醒延迟仍需 futex/WaitOnAddress（见 §5） |
 | 编译期求值 | ✅ v1.58 | `const` 右值：整型算术 + const 引用 + **const fn 调用**；`const fn` 支持 int/bool 形参与返回值、let/赋值/if/while/return、算术/比较/逻辑/位运算、递归（≤64 层），按有符号 64 位回卷（与运行时逐位一致）。仍无：str/浮点求值、泛型 const fn、跨文件 const fn 种子 | 常量表/尺寸计算/位掩码可在编译期算完，且与运行时同值 |
 | 闭包 / 捕获 | ✅ v1.95 | 语法 `fn(x: int) -> int { ... }`（表达式位置）；值 = `{code, env}` 两字聚合；创建时按值捕获**1 字值**（int/bool/f64/str + vec/map/chan 句柄）；环境在堆上可逃逸（返回 / 存 `vec[closure]`）；同一函数内创建的闭包带编译期签名（返回值打标记、实参转换、聚合返回值开出参槽）。边界：捕获聚合/切片/数组/rc、体内写捕获变量、裸函数名当闭包传——三者编译期拒绝；递归与跨函数签名不支持（后者退回"按标量处理"）；C 后端 fail-fast | 回调不再需要把上下文塞进全局或结构体；`std` 的回调式 API 可以改成带捕获的写法 |
-| FFI（自研后端） | ✅ v1.87 | **`@ffi("dll"[, "Sym"])`**：任意 DLL + 符号名直接进 PE 导入表，Win64 寄存器类（整数 `RCX/RDX/R8/R9`、浮点 `XMM0-3` **独立计数**）+ 第 5+ 个同类实参落栈 + `cstr`/`cstr_read` 字符串编组；返回值 `RAX`/`XMM0`，`bool` 按 32 位 BOOL 零扩展。边界：**仅 Windows PE**（ELF 后端是静态 ET_EXEC，无 `PT_INTERP`，编译期 fail-fast）；无变参（`printf` 族的 `AL` 约定）；无按值结构体；无回调 thunk（自研 ABI ≠ Win64，函数地址传给 `EnumWindows` 会被错位读参）；DLL/符号名写错是**加载期**错误 | user32/ntdll/ucrtbase/第三方 DLL 都能直接调；回调与变参仍需编译器侧改造 |
+| FFI（自研后端） | ✅ v1.87 / 🟡 回调仅 qlmc 整数 | **出向 `@ffi("dll"[, "Sym"])`**：符号进 PE 导入表；**两个编译器的 ABI 不同**。stage-0：Win64 标量完整（整数 `RCX/RDX/R8/R9` + 浮点 `XMM0-3` 独立计数、第 5+ 个落 `[rsp+32+8k]`、32 B shadow、`bool` 32 位截断、有 `cstr_read`）；qlmc：Win64 **整数类**（同寄存器/栈/shadow），但 `f64` 走 GPR 位模式（对 C 静默错）、`bool` 返回不截断、**没有 `cstr_read`**。**入向回调**：qlmc 的函数 ABI 恰好是 Win64 → 整数 1–2 参回调实测可用并进门禁（`s109`–`s111`）；stage-0 的函数 ABI 是 SysV 形状（`RDI RSI RDX RCX...`）→ Windows 从 `RCX` 传参时它读 `RDI`，回调必崩。边界：**仅 Windows PE**（ELF 是静态 ET_EXEC，无动态链接器，编译期 fail-fast）；无变参（`AL` 约定）；无按值 struct；**无 `.pdata`/unwind**（C++ 异常 / SEH 穿过回调帧未定义）；通用回调 thunk 未做；DLL/符号名错是**加载期**错误 | 出向调 Win32 可用；qlmc 的整数回调（线程 / 等待 / 定时器）可用；f64 回调、变参、按值 struct、stage-0 回调仍需编译器改造 |
 | `defer` / RAII / `Drop` | ✅ v1.93 | **`defer` 语句 ✅ v1.48**：块级作用域、LIFO、执行到才登记、取退出时的值；形态限表达式/赋值；C 后端 fail-fast。**`Drop` ✅ v1.93**：`impl T : Drop { fn drop(t: T) }`（内建接口，不用声明）→ `let` 绑定的聚合变量在块尾 / `return` / `break` / `continue` **逆序**析构，跑在 `defer` 之后，析构体收到**原对象地址**（`c.fd = -1` 落在原对象上）；`let b = a` 与 `return a` 按移动处理（不双重析构）。边界：**按绑定**析构——形参 / 容器元素 / 字段副本不析构（只泄漏不悬垂，要唯一所有权用 `rc[T]`）；无字段 drop glue；`exit()` 不跑析构；C 后端不支持 | 资源生命周期从"约定"变成"语法"：fd/锁/缓冲在作用域退出自动释放 |
 | 宏 / 反射 | ✅ v1.96 | **三件套齐**：① 属性宏 `@derive(Json, Eq, Show)` 作用于 **struct 和 enum**（enum 的 JSON 是 `{"$v":"变体", 载荷...}`，见 `02-language.md` §4.8.1）；② **通用 token 宏** `macro 名字(形参) { 记号 }`——语法分析前按记号替换，能生成声明 / 表达式 / 注解本身；③ **反射** `refl_*[T](i)`：常量下标折叠成字面量，**运行时下标改写成按需生成的 if 链**（能写"遍历字段"的循环）。字段类型：int 族 / bool / str / **f64** / 本文件 struct·enum / vec[这些]。边界：泛型 struct·enum 模板不能直接派生（先实例化）、`f32` 字段不支持、宏无卫生性且不能拼接记号、运行时反射是 O(n) 分支不是 O(1) 表、反射不能读字段值 | 序列化 / 判等 / 展示不用手抄字段表；聚合可按值判等（原生 `==` 仍是地址比较，§7.6） |
 | 字符串插值 / `format` | ✅ v1.61（qlmc 侧 v4.239 补齐） | **插值字符串：stage-0 ✅ / qlmc ✅ v4.239**（v4.238 才发现 qlmc 一直没实现；qlmc 的实现是展开成普通 `+` 拼接，不做 stage-0 的单次分配优化，见 §4.4）（`f"n={n}"`：int/bool/f64/str，段内任意表达式，`{{`/`}}` 转义，单次分配；比手写 `+` 链快约 10%）；`format(fmt, ...)` 变参仍无——插值已覆盖该用途 | 拼接不再冗长；`+` 链已被 v1.3 融合成单次分配，不存在 O(n²) |
@@ -888,7 +888,8 @@ native 142/0、覆盖率 70/70 全过），只有 `lexdiff` 这一个诊断工�
 2. ~~所有权/借用检查扩到视图~~ ✅ v1.84（切片/str 的生命周期与写别名；vec/map/chan 仍是句柄语义，不做线性检查）
 3. ~~FFI：PE 导入表已有白名单机制，推广到"用户声明库 + 符号白名单"~~ ✅ v1.87
    （`@ffi("dll"[, "Sym"])`，任意 DLL + 符号名；剩余 **变参**、**按值结构体**、
-   **回调 thunk** 三项，见 §1 该行的边界栏）
+   **通用回调 thunk** 三项 —— 注意 qlmc 的**整数 1–2 参回调**已经可用并被
+   `s109`–`s111` 钉住，stage-0 的回调 ABI 则不兼容，见 §1 该行与 §7.68）
 4. ~~DWARF~~ ✅ v1.80 → ~~LSP~~ ✅ v1.91 → ~~文档生成~~ ✅ v1.92 → PDB（可选，需 MSVC 链路验证）
    → 增量索引（大文件 100 ms 级，见 `06-status.md` §3.10）
 5. 自举 **9/9**（目标）+ 三轮固定点闭环
@@ -4900,3 +4901,25 @@ err:virtual:virtual_setup_exception stack overflow 768 bytes
   `[3.5] -j auto == -j1` 全 PASS。
 
 详见 `docs/versions/v4.323/CHANGELOG.md`。
+
+### 7.68 🟡 已知风险（v4.325 登记，不修）：qlmc 整数回调 / `@ffi` 的四条边界
+
+v4.324 调研（`docs/versions/v4.324/CHANGELOG.md` §5）+ v4.325 门禁
+（`tests/selfhost/s109_cb_thread.qma` / `s110_cb_wait.qma` /
+`s111_cb_timer.qma`，断言段在 `tests/qlmc_test.py` 的「C 回调：Win64 整数
+ABI」）确认：**qlmc 的入向整数回调今天可用**，依据是它的函数 ABI 已经是
+Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
+**真实风险，本版不修**，登记下来避免把"CI 绿"误读成"C 互操作安全"。
+
+| # | 风险 | 后果 | 证据 / 复核 |
+|---|---|---|---|
+| 7.68.1 | **没有 `.pdata` / unwind 信息** | C++ 异常或 SEH 展开**穿过 Quelmara 回调帧**时行为未定义（Windows 要求非叶子函数有 pdata/xdata）。异常不会在回调里被捕获，栈回溯也不可信 | qlmc 的 PE 只写 `.text/.rdata/.bss` 三节，数据目录除 import 外全 0（`docs/04-compiler.md` 的 PE 节表说明）；回调 `worker`/`wait_cb`/`timer_cb` 实测 `frame=32B` 但没有 unwind 描述 |
+| 7.68.2 | **qlmc 没有 `cstr_read`** | C 返回的 `char*` 不能安全转成 `str`（Quelmara 的 `str` 是长度前缀 ABI，直接当 C 串读会去读 `[p-8]`）；只能 `mem_load8` 手工扫 NUL | qlmc 的内建串分支只有 `cstr` / `chr` / `mem_str`；stage-0 有 `cstr_read`（`tests/t120_ffi.qma` 用它） |
+| 7.68.3 | **`bool` 返回不截断** | C 的 `BOOL` 高位脏时可能把 `false` 读成 `true`（概率低但真实）；`bool` 形参出向也不保证 32 位 | qlmc 的 `_store_rax` 存整个 `RAX`；stage-0 在 `qlm_pe.py` 的 `@ffi` 返回路径做了 32 位零扩展 |
+| 7.68.4 | **stage-0 奇数个栈实参时 call 点 `rsp≡8`** | Win64 要求 `call` 那一刻 `rsp≡0`。Wine 容忍（实测 7 参探针能跑），**真 Windows 不保证** —— 被调方里对齐 SSE 存取可能 AV | stage-0 的栈实参区只 `sub rsp,8n`、不补齐 16（`tools/stage0/qlm_native.py:12881`、`13975`）；v4.324 用 7 参探针反汇编确认 `sub rsp,8` 后直接 `call` |
+
+**门禁覆盖的边界**：四条里，只有 7.68.2/7.68.3 的**出向 qlmc 行为**没有
+专门断言；7.68.1 与 7.68.4 完全没有运行期判据。`s109`–`s111` 钉住的是
+"整数回调能跑且实参对了"，**不是**"回调帧对异常安全"或"stage-0 对齐正确"。
+要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
+实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
