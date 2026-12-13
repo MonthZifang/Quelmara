@@ -748,6 +748,16 @@ CASES = [
     # 完整切片视图，长度取编译期数组长度（不可能越界）；越界用例
     # slice_bounds 走视图的运行期检查，rc=1 + 两侧同文诊断。
     ("slice_bounds", "tests/slice_bounds.qma"),
+    # B-diff 直接档（无平台依赖）：一批最小的根夹具，四格 stdout+rc 全一致。
+    # 每条都单独跑过 diff_sweep（见 v5.28 CHANGELOG），不是"批量猜绿"。
+    ("t1", "tests/t1.qma"),
+    ("t2", "tests/t2.qma"),
+    ("t3", "tests/t3.qma"),
+    ("t5", "tests/t5.qma"),
+    ("t6", "tests/t6.qma"),
+    ("t7", "tests/t7.qma"),
+    ("t8", "tests/t8.qma"),
+    ("t28_toint", "tests/t28_toint.qma"),         # to_int 边界/非法输入
 ]
 
 
