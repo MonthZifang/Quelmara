@@ -1,0 +1,263 @@
+// std/net/reactor_linux.qma —— Linux 侧的 reactor（**epoll**），与
+// `std/net/reactor.qma`（Windows **IOCP**）**同名同语义**的库层实现。
+//
+// ## 为什么必须是两份文件（而不是 `if target_os()`）
+//
+// IOCP 是**完成事件**模型：投递一次 WSARecv，内核把数据抄进缓冲、再投一个
+// 完成包；epoll 是**就绪事件**模型：事件只说"现在可读"，真正的 read 要
+// 自己做，还要自己维护 `epoll_ctl` 的注册/注销。**模型不同，主体必须重写**
+// （v4.306 §5 的结论）。而 Quelmara 没有条件编译 —— `@ffi` 在 ELF 上是
+// 声明期硬失败、epoll 内建在 PE 上是编译期诊断（见 `_lower_epoll_elf`），
+// 所以只能拆文件（`docs/02-language.md` §7.6）。
+//
+// ## 对外 API（与 IOCP 版逐字一致）
+//
+//   net_serve(port, backlog, on_connect, on_data, on_close) -> int
+//   serve(...)                                              // 别名
+//   on_connect(fd: int)
+//   on_data(fd: int, data: str) -> int      // 1 = 保持连接继续收；0 = 关闭
+//   on_close(fd: int)
+//
+// 回调传**裸函数名**（IR 层就是代码地址，经 `callr` 派发；0 = 不回调）。
+// 上层 `std/http` / `std/sse` / `std/ws` 的调用点因此一行都不用改：
+// Windows 上 `import std.net.reactor` 解析到 IOCP 版，Linux 上改为
+// `import std.net.reactor_linux` 即可（本版**不改**那三个模块）。
+//
+// ## 本版范围（最小可用，v5.3）
+//
+// * **单线程事件循环**（主线程）：accept → 注册 EPOLLIN → `epoll_wait` →
+//   每个事件做一次 recv → 回调 → 写回/关闭。
+//   `[net] io_threads` 在本版**忽略**（IOCP 版用它起 worker；epoll 多线程要
+//   `EPOLLONESHOT` 或共享 epfd，属下一版）。
+// * socket 仍是**阻塞**的（`tcp_*` 内建的形状）。只在 epoll 报可读后才
+//   recv，所以不会阻塞在空连接上；但慢客户端会把循环卡在 write 上 ——
+//   这是本版已知局限（剩余工作见文件末）。
+// * `backlog` 参数暂不透传（内层 `tcp_listen` 固定 128）。IOCP 版透传；
+//   差异已登记在本文件末尾。
+// * 读缓冲每次 recv 现分配（`tcp_recv_to` 的形状），不做 IOCP 版那种
+//   "每连接定尺 rec 池"。连接上限仍按 `[net] max_conns` fail-fast 拒绝。
+//
+// ## 低层原语（IOCP 版**没有**这一层，任务要求的 reactor_* 形状）
+//
+//   reactor_new() -> epfd                 reactor_add(epfd, fd, events, data)
+//   reactor_mod(epfd, fd, events, data)   reactor_del(epfd, fd)
+//   reactor_wait(epfd, buf, maxev, ms)    reactor_events(buf, i)
+//   reactor_data(buf, i)                  reactor_buf(maxev)
+//   reactor_post(efd, val)                reactor_consume(efd)
+//
+// 事件缓冲由调用方持有（`reactor_buf(maxev)`），每条事件 **12 字节**
+// （packed `struct epoll_event`）—— 读用 `reactor_events/reactor_data`，
+// 不要自己按 16 字节步长解（会错位）。
+import std.core
+
+// epoll 事件位 / 控制字（<sys/epoll.h> 同值）
+const EPOLLIN = 1
+const EPOLLOUT = 4
+const EPOLLERR = 8
+const EPOLLHUP = 16
+const EPOLL_CTL_ADD = 1
+const EPOLL_CTL_DEL = 2
+const EPOLL_CTL_MOD = 3
+// 一轮最多取多少条事件
+const MAX_EVENTS = 64
+// 每条事件实际 12 字节；按 16 分配留余量（对齐 + 未来 events 结构扩展）
+const EV_STRIDE = 16
+// epoll_wait 的单轮超时：让循环有机会处理"定时器/退出"这类逻辑
+const WAIT_MS = 1000
+// recv 的 SO_RCVTIMEO：epoll 已报可读，正常不会等到它
+const RECV_MS = 1000
+
+fn _fail(what: str) {
+    eprint("quelmara: net_serve(epoll) failed at " + what)
+    exit(1)
+}
+
+// ---------------------------------------------------------------------------
+// 低层原语
+// ---------------------------------------------------------------------------
+
+/// 新建 epoll 实例（`epoll_create1(0)`）。失败返回 -errno（**不退出进程**，
+/// 让上层决定怎么报 —— 与 TCP 内建的 fail-fast 不同）。
+pub fn reactor_new() -> int {
+    return epoll_create1(0)
+}
+
+/// 把 fd 注册进 epfd：`events` 是 EPOLLIN / EPOLLOUT 的位或；
+/// `data` 是内核原样回传的 8 字节标记（reactor 用 fd 本身，监听 fd 用 0）。
+/// 返回 0 或 -errno（`EBADF` / `EEXIST` / `ENOENT` …）。
+pub fn reactor_add(epfd: int, fd: int, events: int, data: int) -> int {
+    return epoll_ctl(epfd, EPOLL_CTL_ADD, fd, events, data)
+}
+
+/// 改已注册 fd 的关注事件（`EPOLL_CTL_MOD`）。
+pub fn reactor_mod(epfd: int, fd: int, events: int, data: int) -> int {
+    return epoll_ctl(epfd, EPOLL_CTL_MOD, fd, events, data)
+}
+
+/// 注销 fd（`EPOLL_CTL_DEL`）。**关闭 fd 之前必须调**：Linux 上 close 过的
+/// fd 号会被复用，残留的注册会让下一轮事件指向新 fd（静默错乱）。
+pub fn reactor_del(epfd: int, fd: int) -> int {
+    return epoll_ctl(epfd, EPOLL_CTL_DEL, fd, 0, 0)
+}
+
+/// 等事件：`> 0` 条数、**`0` = 超时**（不是错误）、`< 0` = -errno。
+/// `buf` 必须至少 `maxev * 16` 字节（`reactor_buf`）。
+pub fn reactor_wait(epfd: int, buf: int, maxev: int, timeout_ms: int) -> int {
+    return epoll_wait(epfd, buf, maxev, timeout_ms)
+}
+
+/// 第 i 条事件的 events 位。
+pub fn reactor_events(buf: int, i: int) -> int {
+    return epoll_ev_events(buf, i)
+}
+
+/// 第 i 条事件的 data 标记。
+pub fn reactor_data(buf: int, i: int) -> int {
+    return epoll_ev_data(buf, i)
+}
+
+/// 分配事件缓冲：`maxev * 16` 字节（每条事件实际用 12 字节）。
+pub fn reactor_buf(maxev: int) -> int {
+    return mem_alloc(maxev * EV_STRIDE)
+}
+
+/// 唤醒 epoll 循环：往 eventfd 里写 `val`（等价 IOCP 的"投一个完成包"）。
+/// 成功返回 8（写入字节数），失败返回 -errno。
+pub fn reactor_post(efd: int, val: int) -> int {
+    return eventfd_post(efd, val)
+}
+
+/// 读走 eventfd / timerfd 的计数（**必须读**，否则水平触发会让
+/// `epoll_wait` 立刻再次返回同一条事件 → 空转）。返回计数值或 -errno。
+pub fn reactor_consume(efd: int) -> int {
+    return eventfd_read(efd)
+}
+
+// ---------------------------------------------------------------------------
+// 内部：关闭一条连接（DEL → close → on_close）
+// ---------------------------------------------------------------------------
+
+fn _close_conn(ep: int, fd: int, on_close: int) {
+    let _r = reactor_del(ep, fd)
+    let _c = tcp_close(fd)
+    if on_close != 0 {
+        on_close(fd)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口：与 IOCP 版同名同语义
+// ---------------------------------------------------------------------------
+
+/// 高并发 reactor（epoll）：`net_serve(port, backlog, on_connect, on_data,
+/// on_close)`，阻塞运行到进程结束。语义与 `std/net/reactor.qma` 的同名函数
+/// 逐条对齐：
+///
+///   * `on_data` 返回 1 继续收、0 关闭（关闭路径统一：DEL → close → on_close）；
+///   * 对端关闭（recv 0 字节）走关闭路径；
+///   * `on_data == 0` 表示"不回调"，连接保持（IOCP 版不做这个判空，会在
+///     这里解引用 0 —— 本版有意补上）；
+///   * 超 `[net] max_conns` 的新连接 **accept 后立即关闭**（fail-fast 拒绝，
+///     不静默膨胀，与 IOCP 版同口径）；
+///   * epoll 自身失败（create/ctl/wait 返回负）→ stderr + exit(1)。
+///
+/// `backlog` 本版不透传（见文件末的已知差异）。
+pub fn net_serve(port: int, backlog: int,
+                 on_connect: int, on_data: int, on_close: int) -> int {
+    let cap = net_config(1)
+    let maxc = net_config(0)
+    let ep = reactor_new()
+    if ep < 0 {
+        _fail("epoll_create1")
+    }
+    // 监听 socket：IPv4（tcp_listen 的既有形状），阻塞。
+    let l = tcp_listen(port)
+    if reactor_add(ep, l, EPOLLIN, 0) < 0 {
+        _fail("epoll_ctl(listen)")
+    }
+    let buf = reactor_buf(MAX_EVENTS)
+    // 活跃连接数：单线程循环，普通 int 即可（IOCP 版要 atomic_add）
+    let mut active = 0
+    while true {
+        // 单轮超时 1s：返回 0 = 没有事件（**不是错误**，不能当失败处理）
+        let n = reactor_wait(ep, buf, MAX_EVENTS, WAIT_MS)
+        if n < 0 {
+            _fail("epoll_wait")
+        }
+        let mut i = 0
+        while i < n {
+            let ev = reactor_events(buf, i)
+            let d = reactor_data(buf, i)
+            if d == 0 {
+                // ---- 监听 fd：接受一条连接 ----
+                // 只在 epoll 报可读后 accept，所以阻塞 accept 不会等；
+                // 水平触发下若还有排队的连接，下一轮 epoll_wait 会再报。
+                let c = tcp_accept(l)
+                let nact = active + 1
+                if nact > maxc {
+                    let _cc = tcp_close(c)
+                } else {
+                    active = nact
+                    if reactor_add(ep, c, EPOLLIN, c) < 0 {
+                        _fail("epoll_ctl(conn)")
+                    }
+                    if on_connect != 0 {
+                        on_connect(c)
+                    }
+                }
+            } else if (ev & EPOLLIN) != 0 {
+                // ---- 连接可读：收一次，派发 on_data ----
+                // tcp_recv_to 是**容忍**模式：超时/出错返回空串（不 fail-fast），
+                // 对端正常关闭也返回空串 —— 三者都按"该关了"处理（本版
+                // 不区分 transient error 与 EOF，见文件末）。
+                let data = tcp_recv_to(d, cap, RECV_MS)
+                let mut keep = 1
+                if len(data) == 0 {
+                    keep = 0
+                } else if on_data != 0 {
+                    keep = on_data(d, data)
+                }
+                if keep == 0 {
+                    active = active - 1
+                    _close_conn(ep, d, on_close)
+                }
+            } else {
+                // ---- EPOLLERR / EPOLLHUP（未带 EPOLLIN）：关闭 ----
+                active = active - 1
+                _close_conn(ep, d, on_close)
+            }
+            i = i + 1
+        }
+    }
+    return 0
+}
+
+/// `net_serve` 的同义入口（与 `std/net/reactor.qma` 的 `serve` 同名）。
+pub fn serve(port: int, backlog: int,
+             on_connect: int, on_data: int, on_close: int) -> int {
+    return net_serve(port, backlog, on_connect, on_data, on_close)
+}
+
+// ---------------------------------------------------------------------------
+// 已知差异（与 IOCP 版）与剩余工作
+// ---------------------------------------------------------------------------
+//
+// | 项 | IOCP 版 | 本版 | 影响 |
+// |---|---|---|---|
+// | 事件模型 | 完成包（内核抄数据） | 就绪 + 每次 recv | 主体必须不同 |
+// | worker 线程 | `[net] io_threads` 个 | 单线程 | 吞吐上限 = 1 核 |
+// | socket 模式 | Overlapped（天然非阻塞） | **阻塞** + epoll 门槛 | 慢客户端会卡循环 |
+// | backlog | 透传给 listen | 内层固定 128 | 高并发建连时会早拒 |
+// | `on_data == 0` | 解引用 0（崩） | 视作"保持连接" | 有意收紧 |
+// | 收缓冲 | 每连接定尺 rec 池 | 每次 recv 现分配 | 分配器压力更大 |
+// | 定时器 | 无（库层自旋） | timerfd 已就绪（`timerfd_new/settime`） | 未接进本循环 |
+//
+// 剩余工作（下一版）：
+//   1. 非阻塞 socket：`SOCK_NONBLOCK` / `fcntl(F_SETFL, O_NONBLOCK)` + 每连接
+//      写队列（EPOLLOUT 状态机），消除"慢客户端卡循环"；
+//   2. 多线程：`EPOLLONESHOT` / 每 worker 一个 epfd + `SO_REUSEPORT`；
+//   3. 每连接定尺 rec 池（对齐 IOCP 的 rec 布局）；
+//   4. `backlog` 透传（需要 `tcp_listen` 带 backlog 的形态，或在库层裸调
+//      socket/bind/listen）；
+//   5. 把 `std/http` / `std/sse` / `std/ws` 的 import 做平台分派
+//      （本版明确不改那三个模块）。

@@ -5169,6 +5169,25 @@ const SYS_CONNECT = 42
 const SYS_ACCEPT = 43
 const SYS_LISTEN = 50
 const SYS_GETPEERNAME = 52
+// v5.3：Linux 的 IO 多路复用 / 唤醒 / 定时器（**只给 ELF 目标**）。
+// 与上面 socket 那一批同一张表；`_lower_epoll_elf` 用它们，PE 侧只有一条
+// 明确的编译期诊断（不产 IAT、也不产 syscall）。
+//
+// 编号来自 x86-64 Linux（`arch/x86/entry/syscalls/syscall_64.tbl`）：
+//   epoll_create1=291  epoll_ctl=233  epoll_wait=232
+//   eventfd2=290       timerfd_create=283  timerfd_settime=286
+const SYS_EPOLL_CREATE1 = 291
+const SYS_EPOLL_CTL = 233
+const SYS_EPOLL_WAIT = 232
+const SYS_EVENTFD2 = 290
+const SYS_TIMERFD_CREATE = 283
+const SYS_TIMERFD_SETTIME = 286
+const SYS_READ = 0
+// struct epoll_event 在 x86-64 上是 **packed 12 字节**：events(u32) + data(u64)。
+// 内核按这个步长逐条写回 `epoll_wait` 的缓冲区，所以**遍历步长必须是 12**
+// （glibc 的 `__EPOLL_PACKED` 就是为这个；写成 16 会让第 2 条事件错位）。
+const EPOLL_EV_BYTES = 12
+const EPOLL_EV_DATA_OFF = 4
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -21355,6 +21374,14 @@ fn _builtin_arity(bn: str) -> int {
     if bn == "udp_recvfrom_to" { return 3 }
     // 4 参
     if bn == "tcp_send_n_to" || bn == "udp_sendto" || bn == "udp_sendto6" { return 4 }
+    // v5.3：epoll / eventfd / timerfd（ELF 专用；实参个数与 `_lower_epoll_elf`
+    // 的分派表**必须**逐条对上 —— `check_builtin_arity.py` 会查名字集合）。
+    if bn == "epoll_create1" { return 1 }
+    if bn == "epoll_ev_events" || bn == "epoll_ev_data" || bn == "eventfd_new" || bn == "timerfd_new" { return 2 }
+    if bn == "eventfd_post" { return 2 }
+    if bn == "eventfd_read" { return 1 }
+    if bn == "epoll_wait" || bn == "timerfd_settime" { return 4 }
+    if bn == "epoll_ctl" { return 5 }
     return -1
 }
 
@@ -21476,6 +21503,14 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let tcpelf = _lower_tcp_elf(fc, nd, bn)
     if tcpelf != -2 {
         return tcpelf
+    }
+    // v5.3：**ELF 目标上的 epoll / eventfd / timerfd 内建**，同样整批委托
+    // 给独立函数（理由与上面 tcpelf 那条完全一样：守住 SLOT_TEMP=416）。
+    // 返回 -2 = "不归我管"；PE/Mach-O 目标上对这几个名字发**明确的编译期
+    // 诊断**（不是"未定义函数"，也不是静默编过）。
+    let epep = _lower_epoll_elf(fc, nd, bn)
+    if epep != -2 {
+        return epep
     }
     // ---- 诊断 ----
     if bn == "eprint" {
@@ -26853,6 +26888,367 @@ fn _lower_tcp_elf(fc: FnCtx, nd: Node, bn: str) -> int {
     }
     if bn == "tcp_close" {
         return _bi_tcp_close_elf(fc, _lower_expr(fc, nd.b))
+    }
+    return -2
+}
+
+// ---------------------------------------------------------------------------
+// v5.3：ELF 侧的 epoll / eventfd / timerfd（Linux 的 IO 多路复用原语）
+// ---------------------------------------------------------------------------
+//
+// 这一批是 `std/net/reactor_linux.qma`（epoll reactor）的地基，形状照 v4.323
+// 的 TCP 内建：**每个内建一个 `_bi_*_elf`**，`_lower_epoll_elf` 只做分派。
+// 为什么必须拆：`_lower_builtin` 的帧贴着 `SLOT_TEMP = 416`（v3.90 起的老
+// 限制），9 个内建就地展开会把它顶穿、自举 stage-2 编不过自己。
+//
+// ## 返回值约定（与 TCP 内建**不同**，有意）
+//
+// TCP 那批失败就 `exit(N)`（fail-fast），因为"连不上/发不出去"对调用方
+// 没有可恢复的语义；epoll 这批**原样返回内核值**（>= 0 成功，负 = -errno），
+// 让库层决定怎么报 —— `reactor_new` 要能返回 -1 给上层，而不是直接杀进程。
+// 两条错误路径都在 `tests/selfhost/s110_epoll_echo.qma` 里实跑：
+// `epoll_ctl` 对无效 fd 返回 -EBADF、`epoll_wait` 超时返回 0。
+//
+// ## 事件结构（最容易踩的一处）
+//
+// `struct epoll_event` 在 x86-64 上是 **packed 12 字节**：
+//     [0..4)  events (u32)      [4..12) data (u64)
+// 内核按 12 字节步长逐条写回；按 16 字节遍历会让第 2 条事件整体错位
+// （症状：第二条连接永远收不到事件）。`epoll_ev_events` / `epoll_ev_data`
+// 就是把这条布局收在一处，库层不要自己解。
+//
+// ## 只给 ELF
+//
+// PE/Mach-O 目标上这几个名字会被 `_lower_epoll_elf` 发**明确的编译期诊断**
+// 并 `_die(2)`（不是"未定义函数"，也不是静默编过）—— 与 `syscall` 同一条纪律。
+
+/// ELF 侧 `epoll_create1(flags) -> int`（syscall 291）。
+/// flags = 0；`EPOLL_CLOEXEC` = 0x80000（需要时可传）。失败返回 -errno。
+fn _bi_epoll_create1_elf(fc: FnCtx, flags: int) -> int {
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_EPOLL_CREATE1, fp, z, z, z)
+}
+
+/// 把 `v` 的低 4 字节按小端写进 `base + off`。
+///
+/// 为什么逐字节：`OP_STORE` 只有 8 字节形态（`mem_store64` 同款），而
+/// `events` 是 u32 —— 整字写会把紧邻的 `data` 低半截踩掉（症状：data 变成
+/// `events << 32 | fd` 之类的垃圾，reactor 认不出连接）。
+fn _ep_store_u32(fc: FnCtx, base: int, off: int, v: int) {
+    let bp = _pin(fc, base)
+    let vp = _pin(fc, v)
+    let mut k = 0
+    while k < 4 {
+        let kc = _const_v(fc, off + k)
+        let addr = _vnew(fc)
+        fc.vty.set(addr, TY_INT)
+        _ir_emit(fc, OP_ADD, addr, bp, kc, 0)
+        let sh = _const_v(fc, k * 8)
+        let byte = _vnew(fc)
+        fc.vty.set(byte, TY_INT)
+        _ir_emit(fc, OP_SHR, byte, vp, sh, 0)
+        _ir_emit(fc, OP_STORE8, 0, addr, byte, 0)
+        k = k + 1
+    }
+}
+
+/// ELF 侧 `epoll_ctl(epfd, op, fd, events, data) -> int`（syscall 233）。
+///
+/// `data` 是内核原样回传给 `epoll_wait` 的 8 字节值（reactor 用 fd 本身当
+/// 标记；监听 fd 用 0）。内部按 packed 12 字节构造 `struct epoll_event`。
+/// `EPOLL_CTL_DEL`(=2) 时内核忽略 events/data，但传一个合法指针最省事。
+fn _bi_epoll_ctl_elf(fc: FnCtx, epfd: int, op: int, fd: int, events: int,
+                     data: int) -> int {
+    let epp = _pin(fc, epfd)
+    let opp = _pin(fc, op)
+    let fdp = _pin(fc, fd)
+    let evp = _pin(fc, events)
+    let dap = _pin(fc, data)
+    // 16 字节（12 有效 + 4 对齐余量）：内核只读前 12 字节
+    let n16 = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, n16, 0, 0)
+    let ev = _vnew(fc)
+    fc.vty.set(ev, TY_INT)
+    _ir_emit(fc, OP_CALLRT, ev, 0, 0, RT_ALLOC)
+    let evb = _pin(fc, ev)
+    _ep_store_u32(fc, evb, 0, evp)
+    let daddr = _vnew(fc)
+    fc.vty.set(daddr, TY_INT)
+    _ir_emit(fc, OP_ADDRF, daddr, evb, 0, EPOLL_EV_DATA_OFF)
+    _ir_emit(fc, OP_STORE, 0, daddr, dap, 8)
+    return _elf_syscall(fc, SYS_EPOLL_CTL, epp, opp, fdp, evb)
+}
+
+/// ELF 侧 `epoll_wait(epfd, buf, maxev, timeout_ms) -> int`（syscall 232）。
+///
+/// 返回值：> 0 = 事件条数、**0 = 超时**（不是错误）、< 0 = -errno。
+/// `buf` 由调用方分配，**每条事件 12 字节**（多分配无妨）；
+/// 用 `epoll_ev_events` / `epoll_ev_data` 读，不要自己按 16 字节步长解。
+fn _bi_epoll_wait_elf(fc: FnCtx, epfd: int, buf: int, maxev: int,
+                      tmo: int) -> int {
+    let epp = _pin(fc, epfd)
+    let bp = _pin(fc, buf)
+    let mp = _pin(fc, maxev)
+    let tp = _pin(fc, tmo)
+    return _elf_syscall(fc, SYS_EPOLL_WAIT, epp, bp, mp, tp)
+}
+
+/// 第 `i` 条事件的 `events` 位（EPOLLIN=1 / EPOLLOUT=4 / EPOLLERR=8 …）。
+fn _bi_epoll_ev_events_elf(fc: FnCtx, buf: int, i: int) -> int {
+    let bp = _pin(fc, buf)
+    let ip = _pin(fc, i)
+    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
+    let addr = _vnew(fc)
+    fc.vty.set(addr, TY_INT)
+    _ir_emit(fc, OP_ADD, addr, bp, off, 0)
+    let w = _vnew(fc)
+    fc.vty.set(w, TY_INT)
+    _ir_emit(fc, OP_LOAD, w, addr, 0, 8)
+    // 取低 32 位：shl 32 / shr 32（**逻辑**右移）。
+    // 为什么不用 `& 0xFFFFFFFF`：那是 64 位立即数，走 `_mov_imm` 的另一条
+    // 路径（这里没必要为掩码扩大立即数覆盖面）。
+    let n32 = _const_v(fc, 32)
+    let hi = _vnew(fc)
+    fc.vty.set(hi, TY_INT)
+    _ir_emit(fc, OP_SHL, hi, w, n32, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SHR, d, hi, n32, 0)
+    return d
+}
+
+/// 第 `i` 条事件的 `data`（8 字节，`epoll_ctl` 里传什么就是什么）。
+fn _bi_epoll_ev_data_elf(fc: FnCtx, buf: int, i: int) -> int {
+    let bp = _pin(fc, buf)
+    let ip = _pin(fc, i)
+    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
+    let four = _const_v(fc, EPOLL_EV_DATA_OFF)
+    let off2 = _vnew(fc)
+    fc.vty.set(off2, TY_INT)
+    _ir_emit(fc, OP_ADD, off2, off, four, 0)
+    let addr = _vnew(fc)
+    fc.vty.set(addr, TY_INT)
+    _ir_emit(fc, OP_ADD, addr, bp, off2, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, addr, 0, 8)
+    return d
+}
+
+/// ELF 侧 `eventfd_new(init, flags) -> fd`（syscall 290 = eventfd2）。
+///
+/// 用途：从别的线程/回调里唤醒 `epoll_wait`（reactor 的 `reactor_post`）。
+/// flags 0 = 阻塞写；`EFD_NONBLOCK`=0x800 / `EFD_CLOEXEC`=0x80000。
+fn _bi_eventfd_new_elf(fc: FnCtx, init: int, flags: int) -> int {
+    let ip = _pin(fc, init)
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_EVENTFD2, ip, fp, z, z)
+}
+
+/// ELF 侧 `eventfd_post(fd, val) -> int`：`write(fd, &val, 8)`。
+///
+/// 成功返回 8（写入字节数），失败返回 -errno。计数器是**累加**的 ——
+/// 每次 post 1，读侧一次 read 就把累计值全读走（reactor 只关心"有事"）。
+/// 为什么不用 `tcp_send_n`：eventfd 不是 socket，`sendto` 会 ENOTSOCK。
+fn _bi_eventfd_post_elf(fc: FnCtx, fd: int, val: int) -> int {
+    let fdp = _pin(fc, fd)
+    let vp = _pin(fc, val)
+    let eight = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, eight, 0, 0)
+    let b = _vnew(fc)
+    fc.vty.set(b, TY_INT)
+    _ir_emit(fc, OP_CALLRT, b, 0, 0, RT_ALLOC)
+    let bp = _pin(fc, b)
+    _ir_emit(fc, OP_STORE, 0, bp, vp, 8)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_WRITE, fdp, bp, eight, z)
+}
+
+/// ELF 侧 `eventfd_read(fd) -> int`：`read(fd, &val, 8)`，返回读到的计数
+/// （正常 = 1 或累加值），失败返回 -errno。
+///
+/// **必须读**：eventfd 的计数器是**水平触发**的 —— 不读走，`epoll_wait`
+/// 会立刻再次返回同一条事件（空转烧核）。timerfd 同理（过期计数也靠
+/// 8 字节 read 清掉），所以这一个内建对两种 fd 通用。
+///
+/// 注意本函数**不能**用"早返回"：lowering 层的 `return v` 只是把 v 当成
+/// 表达式值，不会发跳转 —— 所以走 JCMP + 两个标签的显式分流（与
+/// `_bi_tcp_peer_raw_elf` 同一写法）。
+fn _bi_eventfd_read_elf(fc: FnCtx, fd: int) -> int {
+    let fdp = _pin(fc, fd)
+    let eight = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, eight, 0, 0)
+    let b = _vnew(fc)
+    fc.vty.set(b, TY_INT)
+    _ir_emit(fc, OP_CALLRT, b, 0, 0, RT_ALLOC)
+    let bp = _pin(fc, b)
+    let z = _const_v(fc, 0)
+    let r = _elf_syscall(fc, SYS_READ, fdp, bp, eight, z)
+    let lgot = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let eight2 = _const_v(fc, 8)
+    _ir_emit(fc, OP_JCMP, 0x84, r, eight2, lgot)    // r == 8 → 读够了
+    _ir_emit(fc, OP_MOV, d, r, 0, 0)                // 否则原样返回 -errno
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lgot)
+    _ir_emit(fc, OP_LOAD, d, bp, 0, 8)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    return d
+}
+
+/// ELF 侧 `timerfd_new(clockid, flags) -> fd`（syscall 283）。
+/// clockid：0 = CLOCK_REALTIME，1 = CLOCK_MONOTONIC（reactor 用 1）；
+/// flags 0 / `TFD_NONBLOCK`=0x800 / `TFD_CLOEXEC`=0x80000。
+fn _bi_timerfd_new_elf(fc: FnCtx, clockid: int, flags: int) -> int {
+    let cp = _pin(fc, clockid)
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_TIMERFD_CREATE, cp, fp, z, z)
+}
+
+/// ELF 侧 `timerfd_settime(fd, flags, interval_ms, value_ms) -> int`
+/// （syscall 286）。
+///
+/// 参数用**毫秒**（内核要 `struct itimerspec` 的秒 + 纳秒四字，直接暴露
+/// 32 字节结构对库层没有价值；与 sockaddr 收在内建里同一条纪律）：
+///   interval_ms = 0 → 一次性定时器；value_ms = 0 → 解除定时。
+/// 成功返回 0，失败返回 -errno。
+fn _bi_timerfd_settime_elf(fc: FnCtx, fd: int, flags: int, interval_ms: int,
+                           value_ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let flp = _pin(fc, flags)
+    let ivp = _pin(fc, interval_ms)
+    let vvp = _pin(fc, value_ms)
+    // itimerspec（32B）：[0]=interval_s [8]=interval_ns [16]=value_s [24]=value_ns
+    let n32 = _const_v(fc, 32)
+    _ir_emit(fc, OP_ARG, 0, n32, 0, 0)
+    let sp = _vnew(fc)
+    fc.vty.set(sp, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sp, 0, 0, RT_ALLOC)
+    let spp = _pin(fc, sp)
+    let k1000 = _const_v(fc, 1000)
+    let im = _const_v(fc, 1000000)
+    // interval = (interval_ms / 1000, (interval_ms % 1000) * 1e6)
+    let is = _vnew(fc)
+    fc.vty.set(is, TY_INT)
+    _ir_emit(fc, OP_DIV, is, ivp, k1000, 0)
+    let ir = _vnew(fc)
+    fc.vty.set(ir, TY_INT)
+    _ir_emit(fc, OP_MUL, ir, is, k1000, 0)
+    let ins = _vnew(fc)
+    fc.vty.set(ins, TY_INT)
+    _ir_emit(fc, OP_SUB, ins, ivp, ir, 0)
+    let insn = _vnew(fc)
+    fc.vty.set(insn, TY_INT)
+    _ir_emit(fc, OP_MUL, insn, ins, im, 0)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, spp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, is, 8)
+    let a8 = _vnew(fc)
+    fc.vty.set(a8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a8, spp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, a8, insn, 8)
+    // value = (value_ms / 1000, (value_ms % 1000) * 1e6)
+    let vs = _vnew(fc)
+    fc.vty.set(vs, TY_INT)
+    _ir_emit(fc, OP_DIV, vs, vvp, k1000, 0)
+    let vr = _vnew(fc)
+    fc.vty.set(vr, TY_INT)
+    _ir_emit(fc, OP_MUL, vr, vs, k1000, 0)
+    let vns = _vnew(fc)
+    fc.vty.set(vns, TY_INT)
+    _ir_emit(fc, OP_SUB, vns, vvp, vr, 0)
+    let vnsn = _vnew(fc)
+    fc.vty.set(vnsn, TY_INT)
+    _ir_emit(fc, OP_MUL, vnsn, vns, im, 0)
+    let b0 = _vnew(fc)
+    fc.vty.set(b0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b0, spp, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, b0, vs, 8)
+    let b8 = _vnew(fc)
+    fc.vty.set(b8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b8, spp, 0, 24)
+    _ir_emit(fc, OP_STORE, 0, b8, vnsn, 8)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_TIMERFD_SETTIME, fdp, flp, spp, z)
+}
+
+/// v5.3：**ELF 目标上的 epoll / eventfd / timerfd 内建**统一分派
+/// （`_lower_builtin` 的唯一入口）。
+///
+/// 返回值 -2 = "不归我管"（非 DFS 内建），调用方继续走原有路径；
+/// 其余 = 已经生成好的 dst vreg。**PE 侧的调用行一行未动**。
+///
+/// PE / Mach-O 目标上，这 9 个名字发**明确诊断**并退出（不是"未定义函数"）：
+/// Linux 的库（`std/net/reactor_linux.qma`）在 Windows 上编不过时，
+/// 必须让人一眼看出"是平台没有 epoll"，而不是"名字拼错了"。
+fn _lower_epoll_elf(fc: FnCtx, nd: Node, bn: str) -> int {
+    if _cur_target() != 1 {
+        if bn == "epoll_create1" || bn == "epoll_ctl" || bn == "epoll_wait" ||
+           bn == "epoll_ev_events" || bn == "epoll_ev_data" ||
+           bn == "eventfd_new" || bn == "eventfd_post" || bn == "eventfd_read" ||
+           bn == "timerfd_new" || bn == "timerfd_settime" {
+            eprint("qlmc: epoll/eventfd/timerfd 内建只在 Linux（--target elf）后端可用 ——")
+            eprint("       Windows 的等价物是 IOCP（见 std/net/reactor.qma）")
+            _die(2)
+        }
+        return -2
+    }
+    if bn == "eventfd_read" {
+        return _bi_eventfd_read_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "epoll_create1" {
+        return _bi_epoll_create1_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "epoll_ctl" {
+        return _bi_epoll_ctl_elf(fc, _lower_expr(fc, nd.b),
+                                 _lower_expr(fc, nd.c),
+                                 _lower_expr(fc, nd.n),
+                                 _lower_expr(fc, nd.slot),
+                                 _lower_expr(fc, fc.nodes.get(nd.nx).a))
+    }
+    if bn == "epoll_wait" {
+        return _bi_epoll_wait_elf(fc, _lower_expr(fc, nd.b),
+                                  _lower_expr(fc, nd.c),
+                                  _lower_expr(fc, nd.n),
+                                  _lower_expr(fc, nd.slot))
+    }
+    if bn == "epoll_ev_events" {
+        return _bi_epoll_ev_events_elf(fc, _lower_expr(fc, nd.b),
+                                       _lower_expr(fc, nd.c))
+    }
+    if bn == "epoll_ev_data" {
+        return _bi_epoll_ev_data_elf(fc, _lower_expr(fc, nd.b),
+                                     _lower_expr(fc, nd.c))
+    }
+    if bn == "eventfd_new" {
+        return _bi_eventfd_new_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c))
+    }
+    if bn == "eventfd_post" {
+        return _bi_eventfd_post_elf(fc, _lower_expr(fc, nd.b),
+                                    _lower_expr(fc, nd.c))
+    }
+    if bn == "timerfd_new" {
+        return _bi_timerfd_new_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c))
+    }
+    if bn == "timerfd_settime" {
+        return _bi_timerfd_settime_elf(fc, _lower_expr(fc, nd.b),
+                                       _lower_expr(fc, nd.c),
+                                       _lower_expr(fc, nd.n),
+                                       _lower_expr(fc, nd.slot))
     }
     return -2
 }

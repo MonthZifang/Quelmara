@@ -4923,3 +4923,53 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 "整数回调能跑且实参对了"，**不是**"回调帧对异常安全"或"stage-0 对齐正确"。
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
+
+### 7.69 🟡 新发现（v5.3 epoll 验收登记，本版不修）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+
+#### 现象
+
+`fn f() {}`（空体函数）的空块与 `@ffi` 声明在 AST 里共用
+`Fn.body < 0` 这一表示：`_block()` 对空 `{}` 返回 `head = -1`，
+`_fn()` 把它原样填进 `Fn.body`。于是：
+
+- `_lower_fn` 看到 `body < 0` 直接 `return`，把空体函数当成 `@ffi` 声明，
+  **不生成任何函数体**；
+- 调用点 `_lower_call` 看到 `f.body < 0`，走 `@ffi` 的 `OP_CALLIAT`，
+  槽号 = `I_USER + f.nlocals`。普通函数的 `nlocals` 是 `ffi_idx = -1`，
+  所以槽号是 `I_USER - 1` —— **假槽**（不是用户 `@ffi` 的槽）。
+
+当前源码 `I_USER = 38`，所以槽号 = **37**（`select`）；更早的编译器
+`I_USER` 较小，同一路径落到 **35**（`DeleteFileA`）。两个名字都是假的：
+这个函数既不是 `@ffi`，也没有任何 IAT 槽。编译期**不报错**（PE），
+运行期会以不确定的实参调用一个 Win32 API；ELF 目标则撞 v4.236 的
+`CALLIAT` 门禁，被报成"槽 37 = select"。
+
+#### 复现（本树实测）
+
+```bash
+printf 'fn f() {}\nfn main() {\n    f()\n}\n' > /tmp/empty_body.qma
+wine build/qlmc.exe irdump /tmp/empty_body.qma main --target win
+#   旧编译器（I_USER 较小）：CALLIAT ... imm=35(DeleteFileA)
+#   合并后新编译器：       CALLIAT ... imm=37(select)
+wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.elf
+# qlmc: 内部错误：ELF 目标上出现了 IAT 调用（槽 37 = select）
+# （旧编译器同一条路径报 槽 35 = DeleteFileA）
+```
+
+#### 本版不修的理由与影响面
+
+这是**独立缺陷**，与 v5.3 epoll / reactor 无关；按验收约定不在本版修。
+`std/net/reactor_linux.qma` 的空回调只作为**函数值**传参（`net_serve` 里
+按 `on_data == 0` 判空），不会直接调用空体函数，所以本版交付不受影响。
+但用户代码直接调用 `fn f() {}` 会静默编出错误的 PE，属于应尽快单独
+修的高危语言层缺口。
+
+#### 修复方向（下一版单独做）
+
+1. 让空块在 AST 里有一个真实节点（例如 `S_BLOCK` 空链），而不是 `-1`；
+   或把 `@ffi` 声明与"空体"用**独立字段**区分，绝不共用 `body < 0`；
+2. 调用点对"有声明但无体且非 @ffi"的函数显式报错（`_die(2)`），
+   不要落到 `I_USER + nlocals`；
+3. 加一条门禁：`fn f() {}` 直接调用必须在 PE / ELF 两侧都编译期拒绝，
+   或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
+   看不到它（它不是内建）。
