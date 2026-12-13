@@ -282,10 +282,17 @@ def self_test():
 
     expect("干净文档通过", not errors, errors[:3])
 
-    # 找一条 B 行做各种篡改
+    # 找一条 B 行做各种篡改。**优先挑 ⬜ 行**：清单会不断把前面的行做成 ✅
+    # （bl3 就把 B001 做完了），若锚点行本身已是 ✅，「✅ 无 commit」那条
+    # 伪造会把原有 SHA 一起保留，自测永远红 —— 门禁的锚点不能依赖"第一行
+    # 还没做完"这种会过期的前提。
     by_lines = text.splitlines()
     b_idx = next((i for i, ln in enumerate(by_lines)
-                  if re.match(r"^\|\s*B\d+\s*\|", ln)), None)
+                  if re.match(r"^\|\s*B\d+\s*\|", ln)
+                  and split_row(ln)[7].startswith("⬜")), None)
+    if b_idx is None:
+        b_idx = next((i for i, ln in enumerate(by_lines)
+                      if re.match(r"^\|\s*B\d+\s*\|", ln)), None)
     if b_idx is None:
         print("[FAIL] 文档里没有 B 行，无法自测")
         return 1
@@ -317,10 +324,11 @@ def self_test():
     # 1) 总数篡改
     mutate("总数篡改", "total=%s" % meta.get("total"),
            "total=%d" % (int(meta.get("total", "0")) + 1), "META total")
-    # 2) ✅ 无 commit：把一条 ⬜ 行状态改成 ✅
-    row_txt = "|".join(b_cells)
+    # 2) ✅ 无 commit：把锚点行状态改成 ✅，并把证据里的 SHA 一起抹掉
+    # （锚点万一已是 ✅，只改状态不会产生"缺 SHA"——见上面选锚点的注释）
     new_cells = list(b_cells)
     new_cells[7] = "✅"
+    new_cells[4] = "（自测伪造：证据里没有 commit）"
     mutate("✅ 无 commit", by_lines[b_idx],
            "| " + " | ".join(new_cells) + " |", "✅ 但")
     # 3) 重复行

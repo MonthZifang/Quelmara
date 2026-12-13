@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=16
+direct=268 prereq=136 done=27
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 8 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 10 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **16** |
+| **合计** | | **404** | **268** | **136** | **27** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -82,7 +82,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A08 | A-ports | `std/csv.qma`（142 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/csv.qma --target elf -lib -o build/stdelf/csv.bin` | std/csv.qma:L1-142；docs/03-stdlib.md:L23；1 个调用方 import（tests/t113_csv.qma） | — | S | ⬜ |
 | A09 | A-ports | `std/deque.qma`（207 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/deque.qma --target elf -lib -o build/stdelf/deque.bin` | std/deque.qma:L1-207；docs/03-stdlib.md:L24；1 个调用方 import（tests/t74_set_deque.qma） | — | M | ⬜ |
 | A10 | A-ports | `std/ds.qma`（194 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/ds.qma --target elf -lib -o build/stdelf/ds.bin` | std/ds.qma:L1-194；docs/03-stdlib.md:L25；2 个调用方 import（tests/selfhost/s91_csubns_spill.qma） | — | S | ⬜ |
-| A11 | A-ports | `std/f64.qma`（393 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/f64.qma --target elf -lib -o build/stdelf/f64.bin` | std/f64.qma:L1-393；docs/03-stdlib.md:L26；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
+| A11 | A-ports | `std/f64.qma`（393 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/f64.qma --target elf -lib -o build/stdelf/f64.bin` | std/f64.qma:L1-393；docs/03-stdlib.md:L26；实测 `--target elf -lib` 编译期硬失败：ELF 无运行时 strtod，3 类 f64 字面量（有效数字 >2^53 / 正指数 5^r 溢出 64 位 / 指数 >400）算不出 IEEE 位模式（07-gaps §4.6b）；同模块 `--target pe -lib` 可编（19456 B） | — | M | ❌ 不可执行：判据固定 `--target elf`，而 ELF 后端缺运行时 strtod 是已登记的能力缺口（§4.6b），本项改不动；不硬做，等该节收口 |
 | A12 | A-ports | `std/fs.qma`（228 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/fs.qma --target elf -lib -o build/stdelf/fs.bin` | std/fs.qma:L1-228；docs/03-stdlib.md:L27；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ⬜ |
 | A13 | A-ports | `std/gen.qma`（103 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gen.qma --target elf -lib -o build/stdelf/gen.bin` | std/gen.qma:L1-103；docs/03-stdlib.md:L28；2 个调用方 import（tests/t105_strorder.qma） | — | S | ⬜ |
 | A14 | A-ports | `std/gzip.qma`（1009 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gzip.qma --target elf -lib -o build/stdelf/gzip.bin` | std/gzip.qma:L1-1009；docs/03-stdlib.md:L29；2 个调用方 import（tests/t47_gzip.qma） | — | L | ⬜ |
@@ -98,7 +98,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A24 | A-ports | `std/log.qma`（347 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/log.qma --target elf -lib -o build/stdelf/log.bin` | std/log.qma:L1-347；docs/03-stdlib.md:L39；6 个调用方 import（tests/log_streams.qma） | — | M | ⬜ |
 | A25 | A-ports | `std/logfile.qma`（312 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/logfile.qma --target elf -lib -o build/stdelf/logfile.bin` | std/logfile.qma:L1-312；docs/03-stdlib.md:L40；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ⬜ |
 | A26 | A-ports | `std/lru.qma`（291 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/lru.qma --target elf -lib -o build/stdelf/lru.bin` | std/lru.qma:L1-291；docs/03-stdlib.md:L41；1 个调用方 import（tests/t78_lru.qma） | — | M | ⬜ |
-| A27 | A-ports | `std/math.qma`（825 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/math.qma --target elf -lib -o build/stdelf/math.bin` | std/math.qma:L1-825；docs/03-stdlib.md:L42；2 个调用方 import（tests/t64_math.qma） | — | L | ⬜ |
+| A27 | A-ports | `std/math.qma`（825 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/math.qma --target elf -lib -o build/stdelf/math.bin` | std/math.qma:L1-825；docs/03-stdlib.md:L42；2 个调用方 import（tests/t64_math.qma）；实测 `--target elf -lib` 与 A11 同因硬失败（f64 字面量 + 无运行时 strtod）；`--target pe -lib` 可编（24576 B） | — | L | ❌ 不可执行：根因同 A11（07-gaps §4.6b，ELF 无运行时 strtod），模块内有同类 f64 字面量；等 §4.6b 收口后随 A11 一起复验 |
 | A28 | A-ports | `std/md5.qma`（301 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/md5.qma --target elf -lib -o build/stdelf/md5.bin` | std/md5.qma:L1-301；docs/03-stdlib.md:L43；1 个调用方 import（tests/t80_md5.qma） | — | M | ⬜ |
 | A29 | A-ports | `std/mem.qma`（439 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mem.qma --target elf -lib -o build/stdelf/mem.bin` | std/mem.qma:L1-439；docs/03-stdlib.md:L44；3 个调用方 import（tests/t143_parshard.qma） | — | M | ⬜ |
 | A30 | A-ports | `std/mime.qma`（215 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mime.qma --target elf -lib -o build/stdelf/mime.bin` | std/mime.qma:L1-215；docs/03-stdlib.md:L45；1 个调用方 import（tests/t106_weblib.qma） | — | M | ⬜ |
@@ -110,7 +110,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A36 | A-ports | `std/net/reactor.qma`（387 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/reactor.qma --target elf -lib -o build/stdelf/net_reactor.bin` | std/net/reactor.qma:L1-387；docs/03-stdlib.md:L51；2 个调用方 import（examples/echo_reactor.qma） | PRE-A | M | ⬜ |
 | A37 | A-ports | `std/net/reactor_linux.qma`（263 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/reactor_linux.qma --target elf -lib -o build/stdelf/net_reactor_linux.bin` | std/net/reactor_linux.qma:L1-263；docs/03-stdlib.md:L52；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
 | A38 | A-ports | `std/net/udp.qma`（53 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/udp.qma --target elf -lib -o build/stdelf/net_udp.bin` | std/net/udp.qma:L1-53；docs/03-stdlib.md:L53；2 个调用方 import（tests/t192_qlmc_udp_send.qma） | — | S | ⬜ |
-| A39 | A-ports | `std/net/udp6.qma`（60 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/udp6.qma --target elf -lib -o build/stdelf/net_udp6.bin` | std/net/udp6.qma:L1-60；docs/03-stdlib.md:L54；1 个调用方 import（tests/t173_udp6.qma） | — | S | ⬜ |
+| A39 | A-ports | `std/net/udp6.qma`（60 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/udp6.qma --target elf -lib -o build/stdelf/net_udp6.bin` | std/net/udp6.qma:L1-60；docs/03-stdlib.md:L54；1 个调用方 import（tests/t173_udp6.qma）；实测 `--target elf -lib` 编译期明确拒绝：`udp_*6 系列尚未实现 ELF 后端（v4.322 只补了 IPv4 UDP）`；`--target pe -lib` 可编（47616 B） | — | S | ❌ 不可执行：ELF 后端的 IPv6 UDP 还没实现（编译期硬拒绝，不是编过运行期崩）；等 udp_*6 的 ELF syscall 路径落地 |
 | A40 | A-ports | `std/p256.qma`（680 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/p256.qma --target elf -lib -o build/stdelf/p256.bin` | std/p256.qma:L1-680；docs/03-stdlib.md:L55；1 个调用方 import（tests/t67_ecdsa.qma） | — | L | ⬜ |
 | A41 | A-ports | `std/p384.qma`（598 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/p384.qma --target elf -lib -o build/stdelf/p384.bin` | std/p384.qma:L1-598；docs/03-stdlib.md:L56；1 个调用方 import（tests/t160_p384.qma） | — | M | ⬜ |
 | A42 | A-ports | `std/park.qma`（69 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/park.qma --target elf -lib -o build/stdelf/park.bin` | std/park.qma:L1-69；docs/03-stdlib.md:L57；1 个调用方 import（tests/t170_wg_park.qma） | PRE-A | S | ⬜ |
@@ -167,23 +167,23 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
-| B001 | B-diff | `tests/array_bounds.qma`（6 行） | `python3 tools/dev/diff_sweep.py tests/array_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1032（stage-0 build） 等 2 处 | — | S | ⬜ |
+| B001 | B-diff | `tests/array_bounds.qma`（6 行） | `python3 tools/dev/diff_sweep.py tests/array_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1032（stage-0 build） 等 2 处；四格 stdout+rc 全一致（越界 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B002 | B-diff | `tests/chan_close_fail.qma`（9 行） | `python3 tools/dev/diff_sweep.py tests/chan_close_fail.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1276（列表/循环引用） 等 3 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
 | B003 | B-diff | `tests/chan_double_close.qma`（9 行） | `python3 tools/dev/diff_sweep.py tests/chan_double_close.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1277（列表/循环引用） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
-| B004 | B-diff | `tests/dbg.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/dbg.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） | — | S | ⬜ |
-| B005 | B-diff | `tests/dbg2.qma`（10 行） | `python3 tools/dev/diff_sweep.py tests/dbg2.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
-| B006 | B-diff | `tests/divmod.qma`（14 行） | `python3 tools/dev/diff_sweep.py tests/divmod.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处 | — | S | ⬜ |
+| B004 | B-diff | `tests/dbg.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/dbg.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh）；四格 stdout+rc 全一致，已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
+| B005 | B-diff | `tests/dbg2.qma`（10 行） | `python3 tools/dev/diff_sweep.py tests/dbg2.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致，已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
+| B006 | B-diff | `tests/divmod.qma`（14 行） | `python3 tools/dev/diff_sweep.py tests/divmod.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处；四格 stdout+rc 全一致（498 字节），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B007 | B-diff | `tests/extern_decl.qma`（11 行） | `python3 tools/dev/diff_sweep.py tests/extern_decl.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L313（sh）；平台标记：@ffi/extern | PRE-B | S | ⬜ |
 | B008 | B-diff | `tests/kv_fixture.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/kv_fixture.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
 | B009 | B-diff | `tests/log_streams.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/log_streams.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L967（stage-0 build） | — | S | ⬜ |
-| B010 | B-diff | `tests/map_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/map_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L233（sh） 等 2 处 | — | S | ⬜ |
+| B010 | B-diff | `tests/map_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/map_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L233（sh） 等 2 处；四格 stdout+rc 全一致（缺键 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B011 | B-diff | `tests/net_connect_linux.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/net_connect_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L367（sh）；平台标记：网络/socket | PRE-B | S | ⬜ |
 | B012 | B-diff | `tests/net_echo_linux.qma`（27 行） | `python3 tools/dev/diff_sweep.py tests/net_echo_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L339（sh）；平台标记：网络/socket | PRE-B | S | ⬜ |
-| B013 | B-diff | `tests/s_lcg_branch_sound.qma`（109 行） | `python3 tools/dev/diff_sweep.py tests/s_lcg_branch_sound.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
-| B014 | B-diff | `tests/s_tail_ret0.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/s_tail_ret0.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B013 | B-diff | `tests/s_lcg_branch_sound.qma`（109 行） | `python3 tools/dev/diff_sweep.py tests/s_lcg_branch_sound.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致，已进 CASES（6b55b6c）；✅ 6b55b6c | — | S | ✅ |
+| B014 | B-diff | `tests/s_tail_ret0.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/s_tail_ret0.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致，已进 CASES（989e357）；✅ 989e357 | — | S | ✅ |
 | B015 | B-diff | `tests/selftest.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/selftest.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
 | B016 | B-diff | `tests/slice_bounds.qma`（8 行） | `python3 tools/dev/diff_sweep.py tests/slice_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L223（sh） | — | S | ⬜ |
-| B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处 | — | S | ⬜ |
+| B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处；四格 stdout+rc 全一致（越界 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B018 | B-diff | `tests/t1.qma`（4 行） | `python3 tools/dev/diff_sweep.py tests/t1.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） 等 3 处 | — | S | ⬜ |
 | B019 | B-diff | `tests/t10.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t10.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2240（case_selfcheck，仅 stage-0） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
 | B020 | B-diff | `tests/t100_interp.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t100_interp.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2017（case_selfcheck，仅 stage-0） | — | S | ⬜ |
@@ -510,11 +510,11 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；真仓库基线全绿（数字见 06-status/CI）；✅ 005ce5c | PRE-C | M | ✅ |
-| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py --self-test && python3 tests/lexdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/lexdiff.py；`--self-test`（7 条伪造 token 差异：同 KIND 异文 / 行号 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ adcf3e3 | PRE-C | M | ✅ |
+| E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py --self-test && python3 tests/parsediff.py`（只需 stage-0，无需 qlmc/wine） | tests/parsediff.py；`--self-test`（8 条伪造声明差异：字段重排 / 声明换序 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ 1522c3c | PRE-C | M | ✅ |
 | E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py --self-test && python3 tests/irdiff.py` | tests/irdiff.py；`--self-test`（7 条伪造归一化/判定）；真仓库基线全绿（数字见 06-status/CI）；✅ 822afbd | PRE-C | M | ✅ |
-| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 PRE-C 产物 / wine） | tests/bodydiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py --self-test && python3 tests/emitdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/emitdiff.py；`--self-test`（14 条伪造产物：哈希不同 / ELF 魔数·ELF32·入口 / PE 头·Machine·PE32+·kernel32·CRT）；真仓库基线全绿；✅ 6c61f59 | PRE-C | M | ✅ |
+| E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 build/_qp.qex；可由 stage-0 编 bootstrap/parser/qlm_parse.qma 得到） | tests/bodydiff.py；依赖的 `build/_qp.qex` 仓库无生成脚本（`tools/dev/gen_status_doc.py:L269` 已登记为「唯一找不到来源的数字」）；用现编 parser 代替后，真仓库基线恒红（dump 分叉 2458 / SKIP 不同步 82，绿线要求都是 0） | PRE-C | M | ❌ 不可执行：判据依赖来源不明的 `_qp.qex`，且真基线恒红；`bodydiff` 是「诊断项（非门禁）」、未进 CI，无法区分是 parser 漂移还是比较口径错。修它要先定 `_qp.qex` 溯源，本项不硬做 |
 
 ## 8. P0：`check_cases` 把 stage-0 自检记成了差分（第四个门禁盲区）
 
