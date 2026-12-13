@@ -7,11 +7,18 @@ A64 迷你模拟器（测试工具）
 （编码器与模拟器是两套独立实现，互为校验）。支持：movz/movk、orr(=mov)、
 add/sub(imm/reg)、and/orr/eor/orn、madd(=mul)、umulh、sdiv、lslv/lsrv/asrv、
 ubfm/sbfm(lsl/lsr/asr imm)、cmp、csinc(=cset)、b/b.cond/bl/ret、cbz/cbnz、
-ldr/str(ldur/stur/reg-shift/ldrb/strb)、stp/ldp、svc(write/exit)。
+adr/adrp/ldr(literal)、ldr/str(ldur/stur/reg-shift/ldrb/strb)、stp/ldp、
+svc(write/exit)。
+
+按 ELF 的 PT_LOAD 装载（ET_EXEC 用链接基址；ET_DYN 取随机页对齐 load_bias，
+p_memsz > p_filesz 的 BSS 零填）。旧实现按固定 0x400078 装 blob，对 PIE 类
+绝对地址 bug 会假绿。
 
 用法： python3 tests/a64_emu.py <elf> [max_steps]
 """
 
+import os
+import random
 import struct
 import sys
 
@@ -49,15 +56,15 @@ COND = {"0": ("Z",), }  # 占位，见 condh
 
 
 class A64:
-    def __init__(self, blob):
+    def __init__(self, blob, img_base=ENTRY, entry=ENTRY):
         self.img = bytearray(blob)   # 可写：itoa 等会写全局数据区
-        self.img_base = ENTRY
+        self.img_base = img_base
         self.mem = bytearray(STACK_SZ)
         self.heap = bytearray(HEAP_SZ)
         self.heap_off = 0
         self.r = [0] * 32          # r[31] 视语义为 SP 或 XZR
         self.r[31] = STACK_BASE + STACK_SZ - 256
-        self.pc = ENTRY
+        self.pc = entry
         self.out = bytearray()
         self.exit_code = None
         self.N = self.Z = self.C = self.V = 0
@@ -153,6 +160,26 @@ class A64:
             rd, hw, imm = w & 31, (w >> 21) & 3, (w >> 5) & 0xFFFF
             cur = self.get(rd)
             self.put(rd, (cur & ~(0xFFFF << (16 * hw))) | (imm << (16 * hw)))
+            return
+        # ADR / ADRP（PC 相对地址：PIE 的全局/函数地址与启动期 load_bias 修正）
+        if (w & 0x9F000000) in (0x10000000, 0x90000000):
+            rd = w & 31
+            imm = (((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3)
+            imm = self.sext(imm, 21)
+            pc = self.pc - 4
+            if (w & 0x9F000000) == 0x10000000:            # ADR
+                self.put(rd, pc + imm)
+            else:                                         # ADRP
+                self.put(rd, (pc & ~0xFFF) + (imm << 12))
+            return
+        # LDR (literal)：PC 相对取字（当前后端未发射，补上防漏）
+        if (w & 0xFF000000) in (0x58000000, 0x18000000):
+            rt = w & 31
+            addr = self.pc - 4 + self.sext((w >> 5) & 0x7FFFF, 19) * 4
+            if (w & 0xFF000000) == 0x58000000:            # LDR Xt
+                self.put(rt, self.rd64(addr))
+            else:                                         # LDR Wt
+                self.put(rt, struct.unpack("<I", self.rd_bytes(addr, 4))[0])
             return
         # SVC
         if (w & 0xFFE0001F) == 0xD4000001:
@@ -318,9 +345,10 @@ class A64:
             self.put(rd, r)
             self.set_flags_sub(a, b, r)
             return
-        # SUBS imm
+        # SUBS imm（bit22 = LSL#12；CMP imm 的 sh=1 也落到这里，Rd=31）
         if (w & 0x7F800000) == 0x71000000:
-            rd, rn, imm = w & 31, (w >> 5) & 31, (w >> 10) & 0xFFF
+            rd, rn = w & 31, (w >> 5) & 31
+            imm = ((w >> 10) & 0xFFF) << (12 if (w >> 22) & 1 else 0)
             a = self.get(rn)
             r = (a - imm) & (2**64 - 1)
             self.put(rd, r)
@@ -343,9 +371,9 @@ class A64:
         # 三操作数数据处理（寄存器）
         rn, rm, rd = (w >> 5) & 31, (w >> 16) & 31, w & 31
         a, b = self.get(rn), self.get(rm)
-        # ADD/SUB 立即数（此形式 Rn/Rd=31 表示 SP）
+        # ADD/SUB 立即数（此形式 Rn/Rd=31 表示 SP；bit22 = LSL#12）
         if (w & 0xFF800000) in (0x91000000, 0xD1000000):
-            imm = (w >> 10) & 0xFFF
+            imm = ((w >> 10) & 0xFFF) << (12 if (w >> 22) & 1 else 0)
             a_sp = self.get(rn, sp_ctx=True)
             val = (a_sp + imm) if (w & 0xFF800000) == 0x91000000 else (a_sp - imm)
             self.put(rd, val, sp_ctx=True)
@@ -396,7 +424,15 @@ class A64:
         if num == 64:                          # write
             fd, buf, cnt = self.get(0), self.get(1), self.get(2)
             if fd == 1:
-                self.out += self.rd_bytes(buf, cnt)
+                try:
+                    data = self.rd_bytes(buf, cnt)
+                except RuntimeError:
+                    # 真内核 copy_from_user 遇非法地址返回 -EFAULT（qemu 同）。
+                    # 旧实现直接抛异常，PIE 坏样本会停在 write 而不是后续访存，
+                    # 与 qemu 的 si_addr 对不上。
+                    self.put(0, self.sext(-14, 64))
+                    return
+                self.out += data
             self.put(0, cnt if fd == 1 else 0)
         elif num == 93:                        # exit
             self.exit_code = self.sext(self.get(0), 64)
@@ -433,15 +469,45 @@ class A64:
         raise RuntimeError("超出最大步数（疑似死循环）")
 
 
+def load_elf(elf):
+    """按 ELF 头装载第一个 PT_LOAD：ET_DYN 随机页对齐 bias，BSS 零填。
+
+    单 PT_LOAD / p_offset=0 / p_vaddr 页对齐是当前所有 a64 产物的形态
+    （旧后端与 PIE 后端都一样）。以前直接 `elf[0x78:]` 装到固定
+    0x400078：ET_DYN 的绝对地址永远看似合法，PIE bug 100% 假绿。
+    """
+    assert elf[:4] == b"\x7fELF", "非 ELF"
+    e_type, e_machine = struct.unpack_from("<HH", elf, 16)
+    assert e_machine == 0xB7, "非 AArch64 ELF"
+    e_entry, e_phoff = struct.unpack_from("<QQ", elf, 24)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", elf, 54)
+    for i in range(e_phnum):
+        p = struct.unpack_from("<IIQQQQQQ", elf, e_phoff + i * e_phentsize)
+        if p[0] == 1:                      # PT_LOAD
+            break
+    else:
+        raise RuntimeError("ELF 里没有 PT_LOAD")
+    _, _, p_off, p_vaddr, _, p_filesz, p_memsz, _ = p
+    assert p_off == 0 and (p_vaddr & 0xFFF) == 0, \
+        "只支持 p_offset=0 / p_vaddr 页对齐的单个 PT_LOAD"
+    fixed = os.environ.get("QLM_A64_BIAS")
+    if e_type == 3:                        # ET_DYN：随机页对齐 load_bias
+        bias = int(fixed, 0) if fixed else random.randrange(0x10000000,
+                                                            0x80000000, 0x1000)
+    else:
+        bias = 0                           # ET_EXEC：链接地址就是运行地址
+    img = bytearray(p_memsz)               # BSS（memsz 超出 filesz 的部分）零填
+    img[:p_filesz] = elf[p_off:p_off + p_filesz]
+    return img, bias + p_vaddr, bias + e_entry
+
+
 def main():
     path = sys.argv[1]
     max_steps = int(sys.argv[2]) if len(sys.argv) > 2 else 200_000_000
     with open(path, "rb") as f:
         elf = f.read()
-    assert elf[:4] == b"\x7fELF", "非 ELF"
-    assert struct.unpack_from("<H", elf, 18)[0] == 0xB7, "非 AArch64 ELF"
-    blob = elf[0x78:]
-    cpu = A64(blob)
+    image, base, entry = load_elf(elf)
+    cpu = A64(image, base, entry)
     code = cpu.run(max_steps)
     sys.stdout.write(cpu.out.decode("utf-8", "replace"))
     sys.stdout.flush()

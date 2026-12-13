@@ -83,6 +83,26 @@ class EncA64:
     def mov_rr(self, rd, rm):
         self.emit(0xAA000000 | (rm << 16) | (XZR << 5) | rd)   # ORR Xd, XZR, Xm
 
+    # -- 地址（PC 相对，ET_DYN/PIE 用） --
+    def adrp_add_placeholder(self, rd):
+        """ADRP Xd, page + ADD Xd, Xd, #lo12 占位（2 字，PC 相对）。"""
+        self.emit(0x90000000 | rd)              # ADRP Xd, #0
+        self.emit(0x91000000 | (rd << 5) | rd)  # ADD Xd, Xd, #0
+        return self.pos() - 2
+
+    @staticmethod
+    def adrp_add_words(rd, pc_off, target_off):
+        """按「镜像内偏移」算 ADRP+ADD：与 load_bias 无关（两者同加一个常数）。
+
+        pc_off / target_off 都是相对镜像基址的字节偏移；ADRP 只取页差，
+        ADD 补 12 位页内偏移。返回值是两条指令字。
+        """
+        pages = ((target_off & ~0xFFF) - (pc_off & ~0xFFF)) >> 12
+        immlo = pages & 0x3
+        immhi = (pages >> 2) & 0x7FFFF
+        return [0x90000000 | (immlo << 29) | (immhi << 5) | rd,
+                0x91000000 | ((target_off & 0xFFF) << 10) | (rd << 5) | rd]
+
     # -- 算术 / 逻辑（三操作数，天然别名安全） --
     def add_imm(self, rd, rn, imm12):
         self.emit(0x91000000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rd)
@@ -286,6 +306,7 @@ class CodegenA64:
         self.global_fixups = []   # (word_index, gid) —— movz/movk 序列起点
         self.code_fixups = []     # (word_index, fname, reg) —— 函数地址（fnaddr）加载点
         self.vt_fixups = []       # (word_index, fname) —— vtable 槽（8 字节数据）
+        self.pie_nominal_fixup = None   # (word_index, linked_addr) —— PIE 基准立即数
 
     # ---- 操作数 ----
     def fetch(self, target, spec):
@@ -299,13 +320,11 @@ class CodegenA64:
             self.enc.mov_imm(target, spec[1])
             return target
         if spec[0] == "fnaddr":
-            # 函数地址（间接调用目标 / 回调）：mov_imm 占位 + 代码回填
-            start = self.enc.pos()
-            self.enc.mov_imm(target, 0)                   # 占位 4 字窗口
+            # 函数地址（间接调用目标 / 回调）：ADRP+ADD 占位 + 代码回填
+            start = self.enc.adrp_add_placeholder(target)  # 占位 2 字（PC 相对）
             self.code_fixups.append((start, spec[1], target))
             return target
-        start = self.enc.pos()
-        self.enc.mov_imm(target, 0)                       # ('ga', gid)：占位 4 字窗口
+        start = self.enc.adrp_add_placeholder(target)     # ('ga', gid)：2 字 PC 相对
         self.global_fixups.append((start, spec[1], target))
         return target
 
@@ -391,17 +410,15 @@ class CodegenA64:
                 self.enc.stur(SCRATCH, X29, -dst[1])
         elif src[0] == "ga":
             target = dst[1] if dst[0] == "r" else SCRATCH
-            start = self.enc.pos()
-            self.enc.mov_imm(target, 0)
+            start = self.enc.adrp_add_placeholder(target)
             self.global_fixups.append((start, src[1], target))
             if dst[0] == "m":
                 self.enc.stur(SCRATCH, X29, -dst[1])
         elif src[0] == "fnaddr":
-            # 函数地址（let 绑定函数名 / 函数名作实参）：mov_imm 占位 +
+            # 函数地址（let 绑定函数名 / 函数名作实参）：ADRP+ADD 占位 +
             # 代码段回填（与 fetch 的 fnaddr 分支同一条修复路径）
             target = dst[1] if dst[0] == "r" else SCRATCH
-            start = self.enc.pos()
-            self.enc.mov_imm(target, 0)
+            start = self.enc.adrp_add_placeholder(target)
             self.code_fixups.append((start, src[1], target))
             if dst[0] == "m":
                 self.enc.stur(SCRATCH, X29, -dst[1])
@@ -511,8 +528,7 @@ class CodegenA64:
         elif op == "movaddr":
             kind, val = self.alloc[ins[1]]
             target = val if kind == "r" else SCRATCH
-            start = enc.pos()
-            enc.mov_imm(target, 0)
+            start = enc.adrp_add_placeholder(target)
             self.global_fixups.append((start, ins[2], target))
             if kind == "m":
                 enc.stur(SCRATCH, X29, -val)
@@ -670,7 +686,9 @@ class CodegenA64:
         # interface 动态分发（v1.81）：vtable 与 x86_64 同构——代码段尾部
         # 一张函数指针表，每槽 8 字节；派发走 callr（BLR）。表项用
         # vt_fixups 在收尾时按函数标签回填绝对地址。
-        # _start：先保存内核栈上的 argc/argv（若程序用到 args()），再 BL main
+        # _start：先修数据段里的绝对地址槽，再保存内核栈上的 argc/argv
+        # （若程序用到 args()），最后 BL main
+        enc.bl("__qlm_pie_init")        # PIE：先修 vtable 槽（A3）
         if self.low is not None and getattr(self.low, "uses_args", False):
             enc.ldr(X0, SP, 0)          # x0 = [sp] = argc
             enc.add_imm(X1, SP, 8)      # x1 = &argv[0]
@@ -700,6 +718,32 @@ class CodegenA64:
                 enc.emit(0)      # 低 32 位
                 enc.emit(0)      # 高 32 位（一个槽 = 8 字节地址）
 
+        # ---- PIE 启动期修正（A3）----
+        # x19 = 本指令运行期地址（ADR imm=0），x20 = 本指令链接地址，
+        # 相减 = load_bias；对每张 vtable 的每个槽 += load_bias。
+        # 用 X19-X21（不用 X18：Android 上 X18 是 ShadowCallStack 保留寄存器）。
+        # 槽里存的是「链接地址」(BASE+...)，所以 nominal 的基准也必须是链接地址。
+        enc.labels["__qlm_pie_init"] = enc.pos()
+        adr_idx = enc.pos()
+        enc.emit(0x10000000 | X19)                       # ADR x19, .
+        nominal = BASE + ENTRY_OFF + adr_idx * 4
+        nom_idx = enc.pos()
+        enc.mov_imm(X20, 0)                              # 4 字窗口，收尾回填
+        enc.sub_rr(X19, X19, X20)                        # x19 = load_bias
+        for (iname, tname), fnames in sorted(
+                (getattr(self.low, "vtables", None) or {}).items()):
+            tbl_off = ENTRY_OFF + enc.labels[f"__vt_{iname}__{tname}"] * 4
+            pc_off = ENTRY_OFF + enc.pos() * 4
+            w = EncA64.adrp_add_words(X20, pc_off, tbl_off)
+            enc.emit(w[0])
+            enc.emit(w[1])
+            for k in range(len(fnames)):
+                enc.ldr(X21, X20, 8 * k)
+                enc.add_rr(X21, X21, X19)
+                enc.str_(X21, X20, 8 * k)
+        enc.ret()
+        self.pie_nominal_fixup = (nom_idx, nominal)
+
         enc.resolve()
         blob = bytearray()
         for w in enc.words:
@@ -707,23 +751,15 @@ class CodegenA64:
         code_len = len(blob)
         for patch, gid, rd in self.global_fixups:
             off = sum(len(g) for g in self.globals[:gid])
-            addr = BASE + ENTRY_OFF + code_len + off
-            # 重写 movz/movk 占位（固定 4 字窗口）
-            v = addr
-            chunks = [(v >> (16 * h)) & 0xFFFF for h in range(4)]
-            words = [0xD2800000 | (chunks[0] << 5) | rd]
-            for h in (1, 2, 3):
-                words.append(0xF2800000 | (h << 21) | (chunks[h] << 5) | rd)
+            target_off = ENTRY_OFF + code_len + off          # 镜像内偏移
+            pc_off = ENTRY_OFF + patch * 4
+            words = EncA64.adrp_add_words(rd, pc_off, target_off)
             for i, w in enumerate(words):
                 struct.pack_into("<I", blob, (patch + i) * 4, w)   # patch 为字索引
         for patch, fname, rd in self.code_fixups:
-            # 函数地址 = 代码段基址 + 标签偏移（label 为字索引）
-            addr = BASE + ENTRY_OFF + enc.labels[fname] * 4
-            v = addr
-            chunks = [(v >> (16 * h)) & 0xFFFF for h in range(4)]
-            words = [0xD2800000 | (chunks[0] << 5) | rd]
-            for h in (1, 2, 3):
-                words.append(0xF2800000 | (h << 21) | (chunks[h] << 5) | rd)
+            target_off = ENTRY_OFF + enc.labels[fname] * 4   # 镜像内偏移
+            pc_off = ENTRY_OFF + patch * 4
+            words = EncA64.adrp_add_words(rd, pc_off, target_off)
             for i, w in enumerate(words):
                 struct.pack_into("<I", blob, (patch + i) * 4, w)   # patch 为字索引
         for patch, fname in self.vt_fixups:
@@ -732,6 +768,15 @@ class CodegenA64:
             struct.pack_into("<I", blob, patch * 4, addr & 0xFFFFFFFF)
             struct.pack_into("<I", blob, (patch + 1) * 4,
                              (addr >> 32) & 0xFFFFFFFF)
+        if self.pie_nominal_fixup is not None:
+            # __qlm_pie_init 的「本指令链接地址」立即数（movz/movk 4 字窗口）
+            patch, val = self.pie_nominal_fixup
+            chunks = [(val >> (16 * h)) & 0xFFFF for h in range(4)]
+            words = [0xD2800000 | (chunks[0] << 5) | X20]
+            for h in (1, 2, 3):
+                words.append(0xF2800000 | (h << 21) | (chunks[h] << 5) | X20)
+            for i, w in enumerate(words):
+                struct.pack_into("<I", blob, (patch + i) * 4, w)
         for g in self.globals:
             blob += g
         return bytes(blob)
@@ -746,8 +791,8 @@ def write_elf_a64(path, blob):
     total = ENTRY_OFF + len(blob)
     ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
     ehdr = ident + struct.pack("<HHIQQQIHHHHHH",
-                               2, 0xB7, 1, BASE + ENTRY_OFF, 64, 0, 0,
-                               64, 56, 1, 0, 0, 0)     # e_machine=183 (AArch64)
+                               3, 0xB7, 1, BASE + ENTRY_OFF, 64, 0, 0,
+                               64, 56, 1, 0, 0, 0)     # ET_DYN(PIE), e_machine=183
     phdr = struct.pack("<IIQQQQQQ", 1, 7, 0, BASE, BASE, total, total, 0x1000)
     with open(path, "wb") as f:
         f.write(ehdr + phdr + blob)

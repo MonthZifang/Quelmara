@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ET_EXEC vs ET_DYN 差分冒烟：把 PoC 补丁打在临时副本上，逐程序比对输出。
+"""ET_EXEC vs ET_DYN 差分冒烟：同一后端源码，只翻 e_type 产两份对照。
 
-`docs/handoff/a64-pie-poc.diff` 是「旧后端迁 ET_DYN」的最小改动（+61/−27 行）。
-本脚本**不改仓库里的 qlm_arm64.py**：把源码复制到临时目录、`git apply` 补丁，
-再用同一个 lowering/优化/分配器各产一份 ET_EXEC / ET_DYN，qemu 实跑比对。
+P1 起 `qlm_arm64.py` 本身产 ET_DYN。本脚本复制一份临时后端、只把 e_type
+翻回 ET_EXEC，两个产物除 ELF 类型外完全同源（同一 lowering/优化/分配器），
+再用 qemu 逐程序实跑比对。**不改仓库里的 qlm_arm64.py**。
 
 判据：相同退出码 + 相同 stdout = SAME。任何 DIFF 都意味着「还有绝对地址没清干净」。
 
@@ -27,7 +27,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 STAGE0 = os.path.join(ROOT, "tools", "stage0")
 BACKEND = os.path.join(STAGE0, "qlm_arm64.py")
-PATCH = os.path.join(ROOT, "docs", "handoff", "a64-pie-poc.diff")
 
 # 覆盖：递归/字符串/数组/atomic/接口(静态+动态)/泛型 enum/args/低堆回收
 QUICK = [
@@ -54,15 +53,17 @@ ALL_EXTRA = [
 ]
 
 
-def build_backend(tmp):
-    """把旧后端复制到 tmp 并打上 PoC 补丁；返回可用的 python 文件路径。"""
-    dst = os.path.join(tmp, "tools", "stage0", "qlm_arm64.py")
+def build_exec_control(tmp):
+    """复制当前后端，只把 e_type 从 3 翻回 2，作为 ET_EXEC 对照。"""
+    dst = os.path.join(tmp, "tools", "stage0", "qlm_arm64_exec.py")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copyfile(BACKEND, dst)
-    r = subprocess.run(["git", "apply", PATCH], cwd=tmp,
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit(f"补丁应用失败：{r.stderr.strip()}")
+    with open(BACKEND, encoding="utf-8") as f:
+        text = f.read()
+    marker = "3, 0xB7, 1, BASE + ENTRY_OFF"
+    if text.count(marker) != 1:
+        raise SystemExit("找不到唯一的 e_type=3 行，后端已变化？")
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(text.replace(marker, "2, 0xB7, 1, BASE + ENTRY_OFF"))
     return dst
 
 
@@ -93,14 +94,14 @@ def main():
     tmp = tempfile.mkdtemp(prefix="qlm-pie-")
     same = diff = skip = 0
     try:
-        poc = build_backend(tmp)
+        exec_ctl = build_exec_control(tmp)
         for src in tests:
             if not os.path.isfile(os.path.join(ROOT, src)):
                 skip += 1
                 continue
             name = os.path.splitext(os.path.basename(src))[0]
-            exe = build(BACKEND, src, os.path.join(tmp, name + "_exec"), tmp)
-            dyn = build(poc, src, os.path.join(tmp, name + "_dyn"), tmp)
+            exe = build(exec_ctl, src, os.path.join(tmp, name + "_exec"), tmp)
+            dyn = build(BACKEND, src, os.path.join(tmp, name + "_dyn"), tmp)
             if not exe or not dyn:
                 skip += 1
                 print(f"SKIP {name}（构建失败，与本次改动无关的语法/后端限制）")
