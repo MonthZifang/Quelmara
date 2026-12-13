@@ -40,7 +40,7 @@ jobs:
           # v4.256：每个夹具必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          # v6.0（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
+          # v5.13（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
           # 已移出差分档；扫描扩到根 tests/*.qma。--strict 不带 --max-gap
           # 会在全部真实缺口上判红；CI 用当前缺口数做棘轮，只拦新增。
           # 全量分布用 `python tools/dev/check_cases.py --report` 查看。
@@ -193,7 +193,7 @@ jobs:
           # v4.256：每个夹具必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          # v6.0（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
+          # v5.13（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
           # 已移出差分档；扫描扩到根 tests/*.qma。--strict 不带 --max-gap
           # 会在全部真实缺口上判红；CI 用当前缺口数做棘轮，只拦新增。
           # 全量分布用 `python tools/dev/check_cases.py --report` 查看。

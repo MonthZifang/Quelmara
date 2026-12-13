@@ -571,15 +571,20 @@ def enum_p0():
         "id": "P0", "cat": "P0",
         "obj": "`tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；"
                "`tests/run_win_tests.py` 的 `case_selfcheck`",
-        "crit": "`python3 tools/dev/check_cases.py --self-test`（新增伪造档："
+        "crit": "`python3 tools/dev/check_cases.py --self-test`（伪造档："
                 "仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判"
                 "“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py "
-                "--strict -v`（差分档计数必须与真实差分一致）",
-        "evidence": "`tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` "
-                    "列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 "
-                    "`case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`"
-                    "（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc",
-        "dep": "—", "size": "S",
+                "--report`（真差分 134/339、零引用 14）`&& python3 "
+                "tools/dev/check_cases.py --strict`（205 个真实缺口判红）",
+        "evidence": "修复前 `tools/dev/check_cases.py:L70` 把 "
+                    "`tests/run_win_tests.py` 列进 `DIFF_GATES`；但 "
+                    "`tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 "
+                    "`build()` → `qlm_pe.transpile_win`"
+                    "（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 "
+                    "qlmc。**v5.13 已修（`ce6129e`）**：`DIFF_GATES` 只余 "
+                    "`tests/qlmc_test.py` + `tests/elf_diff.py`（派生），扫描覆盖 "
+                    "根 231 + selfhost 114",
+        "dep": "—", "size": "S", "status": "done",
     }
 
 
@@ -646,7 +651,8 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
               sum(1 for x in d if x["dep"] == "—") +
               sum(1 for x in e if x["kind"] == "text") + 1)
     prereq = total - direct
-    done = sum(1 for x in e if x["status"] == "done")
+    edone = sum(1 for x in e if x["status"] == "done")
+    done = edone + (1 if p0.get("status") == "done" else 0)
     by_kind = {}
     for x in deleted:
         by_kind[x["kind"]] = by_kind.get(x["kind"], 0) + 1
@@ -726,8 +732,9 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
            sum(1 for x in d if x["dep"] != "—")))
     add("| E-gate | 18 个旧门禁项剔除 2 个过时 | %d | %d | %d | %d |"
         % (len(e), sum(1 for x in e if x["kind"] == "text"),
-           sum(1 for x in e if x["kind"] == "build"), done))
-    add("| P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 0 |")
+           sum(1 for x in e if x["kind"] == "build"), edone))
+    add("| P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | %d |"
+        % (1 if p0.get("status") == "done" else 0))
     add("| **合计** | | **%d** | **%d** | **%d** | **%d** |"
         % (total, direct, prereq, done))
     add("")
@@ -809,7 +816,7 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         % (len(b), sum(1 for x in b if not x["platform"]),
            sum(1 for x in b if x["platform"])))
     add("")
-    add("### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判；`check_cases` 目前只覆盖 selfhost）")
+    add("### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判）")
     add("")
     add("| 覆盖状态 | 数量 | 判定依据 | 处置 |")
     add("|---|---:|---|---|")
@@ -823,11 +830,14 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         "本清单 B 项（前置 PRE-B） |" % bst["platform"])
     add("| **合计** | **%d** | | |" % bst["total"])
     add("")
-    add("> 反查命令：`python3 tools/dev/check_cases.py -v` 只覆盖 "
-        "`tests/selfhost/`（`FIXTURE_DIR`），**根 `tests/*.qma` 它看不到**；"
-        "B-diff 的注册状态由本脚本的 `enum_diff()`（或 "
-        "`tools/dev/diff_sweep.py --dir tests --list`）核对。P0 修法第 6 条要求"
-        "把这条覆盖缺口一并收掉。")
+    add("> 反查命令（check_cases v2）：`python3 tools/dev/check_cases.py "
+        "--report -v` 现在同时覆盖 `tests/selfhost/` 与根 `tests/*.qma`，输出本表"
+        "的“已注册 / 已有夹具未注册 / 零引用 / 需平台”分布；差分档只认 `CASES`，"
+        "`run_win_tests.py` 的 `case_selfcheck*` 只算 stage-0 引用。零引用数的"
+        "机器口径与 `enum_diff()` 的整行文本口径可能差几项（AST 能认出 "
+        "`os.path.join` 拆路径，文本扫描认不出）；本表的 %d 是 `enum_diff()` "
+        "口径，`check_cases` 报 14 个可执行零引用（差额来自它认得出 "
+        "`os.path.join` 拆路径与裸基名）。" % bst["zero_ref"])
     add("")
     add("### 4.2 任务表")
     add("")
@@ -880,7 +890,7 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     # E
     add("## 7. E-gate（%d 项：%d 直接 + %d 前置；已完成 %d）"
         % (len(e), sum(1 for x in e if x["kind"] == "text"),
-           sum(1 for x in e if x["kind"] == "build"), done))
+           sum(1 for x in e if x["kind"] == "build"), edone))
     add("")
     for x in e:
         x["obj"] = f"`{x['path']}`"
@@ -891,7 +901,7 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     # P0
     add("## 8. P0：`check_cases` 把 stage-0 自检记成了差分（第四个门禁盲区）")
     add("")
-    add("**结论：成立，且比审计写的更严重。**")
+    add("**结论：成立，且比审计写的更严重。v5.13 已修（`ce6129e`）；以下保留当时的证据与修法。**")
     add("")
     add("`tools/dev/check_cases.py` 的 `DIFF_GATES` 包含 `tests/run_win_tests.py`"
         "（L70），于是只要夹具出现在该文件里就记“差分档”。但该文件里根 `tests/*.qma`"
@@ -913,33 +923,45 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("| `check_bad` 只跑 stage-0 | v5.6 前只证明“stage-0 拒绝” | ✅ v5.6 已升级为两侧拒绝 |")
     add("| CI 绿 ≠ 产物对 | CI 只跑登记用例，未登记的不跑 | ⚠️ 仍在（`cases_cover.py` 只报告不阻断） |")
     add("| `qlmc_test` 只验 stdout | 早期只比 stdout，诊断分叉看不见 | ✅ 已加 stderr 归一化 + rc |")
-    add("| **`check_cases` 差分档混入 stage-0 自检** | 109/109 全绿，实际差分覆盖远低于此 | ❌ **本轮新增，P0** |")
+    add("| **`check_cases` 差分档混入 stage-0 自检** | 旧口径 109/109 全绿，真实差分覆盖远低于此 | ✅ v5.13 已修（`ce6129e`；真差分 134/339） |")
     add("")
-    add("### 8.1 修法（P0 项）")
+    add("### 8.1 修法（P0 项，已全部落地）")
     add("")
     add("1. `DIFF_GATES` 只保留真正把两侧放在一起比的文件：`tests/qlmc_test.py`、"
         "`tests/elf_diff.py`；把 `tests/run_win_tests.py` 移出。")
-    add("2. 新增 `STAGE0_REF_GATES`：解析 `run_win_tests.py` 的调用点，"
-        "只有出现在 `case_selfcheck`/`case_selfcheck_to` 实参里的夹具算 stage-0 档；"
-        "出现在真正的 qlmc 对比函数（`case_qlmc_*`）里的才算差分。")
-    add("3. `judge()` 增加第 4 档“已引用但未差分”，`--strict` 下判 WARN→FAIL；"
-        "汇总行从 `差分档覆盖：109/109` 改成真实分子/分母。")
+    add("2. 新增 stage-0 引用档：解析 `run_win_tests.py` 的调用点，出现在 "
+        "`case_selfcheck`/`case_selfcheck_to`/`case_output`/`build()` 实参里的算 "
+        "stage-0；出现在 `case_qlmc_*` / `_build_with_qlmc` 里的算 qlmc 轨。"
+        "**两者都不是差分** —— 差分只有 `CASES` 二元组。")
+    add("3. `judge()` 增加“已引用但未差分”档，`--strict` 下判 FAIL；汇总行从旧的 "
+        "`差分档覆盖：109/109` 改成真实分子/分母（现在报可执行真差分 / 可执行总数）。")
     add("4. `--self-test` 增加伪造回归：`run_win_tests.py` 里只有 `case_selfcheck(\"x\", ...)` 时，"
         "`x` 必须判“未差分”而不是“差分”；删掉该伪造引用后才允许绿。")
     add("5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。")
-    add("6. **覆盖范围**：`check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，"
-        "根 `tests/*.qma` 的 200 项它根本看不到。修口径时要么把根目录纳入，要么"
-        "明确由 `backlog_gen.enum_diff()` / `diff_sweep.py` 接管 B-diff 的注册判定"
-        "（本清单 §4.1 已用后者）。否则“前两档由 `check_cases` 自动判”对 B-diff 不成立。")
+    add("6. **覆盖范围**：修复前 `check_cases.py` 的 `FIXTURE_DIR` 只指向 "
+        "`tests/selfhost/`，根 `tests/*.qma` 的 200 项它根本看不到。v5.13 已把根目录"
+        "纳入扫描；`--report` 直接输出 §4.1 的分布。")
     add("")
-    add("完成判据：`python3 tools/dev/check_cases.py --self-test` 覆盖上述伪造回归；"
-        "`--strict -v` 的“差分档覆盖”数与 `tests/qlmc_test.py` 的 `CASES` + "
-        "`tests/elf_diff.py` 实际引用一致。")
+    add("验收：`--self-test` 51/51 通过；`--report` 报可执行真差分 134/339、"
+        "零引用 14；`--strict` 在 205 个真实缺口上红；CI 用 "
+        "`--strict --max-gap 205` 棘轮（只拦新增缺口）。")
+    add("")
+    add("> **修复记录（check_cases v2 / v5.13，commit ce6129e）**：六步全部落地。")
+    add("> `DIFF_GATES` 只剩 `tests/qlmc_test.py`（`elf_diff.py` 派生）；")
+    add("> `run_win_tests.py` 的引用按函数体 AST 分 stage-0 / qlmc / both 轨；")
+    add("> `judge()` 出“已引用但未差分”档；`--self-test` 51 条断言（含")
+    add("> `case_selfcheck`-only 必须判红、精确路径 `t2` ≠ `t27_str`、注释/docstring")
+    add("> 不算引用）；扫描覆盖 selfhost 114 + 根 231；`--report` 只报不红，")
+    add("> `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 205` 棘轮。")
+    add("> 根目录新分布：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/")
+    add("> 无夹具 0；可执行真差分 134/339。P0 行已按 `backlog_status.py` 的规则转 ✅")
+    add("> （META `done=6`），现状证据里带修复 commit。")
     add("")
     add("| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |")
     add("|---|---|---|---|---|---|---|---|")
-    add("| P0 | P0 | %s | %s | %s | — | S | ⬜ |"
-        % (esc(p0["obj"]), esc(p0["crit"]), esc(p0["evidence"])))
+    add("| P0 | P0 | %s | %s | %s | — | S | %s |"
+        % (esc(p0["obj"]), esc(p0["crit"]), esc(p0["evidence"]),
+           "✅" if p0.get("status") == "done" else "⬜"))
     add("")
 
     # Deleted

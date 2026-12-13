@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """夹具注册门禁：`tests/selfhost/*.qma` 与根 `tests/*.qma` 必须真的进差分门禁。
 
-## 为什么要这个（v4.256 新增，v6.0 修差分口径）
+## 为什么要这个（v4.256 新增，check_cases v2 修差分口径）
 
 v4.254 与 v4.255 连着两版，根因是**同一个**形状：
 
@@ -17,7 +17,7 @@ v4.254 与 v4.255 连着两版，根因是**同一个**形状：
 两版的 CHANGELOG 都写了"值得单独加一个门禁"，但**一直没人加**。这个脚本
 就是它。
 
-## v6.0：第四个门禁盲区（`run_win_tests.py` 不是差分档）
+## check_cases v2：第四个门禁盲区（`run_win_tests.py` 不是差分档）
 
 v4.256 的初版把 `tests/run_win_tests.py` 列进 `DIFF_GATES`。但那个文件里
 根 `tests/*.qma` 的引用绝大多数走 `case_selfcheck()` / `case_selfcheck_to()`
@@ -28,7 +28,7 @@ v4.256 的初版把 `tests/run_win_tests.py` 列进 `DIFF_GATES`。但那个文�
 同一形状的第二个盲区：`FIXTURE_DIR` 只指向 `tests/selfhost/`，根
 `tests/*.qma` 的 231 个文件它根本看不到（其中 200 个不在 `CASES`）。
 
-## 判据（v6.0）
+## 判据（check_cases v2）
 
 对扫描范围内的每个 `.qma`：
 
@@ -50,7 +50,7 @@ v4.256 的初版把 `tests/run_win_tests.py` 列进 `DIFF_GATES`。但那个文�
    * `仅其它脚本`：不在正式门禁里，只有临时测试脚本引用。
 4. **完全没人引用的** = FAIL（默认口径就判红）。
 
-## 门禁文件的分档（v6.0）
+## 门禁文件的分档（check_cases v2）
 
 | 档 | 文件 | 含义 |
 |---|---|---|
@@ -70,7 +70,8 @@ v4.256 的初版把 `tests/run_win_tests.py` 列进 `DIFF_GATES`。但那个文�
 ```bash
 python3 tools/dev/check_cases.py             # 报告 + 零引用判红（默认口径）
 python3 tools/dev/check_cases.py --strict    # 已引用但未差分也判红（棘轮）
-python3 tools/dev/check_cases.py --report    # 只报不红（CI 用）
+python3 tools/dev/check_cases.py --strict --max-gap 205  # CI：只拦新增缺口
+python3 tools/dev/check_cases.py --report    # 只报不红（人工/日志）
 python3 tools/dev/check_cases.py -v          # 逐夹具列出被谁引用
 python3 tools/dev/check_cases.py --scope selfhost|root  # 收窄扫描范围
 python3 tools/dev/check_cases.py --self-test # 伪造十余种注册状态，验证判定逻辑
@@ -101,7 +102,7 @@ QLMC_GATE = "tests/qlmc_test.py"
 ELF_GATE = "tests/elf_diff.py"
 
 # 差分档：真的把 stage-0 与 qlmc 放在一起比的文件。
-# v6.0：**不再包含 run_win_tests.py** —— 它的 case_selfcheck 只编 stage-0。
+# check_cases v2：**不再包含 run_win_tests.py** —— 它的 case_selfcheck 只编 stage-0。
 # elf_diff.py 的用例表从 qlmc_test.py 的 CASES 派生，所以 CASES 是唯一权威。
 DIFF_GATES = [QLMC_GATE, ELF_GATE]
 DERIVED_DIFF_GATES = {ELF_GATE: QLMC_GATE}
@@ -178,7 +179,7 @@ def _code_only(text):
 def parse_cases_entries(text):
     """从 `CASES = [...]` 里取 (路径, 元组长度)。
 
-    **元组长度是判据**（v6.0）：
+    **元组长度是判据**（check_cases v2）：
       * 2 元组 `(名字, 路径)` = stage-0 vs qlmc 逐字节差分；
       * 3 元组 `(名字, 路径, qlmc 期望 stdout)` = **qlmc-only**（stage-0
         结构上跑不了，或跑出来的不是同一语义）。把它们记成差分就是
@@ -311,7 +312,7 @@ def _add_ref(refs, rel, tier, gate, line, func, how):
 def scan_win_tests_text(text, gate=WIN_GATE):
     """解析 `run_win_tests.py`：只有 stage-0 实参的函数调用算 stage-0 引用。
 
-    关键判据（v6.0）：`case_selfcheck("x", "tests/x.qma")` 只调 `build()`，
+    关键判据（check_cases v2）：`case_selfcheck("x", "tests/x.qma")` 只调 `build()`，
     **不是**差分。函数体里出现 qlmc 轨（`qlmc.exe` / `_build_with_qlmc`）
     才可能算"两侧引用"。
     """
@@ -679,7 +680,7 @@ def _print_scope_block(title, stat):
 
 
 def report(rows, stats, strict, verbose, max_list, report_mode, max_gap=None):
-    print("夹具注册门禁（v6.0 差分口径）")
+    print("夹具注册门禁（check_cases v2 差分口径）")
     print("  差分档：tests/qlmc_test.py 的 CASES（elf_diff.py 从它派生）")
     print("  stage-0：run_win_tests.py 的 case_selfcheck*/case_output/build、"
           "run_native_tests.sh、run_tests.sh")
