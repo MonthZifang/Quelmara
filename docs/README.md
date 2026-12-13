@@ -25,6 +25,7 @@
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看 Android/aarch64 的 ET_DYN(PIE) 迁移判定与 PoC | [`handoff/A64-PIE-MIGRATION.md`](handoff/A64-PIE-MIGRATION.md) |
 | 看 qlmc 的 AArch64 发射层（P4）分阶段方案与工作量 | [`handoff/P4-A64-EMISSION-PLAN.md`](handoff/P4-A64-EMISSION-PLAN.md) |
+| 看 A64-0 地基落地了什么（正交 arch 轴 / 槽位从哪来 / 两道闸 / 接缝清单） | [`handoff/A64-0-ARCH-AXIS.md`](handoff/A64-0-ARCH-AXIS.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
 | 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) 的 §0–§7 |
@@ -47,6 +48,7 @@
 | `handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md` | 反证实验：只翻 e_type 会崩；只修 12/13 点会静默错输出 | qemu si_addr 地址 |
 | `handoff/P4-A64-EMISSION-PLAN.md` | qlmc AArch64 发射层：qlmc 后端形状、IR 目标无关性、30 个 x86 形状 opcode、四阶段+地基、**自举硬前置（qlmc 不能编 ELF）**、重估 44–68 人日 | 源码行号 |
 | `handoff/ELF-HOST-PORTABILITY-PLAN.md` | qlmc 自身宿主层去 Win32：不可移植点全量清单（**3 函数 / 10 调用点**，第一个撞墙的是 `_die`）、最小可用 4 处改动、**3–5 人日**、去 Wine 的三条路与三条风险 | 源码行号 + 实测 |
+| `handoff/A64-0-ARCH-AXIS.md` | A64-0 地基实施记录：`--target arm64` = ELF 语义 + arch2（不是 target=3）、arch 打包进 `SW_TARGET` 高位（128 槽已满）、`_emit_fn`/`build_elf` 两道闸、A64-1 接缝清单 | A64 发射器实现（A64-1）、实测数字的长期出处（引用 06-status） |
 | `handoff/VEC-INLINE-PLAN.md` | vec 内联布局重启的**可执行步骤 + 验证门槛**（前置 &T 引用语义） | 实测数字（引用 06-status） |
 | `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
