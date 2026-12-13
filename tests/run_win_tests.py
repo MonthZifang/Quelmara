@@ -357,7 +357,11 @@ def case_opt_check():
     * `tests/selfhost/s93_opt_copy_use.qma` —— 拷贝链 / 分支 / f64 双消费；
     * `tests/t44_str.qma` —— `_opt_copy` 命中密集的大函数（1103 次命中里的大头）。
 
-    自检模式会强制 `-j1`（并行 worker 下自检不稳定，见 v4.287 CHANGELOG）。
+    自检模式**不再强制 `-j1`**（v4.302）。v4.287 当初强制单线程是因为
+    `-j>1` 下自检偶发计数/内部状态异常；v4.302 复核确认真因是 v4.289 登记、
+    v4.291 修复的并行分配器 P0（`_gen_alloc` 把 `mov r8,1` 编成 `mov rax,1`）。
+    P0 修好后 `--check-opt -j4` 连跑 60 次稳定，所以自检也覆盖并行路径；
+    需要单线程时调用方自己传 `-j1`。
     """
     qlmc = os.path.join(ROOT, "build", "qlmc.exe")
     if not os.path.isfile(qlmc):
@@ -1135,7 +1139,19 @@ def test_qlmc():
     if r.returncode == 0 and tail:
         ok(f"stage-1 编译器 qlmc 差分：{tail[-1]}")
     else:
-        bad(f"qlmc 差分失败：{(r.stdout or '')[-500:]}{(r.stderr or '')[-300:]}")
+        # v4.307：**把 qlmc_test 的 [FAIL] 行原样带出来**。
+        #
+        # 以前这里只贴 stdout 最后 500 字符。带出来的 tail 经常从某个 PASS 行的
+        # 中间开始（例如 "...: 与 stage-0 输出逐字节相同（12 字节, rc=0）"），
+        # 真实失败行在前面、被截掉了 —— 2026-12-13 的 windows CI 就因此把
+        # "v4.306 Darwin 门禁缺失（2 条 FAIL）"误读成"stderr 判据抓到分叉"。
+        # 现在优先只贴 `[FAIL]` 行与 `PASS=` 汇总；没有 FAIL 行才退回 tail。
+        fail_lines = [ln for ln in (r.stdout or "").splitlines() if "[FAIL]" in ln]
+        detail = "\n".join("      " + ln.strip() for ln in fail_lines[:20])
+        if not detail:
+            detail = (r.stdout or "")[-500:]
+        bad(f"qlmc 差分失败：\n{detail}"
+            + ((f"\n      stderr={r.stderr[-300:]!r}") if (r.stderr or "") else ""))
 
     try:
         rb = subprocess.run([sys.executable,

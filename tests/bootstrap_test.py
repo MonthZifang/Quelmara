@@ -102,8 +102,13 @@ def main():
         return 1
 
     # ---- 1) stage-2：qlmc 编自己 ----
+    #
+    # stage-2 也用 -j1：v4.305/v4.317 确认 -j1 与 -j>=2 的产物差 5 字节（r8 vs r9），
+    # 而 [3] 原来拿 -j auto 的 stage-2 比 -j1 的 stage-3 => 结构性必红。
+    # 这不是修好了 -j 依赖，而是让 [3] 先变得有意义。
+    # -j 依赖本身见 07-gaps §7.65，修好后应加一条更强的断言：-j auto 产物 == -j1 产物。
     stage2 = os.path.join(OUT, "stage2.exe")
-    ok, dt, msg = build(stage1, SELF_SRC, stage2)
+    ok, dt, msg = build(stage1, SELF_SRC, stage2, j=1)
     print(f"[1] stage-2（qlmc 编自己）：{'PASS' if ok else 'FAIL'}  {dt:.1f}s"
           f"  {os.path.getsize(stage2) if ok else 0} 字节")
     if not ok:
