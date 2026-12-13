@@ -3,7 +3,8 @@
 > 基线：worktree `/root/Quelmara/wt-host`，分支 `host`，HEAD `de0ddc0`，VERSION `5.13.0`。
 > 行号除另注外均指 `bootstrap/qlmc/qlmc.qma`（33,170 行 / 716 个函数）。
 > 范围：**让 qlmc 自己被编成 x86-64 ELF 并在 Linux 上跑通「读源文件 → 编译 → 写产物 → 退出」**。
-> 本文只做调研与方案：**未改一行实现代码、未冷编、未动 `VERSION` / `tools/stage0/qlm_cli.py` 的版本常量**。
+> §0–§7 是**方案**（写于 `de0ddc0`）：当时未改一行实现代码、未冷编、未动 `VERSION` /
+> `tools/stage0/qlm_cli.py` 的版本常量。**M1 的实施与实测结果见 §8**（2026-12-13 落地）。
 > 与 `handoff/P4-A64-EMISSION-PLAN.md` §1.6 的关系：那篇把这条列成 A64 的"隐藏前置"但只点了文件 I/O；
 > 本文补全清单，并给出成本。
 
@@ -391,3 +392,69 @@ python3 tests/elf_diff.py --allow-known-red
 | stage-0 的 ELF `@ffi` 拒绝 | `tools/stage0/qlm_native.py:12145-12153` |
 | 现有自举判据 / Wine | `tests/bootstrap_test.py:3-8`、:36-48、:197-230 |
 | ELF 差异分覆盖 | `docs/06-status.md:68` |
+
+---
+
+## 8. M1 实施记录（2026-12-13，**已落地**）
+
+> 本节是**实施结果**，不是方案。§0–§7 保留原文（行号指 `de0ddc0`）。
+> 分支 `h1`（worktree `wt-h1`），提交见 `git log --grep 'M1 宿主层'`。
+
+### 8.1 实际改了 5 处（不是 4 处）
+
+§3.1 的 P1–P4 与 P5 收尾全部按方案落地；**多出一处前提**：
+
+**`tools/stage0/qlm_native.py`（+24 行）：`_qlm_die` 内建**。
+
+方案漏了自举链的第一环：**stage-1 是 stage-0（Python）编出来的**。
+所以"qlmc 自己认识 `_qlm_die`"不够 —— stage-0 不认识就停在
+`未定义函数 _qlm_die`。也不能退化成源码里的 `exit(code)`：PE 侧
+ExitProcess 从 lowering 深处调用会 AV / loader 自旋（v2.85 / v5.0 两次
+实测），`qlmc_test` 的错误路径用例（要求干净退 2）会挂死。
+stage-0 侧发 `GetCurrentProcess` + `TerminateProcess`（winapi），
+与 qlmc 发出的两条 CALLIAT 同义。
+
+### 8.2 方案里被修正的两点
+
+1. **"槽号 43/44 固定"不成立**。删掉 5 条文件 I/O 声明、又由
+   `ARGS_PRELUDE` 注入 1 条 `GetCommandLineA` 之后，用户 @ffi 槽号
+   整体挪位 —— 写死会打到**别的导入项**。实现改成按声明名字查
+   `I_USER + nlocals`（`_fn_slot_by_name`）：PE 侧行为不变，且与声明
+   顺序解耦。
+2. **`_lower_builtin` 的 416 帧不是本版的瓶颈**：`check_frame_slots.py`
+   实测它只占 63 格（`_emit_ir` 才是 416）。零局部的转发
+   （`_bi_host_die`）仍按仓库惯例做，但这里不是"必须"。
+
+### 8.3 验收（`-j1`）
+
+| 判据 | 结果 |
+|---|---|
+| 第一个 ELF qlmc | PE 版 qlmc（Wine）跑 `--target elf -j 1` 编自己 → `build/host/qlmc_elf`，1,253,352 B，`ELF 64-bit LSB executable, x86-64, statically linked`。**stage-1 与 stage-2 产出的这一份逐字节相同** |
+| 不经 Wine 运行 | `build/host/qlmc_elf version` 直接跑通 |
+| 编夹具 | `tests/selfhost/s1_basics.qma` → 6,803 B ELF；运行输出与 stage-0 版产物逐行一致 |
+| ELF 产物一致性 | 105 组 selfhost 夹具：ELF qlmc 与 PE qlmc 的 **ELF 产物逐字节相同**（0 差异；另 9 组两侧同时拒绝） |
+| ELF 自举 | ELF qlmc 编自己 → 与 PE qlmc 的产物**逐字节相同**；再编一次仍相同（不动点成立） |
+| ELF `-j` | `-j 2/4/8` 的产物都与 `-j1` 逐字节相同（M2 的判据顺带成立） |
+| PE 回归 | 116 组夹具（`tests/selfhost` + examples）：改前 / 改后 qlmc 的 **PE 产物逐字节相同**（0 差异，6 组两侧同时拒绝） |
+| `qlmc_test` | 基线（改前）与改后同为 377 项 / 0 FAIL |
+| `std -lib` | 72 / 72（基线 72，未退化） |
+| `bootstrap --strict` | `[2]` 108 组全部逐字节相同；`[3]` 不动点 PASS；`[3.5]` `-j auto` == `-j1` PASS |
+| 文本门禁 | `check_names` / `check_origin` / `check_docs` / `check_cases`（两档）/ `backlog_status`（两档）/ `check_builtin_arity` / `check_op_names` / `check_frame_slots` 全 PASS |
+
+### 8.4 三个风险的实际结果
+
+1. **第一个 ELF qlmc 由谁产出**：走了 §5 的**退路**（stage-0 编 PE →
+   Wine 跑一次 `--target elf`）。stage-0 `--target native` 直出**仍然不行**，
+   原因不是缺内建 —— qlmc 源码里还留着 `GetCurrentProcess` /
+   `TerminateProcess` 两条 `@ffi`（PE 的 `_die` 要用），而 stage-0 在
+   非 Windows 目标是**声明期硬失败**。要彻底去 Wine，得把这两条也变成
+   内置 IAT 槽（`I_USER` 前移，牵动 `build_rdata` / `_iat_names_str`），
+   属于下一阶段。
+2. **8 MB 主栈**：**没发生**。ELF qlmc 自编在 `ulimit -s` = 128 KB 下仍成功
+   （64 KB 才 SIGSEGV），8 MB 是约 100 倍余量；PE 头的 16 MB 是 v2.19
+   那代递归 lowering 的历史遗留。
+3. **I/O 错误码 / 消息**：**发生了，但正常路径不可见**。`read_text()` /
+   `write_text()` 的失败诊断替换了原来的 `打不开源文件` / `打不开输出文件`
+   （rc 2 → 1）。实测"源文件不存在"仍被 `file_exists` 预检挡住
+   （`qlmc: 找不到 ...` + rc=2，与改前逐字相同），只有权限 / IO 错误才会
+   看到差别。要逐字节保持旧契约需 §3.2 的 A'（未做）。
