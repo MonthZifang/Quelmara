@@ -1619,6 +1619,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/check_bad.py` | **v2.32**：`tests/bad/` 里每个文件都必须**编不过**。负向用例的价值全在"它失败"上——特性一旦落地（v1.96 的 enum 派生 / f64 派生 / 运行时反射），原本该失败的用例就变成"能编过"，而主回归只跑名单里的用例，**不会有任何东西变红**。这个门禁把整目录扫一遍（并行，约 36 s），列出失效清单 |
 | `tools/dev/fault_probe.py` | **v2.19**：让 exe 在调试器下跑，捕获访问违例并打印 RIP/RSP/RBP、AV 地址、rbp 链（支持 `PROBE_TRIES=n` 重试，因为这类崩溃常常是间歇的） |
 | `tools/dev/frame_scan.py` | **v2.19**：扫 PE 里所有函数的帧大小（`push rbp; mov rbp,rsp; sub rsp,N`），报出 ≥ 阈值的——帧 > 4 KB 必须做栈探测，见 §7.17 |
+| `tools/dev/check_frame_slots.py` | **帧槽预算**：解析 `qlmc irdump` 清单，按 `slots=(frame-32)/8` 查 `_lower_builtin` / `_emit_ir` / `lex` / `parse` 的 `SLOT_TEMP=416` 余量；`WARN >= 410`、`FAIL > 416`（416 是 `_st_units` 的合法上限）。需 `build/qlmc.exe`（非 Windows 走 wine），挂在 `run_win_tests` 的 `case_frame_slots` |
 | `quelmara doc std --missing` + `gen_stdlib_doc.py --check --require-doc` | 公开 API 面缺 `///` 文档、doc 块脱离、`03-stdlib.md` 与源码漂移 |
 
 ```bash
