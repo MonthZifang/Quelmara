@@ -41,6 +41,10 @@ jobs:
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
           python tools/dev/check_cases.py --strict
+          # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
+          # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
+          python tools/dev/backlog_status.py --self-test
+          python tools/dev/backlog_status.py
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
@@ -185,6 +189,10 @@ jobs:
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
           python tools/dev/check_cases.py --strict
+          # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
+          # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
+          python tools/dev/backlog_status.py --self-test
+          python tools/dev/backlog_status.py
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
