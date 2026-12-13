@@ -2479,7 +2479,7 @@ fn _match(p: P, pos: vec[int], block_mode: int) -> int {
                 // 为什么不用 scrutinee 的类型：parse 期还没有类型信息
                 //（`_ty_of_expr` 要 `FnCtx`，那是 lowering 期的东西）。
                 // 而合成枚举的名字带固定前缀 + 固定变体名，反查是可靠的。
-                let want_v = "Some"
+                let mut want_v = "Some"
                 if en.s == "Result" { want_v = "Ok" }
                 ei = _find_synth_enum(p, _name_id(p, want_v))
             }
@@ -6962,6 +6962,25 @@ fn _node_line(fc: FnCtx, nid: int) -> int {
     return 0
 }
 
+/// v5.0：**赋值前的不可变性检查**（`let` 绑定不可重新赋值）。
+///
+/// 独立成函数是硬要求：`_lower_stmt` 的帧贴着 416 上限（§4.1），
+/// 检查逻辑只能在里面留**一行调用、0 个新局部变量**。
+///
+/// 语义边界（trap #6）：
+///   * 只查"名字整体重绑定"（`x = ...`，`S_ASSIGN` 且左值是 `E_VAR`）；
+///   * `x.y = ...` / `x[i] = ...` 是**字段/元素写**，不是重绑定 x —— 不查；
+///   * 形参 / `for` 变量 / `let mut` / 临时值在 `vmut` 里都是 0 —— 放行。
+fn _check_immutable(fc: FnCtx, nid: int, line: int) {
+    let v = _var_id(fc, nid)
+    if v >= 0 && v < len(fc.vmut) && fc.vmut.get(v) == 1 {
+        eprint("error: line " + line.to_str() + ": 不可变绑定 "
+               + fc.names.get(nid) + " 不能重新赋值（若需重绑定请写成 `let mut "
+               + fc.names.get(nid) + "`）")
+        exit(2)
+    }
+}
+
 /// 查函数序号；**按模块作用域解析**（v3.62）。
 ///
 /// 规则与 `_struct_index` 一致：
@@ -9280,6 +9299,12 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             ty = _ty_of_expr(fc, nd.b)
         }
         let d = _new_var(fc, nd.a, ty)
+        // v5.0：`let` = 不可变绑定（`Node.n` 在 parse 期存了 mut 位：
+        // 0 = `let`，1 = `let mut`）。`_vnew` 已经把 vmut 配平成 0，
+        // 所以只有 `let` 需要置 1（trap #3 / #4：只有变量的 vreg 进 vmut）。
+        if nd.n == 0 {
+            fc.vmut.set(d, 1)
+        }
         if nd.b >= 0 {
             _lower_into(fc, nd.b, d)
         } else if _ty_is_agg(ty) {
@@ -9340,6 +9365,13 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     }
     if nd.op == S_ASSIGN {
         let d = _var_id(fc, nd.a)
+        // v5.0：**重绑定前查不可变性**（`let x = 1; x = 2` 报错）。
+        // 必须放在任何写之前：引用类型走的是"穿透地址存回"，但源码层面
+        // 仍是给 `x` 赋值，语义上属于重绑定（与 stage-0 对齐）。
+        // 复合赋值（`+=` 等）在 parse 期就展开成 `S_ASSIGN(x, E_BIN(...))`，
+        // 所以同一条检查覆盖全部赋值形态（连同 `defer x = ...` —— 它也是
+        // 一条保存下来的 S_ASSIGN 节点）。
+        _check_immutable(fc, nd.a, _node_line(fc, id))
         // v4.120：引用变量写 = 穿透地址存回。d 里是地址，STORE [d]=rhs，
         // 不走 _lower_into（那会写 d 本身=改地址，而非改被指向的值）。
         let dty = fc.vty.get(d)
