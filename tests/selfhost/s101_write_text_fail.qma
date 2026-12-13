@@ -1,0 +1,12 @@
+// s101_write_text_fail —— v4.301：`write_text` 失败的**退出码与 stderr 口径**
+//
+// 修前：qlmc PE 走 `_net_fail_if_neg1(..., 10/11)` → rc=10 且无消息；
+//       qlmc ELF 手写 `OP_EXIT 1`（无消息）；stage-0 是 `__write_fail`
+//       （一条消息 + rc=1）。修后四格 rc=1、stderr 逐字节一致。
+//
+// 父目录不存在 → 四格都必然打开失败（不是"写到一半"的可恢复错误）。
+fn main() {
+    print("before")
+    print(write_text("build/_s101_nodir/x.txt", "x"))
+    print("after")
+}
