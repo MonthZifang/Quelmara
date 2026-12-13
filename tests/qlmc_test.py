@@ -724,10 +724,16 @@ CASES = [
     ("divmod", "tests/divmod.qma"),               # 正负数除法/取模截断语义
     ("map_bounds", "tests/map_bounds.qma"),       # 缺键 fail-fast → rc=1 + 诊断
     ("str_bounds", "tests/str_bounds.qma"),       # str 下标越界 → rc=1 + 诊断
-    # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）与尾调用返回 0
-    # 两条 s_* 夹具也只有 stage-0 轨道在跑；四格实测全一致后注册。
+    # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）也只有 stage-0
+    # 轨道在跑；四格实测全一致后注册。
     ("lcg_branch", "tests/s_lcg_branch_sound.qma"),
-    ("tail_ret0", "tests/s_tail_ret0.qma"),       # 尾调用返回 0 的 IR 形态
+    # v5.27：**`s_tail_ret0` 从 CASES 移除**。它测的是 qlmc 独有的 RET0 语义
+    # （裸 `return` 在尾递归候选里返回累加器），v5.27 的返回类型检查让
+    # stage-0 **按设计**拒绝它（v5.27 CHANGELOG §二(c)：stage-0 侧按
+    # `test_qlmc_tail` 的预期拒绝）。差分门禁要求两侧都能编，所以它不属于
+    # CASES；qlmc 侧覆盖由 `tests/test_qlmc_tail.py` 承担（`RET0_OUTPUT`）。
+    # 这里保留注释而不是悄悄删行：bl3 注册时（v5.24）stage-0 还放行裸 return，
+    # v5.27 改变的是**判据**，不是夹具。
     # B009：std/log 的通道分流。stdout 里带**墙钟 ISO 时间戳**，逐字节判据
     # 必然假红；v5.28 给 stdout 判据加了时间戳归一化（`qlm_stdout_norm.py`），
     # 抹掉时间戳后两编译器仍逐字节一致（含 stderr 的 err-line 分流）。
