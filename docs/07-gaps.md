@@ -4644,7 +4644,7 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 **证据**：`docs/versions/v4.307/CHANGELOG.md` §三b（两轮自伤回归 + 教训）。
 
-### 7.65 🟡 新发现（v4.307 合并验收）：**编译器产物依赖并发度（`-j` 值）**
+### 7.65 ✅ 已定档（v4.323）：**编译器产物依赖并发度（`-j` 值）**
 
 **一句话**：同一份源码、同一个编译器，`-j 1` 与 `-j≥2`（含 `auto`）产出的可执行文件
 **不是逐字节相同**的 —— 差 5 个字节，全部在一处 `r8 ↔ r9` 的寄存器选择上，
@@ -4697,6 +4697,99 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 **证据**：本例复验命令与数字见本条；v4.305 单方报告见 `docs/versions/v4.305/CHANGELOG.md §4.2`。
 
+#### 根因（v4.323 定位到函数级）与修复
+
+**不是竞态**：差异是"分批边界决定的可复现差异"，根因是
+`_fc_reset`（每函数重置）**漏清 `C_SRET`** —— 而 `FnCtx` 是"一个 worker 建一次、
+之后每个函数复用"，所以任何没清的状态都会让"这个函数的产物取决于该 worker
+之前编过哪些函数"，也就是取决于 `-j`。
+
+定位手段（不需要改编译器）：
+
+1. 从产物里按 **16 字节对齐 + 函数序言**（`push <callee-saved>...; push rbp;
+   mov rbp,rsp; sub rsp,N`）切出函数边界；
+2. 用 `qlmc irdump <src>` 打出的 `frame=NB` 逐个校验（`_emit_fn` 的帧大小公式
+   可从序言的 `sub rsp` 还原）→ 得到 **偏移 → 函数名** 的映射；
+3. `cmp -l` 的 5 个字节落在同一个函数里 → 该函数是 `_uses_free_now`：
+
+```qml
+fn _uses_free_now() -> int {
+    return mem_load64(static_word(SW_USESFREE), 0)
+}
+```
+
+产物里对应的 5 个字节（本树偏移 982493..982517）是：
+
+```
+   lea r9,[rip+bss] ; add r9,0x1f0 ; mov rax,r9 ; mov r8,[rax] ; mov rax,r8   (-j1)
+   lea r8,[rip+bss] ; add r8,0x1f0 ; mov rax,r8 ; mov r9,[rax] ; mov rax,r9   (-j>=2)
+```
+
+**传播链**（为什么一个"没清"的计数器会改寄存器选择）：
+
+- `C_SRET` 只在"本函数返回聚合"时被 `_lower_fn` 写，从不归零；
+- `_temp_touched`（给分配器排临时值顺序）会读它：`sv > 0 && sv < len(touched)`
+  → `touched[sv] = 1`，目的是让 sret 指针跨 `RETAGG`/`RETSRET` 活着；
+- 读到**上**个函数的 sret vreg（qlmc 里恒为 1）后，本函数里编号 1 的 vreg 被
+  凭空标活 → 进 `_temp_start_order` → `_alloc` 给它 R8 并记 `rend[0]=en`；
+- `_uses_free_now` 的 vreg 1 正是被 `_opt_strength` 折进 `add reg,496` 的常量
+  `SW_USESFREE=62`，活跃区间 [0,4] 本来是**空的** —— 它一占 R8，后面真正的
+  地址临时值就退到 R9；
+- `-j1` 时一个 worker 编全部 635 个函数、见得到前面所有聚合返回函数
+  （`_t`/`_cur`/`_new_fc`，全在 238 号以前）；`-j>=2` 的最后一个 worker 区间
+  （本树 317/476/555..634）里**一个聚合返回函数都没有** → `C_SRET` 恒 0。
+  这解释了"`-j2`/`-j4`/`-j8` 彼此相同、只和 `-j1` 差"。
+
+**修复**（`bootstrap/qlmc/qlmc.qma`，`_fc_reset`）：
+
+- 归零 `C_SRET` / `C_NXF`（XMM 变量寄存器计数）/ `C_DEF`（defer 栈深度）/
+  `C_NSAVED`（callee-saved 个数）；
+- 补清 `vdecl` —— 唯一一张以前没 `clear` 的 vreg 平行表（靠 `_new_var` 的
+  `set(v,ty)` 侥幸正确，长度却随函数数单调增长）；
+- 判据写进注释：**"这个值是否可能依赖本函数之外的东西"**，不是"现在有没有症状"。
+
+`_compile_range` 里另外 9 个复用缓冲（`ucnt`/`baked`/`csb`/`lpm`/`cok`/`cval`/
+`use`/`ndef`/`out`）逐个核过：**都在自己的消费者入口按本函数长度 clear + 重填**
+（`_alloc_vars` / `_alloc` / `_build_loop_mask` / `_opt`），没有同类问题。
+
+**验证**（用修复前的 stage-2 编修复后的源码，六种模式）：
+
+| `-j` | 产物 md5 | 大小 |
+|---|---|---|
+| 1 / 2 / 4 / 8 / 16 / 默认(auto) | 全部 `d38cd0863a0cdd2ecc0f0764c724dd5a`（本树） | 1,110,016 B |
+
+注意 **`-j1` 的产物变了**（1,106,432 → 1,110,016 B）：旧 `-j1` 产物建立在
+`C_SRET` 脏数据上（一个不该占寄存器的死 vreg 占了 R8），新产物以"干净状态"
+为准。这正是"修对了"的方向，不是回归。
+
+**门禁**：
+
+- `tests/bootstrap_test.py [1]/[3]` 恢复 `-j auto`（v4.305..v4.322 的"两侧都
+  `-j1`"是掩盖）；
+- 新增 `[3.5]`：**`-j auto` 产物 == `-j1` 产物**（硬门禁，不受 `--strict` 影响）；
+- `tests/parallel_j4_gate.py --self-compile`：拿编译器编自己当夹具。
+  **小夹具不够** —— `sse_demo` 在 `-j1` vs `-j4` 下一直绿，同一台机器上编
+  `qlmc.qma` 才暴露 5 字节（"用错夹具等于没门禁"第三次）。
+
+#### 没能做成小夹具（如实记录）
+
+**结论：这条缺陷没有（本版没找到）可用的"小夹具复现"。** 复现需要同时满足：
+
+1. 同一个 worker 里，**聚合返回函数**排在前面（把 `C_SRET` 置成 1）；
+2. 目标函数里 **vreg 1 是一个"死了但 `vend` 还留着"的临时值**
+   （`_uses_free_now` 里是 `static_word` 的槽号常量被 `_opt_strength` 折成
+   `add reg, 496` 的立即数）；
+3. 该临时值的区间 `[vstart, vend]` 要**盖住后面某个真临时值的起点**。
+
+第 2 条在用户级源码里很难构造：常量在 AST 期就被折掉，而"常量 → 立即数"的
+强度削减要求常量在**右操作数**、且**先于**左操作数被降到 IR（qlmc 是左优先
+降级），只有 `static_word` 这种"参数常量先出、地址后出、再相加"的内建形状
+恰好满足。试过 `struct` + `fn probe() -> int { return now_ns() + 62 }` 等
+6 种形状：`-j1 == -j2` 逐字节相同（`build/diag/gen.py` 可复跑）。
+
+所以门禁口径是"**编自己**"（`--self-compile`），它天然覆盖全部 635 个函数和
+真实的分批边界。
+
 ---
 
 ### 7.66 ✅ 已定档（v4.319）：**堆预留默认值两侧不同**——编译配置差异，**不是语义分叉**
@@ -4740,3 +4833,70 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 **任何"把默认预留量写成数字"的断言都是不可移植的**（与 §7.62.1 的 `mem_free`
 契约同一个道理：钉实现细节会把配置差异固化成伪契约）。
+
+---
+
+### 7.67 ✅ 已定档（v4.323）：**子线程栈默认值只有 wine 是 1 MB —— `-j>1` 静默错编的第二个来源**
+
+#### 现象
+
+`parallel_j4_gate`（`-j4` 编 `examples/sse_demo.qma`）在 **Linux/wine** 上
+100 次里坏 7~29 次：产物 md5 各不相同、`.text` 比正常**小 3 KB**（24576 vs
+27648），偶尔还 `vec index out of bounds`。而同一门禁在 Windows CI 上
+**一直 60/60 绿**。
+
+#### 根因
+
+`spawn` / `thread_start` 建线程时把 `CreateThread` 的 `dwStackSize` 传 **0**。
+这个 0 的含义**不是规范里的"给我够用的"**：
+
+| 平台 | `dwStackSize = 0` 的实际含义 |
+|---|---|
+| Windows | 用 PE 头里的 `SizeOfStackReserve` —— qlmc 产物是 **16 MB**（`qlm_pe.py` 写 `0x1000000`） |
+| wine | **1 MB**（wine 的实现，不看 PE 头） |
+| stage-0 的 ELF 路径 | `mmap` 给 **512 KB** |
+
+于是 worker 线程在编大函数时撞栈溢出：
+
+```
+err:virtual:virtual_setup_exception stack overflow 768 bytes
+    addr 0x6fffffd48654 stack 0x108c0d00 (0x108c0000-0x108c1000-0x109c0000)
+```
+
+线程直接死掉，`_compile_range` 里那一段函数体**一条都没写进 hdr**
+（`coff/clen` 保持 0）→ 拼接时那些函数变成 0 字节、后续偏移整体前移 →
+"产物小 3 KB、能跑但语义错"。**没有任何报错**，只看得到 md5 不同。
+
+这解释了两件历史悬案：
+1. 为什么 v4.289 的 P0 在 Windows 修好（v4.291 分配器锁）之后仍然复现
+   （**是两个缺陷叠加**，栈这个只在 wine 上发作）；
+2. 为什么"小夹具敏感度"那么怪（`sse_demo` 的某个函数需要 >1 MB 栈）。
+
+#### 修复
+
+- `bootstrap/qlmc/qlmc.qma`：新增 `THREAD_STACK_BYTES = 0x1000000`（16 MB，
+  与 PE 头完全一致），三个 PE `CreateThread` 站点显式传它（`_lower_spawn` /
+  `_emit_spawn_call`（内建 `spawn`）/ `thread_start`），ELF 的
+  `RT_SPAWN_ELF` mmap 也从 1 MB 改成同一个常量。
+- `tools/stage0/qlm_native.py`：`STACK_SZ` 512 KB → **16 MB**（ELF），三处
+  `CreateThread(..., 0, ...)` 的第 2 实参改成 `STACK_SZ`。
+
+**注意自举链的先后**：改的是"编译器生成线程时的参数"，所以修复只有在
+**用修好的编译器再编一次**之后才生效（stage1 由 stage-0 编，所以 stage-0
+也要改；stage2 由 stage1 编，自然带上）。
+
+#### 为什么是这个量级
+
+栈是**保留量**、按需提交/分页，16 MB 只增加地址空间（主线程本来就是这个
+数）。512 KB/1 MB 对"递归下降解析 + 递归降级"的编译器本来就不够。
+
+#### 验证
+
+- `parallel_j4_gate --runs 100 --target win`：**PASS 100/100**（修前 7~29% 红）；
+- `parallel_j4_gate --runs 100`（ELF 侧）：**PASS 100/100**；
+- 六种 `-j`（1/2/4/8/16/auto）编 `qlmc.qma`：md5 全同
+  `40fa7438049bd04f36d5dbff85be01b4`（1,110,528 字节）；
+- `bootstrap_test --strict`：`[2] 102/102` + `[3] 不动点(-j auto)` +
+  `[3.5] -j auto == -j1` 全 PASS。
+
+详见 `docs/versions/v4.323/CHANGELOG.md`。

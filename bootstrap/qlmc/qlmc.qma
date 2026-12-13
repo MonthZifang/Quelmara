@@ -6701,6 +6701,14 @@ fn _fc_reset(fc: FnCtx) {
     fc.vend.clear()
     fc.vpin.clear()
     fc.vmut.clear()
+    // v4.323（§7.65）：**`vdecl` 是唯一一张以前漏 clear 的 vreg 平行表**。
+    // `_vnew` 只 push（追加到旧长度的**末尾**），下标 `v` 处的旧值由
+    // `_new_var` 的 `set(v, ty)` 覆盖 —— 于是"用到的下标"碰巧总是对的，
+    // 但表的长度随函数数单调增长，且临时值的 `vdecl` 是上一函数的残留。
+    // 今天没有可见错误（读 `vdecl` 的地方 dst 都是变量），但这是同一类
+    // "跨函数复用没清干净"的隐患，一并收掉：清完之后 `vdecl` 与 `vloc`
+    // 逐下标严格同长。
+    fc.vdecl.clear()
     fc.vmap.clear()
     fc.vval.clear()
     fc.loops.clear()
@@ -6715,6 +6723,45 @@ fn _fc_reset(fc: FnCtx) {
     fc.vpin.push(0)
     fc.vmut.push(0)
     fc.vdecl.push(TY_INT)
+    // v4.323（§7.65）：**微量计数器必须逐函数归零** —— 否则同源码的产物
+    // 会依赖"这个 worker 之前编过哪些函数"，也就是依赖 `-j`。
+    //
+    // 这一组都是"按需写、从不主动清"的单值计数器：
+    //   `C_SRET`     聚合返回的隐藏指针 vreg（只在"本函数返回聚合"时写）
+    //   `C_NXF`      已用掉的 XMM 变量寄存器数（只在分配 f64 变量时写）
+    //   `C_DEF`      defer 栈深度（只在有 defer 的块里写）
+    //   `C_NSAVED`   本函数 push 了几个 callee-saved（发射期才写）
+    //
+    // ## 为什么 `C_SRET` 是 §7.65 的真凶
+    //
+    // `_lower_fn` 只在 `_ty_is_agg(f.ret_t)` 时写 `C_SRET`（隐藏 sret 指针
+    // 那个 vreg），**别的时候一次都不写、也从不归零**。而 FnCtx 是"一个
+    // worker 建一次、之后每个函数 `_fc_reset` 复用"，于是上一个聚合返回
+    // 函数留下的 `C_SRET` 会漏进后面每一个函数。
+    //
+    // 这条脏数据只有两个读者，其中 `_temp_touched` 会把 `C_SRET` 那个
+    // vreg 标成"被用到"（`sv > 0 && sv < len(touched) → touched[sv] = 1`），
+    // 目的是让 sret 指针跨 `RETAGG`/`RETSRET` 活下来。一旦读到**上**个函数
+    // 的 sret vreg，本函数里那个编号的 vreg 就被凭空标活：
+    //   · 它进入 `_temp_start_order` 的分配序；
+    //   · `_alloc` 给它一个临时寄存器并被 `rend[]` 记成"占用到 en"；
+    //   · 于是**下一个真临时值**在 `rend[0] < st` 判定下拿不到 R8，退到 R9。
+    //
+    // 产物上就是 `lea r8,[rip+bss]` ↔ `lea r9,[rip+bss]` 及其后续整体对调
+    // （5 字节，大小不变、语义等价）。`-j1` 时一个 worker 编全部函数、
+    // 见得到前面所有聚合返回函数；`-j>=2` 时最后一个 worker 的区间
+    // （本树里是 317/476/555..634）里一个聚合返回函数都没有 → `C_SRET`
+    // 一直是 0。所以 `-j2`/`-j4`/`-j8` 彼此相同、只和 `-j1` 差。
+    // 复现定位：`_uses_free_now`（唯一受影响的函数），其 vreg 1 是被
+    // `_opt_strength` 折进 `add reg, 496` 的常量 `SW_USESFREE=62`，
+    // 区间 [0,4] 是**空的**，正常不该占寄存器。
+    //
+    // 修法：所有"跨函数复用"的状态在 `_fc_reset` 里全部归零。**判据是
+    // "它的值是否可能依赖本函数之外的东西"**，不是"现在有没有症状"。
+    _cell_set(fc, C_SRET, 0)
+    _cell_set(fc, C_NXF, 0)
+    _cell_set(fc, C_DEF, 0)
+    _cell_set(fc, C_NSAVED, 0)
     fc.cells.set(C_ST, 0)
     _cell_set(fc, C_FNUM_NF, 0)
     _cell_set(fc, C_FNUM_NC, 0)
@@ -18189,7 +18236,7 @@ fn _gen_join_elf(ctx: Ctx) {
 }
 
 /// v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）。bp 在 rcx。
-/// 为子线程 mmap 1MB 栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
+/// 为子线程 mmap THREAD_STACK_BYTES（16 MB）栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
 /// 子线程 pop 出 bp 后 call RT_SPAWN（通用入口），由 RT_SPAWN 置 done+exit(0)。
 fn _gen_spawn_elf_caller(ctx: Ctx) {
     let code: vec[int] = ctx.code
@@ -18202,11 +18249,11 @@ fn _gen_spawn_elf_caller(ctx: Ctx) {
     _b(code, 0x48)                              // mov rbx, rcx（rbx = bp）
     _b(code, 0x89)
     _b(code, 0xCB)
-    // mmap(0, 0x100000, PROT_RW=3, MAP_PRIV|MAP_ANON=0x22, -1, 0)
+    // mmap(0, THREAD_STACK_BYTES, PROT_RW=3, MAP_PRIV|MAP_ANON=0x22, -1, 0)
     _b(code, 0x31)                              // xor edi, edi（addr=0）
     _b(code, 0xFF)
-    _b(code, 0xBE)                              // mov esi, 0x100000
-    _w32(code, 0x100000)
+    _b(code, 0xBE)                              // mov esi, THREAD_STACK_BYTES
+    _w32(code, THREAD_STACK_BYTES)
     _b(code, 0xBA)                              // mov edx, 3（PROT_READ|PROT_WRITE）
     _w32(code, 3)
     _b(code, 0x41)                              // mov r10d, 0x22
@@ -18225,10 +18272,10 @@ fn _gen_spawn_elf_caller(ctx: Ctx) {
     _b(code, 0x48)                              // mov rsi, rax（栈基址）
     _b(code, 0x89)
     _b(code, 0xC6)
-    _b(code, 0x48)                              // add rsi, 0x100000
+    _b(code, 0x48)                              // add rsi, THREAD_STACK_BYTES
     _b(code, 0x81)
     _b(code, 0xC6)
-    _w32(code, 0x100000)
+    _w32(code, THREAD_STACK_BYTES)
     _b(code, 0x48)                              // sub rsi, 8（child_rsp）
     _b(code, 0x83)
     _b(code, 0xEE)
@@ -19637,6 +19684,25 @@ fn _gen_memcmp(ctx: Ctx) {
 const HDR_BASE = 64
 const FN_HDR = 7
 const MAX_THREADS = 8
+/// 子线程栈**保留量**（v4.323）。16 MB，**与 PE 头里 `SizeOfStackReserve`
+/// 完全一致**（stage0 的 qlm_pe.py 也写 16 MB）；提交仍是按需分页，
+/// 放大只增加地址空间。
+///
+/// ## 为什么必须显式给，不能传 0
+///
+/// `spawn` / `thread_start` 以前把 `CreateThread` 的 `dwStackSize` 传 0。
+/// Windows 上这表示"用 PE 头里的 `SizeOfStackReserve`"（qlmc 产物是 16 MB），
+/// 但 **wine 的实现给 0 就是 1 MB** —— 于是同一份编译器，在 Linux/wine 上
+/// 编大函数时 worker 线程撞栈溢出：
+///
+///     err:virtual:virtual_setup_exception stack overflow 768 bytes ...
+///
+/// 线程直接死掉，`_compile_range` 的那段函数体全部没写进 hdr → 产物比正常
+/// 小 3 KB、**静默错编**（`parallel_j4_gate` 在 wine 上 100 次里坏 7~29 次，
+/// 而 Windows CI 一直绿 —— 因为它用 16 MB）。见 docs/07-gaps.md §7.67。
+///
+/// 显式给 16 MB 之后两条平台一致，不再依赖"0 是什么意思"。
+const THREAD_STACK_BYTES = 0x1000000
 // 并行编译的工作区大小（每个线程 per = (ARENA_CAP - 头)/nt 字节）。
 // **别开太大**：它是从堆里 mem_alloc 的，而堆是 BSS_SIZE。v2.35 实测：
 // 16 MB 的 arena 让 stage-2 编自己时堆游标冲到 31.7 MB / 32 MB（耗尽 → AV）。
@@ -20806,6 +20872,11 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         let zz = _vnew(fc)
         fc.vty.set(zz, TY_INT)
         _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
+        // v4.323：第 2 个实参是 dwStackSize，**显式给 16 MB**（不能传 0，
+        // 见 THREAD_STACK_BYTES 的注释）。其余 4 个实参继续用 zz=0。
+        let ss = _vnew(fc)
+        fc.vty.set(ss, TY_INT)
+        _ir_emit(fc, OP_CONST, ss, 0, 0, THREAD_STACK_BYTES)
         // v4.255 修：**必须走 `_emit_call_args` / `_emit_call_free`**。
         //
         // 这里原来直接把 6 个 `OP_ARG` 摊开发出去 —— 在 ELF 目标上永远
@@ -20827,7 +20898,7 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         // 对的 —— 它们都用 `_emit_call_args`。这一个漏了。
         let cargs = vec[int].new(6)
         cargs.push(zz)
-        cargs.push(zz)
+        cargs.push(ss)
         cargs.push(entry)
         cargs.push(bp)
         cargs.push(zz)
@@ -20974,9 +21045,11 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
     let z1 = _vnew(fc)
     fc.vty.set(z1, TY_INT)
     _ir_emit(fc, OP_CONST, z1, 0, 0, 0)
+    // v4.323：**dwStackSize 必须显式给**，不能传 0（见 THREAD_STACK_BYTES 注释：
+    // Windows 上 0 = PE 头的 16 MB，wine 上 0 = 1 MB → worker 栈溢出、静默错编）。
     let z2 = _vnew(fc)
     fc.vty.set(z2, TY_INT)
-    _ir_emit(fc, OP_CONST, z2, 0, 0, 0)
+    _ir_emit(fc, OP_CONST, z2, 0, 0, THREAD_STACK_BYTES)
     let z3 = _vnew(fc)
     fc.vty.set(z3, TY_INT)
     _ir_emit(fc, OP_CONST, z3, 0, 0, 0)
@@ -23943,9 +24016,11 @@ fn _bi_thread_start(fc: FnCtx, fv: int, av: int) -> int {
     let z1 = _vnew(fc)
     fc.vty.set(z1, TY_INT)
     _ir_emit(fc, OP_CONST, z1, 0, 0, 0)
+    // v4.323：**dwStackSize 必须显式给**，不能传 0（见 THREAD_STACK_BYTES 注释：
+    // Windows 上 0 = PE 头的 16 MB，wine 上 0 = 1 MB → worker 栈溢出、静默错编）。
     let z2 = _vnew(fc)
     fc.vty.set(z2, TY_INT)
-    _ir_emit(fc, OP_CONST, z2, 0, 0, 0)
+    _ir_emit(fc, OP_CONST, z2, 0, 0, THREAD_STACK_BYTES)
     let z3 = _vnew(fc)
     fc.vty.set(z3, TY_INT)
     _ir_emit(fc, OP_CONST, z3, 0, 0, 0)
@@ -30281,6 +30356,12 @@ fn _mod_index_of(name: str, mname: vec[str]) -> int {
 /// 编译期内建）。用固定的 4 条上限，`-j N` 仍然能覆盖。差异只出现在
 /// "没显式给 -j 且配置里改了 io_threads" 这一种情况，而**线程数不影响产物字节**
 /// （`-j1 == -jN` 由 tests/qlmc_test.py 钉住），所以只影响构建耗时、不影响正确性。
+///
+/// **v4.323 更正**：上面这行"线程数不影响产物字节"在 v4.322 之前是**错的** ——
+/// 实测 `-j1` 与 `-j>=2` 差 5 字节（`r8`↔`r9`），根因是 `_fc_reset` 漏清
+/// `C_SRET`（见 docs/07-gaps.md §7.65 与那里的长注释）。现在这条不变量
+/// 才真的成立，由 `tests/bootstrap_test.py [3]`（stage-2/3 都用 `-j auto`）
+/// 与 `tests/parallel_j4_gate.py` 的 `--self-compile` 模式钉住。
 fn _pick_threads(nfunc: int, want: int) -> int {
     let mut cores = 4
     if cores < 1 {
@@ -30305,6 +30386,17 @@ fn _pick_threads(nfunc: int, want: int) -> int {
         if nt < 1 {
             nt = 1
         }
+    }
+    // v4.323（§7.65 同类）：**`want` 也必须夹到 `MAX_THREADS`**。
+    // 以前只有 `cores` 被夹；显式 `-j 16` 能开出 16 个 worker，而编译缓冲区
+    // 是按 nt 均分的（`per = (ARENA_CAP - hdrbytes) / nt`，ARENA_CAP 是
+    // 编译期常量 4 MiB + 每个函数还要留 code+8*labs+24*fixes），16 份里每份
+    // ~254 KB 装不下某些 worker 的区间 → `_compile_range` 报"编译缓冲不够"
+    // 并 exit(2)。症状就是 **`-j16` 什么都不产出**（v4.305 记录，v4.323 修）。
+    // 夹到 MAX_THREADS 之后 `-j >= 8` 都按 8 条线程跑（分区更碎只会让每条
+    // 线程的缓冲区更小，本来就没收益）。
+    if nt > MAX_THREADS {
+        nt = MAX_THREADS
     }
     if nt > nfunc {
         nt = nfunc

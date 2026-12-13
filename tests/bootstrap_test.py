@@ -7,13 +7,16 @@
   2. **等价**：stage-2 编 `tests/selfhost/*.qma` 的产物与 stage-1 **逐字节相同**
   3. **不动点**：stage-2 编自己 → stage-3，`stage-2 == stage-3`
 
-第 3 级目前（v2.34）**还不过**：stage-2 能完整解析 qlmc.qma（49705 tokens /
-28911 nodes / 260 fns），但代码生成阶段在大型输入上崩（读 0xFFFF…FFFF）。
-所以脚本把第 3 级当"信息项"报出来，不判失败——等它修好再改成硬门禁。
+v4.323（收 07-gaps §7.65）起：
+  * `[1]`/`[3]` 都回到 **`-j auto`**（真实并行编译场景）—— 以前为了绕开
+    "产物依赖 `-j`"（`-j1` 与 `-j>=2` 差 5 字节、`r8`↔`r9`）被迫两边都用 `-j1`，
+    那是**掩盖不是修复**；
+  * 新增 `[3.5]`：**`-j auto` 产物 == `-j1` 产物**（本条是硬门禁，不受
+    `--strict` 影响）。它才是"`-j` 依赖已修"的直接证据，`[3]` 只是不动点。
 
 用法：
-    python tests/bootstrap_test.py            # 1+2 级 + 第 3 级信息
-    python tests/bootstrap_test.py --strict   # 第 3 级不过也判失败
+    python tests/bootstrap_test.py            # 1+2+3 级 + [3.5] 的 -j 一致性
+    python tests/bootstrap_test.py --strict   # 不动点不过也判失败
     python tests/bootstrap_test.py --keep     # 保留中间产物（build/bootstrap/）
 """
 import argparse
@@ -103,13 +106,15 @@ def main():
 
     # ---- 1) stage-2：qlmc 编自己 ----
     #
-    # stage-2 也用 -j1：v4.305/v4.317 确认 -j1 与 -j>=2 的产物差 5 字节（r8 vs r9），
-    # 而 [3] 原来拿 -j auto 的 stage-2 比 -j1 的 stage-3 => 结构性必红。
-    # 这不是修好了 -j 依赖，而是让 [3] 先变得有意义。
-    # -j 依赖本身见 07-gaps §7.65，修好后应加一条更强的断言：-j auto 产物 == -j1 产物。
+    # v4.323（收 07-gaps §7.65）：**回到 `-j auto`**（不给 `-j`）。
+    # v4.305..v4.322 这里被迫写 `j=1`：`-j1` 与 `-j>=2` 的产物差 5 字节
+    # （`r8`↔`r9`），而 `[3]` 拿 `-j auto` 的 stage-2 比另一侧的产物就
+    # **结构性必红**。那是掩盖不是修复。根因（`_fc_reset` 漏清 `C_SRET`）
+    # 已在 v4.323 修掉，这里恢复成真实的并行编译场景，并由 `[3.5]` 直接钉住
+    # "`-j auto` 产物 == `-j1` 产物"。
     stage2 = os.path.join(OUT, "stage2.exe")
-    ok, dt, msg = build(stage1, SELF_SRC, stage2, j=1)
-    print(f"[1] stage-2（qlmc 编自己）：{'PASS' if ok else 'FAIL'}  {dt:.1f}s"
+    ok, dt, msg = build(stage1, SELF_SRC, stage2)
+    print(f"[1] stage-2（qlmc 编自己，-j auto）：{'PASS' if ok else 'FAIL'}  {dt:.1f}s"
           f"  {os.path.getsize(stage2) if ok else 0} 字节")
     if not ok:
         print("    " + (msg.splitlines()[-1] if msg else ""))
@@ -189,18 +194,40 @@ def main():
         if not ok_err:
             fails.append("stage-2 错误路径")
 
-        # ---- 3) 不动点：stage-2 编自己 → stage-3 ----
-        # 用 -j1：多线程版编自己还会崩（07-gaps §7.24），单线程已经稳定。
-        # 注意 -j1/-jN 的产物一致性由 tests/qlmc_test.py 对夹具钉住，这里只管不动点。
+        # ---- 3) 不动点：stage-2 编自己 → stage-3（`-j auto`）----
+        # v4.323（收 §7.65）：这里也回到 `-j auto`。以前写 `-j1` 是因为
+        # "多线程版编自己还会崩/产物不同"（§7.24 / v4.289 P0）—— 现在
+        # 产物不依赖 `-j` 了，不动点必须在**真实并行**下成立才算数。
         stage3 = os.path.join(OUT, "stage3.exe")
-        ok3, dt3, msg3 = build(stage2, SELF_SRC, stage3, j=1)
+        ok3, dt3, msg3 = build(stage2, SELF_SRC, stage3)
         if ok3 and same(stage2, stage3):
-            print(f"[3] 不动点 stage-2 == stage-3（-j1）：PASS  {dt3:.1f}s")
+            print(f"[3] 不动点 stage-2 == stage-3（-j auto）：PASS  {dt3:.1f}s")
         else:
             why = "崩/超时" if not ok3 else "字节不同"
-            print(f"[3] 不动点 stage-2 == stage-3（-j1）：未达成（{why}）—— 见 docs/07-gaps.md §7.23")
+            print(f"[3] 不动点 stage-2 == stage-3（-j auto）：未达成（{why}）—— 见 docs/07-gaps.md §7.23")
             if args.strict:
                 fails.append("不动点")
+
+        # ---- 3.5) §7.65 硬门禁：产物不依赖 -j ----
+        #
+        # `[3]` 只证明"auto 的不动点"，它**看不见** -j 依赖：
+        # 如果 `-j1` 与 `-j auto` 都各自稳定、但彼此差 5 字节，`[3]` 照样绿。
+        # v4.305..v4.322 的 `[3]` 就是被这么绕过去的（两侧都写 `-j1`）。
+        # 所以这里直接、显式地比：**同一份源码，`-j auto` 产物 == `-j1` 产物**。
+        # 这条不看 `--strict`，永远硬判。
+        stage3j = os.path.join(OUT, "stage3_j1.exe")
+        okj, dtj, msgj = build(stage2, SELF_SRC, stage3j, j=1)
+        if not okj:
+            print(f"[3.5] -j auto 产物 == -j1 产物：FAIL（-j1 编不出："
+                  f"{(msgj or '').splitlines()[-1][:120] if msgj else '超时'}）")
+            fails.append("-j 一致性（-j1 构建失败）")
+        elif ok3 and same(stage3, stage3j):
+            print(f"[3.5] -j auto 产物 == -j1 产物：PASS  ({dtj:.1f}s)")
+        else:
+            print("[3.5] -j auto 产物 == -j1 产物：FAIL（产物字节不同）")
+            print("      这是 07-gaps §7.65：编译产物依赖并发度；"
+                  "查 `_fc_reset` 有没有漏清跨函数复用的状态。")
+            fails.append("-j 一致性")
 
     print("-" * 56)
     if fails:
