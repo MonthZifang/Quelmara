@@ -17598,6 +17598,34 @@ fn _emit_ir_case_load(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_bit(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let mut rr = 0x21            // and
+    let mut rm = 0x23
+    if op == OP_OR {
+        rr = 0x09
+        rm = 0x0B
+    }
+    if op == OP_XOR {
+        rr = 0x31
+        rm = 0x33
+    }
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let d = dloc - 1
+        if fc.vloc.get(ins.b) == dloc {
+            _bin_alias(fc, d, ins.a, ins.b, rr, rm)
+        } else {
+            _to_reg(fc, d, ins.a)
+            _bin_into(fc, d, ins.b, rr, rm)
+        }
+    } else {
+        _to_reg(fc, RAX, ins.a)
+        _bin_into(fc, RAX, ins.b, rr, rm)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -17691,32 +17719,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     // ---- 位运算（v2.28）：and/or/xor 与 add/sub 同形，只是 ALU 操作码不同 ----
     if op == OP_AND || op == OP_OR || op == OP_XOR {
-        let mut rr = 0x21            // and
-        let mut rm = 0x23
-        if op == OP_OR {
-            rr = 0x09
-            rm = 0x0B
-        }
-        if op == OP_XOR {
-            rr = 0x31
-            rm = 0x33
-        }
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let d = dloc - 1
-            if fc.vloc.get(ins.b) == dloc {
-                _bin_alias(fc, d, ins.a, ins.b, rr, rm)
-            } else {
-                _to_reg(fc, d, ins.a)
-                _bin_into(fc, d, ins.b, rr, rm)
-            }
-        } else {
-            _to_reg(fc, RAX, ins.a)
-            _bin_into(fc, RAX, ins.b, rr, rm)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_bit(fc, ins, code, op)
     }
+
     // 移位：计数必须在 CL（`D3 /ext`）。x86 的 64 位移位会把 CL 自动掩成 6 位，
     // 所以 `x << 64` 等于 `x << 0`——stage-0 也是这个行为（运行时不做越界检查），
     // 这里保持一致，不要自作聪明加检查。
