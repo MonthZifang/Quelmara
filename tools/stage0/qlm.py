@@ -604,62 +604,99 @@ class _ImmutCheck:
       推迟到块尾、按 LIFO 执行；因此 defer 之后同块声明的 `let` 也能
       参与判定。
 
+    **作用域必须照抄 qlmc，而不是按“直觉的块作用域”写**（v5.6 实测）：
+
+    qlmc 的 `_var_id` 先查 `bind` 栈（match 模式绑定）再逆序查**函数级**
+    `vmap`，而 `_lower_block` 从不 pop `vmap`。于是 `let` 在 qlmc 里是
+    **函数级、后者覆盖前者、块结束后仍然生效**：
+
+        let mut x = 1
+        if true { let x = 5 }   // 这个 let 覆盖函数级 x
+        x = 7                    // qlmc 解析到内层不可变 x -> 拒绝
+
+    若按块作用域实现，这里会解析到外层 `let mut x` 而放行 —— 与 qlmc
+    分叉（v5.6 实测：qlmc rc=2，块作用域版 rc=0；反例「外层 let、块内
+    let mut」则 qlmc rc=0、块作用域版 rc=2）。因此：
+      * `func_decls`：函数级 name -> 是否不可变，不随块弹出；
+      * `bind_scopes`：match 模式绑定，按臂 push/pop，查找优先于 func_decls；
+      * `blocks`：仅用于收 defer 队列，块尾按 qlmc 的 LIFO 顺序检查。
+
     行号消息正文与 qlmc **逐字节一致**（CLI 前缀各有各的惯例：
     stage-0 是 `[qlm] 编译错误：`，qlmc 是 `qlmc: ` + `error: `）。
     """
 
     def __init__(self, fail):
         self._fail = fail           # (line, name) -> 抛 SyntaxError / 收集
-        self.scopes = []            # [{"decl": {name: bool}, "defer": [(line, name)]}]
+        self.func_decls = {}        # 函数级：name -> 是否不可变
+        self.bind_scopes = []       # match 模式绑定（qlmc 的 bind 栈）
+        self.blocks = []            # 每个块一条 defer 队列 [[(line, name)]]
         self.in_defer = 0           # >0：当前正在解析 defer 的内层语句
-        self._saved = []            # 闭包/函数边界：暂存外层作用域栈
+        self._saved = []            # 闭包/函数边界：暂存外层全部状态
 
-    def push(self):
-        self.scopes.append({"decl": {}, "defer": []})
+    # ---- 块：只管 defer 队列，不建造词法作用域 ----
+    def push_block(self):
+        self.blocks.append([])
 
-    def pop(self):
-        if not self.scopes:
+    def pop_block(self):
+        if not self.blocks:
             return
-        sc = self.scopes[-1]
+        pending = self.blocks.pop()
         # defer 是块退出时 LIFO 执行；qlmc 也是在 `_emit_defers` 里
         # 逐条降级 S_ASSIGN 时才检查，所以这里同样逆序。
-        for line, name in reversed(sc["defer"]):
+        for line, name in reversed(pending):
             self._check(name, line)
-        self.scopes.pop()
 
+    # ---- match 模式绑定：只在该臂可见（qlmc `_bind_push/_bind_pop`）----
+    def push_binds(self):
+        self.bind_scopes.append({})
+
+    def pop_binds(self):
+        if self.bind_scopes:
+            self.bind_scopes.pop()
+
+    def declare_bind(self, name):
+        """模式绑定可变（qlmc 的 vmut=0）。"""
+        if self.bind_scopes:
+            self.bind_scopes[-1][name] = False
+
+    # ---- 普通绑定（let / 形参 / 循环变量） ----
     def declare(self, name, mutable):
         """登记一个绑定。mutable=True 表示 `let mut` / 形参 / 循环变量。"""
-        if self.scopes and not self.in_defer:
-            self.scopes[-1]["decl"][name] = not mutable
+        if not self.in_defer:
+            self.func_decls[name] = not mutable
 
     def assign(self, name, line):
         """遇到 `name = ...`（含复合赋值）时调用。"""
         if self.in_defer:
-            if self.scopes:
-                self.scopes[-1]["defer"].append((line, name))
+            if self.blocks:
+                self.blocks[-1].append((line, name))
             return
         self._check(name, line)
 
     def lookup(self, name):
         """最近一次声明是否不可变；未声明返回 None（交给后端报未定义）。"""
-        for sc in reversed(self.scopes):
-            if name in sc["decl"]:
-                return sc["decl"][name]
-        return None
+        for sc in reversed(self.bind_scopes):
+            if name in sc:
+                return sc[name]
+        return self.func_decls.get(name)
 
     def _check(self, name, line):
         if self.lookup(name) is True:
             self._fail(line, name)
 
+    # ---- 函数/闭包边界 ----
     def begin_function(self):
         """进入函数/闭包体：形参是可变绑定，外层作用域不可见。"""
-        self._saved.append(self.scopes)
-        self.scopes = []
-        self.push()
+        self._saved.append((self.func_decls, self.bind_scopes,
+                            self.blocks, self.in_defer))
+        self.func_decls = {}
+        self.bind_scopes = []
+        self.blocks = []
+        self.in_defer = 0
 
     def end_function(self):
-        self.pop()
-        self.scopes = self._saved.pop()
+        self.func_decls, self.bind_scopes, self.blocks, self.in_defer = \
+            self._saved.pop()
 
 
 class Parser:
@@ -1664,7 +1701,12 @@ class Parser:
                 # 内建测试块：test "名字" { ... }（SPEC §8 `quelmara test`）
                 self.next()
                 name = self.eat("STR").val
-                tests.append({"name": name, "body": self.parse_block()})
+                # v5.6：每个 test 块会被合成为独立函数，不可变检查也按
+                # 独立函数作用域处理（不能让上个 test 的 let 漏进下一个）。
+                self._immut.begin_function()
+                body = self.parse_block()
+                self._immut.end_function()
+                tests.append({"name": name, "body": body})
             else:
                 t = self.peek()
                 raise SyntaxError(
@@ -2974,22 +3016,21 @@ class Parser:
     # ---- 语句 ----
     def parse_block(self):
         self.eat("SYM", "{")
-        self._immut.push()
+        # v5.6：块不建立词法作用域（qlmc 的 vmap 是函数级），只登记
+        # 本块的 defer 队列，块尾按 LIFO 做不可变检查。
+        self._immut.push_block()
         stmts = []
         while not self.at("SYM", "}"):
             stmts.append(self.parse_stmt())
         self.eat("SYM", "}")
-        self._immut.pop()
+        self._immut.pop_block()
         return stmts
 
     def _parse_loop_block(self, var):
-        """v5.6：循环体作用域。`for`/`parfor`/`foreach` 变量是可变绑定
-        （qlmc 只把 `let` 写 vmut，循环变量不在其中）。"""
-        self._immut.push()
+        """v5.6：循环变量是可变绑定（qlmc 只把 `let` 写 vmut）。
+        qlmc 的 vmap 不随循环体退出，所以变量作用域是函数级。"""
         self._immut.declare(var, True)
-        body = self.parse_block()
-        self._immut.pop()
-        return body
+        return self.parse_block()
 
     def parse_stmt(self):
         t = self.peek()
@@ -3124,17 +3165,18 @@ class Parser:
         while not self.at("SYM", "}"):
             pat = self.parse_pattern()
             self.eat("SYM", "=>")
-            # v5.6：match 模式绑定是可变绑定（qlmc 的 vmut=0），只在该臂可见。
-            self._immut.push()
+            # v5.6：match 模式绑定是可变绑定（qlmc 的 vmut=0），只在该臂可见
+            # （qlmc 用 `_bind_push/_bind_pop`，查找优先于函数级 vmap）。
+            self._immut.push_binds()
             if pat[0] == "pat":
                 for _bind in pat[2]:
                     if _bind:
-                        self._immut.declare(_bind, True)
+                        self._immut.declare_bind(_bind)
             if self.at("SYM", "{"):
                 body = ("block", self.parse_block())
             else:
                 body = ("expr", self.parse_expr())
-            self._immut.pop()
+            self._immut.pop_binds()
             arms.append((pat, body))
         self.eat("SYM", "}")
         return ("match", scrut, arms)
