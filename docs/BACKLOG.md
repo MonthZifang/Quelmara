@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=37
+direct=268 prereq=136 done=38
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 18 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 19 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **37** |
+| **合计** | | **404** | **268** | **136** | **38** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -344,7 +344,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B175 | B-diff | `tests/t77_cli.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t77_cli.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1748（stage-0 build） | — | S | ⬜ |
 | B176 | B-diff | `tests/t78_lru.qma`（94 行） | `python3 tools/dev/diff_sweep.py tests/t78_lru.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1853（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B177 | B-diff | `tests/t79_sse.qma`（141 行） | `python3 tools/dev/diff_sweep.py tests/t79_sse.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1862（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B178 | B-diff | `tests/t8.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t8.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处 | — | S | ⬜ |
+| B178 | B-diff | `tests/t8.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t8.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处；四格 stdout+rc 全一致（test/t8），已进 CASES（37684f9） | — | S | ✅ 37684f9 |
 | B179 | B-diff | `tests/t80_md5.qma`（28 行） | `python3 tools/dev/diff_sweep.py tests/t80_md5.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1863（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B180 | B-diff | `tests/t81_generic_infer.qma`（120 行） | `python3 tools/dev/diff_sweep.py tests/t81_generic_infer.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1864（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B181 | B-diff | `tests/t82_vecmap.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t82_vecmap.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1865（case_selfcheck，仅 stage-0） | — | S | ⬜ |
