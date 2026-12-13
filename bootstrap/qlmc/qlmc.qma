@@ -19082,6 +19082,21 @@ fn _emit_ir_case_bssaddr(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_leafn(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_FN)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_FN)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -19503,18 +19518,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LEAFN {
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_FN)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_FN)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_leafn(fc, ins, code, op)
     }
     if op == OP_CONST {
         let dloc = fc.vloc.get(ins.dst)
