@@ -737,6 +737,43 @@ NEGATIVE_BOTH_SIDES = [
     # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
     ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
      "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    # ---- v5.9：12 条反向分叉的镜像收口（stage-0 有、qlmc 原本没有）----
+    # 判据与上面相同：两侧 rc 按各自惯例失败，且去掉 CLI 前缀后的正文逐字相同。
+    ("bound_body_exceed", "tests/bad/bound_body_exceed.qma", 1, 2,
+     "line 4: 泛型 less 的模板体对 T 使用了 <，但约束只声明了 Eq"
+     "——请写成 [T: Eq + Ord]（Ord = 整数/浮点/str（可比较大小））"),
+    ("bound_enum_eq", "tests/bad/bound_enum_eq.qma", 1, 2,
+     "line 12: 泛型 same 的类型参数 T 声明了约束 Eq（整数/浮点/bool/str（可判等）），"
+     "实参 Color 不满足"),
+    ("bound_struct_ord", "tests/bad/bound_struct_ord.qma", 1, 2,
+     "line 14: 泛型 my_min 的类型参数 T 声明了约束 Ord（整数/浮点/str（可比较大小）），"
+     "实参 P 不满足"),
+    ("bound_unknown", "tests/bad/bound_unknown.qma", 1, 2,
+     "line 4: 泛型函数 pick 的类型参数 T 用了未知约束 Foo——可用：Ord / Eq / "
+     "Num / Bit / Show，或本文件声明的 interface（interface 与 impl 必须同源文件）"),
+    ("ffi_str_param", "tests/bad/ffi_str_param.qma", 1, 2,
+     "line 6: @ffi 函数 'lstrlen' 的形参 'p' 类型是 str——FFI 只接受 "
+     "int/bool/f64/f32。str 请改声明为 int 并传 cstr(s)；缓冲区请用 "
+     "mem_alloc 并传指针"),
+    ("ffi_struct_param", "tests/bad/ffi_struct_param.qma", 1, 2,
+     "line 8: @ffi 函数 'box' 的形参 'p' 类型是 Point——FFI 只接受 "
+     "int/bool/f64/f32。str 请改声明为 int 并传 cstr(s)；缓冲区请用 "
+     "mem_alloc 并传指针"),
+    ("modver_major", "tests/bad/modver_major/main.qma", 1, 2,
+     "main.qma: import lib 要求版本 >= 2.0.0（同 major 2），实际是 1.4.0"
+     "（lib.qma）——版本不兼容"),
+    ("modver_nodecl", "tests/bad/modver_nodecl/main.qma", 1, 2,
+     "main.qma: import lib 要求版本 >= 1.0.0，但 lib.qma 没有声明版本"
+     "——请在它开头写 module <名字> \"x.y.z\""),
+    ("pub_hidden", "tests/bad/pub_hidden/main.qma", 1, 2,
+     "main.qma: 引用了非 pub 声明（1 处）：'hidden_fn' <- pub_hidden_lib.qma。"
+     "请在对方声明前加 pub 导出，或改在本模块内使用"),
+    ("neg_str", "tests/bad/neg_str.qma", 1, 2,
+     "一元 - 不能用于 str（需先 to_int 或加括号）"),
+    ("nonexhaustive", "tests/bad/nonexhaustive.qma", 1, 2,
+     "match 不穷尽：Color 缺少变体 Blue（或加 `_` 通配臂）"),
+    ("wildfirst", "tests/bad/wildfirst.qma", 1, 2,
+     "`_` 通配臂必须是 match 的最后一臂（否则后面的臂不可达）"),
 ]
 
 
@@ -808,6 +845,23 @@ def type_annot_msg_body(text):
         if i >= 0:
             return line[i:].rstrip()
     return ""
+
+
+def neg_msg_body(text):
+    """v5.9：通用负向诊断正文（去掉两侧各自的 CLI 前缀）。
+
+    stage-0 前缀 `[qlm] 编译错误：`、qlmc 前缀 `error: `；取最后一条真正的
+    诊断行（跳过 `[qlm] config`）。与 tools/dev/check_bad.py 的 `norm()` 同款。
+    """
+    lines = [ln for ln in (text or "").strip().splitlines()
+             if not ln.startswith("[qlm] config")]
+    if not lines:
+        return ""
+    last = lines[-1].strip()
+    for pre in ("[qlm] 编译错误：", "error: "):
+        if last.startswith(pre):
+            return last[len(pre):].strip()
+    return last
 
 
 def main():
@@ -1008,8 +1062,8 @@ def main():
             _exe_runner(QLMC) + ["build", src, "-o",
                                  os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
             capture_output=True, text=True)
-        m0 = immut_msg_body((r0.stdout or "") + (r0.stderr or ""))
-        m1 = immut_msg_body((r1.stdout or "") + (r1.stderr or ""))
+        m0 = neg_msg_body((r0.stdout or "") + (r0.stderr or ""))
+        m1 = neg_msg_body((r1.stdout or "") + (r1.stderr or ""))
         if r0.returncode == want0 and r1.returncode == want1 \
                 and m0 == want_msg and m1 == want_msg:
             ok(f"{name}：两侧都拒绝（stage0 rc={want0} / qlmc rc={want1}），"
