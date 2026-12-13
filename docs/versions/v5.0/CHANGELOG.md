@@ -90,3 +90,59 @@ error: line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 
 
 - **夹具**：`tests/selfhost/s96_immutable.qma`（**预期两侧都编译失败**，走 `diff_sweep` 的"两侧都拒绝"比较）；另加 `run_win_tests.py` 驱动式用例（断言两侧报错、消息含 `line N` 与变量名 —— 不要求逐字节一致，理由：两侧文风/行号格式不同，已登记）。
 - **验收**：`bootstrap --strict` 不动点成立；`std -lib` 70/70；`qlmc_test` FAIL=0；每步 commit（防中断丢工作）。
+
+## 八、接手者指引（从 `d50ede7` 接步骤②；本段优先级最高）
+
+### 8.0 当前状态（勿重复做）
+- 步骤①已完成：`bootstrap/qlmc/qlmc.qma` 的 7 个声明已补 `mut`（`_rex2` 的
+  `r`/`b`、`vi0`、`vb`、`useR11`、`want_fn`、`real_bss`）；合并主线后再抓到
+  `mem_free` 降级里的 `nv`，也已补 —— **合并后全仓 `qlmc.qma` 非 `mut` 重绑定 = 0 处**
+  （这是②的前置条件，已满足）。
+- 主线已合入（`68cca51`），自动合并无冲突；`fmt --check` 解析通过。
+- **主线 v4.305 已独立实现 `mem_free` 的 `uses_free` + 空闲链**（`_uses_free_now()`），
+  **不要重复实现**；它同时**独立验证了**"运行库在 lowering 之前发射 ⇒ 必须扫 AST
+  判定"这条架构约束（与 v4.295 方案文档的结论一致）。
+
+### 8.1 要改的函数（按顺序）
+
+| # | 位置（`bootstrap/qlmc/qlmc.qma`） | 改什么 |
+|---|---|---|
+| 1 | `struct FnCtx`（`vpin: vec[int]` 之后，约 5757 行） | 加 `vmut: vec[int]`，注释：`1 = let 不可变绑定；0 = 可写（let mut / 形参 / for 变量 / 临时值）` |
+| 2 | `_new_fc` 构造（`vpin: vec[int].new(32)` 附近，约 6394 行） | `vmut: vec[int].new(32)` |
+| 3 | `_fc_reset`（`fc.vpin.clear()` / `push(0)` 附近，约 6337/6349 行） | `fc.vmut.clear()` + 与 `vpin.push(0)` 配对的 `vmut.push(0)`（**所有 `vpin.push` 处都要配平**，全仓 `grep -n 'vpin.push'` 只有 2 处） |
+| 4 | `_new_var`/`_vnew` 增长处（`vpin.set/push` 附近，约 6496/6679 行） | 保证 `vmut` 与 `vreg` 等长（push 0）；若 vreg 由 `len(fc.vloc)` 推出来，则同步扩 `vmut` |
+| 5 | **新增** `fn _check_immutable(fc: FnCtx, nid: int, line: int)` | 独立函数（416 帧）：查 `fc.vmut.get(v) == 1` → `eprint("error: line " + line.to_str() + ": 不可变绑定 " + fc.names.get(nid) + " 不能重新赋值（若需重绑定请写成 `let mut " + fc.names.get(nid) + "`）")` + `exit(2)` |
+| 6 | `_stmt` 的 `S_LET` 解析（约 3552 行） | 已把 `m` 存进 `Node.n`；**不改解析**，改 lowering 时写 `vmut` |
+| 7 | `S_LET` 降级（`_lower_stmt`，`grep -n 'S_LET'` 找降级分支） | 声明后：`if 该 vreg 变量 且 无 mut → fc.vmut.set(v, 1)`；**有 `mut` 则 set 0** |
+| 8 | `S_ASSIGN` 降级（`_lower_stmt`）与**复合赋值**（`+=`/`-=`…：走 `_collect_names` 的那批 op） | 写值前调 `_check_immutable(fc, nid, line)`；**每个赋值形态都要接**（含 `S_ASG_FIELD`/`S_ASG_INDEX` 的基址变量只在"整体重绑定"时报，`x.y = ...` 不算重绑定 `x`） |
+| 9 | `struct P`（parse 状态） | 加 `stmtline: vec[int]`（与节点 id 平行），在 `_stmt` **唯一写者**处：`p.stmtline.push(当前 token 行号)`；**不放进 Node** |
+| 10 | 新增 `fn _node_line(p: P, nid: int) -> int` | 查 `p.stmtline`；`nid < len` 取到值；**若值为默认 0 且该节点需要行号 → `eprint("qlmc: 内部错误：节点 " + nid + " 缺少行号")` + exit(2)**（debug 自检，禁止静默 `line 0`） |
+
+### 8.2 判据与验证（必须按顺序）
+```bash
+# 0) 解析
+python3 tools/stage0/qlm_cli.py fmt --check bootstrap/qlmc/qlmc.qma
+# 1) 冷编（队列须空：pgrep -f 'qlm_cli[.]py build bootstrap/qlmc/qlmc[.]qma' 无输出）
+time python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc.exe
+md5sum build/qlmc.exe         # 报给 lead
+# 2) **qlmc 能编自己**（这是 v5.0 第一次成立；会跑 stage-1 编 qlmc）
+python3 tests/bootstrap_test.py --strict    # 判据：[2] 98/98 逐字节 + [3] 不动点
+# 3) 错误消息实测（用新编译器编一个违例程序，捕获 stderr 原文）
+printf 'fn main() {\n    let x = 1\n    x = 2\n    print(x)\n}\n' > /tmp/imm.qma
+wine build/qlmc.exe build /tmp/imm.qma -o /tmp/imm.exe 2>&1 | tail -2
+#   期望：error: line 3: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）
+# 4) 两侧都得拒绝：stage-0 同款检查做完后对比（步骤④）
+# 5) 回归基线（本分支已升）：std -lib 71/71、qlmc_test FAIL=0（基线 299）
+```
+
+### 8.3 陷阱清单（前几次踩过的，逐条看）
+1. **`Node` 没有行号字段** —— 别复用 `slot`/`c`（它们已有语义），用 `p.stmtline` 平行表。
+2. **`_stmt` 是唯一写者**：所有语句都经 `_stmt`；行号在进入时取 `_cur(p,pos)` 的 token 行号。
+3. **`vmut` 与 `vreg` 必须等长**：allocator/opt 会按 `len(fc.vloc)` 扫，`vmut.get(v)` 越界会炸；
+   在 `_new_var` 统一 push 0（与 `vpin` 同处配平）。
+4. **`let` 的 vreg 才算变量**：`_pin`/临时值不进 `vmut`（保持 0）。
+5. **形参/`for` 变量可写**：不进 `vmut`（或写 0）。
+6. **`x.y = ...` / `x[i] = ...` 不检查 `x` 的不可变性**（那是字段/元素写，不是重绑定）；
+   只检查"名字整体重绑定"（`S_ASSIGN` 且 `E_VAR` 直接就是该名字）。
+7. **416 帧**：`_check_immutable`/`_node_line` 独立成函数；`_lower_stmt` 里只加**一行调用**。
+8. **别只在 qlmc 侧加**（会制造新分叉）；步骤④ stage-0 同款，消息格式与判据对齐。
