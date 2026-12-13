@@ -699,6 +699,76 @@ class _ImmutCheck:
             self._saved.pop()
 
 
+# ---------------------------------------------------------------------------
+# v5.23：非 void 函数"结尾会不会掉出去"的静态判定
+#
+# 与 `tools/dev/check_return_ty.py` 的 `_has_break` / `_terminates` **逐字同源**
+# （同一份判据：last 是 return；if/else 两臂都终止；match 全臂终止；while
+# 条件是字面 true 且本层无 break；annot 看内层）。collector 用这两条函数报
+# "缺返回"，编译器用它们拒绝 —— 两边不能各写一套，否则门禁以为验 X、实际
+# 只验了 Y（R4）。
+#
+# `stmts` 既可能是 list（stage-0 AST 的块），也可能是 tuple 链；只按序列
+# 下标访问，不依赖具体容器。
+# ---------------------------------------------------------------------------
+
+def _ret_is_true_lit(e):
+    return (isinstance(e, tuple) and len(e) >= 2 and e[0] in ("bool", "num")
+            and e[1] in (True, 1))
+
+
+def _ret_has_break(stmts):
+    """本层循环体内有没有 break（不进内层循环——那里的 break 属于内层）。"""
+    for s in stmts or ():
+        if not (isinstance(s, tuple) and s):
+            continue
+        k = s[0]
+        if k == "break":
+            return True
+        if k == "if":
+            if _ret_has_break(s[2]) or _ret_has_break(s[3] if len(s) > 3 else None):
+                return True
+        elif k == "match_stmt":      # ("match_stmt", ("match", scrut, arms), line)
+            for _pat, body in s[1][2]:
+                if body[0] == "block" and _ret_has_break(body[1]):
+                    return True
+        elif k in ("for", "parfor", "foreach", "while"):
+            continue          # 内层循环：break 归它
+        elif k == "annot":
+            if _ret_has_break([s[2]]):
+                return True
+    return False
+
+
+def _ret_terminates(stmts):
+    """这段语句序列是否**一定**不会落到末尾（保守：拿不准就说会掉）。"""
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if not (isinstance(last, tuple) and last):
+        return False
+    k = last[0]
+    if k == "return":
+        return True
+    if k == "if":
+        els = last[3] if len(last) > 3 else None
+        return (els is not None and _ret_terminates(last[2])
+                and _ret_terminates(els))
+    if k == "match_stmt":         # ("match_stmt", ("match", scrut, arms), line)
+        arms = last[1][2]
+        return bool(arms) and all(
+            body[0] == "block" and _ret_terminates(body[1])
+            for _pat, body in arms)
+    if k == "while":
+        cond = last[1]
+        return _ret_is_true_lit(cond) and not _ret_has_break(last[2])
+    if k == "annot":
+        return _ret_terminates([last[2]])
+    if k == "block":
+        return _ret_terminates(last[1])
+    return False
+
+
 class Parser:
     def __init__(self, toks, consts=None, generic_fns=None, ifaces=None,
                  lenient_iface=False, src=None):
@@ -746,6 +816,7 @@ class Parser:
         # pub 可见性（v1.43）：pub 标记跨模块导出；本 Parser 实例 = 一个文件。
         self.pub_types = set()     # pub struct/enum/interface 名
         self._pending_pub = False  # `pub` 已吃掉、等下一个 fn/struct/enum 消化
+        self._block_first_line = 0  # v5.23：最近一次 parse_block 的首语句行
         # 命名空间限定语法（v1.44）：lib.fn(...) / lib.Enum.Variant /
         # 模式 lib.Enum.Variant —— import 全串见 self.import_paths，
         # 限定引用（import 串, 名字）见 self.qrefs（load_program 校验指向）。
@@ -3011,13 +3082,15 @@ class Parser:
             for _pname, _pty in params:
                 self._immut.declare(_pname, True)
             body = self.parse_block()
+            body_line = self._block_first_line   # v5.23：见 parse_block
             self._immut.end_function()
         else:
             # 无函数体：仅 @extern("C") 声明允许（parse_program 校验注解存在）
             body = None
+            body_line = fn_tok.line
         self._cur_tparams = saved_tp
         fd = {"name": name, "params": params, "ret": ret, "body": body,
-              "line": fn_tok.line}
+              "line": fn_tok.line, "body_line": body_line}
         if self._doc_by_line:
             doc = self._doc_by_line.get(fn_tok.line)
             if doc:
@@ -3031,6 +3104,12 @@ class Parser:
     # ---- 语句 ----
     def parse_block(self):
         self.eat("SYM", "{")
+        # v5.23：记下块内第一条语句的起始行（对空块就是 `}` 的行）。
+        # 只给"函数结尾缺 return"的诊断用：AST 语句本身不带行号，而 qlmc
+        # 的 `_node_line(fc, f.body)` 报的正是这一行 —— 两侧消息要逐字一致。
+        # 嵌套块会先写本字段，但外层在返回前会再写回自己的值，所以
+        # `parse_fn` 读到的始终是**函数体**的第一行。
+        first_line = self.peek().line
         # v5.6：块不建立词法作用域（qlmc 的 vmap 是函数级），只登记
         # 本块的 defer 队列，块尾按 LIFO 做不可变检查。
         self._immut.push_block()
@@ -3039,6 +3118,7 @@ class Parser:
             stmts.append(self.parse_stmt())
         self.eat("SYM", "}")
         self._immut.pop_block()
+        self._block_first_line = first_line
         return stmts
 
     def _parse_loop_block(self, var):
@@ -3113,9 +3193,12 @@ class Parser:
             return ("foreach", var, first, self._parse_loop_block(var))
         if t.kind == "return":
             self.next()
+            # v5.23：return 语句带行号（第 3 元）。AST 语句本来不带行号，
+            # 而返回类型检查要在**降级期**报 `line N:`，且要与 qlmc 的
+            # `_node_line` 逐字一致 —— 解析期是唯一还能拿到行号的地方。
             if self.at("SYM", "}"):
-                return ("return", None)
-            return ("return", self.parse_expr())
+                return ("return", None, t.line)
+            return ("return", self.parse_expr(), t.line)
         if t.kind == "break":
             self.next()
             return ("break",)
