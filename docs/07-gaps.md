@@ -3714,7 +3714,24 @@ status, hdrs, rest, key = handshake(sock)   # rest 被赋值后直接丢弃
   **没有判据的截断不做** —— 静默错值比"明确不支持"危险得多。
 
 
-### 7.50 🟡 部分已修（v3.97）：qlmc ELF 后端 `now_ns` 相关的两个缺陷
+### 7.50 ✅ 已修（v4.03 修缺陷 B 根因；v5.13 复核）：qlmc ELF 后端 `now_ns` 相关的两个缺陷
+
+#### 收口（v5.13 复核）
+
+- **缺陷 A**（v3.97）：`RT_CGT`/`RT_SYSCALL` 破坏 RSI/RDI —— 已修。
+- **缺陷 B**（v4.03，`9c388fd`）：`now_ns` 的 timespec buffer 原来是
+  `CALLRT RT_ALLOC` 的临时 vreg，分配器会把它和随后的 `LOAD` 结果放进同一个
+  寄存器，`[buf+8]` 读到垃圾地址。修法：`buf` 改用 `OP_ADDRV` 取**帧槽地址**
+  并 `_pin` 成变量（帧槽固定、不会被分配决策复用）。
+  commit 里当时还登记了 `b12_gcd` 一种形状仍为负数；后续 v4.287/v4.296 的
+  活跃区间修正覆盖了它。
+- **v5.13 复核**：判据修正为 `--dir tests/selfhost`（s91 在 selfhost，旧命令
+  匹配不到任何文件）；`diff_sweep s91_now_ns_heap` 四格全 OK；
+  `b12_gcd` / `b13_collatz` 用 qlmc ELF 跑重复 3 轮，耗时均为正
+  （7059ms / 135.9ms）；文档里的"1000 轮循环 + 双赋值"压力样本重复 5 次，
+  `now_ns` 差值全部单调、非负。
+
+#### 原始记录（v3.97 部分已修）
 
 **缺陷 A（已修）**：`RT_CGT` / `RT_SYSCALL` 破坏 `RSI`/`RDI`
 
@@ -3729,7 +3746,7 @@ status, hdrs, rest, key = handshake(sock)   # rest 被赋值后直接丢弃
 
 修完 A 之后，`b13_collatz` 的**主结果正确**了（`4420230631`），不再段错误。
 
-**缺陷 B（未修）**：`RT_CGT` 返回的 `timespec` 指针被后续 `LOAD` 覆盖
+**缺陷 B（v4.03 已修，见上面的收口）**：`RT_CGT` 返回的 `timespec` 指针被后续 `LOAD` 覆盖
 
 最小复现（`bg.qma`）：
 
