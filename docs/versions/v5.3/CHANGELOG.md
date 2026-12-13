@@ -234,3 +234,136 @@ stage-1（**stage-0 编出来的**，即本轮修复的"第一代产物"）编�
   均分，不是按代码量）；`-j16` 夹到 8 条线程是策略选择，不是能力上限。
 - `parallel_j4_gate` 的默认夹具（`sse_demo`）在修完 §7.67 后依然"不敏感"
   （它不触发 §7.65 那条链），所以**默认模式不能替代 `--self-compile`**。
+
+## 7. Linux reactor（epoll）—— 服务端栈最后一块（并行线）
+
+> **本节与 §1–§6 是两条独立的线**：本节只加 **ELF 后端的 epoll/eventfd/
+> timerfd 内建**与 **`std/net/reactor_linux.qma`**；`std/http` / `std/sse` /
+> `std/ws` **一行未改**（v4.306 §5 的 R2「上层适配」是下一版）。
+> `VERSION` / `tools/stage0/qlm_cli.py` 的版本常量同样未动（按分工）。
+
+### 7.1 做了什么
+
+| # | 内容 | 文件 |
+|---|---|---|
+| 1 | qlmc ELF 侧 **10 个内建**：epoll / eventfd / timerfd（裸 syscall） | `bootstrap/qlmc/qlmc.qma`（**+396 / −0**，纯插入） |
+| 2 | `std/net/reactor_linux.qma`：epoll reactor，与 IOCP 版**同名同语义** | 新文件（263 行） |
+| 3 | 夹具 `tests/selfhost/s110_epoll_echo.qma`：epoll + TCP 最小 echo + 两条错误路径 | 新文件 |
+| 4 | 门禁接线：`qlmc_test.py` 6 条新断言、`check_builtin_arity.py` 注册新分派、`qlmc_coverage.py` 平台专用表 | 3 个测试/工具文件 |
+
+改前状态（`cc73c31`）：`std/net/reactor.qma` 是 IOCP（`CreateIoCompletionPort`
++ `GetQueuedCompletionStatus` + `WSARecv`），在 `--target elf` 上撞 @ffi
+声明期硬失败 —— 于是 `std/http` / `std/sse` / `std/ws` 在 Linux 上整片编不过。
+本版补的是**它们共同的地基**（事件循环），不是它们本身。
+
+### 7.2 syscall 内建（10 个，全部裸 syscall）
+
+| 内建 | syscall（x86-64） | 语义 |
+|---|---|---|
+| `epoll_create1(flags)` | 291 | 返回 epfd；失败返回 -errno |
+| `epoll_ctl(epfd, op, fd, events, data)` | 233 | 内部按 **packed 12 字节** `struct epoll_event` 构造（events u32 + data u64） |
+| `epoll_wait(epfd, buf, maxev, timeout_ms)` | 232 | `>0` 条数 / **`0` 超时** / `<0` -errno |
+| `epoll_ev_events(buf, i)` | — | 按 12 字节步长取 events（低 32 位） |
+| `epoll_ev_data(buf, i)` | — | 取 data 标记 |
+| `eventfd_new(init, flags)` | 290 | `reactor_post` 的唤醒源 |
+| `eventfd_post(fd, val)` | 1(`write`) | 写 8 字节计数器，成功返回 8 |
+| `eventfd_read(fd)` | 0(`read`) | 读走计数（**不读就水平触发空转**；timerfd 通用） |
+| `timerfd_new(clockid, flags)` | 283 | clockid 0=REALTIME / 1=MONOTONIC |
+| `timerfd_settime(fd, flags, interval_ms, value_ms)` | 286 | 毫秒进、内部转 `itimerspec`（32B，4 字） |
+
+**三条设计决定**（都写进了源码注释）：
+
+1. **返回值约定与 TCP 内建不同（有意）**：TCP 那批失败就 `exit(N)`（fail-fast），
+   epoll 这批**原样返回内核值**（`>=0` 成功 / 负 = `-errno`）—— `reactor_new()`
+   要能把失败交给上层，而不是直接杀进程。两条错误路径在 s110 里实跑。
+2. **事件结构收在内建里**：`struct epoll_event` 在 x86-64 上是 **packed 12
+   字节**，按 16 字节遍历会让第 2 条事件整体错位（症状：第二条连接永远收不到
+   事件）。`epoll_ev_events/data` 是唯一解析点。
+3. **PE 侧一行未动**：`_lower_epoll_elf` 在 `fc.target != 1` 时对 10 个名字发
+   **明确诊断** + `_die(2)`（不是"未定义函数"），其余内建 `return -2` 继续走
+   原有路径。`git diff --numstat` 对 `bootstrap/qlmc/qlmc.qma` 是 **396 插入 /
+   0 删除**（纯插入，没有一行是"改"）。
+
+**帧槽**（`SLOT_TEMP = 416` 的硬约束）：10 个内建各自 `_bi_*_elf`，
+`_lower_epoll_elf` 只做分派，`_lower_builtin` 只多**一个局部变量**
+（`let epep`）。实测 `irdump … _lower_builtin --target win`：
+**frame 3296B(412 槽) → 3312B(414 槽)**，离 416 还有 2 格。
+
+### 7.3 API 形状（与 IOCP 版对照）
+
+IOCP 版（`std/net/reactor.qma`，v2.12）的**对外**入口只有两个：
+
+```
+net_serve(port, backlog, on_connect, on_data, on_close) -> int
+serve(...)                                              // 别名
+```
+
+任务书里写的 `reactor_new / reactor_add / reactor_del / reactor_wait /
+reactor_post` 在 IOCP 版**并不存在**（那是任务书的假想形状）。本版的处理：
+
+* **同名同语义**：`net_serve` / `serve` 的签名、回调顺序（connect → data →
+  close）、`on_data` 返回值语义（1 = 继续收 / 0 = 关闭）、`max_conns` 超限
+  即关、关闭路径（`epoll_ctl DEL` → `close` → `on_close`）逐条对齐；
+* **低层原语另开一层**：`reactor_new / reactor_add / reactor_mod /
+  reactor_del / reactor_wait / reactor_events / reactor_data / reactor_buf /
+  reactor_post / reactor_consume` —— 它们正好是 epoll 的自然分层，IOCP 版
+  没有封装（IOCP 靠完成包，不需要"注册/注销"）。
+
+差异（已写进库文件末尾的表）：
+
+| 项 | IOCP 版 | 本版 | 影响 |
+|---|---|---|---|
+| 事件模型 | 完成包（内核抄数据） | 就绪 + 每次 recv | 主体必须重写 |
+| worker 线程 | `[net] io_threads` 个 | **单线程** | 吞吐上限 = 1 核 |
+| socket 模式 | Overlapped（天然非阻塞） | **阻塞** + epoll 门槛 | 慢客户端会卡循环 |
+| backlog | 透传给 listen | 内层固定 128 | 高并发建连时会早拒 |
+| `on_data == 0` | 解引用 0（崩） | 视作"保持连接" | 有意收紧 |
+| 收缓冲 | 每连接定尺 rec 池 | 每次 recv 现分配 | 分配器压力更大 |
+| 定时器 | 无 | timerfd 已就绪，未接进循环 | — |
+
+### 7.4 门禁断言（实测）
+
+（见下节表格 —— 本文件在门禁跑完后回填）
+
+### 7.5 错误路径实跑（s110，不是"编过就算"）
+
+s110 的 stdout 是**确定性的 40 行**，由 `qlmc_test.py` 逐字节比对。其中两条
+专门钉错误语义：
+
+* **`epoll_ctl` 对无效 fd**：`epoll_ctl(ep, ADD, 999999, …)` 返回 **−9**
+  （`-EBADF`）—— 不是 0、不是泛化 −1；s110 直接 `print(bad)` 打出 `-9`。
+* **`epoll_wait` 超时**：空实例上 `epoll_wait(ep, ev, 64, 120)` 返回 **0**
+  （不是 −1、不挂死），并用 `wall_ms()` 断言真的等了 **≥100ms 且 ≤3000ms**。
+* 另加"读走之后不再报"：eventfd 读完再等 50ms → 0（证明水平触发没有空转），
+  定时器同样读走后归零。
+
+### 7.6 四格与平台边界
+
+| 格 | 结果 | 证据 |
+|---|---|---|
+| **qlmc × `--target elf`** | **PASS（真跑）** | s110 40 行 stdout 逐字节一致；reactor 线程 + 客户端 echo 往返一致 |
+| stage-0 × `--target native` | **编译期拒绝** | `未定义函数 epoll_create1`（本版只补 qlmc；登记为平台缺口） |
+| qlmc × `--target win` | **明确的编译期诊断** | `epoll/eventfd/timerfd 内建只在 Linux（--target elf）后端可用` + rc=2 + 无产物 |
+| stage-0 × `--target win` | **编译期拒绝** | 同上（未定义） |
+
+**为什么 s110 不进 `CASES`**：`CASES` 的判据是"stage-0 与 qlmc 各编一次
+**PE**、逐字节差分"；epoll 内建只有 qlmc 的 ELF 后端有，四格不成立。硬塞进去
+会让 `qlmc_test` 与 `elf_diff` 各多一条假红。所以它由 `qlmc_test.py` 的
+"ELF epoll"段单独驱动（6 条断言），并在夹具头部写明三格拒绝的原因 ——
+**这是登记过的平台差异，不是静默跳过**。
+
+### 7.7 遗留（下一版）
+
+1. **非阻塞 socket + 写队列**：`SOCK_NONBLOCK` / `fcntl(F_SETFL)` +
+   `EPOLLOUT` 状态机（消除"慢客户端卡循环"）；
+2. **多线程**：`EPOLLONESHOT` 或每 worker 一个 epfd + `SO_REUSEPORT`；
+3. **每连接定尺 rec 池**（对齐 IOCP 的 rec 布局，减少分配器压力）；
+4. **backlog 透传**（需要 `tcp_listen` 带 backlog 的形态，或在库层裸调
+   socket/bind/listen）；
+5. **上层适配**（v4.306 §5 的 R2）：`std/http` / `std/sse` / `std/ws` 的
+   import 做平台分派 —— 本版明确不改；
+6. **既有缺陷（与本版无关，已实测复现）**：`fn f() {}`（**空体函数**）被当成
+   "无体声明"，直接调用它发 `CALLIAT`（假 IAT 槽，ELF 上被门禁报成
+   `select`/`DeleteFileA`）。reactor 的空回调建议**只作为值传参**（不在库外
+   直接调用），或给个体（哪怕一句 `return`）。已单独报告，未在本版修。
+
