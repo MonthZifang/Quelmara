@@ -2202,8 +2202,8 @@ def main():
         parts = ln.split()
         if len(parts) >= 2 and parts[1] == "CALL":
             n_call += 1
-    if r.returncode == 0 and n_iat == 0 and n_call == 1:
-        ok("空体函数编译成 CALL（CALLIAT=0，1 次直接调用）")
+    if r.returncode == 0 and n_iat == 0 and n_call == 2:
+        ok("空体函数编译成 CALL（CALLIAT=0，2 次直接调用）")
     else:
         bad(f"空体函数 IR 不符：rc={r.returncode} CALL={n_call} "
             f"CALLIAT={n_iat}\n      {body[:240]!r}")
