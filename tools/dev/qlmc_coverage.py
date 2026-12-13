@@ -152,6 +152,11 @@ def classify(msg):
 # —— 防止有人往这张表里塞"其实能编、只是 qlmc 编不过"的模块来刷数字。
 PLATFORM_SPECIFIC = {
     "std/park_linux.qma": "syscall() 只在 Linux/arm64 后端实现（Windows 是声明期硬失败）",
+    # v5.3：Linux 侧 reactor 用 epoll/eventfd/timerfd 内建（只有 qlmc 的
+    # **ELF** 后端有）。Windows 目标上是编译期硬失败（`_lower_epoll_elf`
+    # 的明确诊断 + `_die(2)`），所以它是平台专用模块，不该计入分母。
+    # 与 IOCP 版 `std/net/reactor.qma`（@ffi，只在 PE 编得过）正好互补。
+    "std/net/reactor_linux.qma": "epoll/eventfd/timerfd 内建只在 qlmc 的 ELF 后端存在（Windows 是编译期硬失败）",
 }
 
 

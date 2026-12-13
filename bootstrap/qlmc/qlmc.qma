@@ -5169,6 +5169,25 @@ const SYS_CONNECT = 42
 const SYS_ACCEPT = 43
 const SYS_LISTEN = 50
 const SYS_GETPEERNAME = 52
+// v5.3：Linux 的 IO 多路复用 / 唤醒 / 定时器（**只给 ELF 目标**）。
+// 与上面 socket 那一批同一张表；`_lower_epoll_elf` 用它们，PE 侧只有一条
+// 明确的编译期诊断（不产 IAT、也不产 syscall）。
+//
+// 编号来自 x86-64 Linux（`arch/x86/entry/syscalls/syscall_64.tbl`）：
+//   epoll_create1=291  epoll_ctl=233  epoll_wait=232
+//   eventfd2=290       timerfd_create=283  timerfd_settime=286
+const SYS_EPOLL_CREATE1 = 291
+const SYS_EPOLL_CTL = 233
+const SYS_EPOLL_WAIT = 232
+const SYS_EVENTFD2 = 290
+const SYS_TIMERFD_CREATE = 283
+const SYS_TIMERFD_SETTIME = 286
+const SYS_READ = 0
+// struct epoll_event 在 x86-64 上是 **packed 12 字节**：events(u32) + data(u64)。
+// 内核按这个步长逐条写回 `epoll_wait` 的缓冲区，所以**遍历步长必须是 12**
+// （glibc 的 `__EPOLL_PACKED` 就是为这个；写成 16 会让第 2 条事件错位）。
+const EPOLL_EV_BYTES = 12
+const EPOLL_EV_DATA_OFF = 4
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -7249,6 +7268,294 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
         // 裸 `exit` 从 lowering 深处调会在 loader 关闭阶段 AV（§7.34）。
         _die(2)
     }
+}
+
+// ---------------------------------------------------------------------------
+// v5.8：`let x: T = init` 的类型注解检查
+//
+// 判据与 stage-0 的 `Lower._check_type_annot` **逐字节同文**：
+//   error: line N: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）
+//
+// 为什么是独立函数（独立于 `_lower_stmt` / `_ty_of_expr`）：
+//   * `_lower_stmt` 的帧贴着 416 上限（§4.1）—— 检查只能在里面留一行调用；
+//   * `_ty_of_expr` 是"布局用"的类型推断，v5.8 审计发现它有已知漏项
+//     （E_BIN 的比较/字符串拼接、E_METHOD 的 str 方法、E_NUM 的 true/false、
+//     E_ARRLIT 的元素类型、接口装箱）。**本版不修 `_ty_of_expr`**（那是
+//     另一条根因），而是在这里做**只判"能确定"的保守分类**：拿不准就返回
+//     `-1`（AK_UNKNOWN）放行。宁可漏报，不能误报 —— 误报会把正确程序编不过。
+//
+// 放行的合法隐式转换（与 stage-0 同表）：
+//   * 任意整数宽度 ↔ int（存储点截断，v3.91 语义）；
+//   * int → f64（v4.246 `let x: f64 = <int 表达式>` 强制）；
+//   * int ↔ bool（0/1 当 bool 是既成写法，与 v3.31 `_check_arg_types` 同口径）；
+//   * 容器只比**类别**（vec/map/slice/array/chan/rc），不比元素类型；
+//   * `&T` 引用没有运行期标签 → 不查；`closure` 已有更具体的专项检查。
+// ---------------------------------------------------------------------------
+
+/// 注解/实际类型的**类别**（与 stage-0 `_annot_kind_of` 一一对应）。
+/// 负数 = 未知（不检查）。
+const AK_UNKNOWN = 0 - 1
+const AK_INT = 0
+const AK_F64 = 1
+const AK_BOOL = 2
+const AK_STR = 3
+const AK_AGG = 4      // struct / enum（比较用完整类型码）
+const AK_VEC = 5
+const AK_MAP = 6
+const AK_SLICE = 7
+const AK_ARRAY = 8
+const AK_CHAN = 9
+const AK_RC = 10
+const AK_CLOSURE = 11
+const AK_REF = 12
+
+fn _annot_kind(ty: int) -> int {
+    if ty == TY_INT { return AK_INT }
+    if ty == TY_F64 { return AK_F64 }
+    if ty == TY_BOOL { return AK_BOOL }
+    if ty == TY_STR { return AK_STR }
+    if ty == TY_BYTE { return AK_INT }
+    if ty >= TY_NARROW && ty <= TY_I32 { return AK_INT }
+    if ty >= TY_STRUCT && ty < TY_ENUM { return AK_AGG }
+    if ty >= TY_ENUM && ty < TY_VEC { return AK_AGG }
+    if ty >= TY_VEC && ty < TY_MAP { return AK_VEC }
+    if ty >= TY_MAP && ty < TY_SLICE { return AK_MAP }
+    // **顺序要紧**：TY_FN(0x30000) / TY_REF(0x40000) 夹在 TY_SLICE(0x20000)
+    // 与 TY_ARRAY(0x100000) 之间，先判它们，否则会被 slice 区间吃掉。
+    if ty >= TY_FN && ty < TY_REF { return AK_CLOSURE }
+    if ty >= TY_REF && ty < TY_REF + RTYPES_MAX { return AK_REF }
+    if ty >= TY_SLICE && ty < TY_FN { return AK_SLICE }
+    if ty >= TY_ARRAY { return AK_ARRAY }
+    return AK_UNKNOWN
+}
+
+/// struct 类型码的名字（只给消息与 `closure` 等价判断用）。
+fn _annot_st_name(fc: FnCtx, ty: int) -> str {
+    if ty >= TY_STRUCT && ty < TY_ENUM {
+        let si = ty - TY_STRUCT
+        return fc.names.get(fc.stt.get(1 + si * ST_STRIDE))
+    }
+    return ""
+}
+
+fn _annot_st_is(fc: FnCtx, ty: int, s: str) -> bool {
+    return _annot_st_name(fc, ty) == s
+}
+
+/// 类型码 -> 源码写法（注解一侧；只用于错误消息）。
+fn _annot_text(fc: FnCtx, ty: int) -> str {
+    if ty == TY_INT { return "int" }
+    if ty == TY_BOOL { return "bool" }
+    if ty == TY_STR { return "str" }
+    if ty == TY_VOID { return "void" }
+    if ty == TY_F64 { return "f64" }
+    if ty == TY_BYTE { return "byte" }
+    if ty == TY_U8 { return "u8" }
+    if ty == TY_U16 { return "u16" }
+    if ty == TY_U32 { return "u32" }
+    if ty == TY_I8 { return "i8" }
+    if ty == TY_I16 { return "i16" }
+    if ty == TY_I32 { return "i32" }
+    if ty >= TY_STRUCT && ty < TY_VEC { return _annot_st_name(fc, ty) }
+    if ty >= TY_VEC && ty < TY_MAP {
+        return "vec[" + _annot_text(fc, _vtypes_elem(fc.stt, ty)) + "]"
+    }
+    if ty >= TY_MAP && ty < TY_SLICE {
+        let k = (ty - TY_MAP) >> 8
+        return "map[" + _annot_text(fc, k) + "]"
+               + _annot_text(fc, (ty - TY_MAP) & 0xFF)
+    }
+    if ty >= TY_FN && ty < TY_REF { return "closure" }
+    if ty >= TY_REF && ty < TY_REF + RTYPES_MAX {
+        return "&" + _annot_text(fc, _rtypes_base(fc.stt, ty))
+    }
+    if ty >= TY_SLICE && ty < TY_FN { return "[]" + _annot_text(fc, ty - TY_SLICE) }
+    if ty >= TY_ARRAY {
+        return "[" + _ty_arr_len(ty).to_str() + "]" + _annot_text(fc, _ty_elem(ty))
+    }
+    return "t" + ty.to_str()
+}
+
+/// 实际类型码 -> 消息文本（聚合用名字，容器用类别名）。
+fn _annot_actual_text(fc: FnCtx, ty: int) -> str {
+    let k = _annot_kind(ty)
+    if k == AK_INT { return "int" }
+    if k == AK_F64 { return "f64" }
+    if k == AK_BOOL { return "bool" }
+    if k == AK_STR { return "str" }
+    if k == AK_AGG { return _annot_st_name(fc, ty) }
+    if k == AK_VEC { return "vec" }
+    if k == AK_MAP { return "map" }
+    if k == AK_SLICE { return "slice" }
+    if k == AK_ARRAY { return "array" }
+    if k == AK_CHAN { return "chan" }
+    if k == AK_RC { return "rc" }
+    if k == AK_CLOSURE { return "closure" }
+    return "?"
+}
+
+/// 初始值表达式的**实际类型码**；拿不准返回 -1（放行）。
+///
+/// 这里的每一条分支都只覆盖"类型是确定的"形态；`_ty_of_expr` 的已知漏项
+/// 用**显式分支**兜住（比较/逻辑 → bool、str 拼接 → str、bool 字面量 →
+/// bool、`vec.get/pop` 元素、`map.get/has`、用户函数返回类型……），
+/// 其余（内建函数调用、str 接收者方法、未知字段/下标）一律 -1。
+fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 - 1 }
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM {
+        // true/false 在 parse 期是 E_NUM + ty=TY_BOOL（v4.239 的 `_node_bool`）
+        if nd.ty == TY_BOOL { return TY_BOOL }
+        return TY_INT
+    }
+    if nd.op == E_FNUM { return TY_F64 }
+    if nd.op == E_STR { return TY_STR }
+    if nd.op == E_VAR {
+        let vv = _try_var(fc, nd.a)
+        if vv >= 0 && vv < len(fc.vty) { return fc.vty.get(vv) }
+        if _fn_index(fc, nd.a) >= 0 { return TY_INT }     // 函数名作值 = 代码地址
+        return _let_ty(fc, nd.a)
+    }
+    if nd.op == E_BIN {
+        if nd.a == P_EQ || nd.a == P_NE || nd.a == P_LT || nd.a == P_LE ||
+           nd.a == P_GT || nd.a == P_GE || nd.a == P_AND || nd.a == P_OR {
+            return TY_BOOL
+        }
+        if nd.a == P_PLUS {
+            // 字符串拼接：`"a" + s` / `s + "a"`。`_ty_of_expr` 不认这条，
+            // 会把结果报成 int —— 那正是本检查需要先判 str 的原因。
+            if _ty_annot_actual(fc, nd.b) == TY_STR ||
+               _ty_annot_actual(fc, nd.c) == TY_STR {
+                return TY_STR
+            }
+        }
+        if _ty_annot_actual(fc, nd.b) == TY_F64 ||
+           _ty_annot_actual(fc, nd.c) == TY_F64 {
+            return TY_F64
+        }
+        return TY_INT
+    }
+    if nd.op == E_UN {
+        if nd.a == P_MINUS {
+            if _ty_annot_actual(fc, nd.b) == TY_F64 { return TY_F64 }
+            return TY_INT
+        }
+        if nd.a == P_TILDE { return TY_INT }
+        return TY_BOOL
+    }
+    if nd.op == E_FIELD {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty >= TY_STRUCT && bty < TY_ENUM {
+            let fi = _st_field_idx(fc, bty - TY_STRUCT, nd.b)
+            if fi >= 0 { return _st_field_type(fc, bty - TY_STRUCT, fi) }
+        }
+        return 0 - 1
+    }
+    if nd.op == E_INDEX {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty >= TY_VEC && bty < TY_MAP { return _vtypes_elem(fc.stt, bty) }
+        if bty >= TY_ARRAY { return _ty_elem(bty) }
+        if bty >= TY_SLICE && bty < TY_FN { return bty - TY_SLICE }
+        if bty == TY_STR { return TY_INT }               // str[i] = 该字节
+        return 0 - 1
+    }
+    if nd.op == E_SLICE {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty == TY_STR { return TY_STR }
+        if bty >= TY_VEC && bty < TY_MAP {
+            return TY_SLICE + _vtypes_elem(fc.stt, bty)
+        }
+        if bty >= TY_ARRAY { return TY_SLICE + _ty_elem(bty) }
+        if bty >= TY_SLICE && bty < TY_FN { return bty }
+        return 0 - 1
+    }
+    if nd.op == E_CALL {
+        let fi = _fn_index(fc, nd.a)
+        if fi >= 0 { return fc.fns.get(fi).ret_t }
+        // args() 与 `_ty_of_expr` 同口径：[]str（v4.302）
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
+            return TY_SLICE + TY_STR
+        }
+        return 0 - 1
+    }
+    if nd.op == E_METHOD {
+        let rty = _ty_of_expr(fc, nd.a)
+        if nd.b < 0 || nd.b >= len(fc.names) { return 0 - 1 }
+        let m = fc.names.get(nd.b)
+        if rty >= TY_VEC && rty < TY_MAP {
+            if m == "get" || m == "pop" { return _vtypes_elem(fc.stt, rty) }
+            if m == "len" { return TY_INT }
+            return 0 - 1
+        }
+        if rty >= TY_MAP && rty < TY_SLICE {
+            if m == "get" { return (rty - TY_MAP) & 0xFF }
+            if m == "has" { return TY_BOOL }
+            return 0 - 1
+        }
+        return 0 - 1
+    }
+    if nd.op == E_MATCH {
+        if nd.b >= 0 && nd.b < len(fc.nodes) {
+            return _ty_annot_actual(fc, fc.nodes.get(nd.b).c)
+        }
+        return 0 - 1
+    }
+    if nd.op == E_STRUCTLIT { return TY_STRUCT + nd.a }
+    if nd.op == E_ENUMCTOR { return TY_ENUM + nd.a }
+    if nd.op == E_VECNEW { return nd.a }
+    if nd.op == E_MAPNEW { return TY_MAP + (nd.a << 8) + nd.c }
+    // 数组字面量：元素类型在 AST 里没有存（`_ty_of_expr` 也硬编码 int），
+    // 只报"是数组"这一层；元素宽度由 let 降级的截断路径负责。
+    if nd.op == E_ARRLIT { return TY_ARRAY + (nd.b << 8) + TY_INT }
+    if nd.op == E_CLOSURE { return TY_FN }
+    if nd.op == E_SPAWN { return TY_INT }
+    return 0 - 1
+}
+
+/// 注解类型 `ann` 与实际类型 `act` 是否相容（见本节头的放行表）。
+fn _annot_compat(fc: FnCtx, ann: int, act: int) -> bool {
+    let ak = _annot_kind(ann)
+    let vk = _annot_kind(act)
+    if ak < 0 || vk < 0 { return true }      // void / 未知：不查
+    if ak == AK_REF { return true }          // 引用没有运行期标签
+    if ak == AK_INT { return vk == AK_INT || vk == AK_BOOL }
+    if ak == AK_F64 { return vk == AK_F64 || vk == AK_INT }
+    if ak == AK_BOOL { return vk == AK_BOOL || vk == AK_INT }
+    if ak == AK_STR { return vk == AK_STR }
+    if ak == AK_AGG {
+        if vk == AK_CLOSURE { return _annot_st_is(fc, ann, "closure") }
+        if vk != AK_AGG { return false }
+        if ann == act { return true }
+        // `let f: closure = ...`：注解是 struct closure，实际是 TY_FN
+        if _annot_st_is(fc, ann, "closure") && act == TY_FN { return true }
+        return false
+    }
+    if ak == AK_VEC { return vk == AK_VEC }
+    if ak == AK_MAP { return vk == AK_MAP }
+    if ak == AK_SLICE { return vk == AK_SLICE || vk == AK_ARRAY }
+    if ak == AK_ARRAY { return vk == AK_ARRAY }
+    if ak == AK_CHAN { return vk == AK_CHAN }
+    if ak == AK_RC { return vk == AK_RC }
+    if ak == AK_CLOSURE { return true }      // 闭包有更具体的专项检查（见 S_LET）
+    return true
+}
+
+/// v5.8：`let x: T = init` 的检查入口（`_lower_stmt` 里只有一行调用）。
+///
+/// `sid` 是 S_LET 节点：`a` = 名字 id，`b` = 初值，`slot` = 有无注解，
+/// `ty` = 注解类型码。无注解 / 无初值 / 推不出实际类型 → 直接返回。
+fn _check_type_annot(fc: FnCtx, sid: int, line: int) {
+    let nd = fc.nodes.get(sid)
+    if nd.slot != 1 || nd.b < 0 { return }
+    let act = _ty_annot_actual(fc, nd.b)
+    if act < 0 { return }
+    if _annot_compat(fc, nd.ty, act) { return }
+    let an = _annot_text(fc, nd.ty)
+    eprint("error: line " + line.to_str() + ": 类型不匹配：注解为 " + an
+           + "，实际为 " + _annot_actual_text(fc, act) + "（`let "
+           + fc.names.get(nd.a) + ": " + an + " = ...`）")
+    // 与 `_check_immutable` 同因：编译期诊断只能走 `_die`（TerminateProcess）。
+    _die(2)
 }
 
 /// 查函数序号；**按模块作用域解析**（v3.62）。
@@ -9652,6 +9959,11 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         if nd.b >= 0 && nd.slot == 0 {
             // 无类型标注：按初值推类型（聚合要据此决定"区域"还是"寄存器"）
             ty = _ty_of_expr(fc, nd.b)
+        }
+        // v5.8：**有注解时**比对注解类型与初值的实际类型（`slot` = 有无注解，
+        // 与 v5.0 的 `n` = mut 位分开）。独立函数，_lower_stmt 里只有这一行。
+        if nd.b >= 0 && nd.slot == 1 {
+            _check_type_annot(fc, id, _node_line(fc, id))
         }
         let d = _new_var(fc, nd.a, ty)
         // v5.0：`let` = 不可变绑定（`Node.n` 在 parse 期存了 mut 位：
@@ -21355,6 +21667,14 @@ fn _builtin_arity(bn: str) -> int {
     if bn == "udp_recvfrom_to" { return 3 }
     // 4 参
     if bn == "tcp_send_n_to" || bn == "udp_sendto" || bn == "udp_sendto6" { return 4 }
+    // v5.3：epoll / eventfd / timerfd（ELF 专用；实参个数与 `_lower_epoll_elf`
+    // 的分派表**必须**逐条对上 —— `check_builtin_arity.py` 会查名字集合）。
+    if bn == "epoll_create1" { return 1 }
+    if bn == "epoll_ev_events" || bn == "epoll_ev_data" || bn == "eventfd_new" || bn == "timerfd_new" { return 2 }
+    if bn == "eventfd_post" { return 2 }
+    if bn == "eventfd_read" { return 1 }
+    if bn == "epoll_wait" || bn == "timerfd_settime" { return 4 }
+    if bn == "epoll_ctl" { return 5 }
     return -1
 }
 
@@ -21476,6 +21796,14 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let tcpelf = _lower_tcp_elf(fc, nd, bn)
     if tcpelf != -2 {
         return tcpelf
+    }
+    // v5.3：**ELF 目标上的 epoll / eventfd / timerfd 内建**，同样整批委托
+    // 给独立函数（理由与上面 tcpelf 那条完全一样：守住 SLOT_TEMP=416）。
+    // 返回 -2 = "不归我管"；PE/Mach-O 目标上对这几个名字发**明确的编译期
+    // 诊断**（不是"未定义函数"，也不是静默编过）。
+    let epep = _lower_epoll_elf(fc, nd, bn)
+    if epep != -2 {
+        return epep
     }
     // ---- 诊断 ----
     if bn == "eprint" {
@@ -26853,6 +27181,367 @@ fn _lower_tcp_elf(fc: FnCtx, nd: Node, bn: str) -> int {
     }
     if bn == "tcp_close" {
         return _bi_tcp_close_elf(fc, _lower_expr(fc, nd.b))
+    }
+    return -2
+}
+
+// ---------------------------------------------------------------------------
+// v5.3：ELF 侧的 epoll / eventfd / timerfd（Linux 的 IO 多路复用原语）
+// ---------------------------------------------------------------------------
+//
+// 这一批是 `std/net/reactor_linux.qma`（epoll reactor）的地基，形状照 v4.323
+// 的 TCP 内建：**每个内建一个 `_bi_*_elf`**，`_lower_epoll_elf` 只做分派。
+// 为什么必须拆：`_lower_builtin` 的帧贴着 `SLOT_TEMP = 416`（v3.90 起的老
+// 限制），9 个内建就地展开会把它顶穿、自举 stage-2 编不过自己。
+//
+// ## 返回值约定（与 TCP 内建**不同**，有意）
+//
+// TCP 那批失败就 `exit(N)`（fail-fast），因为"连不上/发不出去"对调用方
+// 没有可恢复的语义；epoll 这批**原样返回内核值**（>= 0 成功，负 = -errno），
+// 让库层决定怎么报 —— `reactor_new` 要能返回 -1 给上层，而不是直接杀进程。
+// 两条错误路径都在 `tests/selfhost/s110_epoll_echo.qma` 里实跑：
+// `epoll_ctl` 对无效 fd 返回 -EBADF、`epoll_wait` 超时返回 0。
+//
+// ## 事件结构（最容易踩的一处）
+//
+// `struct epoll_event` 在 x86-64 上是 **packed 12 字节**：
+//     [0..4)  events (u32)      [4..12) data (u64)
+// 内核按 12 字节步长逐条写回；按 16 字节遍历会让第 2 条事件整体错位
+// （症状：第二条连接永远收不到事件）。`epoll_ev_events` / `epoll_ev_data`
+// 就是把这条布局收在一处，库层不要自己解。
+//
+// ## 只给 ELF
+//
+// PE/Mach-O 目标上这几个名字会被 `_lower_epoll_elf` 发**明确的编译期诊断**
+// 并 `_die(2)`（不是"未定义函数"，也不是静默编过）—— 与 `syscall` 同一条纪律。
+
+/// ELF 侧 `epoll_create1(flags) -> int`（syscall 291）。
+/// flags = 0；`EPOLL_CLOEXEC` = 0x80000（需要时可传）。失败返回 -errno。
+fn _bi_epoll_create1_elf(fc: FnCtx, flags: int) -> int {
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_EPOLL_CREATE1, fp, z, z, z)
+}
+
+/// 把 `v` 的低 4 字节按小端写进 `base + off`。
+///
+/// 为什么逐字节：`OP_STORE` 只有 8 字节形态（`mem_store64` 同款），而
+/// `events` 是 u32 —— 整字写会把紧邻的 `data` 低半截踩掉（症状：data 变成
+/// `events << 32 | fd` 之类的垃圾，reactor 认不出连接）。
+fn _ep_store_u32(fc: FnCtx, base: int, off: int, v: int) {
+    let bp = _pin(fc, base)
+    let vp = _pin(fc, v)
+    let mut k = 0
+    while k < 4 {
+        let kc = _const_v(fc, off + k)
+        let addr = _vnew(fc)
+        fc.vty.set(addr, TY_INT)
+        _ir_emit(fc, OP_ADD, addr, bp, kc, 0)
+        let sh = _const_v(fc, k * 8)
+        let byte = _vnew(fc)
+        fc.vty.set(byte, TY_INT)
+        _ir_emit(fc, OP_SHR, byte, vp, sh, 0)
+        _ir_emit(fc, OP_STORE8, 0, addr, byte, 0)
+        k = k + 1
+    }
+}
+
+/// ELF 侧 `epoll_ctl(epfd, op, fd, events, data) -> int`（syscall 233）。
+///
+/// `data` 是内核原样回传给 `epoll_wait` 的 8 字节值（reactor 用 fd 本身当
+/// 标记；监听 fd 用 0）。内部按 packed 12 字节构造 `struct epoll_event`。
+/// `EPOLL_CTL_DEL`(=2) 时内核忽略 events/data，但传一个合法指针最省事。
+fn _bi_epoll_ctl_elf(fc: FnCtx, epfd: int, op: int, fd: int, events: int,
+                     data: int) -> int {
+    let epp = _pin(fc, epfd)
+    let opp = _pin(fc, op)
+    let fdp = _pin(fc, fd)
+    let evp = _pin(fc, events)
+    let dap = _pin(fc, data)
+    // 16 字节（12 有效 + 4 对齐余量）：内核只读前 12 字节
+    let n16 = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, n16, 0, 0)
+    let ev = _vnew(fc)
+    fc.vty.set(ev, TY_INT)
+    _ir_emit(fc, OP_CALLRT, ev, 0, 0, RT_ALLOC)
+    let evb = _pin(fc, ev)
+    _ep_store_u32(fc, evb, 0, evp)
+    let daddr = _vnew(fc)
+    fc.vty.set(daddr, TY_INT)
+    _ir_emit(fc, OP_ADDRF, daddr, evb, 0, EPOLL_EV_DATA_OFF)
+    _ir_emit(fc, OP_STORE, 0, daddr, dap, 8)
+    return _elf_syscall(fc, SYS_EPOLL_CTL, epp, opp, fdp, evb)
+}
+
+/// ELF 侧 `epoll_wait(epfd, buf, maxev, timeout_ms) -> int`（syscall 232）。
+///
+/// 返回值：> 0 = 事件条数、**0 = 超时**（不是错误）、< 0 = -errno。
+/// `buf` 由调用方分配，**每条事件 12 字节**（多分配无妨）；
+/// 用 `epoll_ev_events` / `epoll_ev_data` 读，不要自己按 16 字节步长解。
+fn _bi_epoll_wait_elf(fc: FnCtx, epfd: int, buf: int, maxev: int,
+                      tmo: int) -> int {
+    let epp = _pin(fc, epfd)
+    let bp = _pin(fc, buf)
+    let mp = _pin(fc, maxev)
+    let tp = _pin(fc, tmo)
+    return _elf_syscall(fc, SYS_EPOLL_WAIT, epp, bp, mp, tp)
+}
+
+/// 第 `i` 条事件的 `events` 位（EPOLLIN=1 / EPOLLOUT=4 / EPOLLERR=8 …）。
+fn _bi_epoll_ev_events_elf(fc: FnCtx, buf: int, i: int) -> int {
+    let bp = _pin(fc, buf)
+    let ip = _pin(fc, i)
+    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
+    let addr = _vnew(fc)
+    fc.vty.set(addr, TY_INT)
+    _ir_emit(fc, OP_ADD, addr, bp, off, 0)
+    let w = _vnew(fc)
+    fc.vty.set(w, TY_INT)
+    _ir_emit(fc, OP_LOAD, w, addr, 0, 8)
+    // 取低 32 位：shl 32 / shr 32（**逻辑**右移）。
+    // 为什么不用 `& 0xFFFFFFFF`：那是 64 位立即数，走 `_mov_imm` 的另一条
+    // 路径（这里没必要为掩码扩大立即数覆盖面）。
+    let n32 = _const_v(fc, 32)
+    let hi = _vnew(fc)
+    fc.vty.set(hi, TY_INT)
+    _ir_emit(fc, OP_SHL, hi, w, n32, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SHR, d, hi, n32, 0)
+    return d
+}
+
+/// 第 `i` 条事件的 `data`（8 字节，`epoll_ctl` 里传什么就是什么）。
+fn _bi_epoll_ev_data_elf(fc: FnCtx, buf: int, i: int) -> int {
+    let bp = _pin(fc, buf)
+    let ip = _pin(fc, i)
+    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
+    let four = _const_v(fc, EPOLL_EV_DATA_OFF)
+    let off2 = _vnew(fc)
+    fc.vty.set(off2, TY_INT)
+    _ir_emit(fc, OP_ADD, off2, off, four, 0)
+    let addr = _vnew(fc)
+    fc.vty.set(addr, TY_INT)
+    _ir_emit(fc, OP_ADD, addr, bp, off2, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, addr, 0, 8)
+    return d
+}
+
+/// ELF 侧 `eventfd_new(init, flags) -> fd`（syscall 290 = eventfd2）。
+///
+/// 用途：从别的线程/回调里唤醒 `epoll_wait`（reactor 的 `reactor_post`）。
+/// flags 0 = 阻塞写；`EFD_NONBLOCK`=0x800 / `EFD_CLOEXEC`=0x80000。
+fn _bi_eventfd_new_elf(fc: FnCtx, init: int, flags: int) -> int {
+    let ip = _pin(fc, init)
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_EVENTFD2, ip, fp, z, z)
+}
+
+/// ELF 侧 `eventfd_post(fd, val) -> int`：`write(fd, &val, 8)`。
+///
+/// 成功返回 8（写入字节数），失败返回 -errno。计数器是**累加**的 ——
+/// 每次 post 1，读侧一次 read 就把累计值全读走（reactor 只关心"有事"）。
+/// 为什么不用 `tcp_send_n`：eventfd 不是 socket，`sendto` 会 ENOTSOCK。
+fn _bi_eventfd_post_elf(fc: FnCtx, fd: int, val: int) -> int {
+    let fdp = _pin(fc, fd)
+    let vp = _pin(fc, val)
+    let eight = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, eight, 0, 0)
+    let b = _vnew(fc)
+    fc.vty.set(b, TY_INT)
+    _ir_emit(fc, OP_CALLRT, b, 0, 0, RT_ALLOC)
+    let bp = _pin(fc, b)
+    _ir_emit(fc, OP_STORE, 0, bp, vp, 8)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_WRITE, fdp, bp, eight, z)
+}
+
+/// ELF 侧 `eventfd_read(fd) -> int`：`read(fd, &val, 8)`，返回读到的计数
+/// （正常 = 1 或累加值），失败返回 -errno。
+///
+/// **必须读**：eventfd 的计数器是**水平触发**的 —— 不读走，`epoll_wait`
+/// 会立刻再次返回同一条事件（空转烧核）。timerfd 同理（过期计数也靠
+/// 8 字节 read 清掉），所以这一个内建对两种 fd 通用。
+///
+/// 注意本函数**不能**用"早返回"：lowering 层的 `return v` 只是把 v 当成
+/// 表达式值，不会发跳转 —— 所以走 JCMP + 两个标签的显式分流（与
+/// `_bi_tcp_peer_raw_elf` 同一写法）。
+fn _bi_eventfd_read_elf(fc: FnCtx, fd: int) -> int {
+    let fdp = _pin(fc, fd)
+    let eight = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, eight, 0, 0)
+    let b = _vnew(fc)
+    fc.vty.set(b, TY_INT)
+    _ir_emit(fc, OP_CALLRT, b, 0, 0, RT_ALLOC)
+    let bp = _pin(fc, b)
+    let z = _const_v(fc, 0)
+    let r = _elf_syscall(fc, SYS_READ, fdp, bp, eight, z)
+    let lgot = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let eight2 = _const_v(fc, 8)
+    _ir_emit(fc, OP_JCMP, 0x84, r, eight2, lgot)    // r == 8 → 读够了
+    _ir_emit(fc, OP_MOV, d, r, 0, 0)                // 否则原样返回 -errno
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lgot)
+    _ir_emit(fc, OP_LOAD, d, bp, 0, 8)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    return d
+}
+
+/// ELF 侧 `timerfd_new(clockid, flags) -> fd`（syscall 283）。
+/// clockid：0 = CLOCK_REALTIME，1 = CLOCK_MONOTONIC（reactor 用 1）；
+/// flags 0 / `TFD_NONBLOCK`=0x800 / `TFD_CLOEXEC`=0x80000。
+fn _bi_timerfd_new_elf(fc: FnCtx, clockid: int, flags: int) -> int {
+    let cp = _pin(fc, clockid)
+    let fp = _pin(fc, flags)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_TIMERFD_CREATE, cp, fp, z, z)
+}
+
+/// ELF 侧 `timerfd_settime(fd, flags, interval_ms, value_ms) -> int`
+/// （syscall 286）。
+///
+/// 参数用**毫秒**（内核要 `struct itimerspec` 的秒 + 纳秒四字，直接暴露
+/// 32 字节结构对库层没有价值；与 sockaddr 收在内建里同一条纪律）：
+///   interval_ms = 0 → 一次性定时器；value_ms = 0 → 解除定时。
+/// 成功返回 0，失败返回 -errno。
+fn _bi_timerfd_settime_elf(fc: FnCtx, fd: int, flags: int, interval_ms: int,
+                           value_ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let flp = _pin(fc, flags)
+    let ivp = _pin(fc, interval_ms)
+    let vvp = _pin(fc, value_ms)
+    // itimerspec（32B）：[0]=interval_s [8]=interval_ns [16]=value_s [24]=value_ns
+    let n32 = _const_v(fc, 32)
+    _ir_emit(fc, OP_ARG, 0, n32, 0, 0)
+    let sp = _vnew(fc)
+    fc.vty.set(sp, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sp, 0, 0, RT_ALLOC)
+    let spp = _pin(fc, sp)
+    let k1000 = _const_v(fc, 1000)
+    let im = _const_v(fc, 1000000)
+    // interval = (interval_ms / 1000, (interval_ms % 1000) * 1e6)
+    let is = _vnew(fc)
+    fc.vty.set(is, TY_INT)
+    _ir_emit(fc, OP_DIV, is, ivp, k1000, 0)
+    let ir = _vnew(fc)
+    fc.vty.set(ir, TY_INT)
+    _ir_emit(fc, OP_MUL, ir, is, k1000, 0)
+    let ins = _vnew(fc)
+    fc.vty.set(ins, TY_INT)
+    _ir_emit(fc, OP_SUB, ins, ivp, ir, 0)
+    let insn = _vnew(fc)
+    fc.vty.set(insn, TY_INT)
+    _ir_emit(fc, OP_MUL, insn, ins, im, 0)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, spp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, is, 8)
+    let a8 = _vnew(fc)
+    fc.vty.set(a8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a8, spp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, a8, insn, 8)
+    // value = (value_ms / 1000, (value_ms % 1000) * 1e6)
+    let vs = _vnew(fc)
+    fc.vty.set(vs, TY_INT)
+    _ir_emit(fc, OP_DIV, vs, vvp, k1000, 0)
+    let vr = _vnew(fc)
+    fc.vty.set(vr, TY_INT)
+    _ir_emit(fc, OP_MUL, vr, vs, k1000, 0)
+    let vns = _vnew(fc)
+    fc.vty.set(vns, TY_INT)
+    _ir_emit(fc, OP_SUB, vns, vvp, vr, 0)
+    let vnsn = _vnew(fc)
+    fc.vty.set(vnsn, TY_INT)
+    _ir_emit(fc, OP_MUL, vnsn, vns, im, 0)
+    let b0 = _vnew(fc)
+    fc.vty.set(b0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b0, spp, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, b0, vs, 8)
+    let b8 = _vnew(fc)
+    fc.vty.set(b8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b8, spp, 0, 24)
+    _ir_emit(fc, OP_STORE, 0, b8, vnsn, 8)
+    let z = _const_v(fc, 0)
+    return _elf_syscall(fc, SYS_TIMERFD_SETTIME, fdp, flp, spp, z)
+}
+
+/// v5.3：**ELF 目标上的 epoll / eventfd / timerfd 内建**统一分派
+/// （`_lower_builtin` 的唯一入口）。
+///
+/// 返回值 -2 = "不归我管"（非 DFS 内建），调用方继续走原有路径；
+/// 其余 = 已经生成好的 dst vreg。**PE 侧的调用行一行未动**。
+///
+/// PE / Mach-O 目标上，这 9 个名字发**明确诊断**并退出（不是"未定义函数"）：
+/// Linux 的库（`std/net/reactor_linux.qma`）在 Windows 上编不过时，
+/// 必须让人一眼看出"是平台没有 epoll"，而不是"名字拼错了"。
+fn _lower_epoll_elf(fc: FnCtx, nd: Node, bn: str) -> int {
+    if _cur_target() != 1 {
+        if bn == "epoll_create1" || bn == "epoll_ctl" || bn == "epoll_wait" ||
+           bn == "epoll_ev_events" || bn == "epoll_ev_data" ||
+           bn == "eventfd_new" || bn == "eventfd_post" || bn == "eventfd_read" ||
+           bn == "timerfd_new" || bn == "timerfd_settime" {
+            eprint("qlmc: epoll/eventfd/timerfd 内建只在 Linux（--target elf）后端可用 ——")
+            eprint("       Windows 的等价物是 IOCP（见 std/net/reactor.qma）")
+            _die(2)
+        }
+        return -2
+    }
+    if bn == "eventfd_read" {
+        return _bi_eventfd_read_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "epoll_create1" {
+        return _bi_epoll_create1_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "epoll_ctl" {
+        return _bi_epoll_ctl_elf(fc, _lower_expr(fc, nd.b),
+                                 _lower_expr(fc, nd.c),
+                                 _lower_expr(fc, nd.n),
+                                 _lower_expr(fc, nd.slot),
+                                 _lower_expr(fc, fc.nodes.get(nd.nx).a))
+    }
+    if bn == "epoll_wait" {
+        return _bi_epoll_wait_elf(fc, _lower_expr(fc, nd.b),
+                                  _lower_expr(fc, nd.c),
+                                  _lower_expr(fc, nd.n),
+                                  _lower_expr(fc, nd.slot))
+    }
+    if bn == "epoll_ev_events" {
+        return _bi_epoll_ev_events_elf(fc, _lower_expr(fc, nd.b),
+                                       _lower_expr(fc, nd.c))
+    }
+    if bn == "epoll_ev_data" {
+        return _bi_epoll_ev_data_elf(fc, _lower_expr(fc, nd.b),
+                                     _lower_expr(fc, nd.c))
+    }
+    if bn == "eventfd_new" {
+        return _bi_eventfd_new_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c))
+    }
+    if bn == "eventfd_post" {
+        return _bi_eventfd_post_elf(fc, _lower_expr(fc, nd.b),
+                                    _lower_expr(fc, nd.c))
+    }
+    if bn == "timerfd_new" {
+        return _bi_timerfd_new_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c))
+    }
+    if bn == "timerfd_settime" {
+        return _bi_timerfd_settime_elf(fc, _lower_expr(fc, nd.b),
+                                       _lower_expr(fc, nd.c),
+                                       _lower_expr(fc, nd.n),
+                                       _lower_expr(fc, nd.slot))
     }
     return -2
 }

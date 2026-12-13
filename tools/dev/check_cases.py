@@ -53,6 +53,7 @@ v4.254 与 v4.255 连着两版，根因是**同一个**形状：
 python3 tools/dev/check_cases.py            # 判定（WARN 不阻断）
 python3 tools/dev/check_cases.py --strict   # WARN 也算失败
 python3 tools/dev/check_cases.py -v         # 逐夹具列出被谁引用
+python3 tools/dev/check_cases.py --self-test # 伪造五档注册状态，验证判定逻辑
 ```
 
 退出码：0 = 通过 / 1 = 有失败项。
@@ -96,34 +97,14 @@ def _gate_corpus():
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--strict", action="store_true",
-                    help="把 WARN（只被 stage-0 门禁引用）升级成 FAIL")
-    ap.add_argument("-v", "--verbose", action="store_true")
-    a = ap.parse_args()
-
-    if not os.path.isdir(FIXTURE_DIR):
-        sys.stderr.write(f"FAIL：找不到夹具目录 {FIXTURE_DIR}\n")
-        return 1
-
-    corpus = _gate_corpus()
-    fixtures = sorted(n for n in os.listdir(FIXTURE_DIR) if n.endswith(".qma"))
-    if not fixtures:
-        sys.stderr.write("FAIL：tests/selfhost/ 下没有任何 .qma 夹具\n")
-        return 1
-
-    print(f"检查 {len(fixtures)} 个 selfhost 夹具的注册情况 …")
-    print("-" * 56)
-
+def judge(fixtures, corpus):
+    """判定夹具注册情况。fixtures = [(stem, body)]；返回 (fails, warns, helpers, rows)。"""
     fails = []
     warns = []
     helpers = []
     rows = []
 
-    for fn in fixtures:
-        stem = fn[:-4]
-        body = _read(os.path.join(FIXTURE_DIR, fn))
+    for stem, body in fixtures:
         has_main = bool(FN_MAIN_RE.search(body))
 
         # 自检：HELPER_OK 里的条目不许有 fn main
@@ -159,6 +140,85 @@ def main():
         else:
             rows.append((stem, "**无**", "", "fail"))
             fails.append(f"{stem}：**一个门禁都没引用** —— 这份夹具等于不存在")
+    return fails, warns, helpers, rows
+
+
+def self_test():
+    """门禁自己也要被门禁：伪造五种注册状态，判定必须逐档正确。"""
+    print("=== check_cases 自测（伪造夹具注册）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：{detail}")
+
+    corpus = {
+        "tests/qlmc_test.py": "diff_ok",
+        "tests/run_native_tests.sh": "s0_only",
+    }
+    fixtures = [
+        ("diff_ok", "fn main() { }\n"),
+        ("s0_only", "fn main() { }\n"),
+        ("orphan", "fn main() { }\n"),
+        ("helper", "fn util() { }\n"),
+    ]
+    fails, warns, helpers, rows = judge(fixtures, corpus)
+    expect("差分档不告警", not any("diff_ok" in w for w in warns), warns)
+    expect("stage-0 档 WARN", any("s0_only" in w for w in warns), warns)
+    expect("零引用 FAIL", any("orphan" in w for w in fails), fails)
+    expect("依赖模块放行", helpers == ["helper"], helpers)
+
+    # HELPER_OK 自检：登记成辅助模块、却有 fn main → FAIL
+    saved = set(HELPER_OK)
+    HELPER_OK.add("helper_main")
+    try:
+        f2, _, _, _ = judge([("helper_main", "fn main() { }\n")], {})
+    finally:
+        HELPER_OK.clear()
+        HELPER_OK.update(saved)
+    expect("HELPER_OK 自检", any("HELPER_OK" in x for x in f2), f2)
+
+    # --strict 语义：只有 WARN 时，strict 也必须判红
+    f3, w3, _, _ = judge([("s0_only", "fn main() { }\n")], corpus)
+    expect("strict 下 WARN 判红", bool(w3) and not f3,
+           f"fails={f3} warns={w3}")
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--strict", action="store_true",
+                    help="把 WARN（只被 stage-0 门禁引用）升级成 FAIL")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造五档注册状态，验证判定逻辑")
+    a = ap.parse_args()
+
+    if a.self_test:
+        return self_test()
+
+    if not os.path.isdir(FIXTURE_DIR):
+        sys.stderr.write(f"FAIL：找不到夹具目录 {FIXTURE_DIR}\n")
+        return 1
+
+    corpus = _gate_corpus()
+    fixtures = sorted(n for n in os.listdir(FIXTURE_DIR) if n.endswith(".qma"))
+    if not fixtures:
+        sys.stderr.write("FAIL：tests/selfhost/ 下没有任何 .qma 夹具\n")
+        return 1
+
+    print(f"检查 {len(fixtures)} 个 selfhost 夹具的注册情况 …")
+    print("-" * 56)
+
+    fixtures = [(fn[:-4], _read(os.path.join(FIXTURE_DIR, fn))) for fn in fixtures]
+    fails, warns, helpers, rows = judge(fixtures, corpus)
 
     if a.verbose:
         print(f"{'夹具':<22}{'档位':<10}{'被谁引用'}")

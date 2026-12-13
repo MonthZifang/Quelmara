@@ -68,8 +68,10 @@ QLMC_SRC = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
 # **新增分派函数时必须加到这里** —— 判据 6 会在有 `bn ==` 出现却未登记时
 # 直接 FAIL，所以忘了也会被抓住（而不是静默漏掉一整组内建）。
 # v4.323：`_lower_tcp_elf` 是 ELF 侧 11 个 TCP 内建的分派（为压 416 帧抽出的）。
+# v5.3：`_lower_epoll_elf` 是 ELF 侧 epoll/eventfd/timerfd 10 个内建的分派
+#       （同一个理由：`_lower_builtin` 的帧贴着 416）。
 DISPATCH_FNS = ["_lower_builtin", "_lower_simd_extra", "_lower_fs_builtin",
-                "_lower_tcp_elf"]
+                "_lower_tcp_elf", "_lower_epoll_elf"]
 # 表所在函数（它的 `bn ==` 是"表项"，不是"分派"）。
 TABLE_FN = "_builtin_arity"
 # 校验必须真的被调用（判据 5）。

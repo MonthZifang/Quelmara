@@ -3070,9 +3070,10 @@ class Parser:
             self.eat("SYM", "=")
             node = ("let", mut, name, self.parse_expr())
             if anno is not None:
-                node = node + (("as", anno),)
-            # v5.6：`let` = 不可变绑定，`let mut` = 可变。登记发生在初值
-            # 解析完之后 —— `let x = x` 的右值引用的是外层 x。
+                # v5.8：注解元组带上**声明行号**（`t` 是 `let` 关键字）。
+                # 把行号塞进已经存在的 `("as", anno)` 元组而不是新增元素：
+                # 所有既有消费点都只读 `s[4][0]`/`s[4][1]`，不受影响。
+                node = node + (("as", anno, t.line),)
             self._immut.declare(name, mut)
             return node
         if t.kind == "if":
