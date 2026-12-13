@@ -377,10 +377,18 @@ v4.260 第一版就是这么炸的：冷编 293 s **成功**，但 `bootstrap_te
 两条断言），真失败返 0 的缺陷从 v4.233 活到 v4.257。**写夹具时把"路径"列一遍**
 （成功 / 幂等 / 各类失败），不要只写"主要功能"。
 
-### 7.5 `tools/dev/check_cases.py` 与 `tools/dev/diff_sweep.py`（v4.256 新增）
+### 7.5 `tools/dev/check_cases.py` 与 `tools/dev/diff_sweep.py`（v4.256 新增；v5.14 修口径）
 
-- **`check_cases.py --strict`**（已接进 CI 两个 job）：扫
-  `tests/selfhost/*.qma`，**有 `fn main` 的必须被某个门禁文件引用**。
+- **`check_cases.py`**（CI 两个 job 跑 `--self-test` + `--report`）：扫
+  `tests/selfhost/*.qma` 与根 `tests/*.qma`，**有 `fn main` 的必须被
+  至少一个夹具门禁引用**。差分档只认 `tests/qlmc_test.py` 的 `CASES`
+  （`elf_diff.py` 从同一张表派生）；`run_win_tests.py` **只按调用点解析**：
+  `case_selfcheck*` / `case_output` / `build` 走 `qlm_pe.transpile_win`，
+  是 **stage-0**，不是差分；`case_qlmc_*` / `_build_with_qlmc` 是 qlmc
+  单侧档。根目录历史 B-diff 大量未注册，`--strict` 会如实判红；CI 用
+  `--report` 每轮打印真实分布（只报不红），本地注册棘轮用 `--strict`。
+  `--self-test` 用伪造回归钉住判定：case_selfcheck-only 必须判红（不能
+  记差分）、注释里的路径不算引用、删掉唯一的引用后必须变零引用。
   v4.254（`s51_fs` 从未注册）与 v4.255（`s57_parfor` 只在 stage-0 脚本里跑）
   连着两版翻车是同一个根因 —— **两版 CHANGELOG 都写了"值得加一个门禁"，
   一直没人加**。现在有了。**结论：凡是"值得加门禁"的结论，当版就加。**

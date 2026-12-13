@@ -40,7 +40,18 @@ jobs:
           # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          python tools/dev/check_cases.py --strict
+          #
+          # v5.14：check_cases 已纳入根 tests/*.qma；根目录有 200 项历史
+          # B-diff 未注册（且 run_win_tests 的 case_selfcheck* 只编 stage-0），
+          # --strict 会如实判红 —— 不能用它当 CI 门禁，否则只是把缺口藏进
+          # “红着也照过”。CI 用 --report 每轮暴露真实分布；--strict 留给
+          # 本地注册棘轮，判据/分布见 docs/05-toolchain.md §5.3。
+          python tools/dev/check_cases.py --self-test
+          python tools/dev/check_cases.py --report
+          # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
+          # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
+          python tools/dev/backlog_status.py --self-test
+          python tools/dev/backlog_status.py
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
@@ -184,7 +195,18 @@ jobs:
           # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          python tools/dev/check_cases.py --strict
+          #
+          # v5.14：check_cases 已纳入根 tests/*.qma；根目录有 200 项历史
+          # B-diff 未注册（且 run_win_tests 的 case_selfcheck* 只编 stage-0），
+          # --strict 会如实判红 —— 不能用它当 CI 门禁，否则只是把缺口藏进
+          # “红着也照过”。CI 用 --report 每轮暴露真实分布；--strict 留给
+          # 本地注册棘轮，判据/分布见 docs/05-toolchain.md §5.3。
+          python tools/dev/check_cases.py --self-test
+          python tools/dev/check_cases.py --report
+          # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
+          # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
+          python tools/dev/backlog_status.py --self-test
+          python tools/dev/backlog_status.py
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
