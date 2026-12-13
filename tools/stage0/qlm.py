@@ -163,6 +163,10 @@ def tokenize(src, keep_comments=False):
     """词法分析。keep_comments=True 时保留注释记号（供 `quelmara fmt` 使用，
     格式化器必须能原样保留注释，否则会静默删掉用户文档）。"""
     toks, i, line, n = [], 0, 1, len(src)
+    # 诊断用列号（v4.323）：token 结构**不存列号**（改结构会波及 LSP/格式化器
+    # 与 qlmc 的 `Tok`），只在 lexer 内部记"当前行首下标"，报错时算
+    # `i - line_start + 1`。parser 期诊断仍只有行号。
+    line_start = 0
     while i < n:
         c = src[i]
         # 插值字符串 f"..."（v1.61）：吞掉前缀 f，按普通字符串扫描，
@@ -176,6 +180,7 @@ def tokenize(src, keep_comments=False):
             if keep_comments:
                 toks.append(Tok("NL", "\n", line))
             line += 1
+            line_start = i + 1
             i += 1
             continue
         if c in " \t\r":
@@ -194,6 +199,7 @@ def tokenize(src, keep_comments=False):
             while j < n and not src.startswith("*/", j):
                 if src[j] == "\n":
                     line += 1
+                    line_start = j + 1
                 buf.append(src[j])
                 j += 1
             buf.append("*/")
@@ -210,7 +216,9 @@ def tokenize(src, keep_comments=False):
             while j < n and (src[j] in ok or src[j] == "_"):
                 j += 1
             if j == i + 2:
-                raise SyntaxError(f"line {line}: {src[i:i + 2]} 后面缺少数字")
+                raise SyntaxError(
+                    f"line {line}, col {i - line_start + 1}: "
+                    f"{src[i:i + 2]} 后面缺少数字")
             toks.append(Tok("INT", int(src[i + 2:j].replace("_", ""), base), line))
             i = j
             continue
@@ -257,6 +265,8 @@ def tokenize(src, keep_comments=False):
             i = j
             continue
         if c == '"':
+            # 未闭合时报告**开引号**的位置（扫描会跨行，报 EOF 位置没有意义）
+            sline, scol = line, i - line_start + 1
             j, buf = i + 1, []
             while j < n and src[j] != '"':
                 if src[j] == "\\" and j + 1 < n:
@@ -286,10 +296,11 @@ def tokenize(src, keep_comments=False):
                 else:
                     if src[j] == "\n":
                         line += 1
+                        line_start = j + 1
                     buf.append(src[j])
                     j += 1
             if j >= n:
-                raise SyntaxError(f"line {line}: 字符串未闭合")
+                raise SyntaxError(f"line {sline}, col {scol}: 字符串未闭合")
             toks.append(Tok("FSTR" if fstr else "STR", "".join(buf), line))
             i = j + 1
             continue
@@ -299,9 +310,92 @@ def tokenize(src, keep_comments=False):
                 i += len(sym)
                 break
         else:
-            raise SyntaxError(f"line {line}: 非法字符 {c!r}")
+            raise SyntaxError(
+                f"line {line}, col {i - line_start + 1}: 非法字符 {c!r}")
     toks.append(Tok("EOF", None, line))
     return toks
+
+
+# ---------------------------------------------------------------------------
+# 1a2. `substr` 字面量的编译期 UTF-8 边界检查
+#
+# 语言层 `str` 是**字节串**（`len`/`substr`/`s[i]` 全按字节）。切点落在多字节
+# UTF-8 字符中间会产出**非法 UTF-8**，运行期不检查（那会拖慢所有 substr）。
+# 只有"字面量 + 常量下标"能在编译期静态判定 —— 这条检查只覆盖那个子集，
+# 与 qlmc 侧（`bootstrap/qlmc/qlmc.qma` 的 `_check_substr_lit`）逐字节一致。
+#
+# 非法字节按 1 字节一个"字符"处理（与 std/utf8 的 `utf8_count` / `utf8_slice`
+# 同口径），所以 `"\xE4"` 这种本来就非法的字面量不会误报。
+# ---------------------------------------------------------------------------
+
+
+def _utf8_cont(b: int) -> bool:
+    return 0x80 <= b <= 0xBF
+
+
+def _utf8_cut_inside(data: bytes, pos: int) -> bool:
+    """pos 是否落在 data 里某个**合法**多字节 UTF-8 字符中间。"""
+    n = len(data)
+    i = 0
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            ln = 1
+        elif 0xC2 <= b <= 0xDF:
+            ln = 2 if i + 1 < n and _utf8_cont(data[i + 1]) else 1
+        elif b == 0xE0:
+            ln = 3 if (i + 2 < n and 0xA0 <= data[i + 1] <= 0xBF
+                       and _utf8_cont(data[i + 2])) else 1
+        elif (0xE1 <= b <= 0xEC) or (0xEE <= b <= 0xEF):
+            ln = 3 if (i + 2 < n and _utf8_cont(data[i + 1])
+                       and _utf8_cont(data[i + 2])) else 1
+        elif b == 0xED:
+            ln = 3 if (i + 2 < n and 0x80 <= data[i + 1] <= 0x9F
+                       and _utf8_cont(data[i + 2])) else 1
+        elif b == 0xF0:
+            ln = 4 if (i + 3 < n and 0x90 <= data[i + 1] <= 0xBF
+                       and _utf8_cont(data[i + 2])
+                       and _utf8_cont(data[i + 3])) else 1
+        elif 0xF1 <= b <= 0xF3:
+            ln = 4 if (i + 3 < n and _utf8_cont(data[i + 1])
+                       and _utf8_cont(data[i + 2])
+                       and _utf8_cont(data[i + 3])) else 1
+        elif b == 0xF4:
+            ln = 4 if (i + 3 < n and 0x80 <= data[i + 1] <= 0x8F
+                       and _utf8_cont(data[i + 2])
+                       and _utf8_cont(data[i + 3])) else 1
+        else:
+            ln = 1
+        if ln > 1 and i < pos < i + ln:
+            return True
+        i += ln
+    return False
+
+
+def substr_literal_utf8_cut(src, lo, cnt):
+    """`substr` 的编译期诊断：返回 `(lo, end)`，没有静态可判定的错误返回 None。
+
+    只认 `src` 是 str 字面量、`lo` / `cnt` 是整型常量（`const` 在解析期已内联
+    成字面量）。运行期切点不检查，越界也留给运行期的 fail-fast。
+    """
+    if not (isinstance(src, tuple) and src and src[0] == "str"):
+        return None
+    if not (isinstance(lo, tuple) and lo and lo[0] == "num"):
+        return None
+    if not (isinstance(cnt, tuple) and cnt and cnt[0] == "num"):
+        return None
+    l, c = lo[1], cnt[1]
+    if not isinstance(l, int) or not isinstance(c, int):
+        return None
+    if l < 0 or c <= 0:
+        return None
+    data = src[1].encode("utf-8", "surrogateescape")
+    end = l + c
+    if end > len(data):
+        return None                      # 越界由运行期 fail-fast 负责
+    if _utf8_cut_inside(data, l) or _utf8_cut_inside(data, end):
+        return (l, end)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -3678,6 +3772,12 @@ class Parser:
                     # 报错并提示显式实例化。跨文件前向泛型（被调用方后解析）
                     # 仍要求显式方括号——解析期还不知道它是泛型。
                     return ("gcall_infer", path[0], args, t.line)
+                if path == ["substr"] and len(args) == 3:
+                    cut = substr_literal_utf8_cut(args[0], args[1], args[2])
+                    if cut is not None:
+                        raise SyntaxError(
+                            f"line {t.line}: substr 切在多字节 UTF-8 字符中间"
+                            f"（字节 {cut[0]}..{cut[1]}），字符级切片请用 std/utf8")
                 return ("call", path, args)
             if ev is not None:
                 # 無載荷變體：`Color.Red` 即值

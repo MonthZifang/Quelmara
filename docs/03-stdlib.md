@@ -71,7 +71,7 @@
 | `std/sort` | 快速排序与有序性检查 | 2 / 5 |
 | `std/sse` | Server-Sent Events 服务端 | 14 / 20 |
 | `std/staticfile` | 静态文件服务的安全解析层（URL 解码 / 目录穿越防护 / index 补全 / Cache-Control / ETag / Range 解析） | 9 / 14 |
-| `std/str` | 字符串工具集 | 26 / 30 |
+| `std/str` | 字符串工具集（**全部按字节**；字符级 UTF-8 语义见 `std/utf8`） | 26 / 30 |
 | `std/sync` | 自旋锁 / Treiber 无锁栈 / WaitGroup（零 @ffi，park 由调用方注入） | 13 / 15 |
 | `std/time` | 时间便捷层 | 2 / 2 |
 | `std/timer` | 轮询式定时器（mem 块上的二叉最小堆；无后台线程 / 无回调，主循环 poll） | 5 / 9 |
@@ -80,7 +80,7 @@
 | `std/tls_net` | TLS 1.3 网络层：TCP 建连 + 握手 + 应用数据（Windows） | 6 / 9 |
 | `std/ucore` | 统一核心：用户只调一个入口，运行时把全部核当成一个核用（动态领块 + 每 worker 独立归约槽） | 21 / 23 |
 | `std/url` | URL 解析 / query 取值 / 编码解码 | 12 / 19 |
-| `std/utf8` | UTF-8 解码/编码/严格校验（RFC 3629） | 7 / 8 |
+| `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
@@ -104,6 +104,11 @@ import std.http
   清单见 `07-gaps.md` §7.13。
 - 所有 `str` 参数都是长度前缀值；**不要**把 `("ga", gid)` 这类全局字符串直接传进 str 函数，
   必须先 `+8` 成数据指针（`read_asset` 踩过这个坑）。
+- **`str` 是字节串**：`len(s)` 是字节数，`substr` / `str_slice` / `s[i]` 全部按**字节**，
+  切点落在多字节字符中间会产出非法 UTF-8（语义细节见
+  [`02-language.md`](02-language.md) §2.3）。**字符级**操作用 `std/utf8`
+  （`utf8_count` / `utf8_slice` / `utf8_to_chars` / `utf8_valid`，API 见 §3 的
+  `std/utf8.qma` 节）。
 - 库函数出错多为 fail-fast（退出进程）或返回 `-1`/空串，**没有错误对象**（见 `07-gaps.md`）。
 
 ## 3. 公开 API 全表
@@ -1808,7 +1813,7 @@ fn static_serve(root: str, url: str, range: str) -> str
 
 ### `std/str.qma`
 
-字符串工具集
+字符串工具集（**全部按字节**；字符级 UTF-8 语义见 `std/utf8`）
 
 ```quelmara
 /// str_find(s, needle) -> int：首个出现位置，找不到 -1
@@ -2272,7 +2277,7 @@ fn url_join_query(base: str, key: str, val: str) -> str
 
 ### `std/utf8.qma`
 
-UTF-8 解码/编码/严格校验（RFC 3629）
+UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3
 
 ```quelmara
 /// utf8_decode_at(s, i) -> int：解出 i 处码点；非法返回 -1

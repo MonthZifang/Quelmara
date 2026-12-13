@@ -1120,6 +1120,39 @@ def main():
             bad(f"用户函数 arity（{tag}）：期望 {want!r}，"
                 f"实际 s0 rc={rc0} {b0!r} / qlmc rc={rc1} {b1!r}")
 
+    # 2b) `substr` 字面量 + 常量下标切在多字节 UTF-8 字符中间（v4.323）：
+    # 两侧都必须在**编译期**拒绝，消息体逐字节一致。运行期不做检查
+    # （会拖慢所有 substr），所以这里只钉静态可判定的子集。
+    for tag, e_lo, e_n in (("cut-start", 0, 1), ("cut-end", 2, 1)):
+        src = _write_snip("v4323_substr_" + tag,
+                          'fn main() {\n'
+                          '    print(substr("中", ' + str(e_lo) + ", "
+                          + str(e_n) + "))\n}\n")
+        rc0, se0, _ = _try_build("s0", src, os.path.join(BUILD, "v4323_s0.exe"))
+        rc1, se1, _ = _try_build("q", src, os.path.join(BUILD, "v4323_q.exe"))
+        b0, b1 = _diag_body(se0), _diag_body(se1)
+        want = (f"line 2: substr 切在多字节 UTF-8 字符中间"
+                f"（字节 {e_lo}..{e_lo + e_n}），字符级切片请用 std/utf8")
+        if rc0 != 0 and rc1 != 0 and b0 == b1 == want:
+            ok(f"substr UTF-8 边界（{tag}）：两侧编译期拒绝，消息体一致（{b0}）")
+        else:
+            bad(f"substr UTF-8 边界（{tag}）：期望 {want!r}，"
+                f"实际 s0 rc={rc0} {b0!r} / qlmc rc={rc1} {b1!r}")
+
+    # 2c) lexer 期诊断带列号（v4.323）：token 结构不动，col 只在 lexer 内部；
+    # 两侧消息体必须逐字节一致（parser 期诊断仍只有行号）。
+    src = _write_snip("v4323_lex_col",
+                      "fn main() {\n    print(1)\n    $\n}\n")
+    rc0, se0, _ = _try_build("s0", src, os.path.join(BUILD, "v4323_lc0.exe"))
+    rc1, se1, _ = _try_build("q", src, os.path.join(BUILD, "v4323_lc1.exe"))
+    b0, b1 = _diag_body(se0), _diag_body(se1)
+    want = "line 3, col 5: 非法字符 '$'"
+    if rc0 != 0 and rc1 != 0 and b0 == b1 == want:
+        ok(f"lexer 列号：两侧编译期拒绝，消息体一致（{b0}）")
+    else:
+        bad(f"lexer 列号：期望 {want!r}，"
+            f"实际 s0 rc={rc0} {b0!r} / qlmc rc={rc1} {b1!r}")
+
     # 3) 运行期除零：两侧 rc=1 + 同一条 stderr（与 stage-0 的 __div0_fail 对齐）
     _EXPECT_DIV0 = b"quelmara: integer division by zero (fail-fast)\n"
     for opname, op in (("div", "/"), ("mod", "%")):
