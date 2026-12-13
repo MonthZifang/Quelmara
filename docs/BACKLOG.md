@@ -1,8 +1,11 @@
 # Quelmara 800 项任务清单
 
-> 从  模块表、 文件表、 内建名、 条目、门禁清单、文档清单等**真实枚举**展开。
-> **执行规则**：任一项完成 → 立刻从顶部取下一条派给空闲 agent；**始终保持 5 路并行**。
-> 每项流程：改代码 → 夹具 → VERSION/CHANGELOG/06-status/07-gaps → 文本门禁 → 提交 → 推送 → CI 绿。
+> 从 `std/` 模块表、`tests/` 文件表、`qlmc.qma` 内建名、`07-gaps` 条目、门禁清单、文档清单等**真实枚举**展开。
+> **先读分类审计**：[`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md) 把 800 项分成 213 可直接执行 / 98 需要前置 / 2 太大 / 80 已过时 / 407 不可执行。
+> **执行规则**：只从"可直接执行"里取；"需要前置"等前置解除；⛔/❌ 不再派工。完成一项 → 标 ✅ 并立刻从顶部取下一条。
+> 每项流程：改代码 → 夹具 → 文本门禁 → 提交；版本/CHANGELOG 只在该线确实升版时做。
+>
+> 状态图例：⬜ 待做；✅ 完成（附短 SHA）；⛔ 已过时（主线已覆盖/已修）；❌ 不可执行（原因见右列与审计）。
 
 | # | 类别 | 任务 | 状态 |
 |---|---|---|---|
@@ -91,21 +94,21 @@
 | 83 | B-diff | 把 tests/map_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 84 | B-diff | 把 tests/net_connect_linux.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 85 | B-diff | 把 tests/net_echo_linux.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 86 | B-diff | 把 tests/s_inline.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 87 | B-diff | 把 tests/s_inline_gen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 86 | B-diff | 把 tests/s_inline.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 87 | B-diff | 把 tests/s_inline_gen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 88 | B-diff | 把 tests/s_lcg_branch_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 89 | B-diff | 把 tests/s_load_endpoints.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 90 | B-diff | 把 tests/s_load_hoist.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 91 | B-diff | 把 tests/s_loop_induct_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 92 | B-diff | 把 tests/s_nonneg_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 93 | B-diff | 把 tests/s_pow2_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 94 | B-diff | 把 tests/s_ref.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 89 | B-diff | 把 tests/s_load_endpoints.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 90 | B-diff | 把 tests/s_load_hoist.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 91 | B-diff | 把 tests/s_loop_induct_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 92 | B-diff | 把 tests/s_nonneg_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 93 | B-diff | 把 tests/s_pow2_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 94 | B-diff | 把 tests/s_ref.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 95 | B-diff | 把 tests/s_tail_ret0.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 96 | B-diff | 把 tests/s_tail_self.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 97 | B-diff | 把 tests/s_temp_end_rebuild.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 98 | B-diff | 把 tests/s_thread_arg.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 99 | B-diff | 把 tests/s_unsigned_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 100 | B-diff | 把 tests/s_unsigned_scope.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 96 | B-diff | 把 tests/s_tail_self.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 97 | B-diff | 把 tests/s_temp_end_rebuild.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 98 | B-diff | 把 tests/s_thread_arg.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 99 | B-diff | 把 tests/s_unsigned_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 100 | B-diff | 把 tests/s_unsigned_scope.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 101 | B-diff | 把 tests/selftest.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 102 | B-diff | 把 tests/slice_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 103 | B-diff | 把 tests/str_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
@@ -145,7 +148,7 @@
 | 137 | B-diff | 把 tests/t126_closure.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 138 | B-diff | 把 tests/t127_kv.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 139 | B-diff | 把 tests/t128_mainret.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 140 | B-diff | 把 tests/t129_ds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 140 | B-diff | 把 tests/t129_ds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 141 | B-diff | 把 tests/t13.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 142 | B-diff | 把 tests/t130_router_dispatch.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 143 | B-diff | 把 tests/t131_log.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
@@ -179,7 +182,7 @@
 | 171 | B-diff | 把 tests/t164_sendall.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 172 | B-diff | 把 tests/t165_recvtimeout.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 173 | B-diff | 把 tests/t166_recvbulk.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 174 | B-diff | 把 tests/t167_sendtimeout.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 174 | B-diff | 把 tests/t167_sendtimeout.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 175 | B-diff | 把 tests/t168_httpc_bulk.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 176 | B-diff | 把 tests/t169_spin_wait.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 177 | B-diff | 把 tests/t16_arrays.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
@@ -211,12 +214,12 @@
 | 203 | B-diff | 把 tests/t191_qlmc_fileio.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 204 | B-diff | 把 tests/t192_qlmc_udp_send.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 205 | B-diff | 把 tests/t193_qlmc_udp6_send.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 206 | B-diff | 把 tests/t194_qlmc_syntax.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 207 | B-diff | 把 tests/t195_qlmc_strlen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 208 | B-diff | 把 tests/t196_qlmc_strslice.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 209 | B-diff | 把 tests/t197_qlmc_thread.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 206 | B-diff | 把 tests/t194_qlmc_syntax.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 207 | B-diff | 把 tests/t195_qlmc_strlen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 208 | B-diff | 把 tests/t196_qlmc_strslice.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
+| 209 | B-diff | 把 tests/t197_qlmc_thread.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 210 | B-diff | 把 tests/t198_qlmc_tcp_connect.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 211 | B-diff | 把 tests/t199_qlmc_mapiter.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
+| 211 | B-diff | 把 tests/t199_qlmc_mapiter.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
 | 212 | B-diff | 把 tests/t19_option.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 213 | B-diff | 把 tests/t2.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
 | 214 | C-builtin | 审计内建 _qlm_argc 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
@@ -315,82 +318,82 @@
 | 307 | C-builtin | 审计内建 xmm_mov 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
 | 308 | C-builtin | 审计内建 xmm_pxor 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
 | 309 | C-builtin | 审计内建 xmm_store 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 310 | D-gaps | 处置 07-gaps 7.1：修/明确契约/登记平台差异 | ⬜ |
-| 311 | D-gaps | 处置 07-gaps 7.10：修/明确契约/登记平台差异 | ⬜ |
-| 312 | D-gaps | 处置 07-gaps 7.11：修/明确契约/登记平台差异 | ⬜ |
-| 313 | D-gaps | 处置 07-gaps 7.12：修/明确契约/登记平台差异 | ⬜ |
-| 314 | D-gaps | 处置 07-gaps 7.13：修/明确契约/登记平台差异 | ⬜ |
-| 315 | D-gaps | 处置 07-gaps 7.14：修/明确契约/登记平台差异 | ⬜ |
-| 316 | D-gaps | 处置 07-gaps 7.15：修/明确契约/登记平台差异 | ⬜ |
-| 317 | D-gaps | 处置 07-gaps 7.16：修/明确契约/登记平台差异 | ⬜ |
-| 318 | D-gaps | 处置 07-gaps 7.17：修/明确契约/登记平台差异 | ⬜ |
-| 319 | D-gaps | 处置 07-gaps 7.18：修/明确契约/登记平台差异 | ⬜ |
-| 320 | D-gaps | 处置 07-gaps 7.19：修/明确契约/登记平台差异 | ⬜ |
-| 321 | D-gaps | 处置 07-gaps 7.2：修/明确契约/登记平台差异 | ⬜ |
-| 322 | D-gaps | 处置 07-gaps 7.21：修/明确契约/登记平台差异 | ⬜ |
-| 323 | D-gaps | 处置 07-gaps 7.22：修/明确契约/登记平台差异 | ⬜ |
-| 324 | D-gaps | 处置 07-gaps 7.23：修/明确契约/登记平台差异 | ⬜ |
-| 325 | D-gaps | 处置 07-gaps 7.24：修/明确契约/登记平台差异 | ⬜ |
+| 310 | D-gaps | 处置 07-gaps 7.1：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 311 | D-gaps | 处置 07-gaps 7.10：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 312 | D-gaps | 处置 07-gaps 7.11：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 313 | D-gaps | 处置 07-gaps 7.12：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 314 | D-gaps | 处置 07-gaps 7.13：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 315 | D-gaps | 处置 07-gaps 7.14：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 316 | D-gaps | 处置 07-gaps 7.15：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 317 | D-gaps | 处置 07-gaps 7.16：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 318 | D-gaps | 处置 07-gaps 7.17：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 319 | D-gaps | 处置 07-gaps 7.18：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 320 | D-gaps | 处置 07-gaps 7.19：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 321 | D-gaps | 处置 07-gaps 7.2：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 322 | D-gaps | 处置 07-gaps 7.21：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 323 | D-gaps | 处置 07-gaps 7.22：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 324 | D-gaps | 处置 07-gaps 7.23：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 325 | D-gaps | 处置 07-gaps 7.24：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 326 | D-gaps | 处置 07-gaps 7.25：修/明确契约/登记平台差异 | ⬜ |
-| 327 | D-gaps | 处置 07-gaps 7.26：修/明确契约/登记平台差异 | ⬜ |
-| 328 | D-gaps | 处置 07-gaps 7.27：修/明确契约/登记平台差异 | ⬜ |
-| 329 | D-gaps | 处置 07-gaps 7.28：修/明确契约/登记平台差异 | ⬜ |
-| 330 | D-gaps | 处置 07-gaps 7.29：修/明确契约/登记平台差异 | ⬜ |
-| 331 | D-gaps | 处置 07-gaps 7.3：修/明确契约/登记平台差异 | ⬜ |
-| 332 | D-gaps | 处置 07-gaps 7.30：修/明确契约/登记平台差异 | ⬜ |
+| 327 | D-gaps | 处置 07-gaps 7.26：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 328 | D-gaps | 处置 07-gaps 7.27：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 329 | D-gaps | 处置 07-gaps 7.28：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 330 | D-gaps | 处置 07-gaps 7.29：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 331 | D-gaps | 处置 07-gaps 7.3：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 332 | D-gaps | 处置 07-gaps 7.30：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 333 | D-gaps | 处置 07-gaps 7.31：修/明确契约/登记平台差异 | ⬜ |
-| 334 | D-gaps | 处置 07-gaps 7.32：修/明确契约/登记平台差异 | ⬜ |
-| 335 | D-gaps | 处置 07-gaps 7.33：修/明确契约/登记平台差异 | ⬜ |
-| 336 | D-gaps | 处置 07-gaps 7.34：修/明确契约/登记平台差异 | ⬜ |
-| 337 | D-gaps | 处置 07-gaps 7.35：修/明确契约/登记平台差异 | ⬜ |
-| 338 | D-gaps | 处置 07-gaps 7.36：修/明确契约/登记平台差异 | ⬜ |
-| 339 | D-gaps | 处置 07-gaps 7.37：修/明确契约/登记平台差异 | ⬜ |
-| 340 | D-gaps | 处置 07-gaps 7.38：修/明确契约/登记平台差异 | ⬜ |
-| 341 | D-gaps | 处置 07-gaps 7.39：修/明确契约/登记平台差异 | ⬜ |
-| 342 | D-gaps | 处置 07-gaps 7.4：修/明确契约/登记平台差异 | ⬜ |
-| 343 | D-gaps | 处置 07-gaps 7.40：修/明确契约/登记平台差异 | ⬜ |
-| 344 | D-gaps | 处置 07-gaps 7.41：修/明确契约/登记平台差异 | ⬜ |
-| 345 | D-gaps | 处置 07-gaps 7.42：修/明确契约/登记平台差异 | ⬜ |
-| 346 | D-gaps | 处置 07-gaps 7.43：修/明确契约/登记平台差异 | ⬜ |
-| 347 | D-gaps | 处置 07-gaps 7.44：修/明确契约/登记平台差异 | ⬜ |
-| 348 | D-gaps | 处置 07-gaps 7.45：修/明确契约/登记平台差异 | ⬜ |
-| 349 | D-gaps | 处置 07-gaps 7.46：修/明确契约/登记平台差异 | ⬜ |
-| 350 | D-gaps | 处置 07-gaps 7.47：修/明确契约/登记平台差异 | ⬜ |
-| 351 | D-gaps | 处置 07-gaps 7.48：修/明确契约/登记平台差异 | ⬜ |
-| 352 | D-gaps | 处置 07-gaps 7.49：修/明确契约/登记平台差异 | ⬜ |
-| 353 | D-gaps | 处置 07-gaps 7.5：修/明确契约/登记平台差异 | ⬜ |
+| 334 | D-gaps | 处置 07-gaps 7.32：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 335 | D-gaps | 处置 07-gaps 7.33：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 336 | D-gaps | 处置 07-gaps 7.34：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 337 | D-gaps | 处置 07-gaps 7.35：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 338 | D-gaps | 处置 07-gaps 7.36：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 339 | D-gaps | 处置 07-gaps 7.37：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 340 | D-gaps | 处置 07-gaps 7.38：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 341 | D-gaps | 处置 07-gaps 7.39：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 342 | D-gaps | 处置 07-gaps 7.4：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 343 | D-gaps | 处置 07-gaps 7.40：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 344 | D-gaps | 处置 07-gaps 7.41：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 345 | D-gaps | 处置 07-gaps 7.42：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 346 | D-gaps | 处置 07-gaps 7.43：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 347 | D-gaps | 处置 07-gaps 7.44：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 348 | D-gaps | 处置 07-gaps 7.45：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 349 | D-gaps | 处置 07-gaps 7.46：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 350 | D-gaps | 处置 07-gaps 7.47：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 351 | D-gaps | 处置 07-gaps 7.48：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 352 | D-gaps | 处置 07-gaps 7.49：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 353 | D-gaps | 处置 07-gaps 7.5：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 354 | D-gaps | 处置 07-gaps 7.50：修/明确契约/登记平台差异 | ⬜ |
-| 355 | D-gaps | 处置 07-gaps 7.51：修/明确契约/登记平台差异 | ⬜ |
+| 355 | D-gaps | 处置 07-gaps 7.51：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 356 | D-gaps | 处置 07-gaps 7.52：修/明确契约/登记平台差异 | ⬜ |
-| 357 | D-gaps | 处置 07-gaps 7.53：修/明确契约/登记平台差异 | ⬜ |
-| 358 | D-gaps | 处置 07-gaps 7.54：修/明确契约/登记平台差异 | ⬜ |
-| 359 | D-gaps | 处置 07-gaps 7.55：修/明确契约/登记平台差异 | ⬜ |
-| 360 | D-gaps | 处置 07-gaps 7.56：修/明确契约/登记平台差异 | ⬜ |
-| 361 | D-gaps | 处置 07-gaps 7.57：修/明确契约/登记平台差异 | ⬜ |
-| 362 | D-gaps | 处置 07-gaps 7.58：修/明确契约/登记平台差异 | ⬜ |
-| 363 | D-gaps | 处置 07-gaps 7.59：修/明确契约/登记平台差异 | ⬜ |
-| 364 | D-gaps | 处置 07-gaps 7.6：修/明确契约/登记平台差异 | ⬜ |
+| 357 | D-gaps | 处置 07-gaps 7.53：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 358 | D-gaps | 处置 07-gaps 7.54：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 359 | D-gaps | 处置 07-gaps 7.55：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 360 | D-gaps | 处置 07-gaps 7.56：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 361 | D-gaps | 处置 07-gaps 7.57：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 362 | D-gaps | 处置 07-gaps 7.58：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 363 | D-gaps | 处置 07-gaps 7.59：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 364 | D-gaps | 处置 07-gaps 7.6：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 365 | D-gaps | 处置 07-gaps 7.60：修/明确契约/登记平台差异 | ⬜ |
 | 366 | D-gaps | 处置 07-gaps 7.61：修/明确契约/登记平台差异 | ⬜ |
-| 367 | D-gaps | 处置 07-gaps 7.62：修/明确契约/登记平台差异 | ⬜ |
+| 367 | D-gaps | 处置 07-gaps 7.62：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
 | 368 | D-gaps | 处置 07-gaps 7.63：修/明确契约/登记平台差异 | ⬜ |
 | 369 | D-gaps | 处置 07-gaps 7.64：修/明确契约/登记平台差异 | ⬜ |
-| 370 | D-gaps | 处置 07-gaps 7.65：修/明确契约/登记平台差异 | ⬜ |
-| 371 | D-gaps | 处置 07-gaps 7.66：修/明确契约/登记平台差异 | ⬜ |
-| 372 | D-gaps | 处置 07-gaps 7.67：修/明确契约/登记平台差异 | ⬜ |
-| 373 | D-gaps | 处置 07-gaps 7.68：修/明确契约/登记平台差异 | ⬜ |
-| 374 | D-gaps | 处置 07-gaps 7.7：修/明确契约/登记平台差异 | ⬜ |
-| 375 | D-gaps | 处置 07-gaps 7.8：修/明确契约/登记平台差异 | ⬜ |
-| 376 | D-gaps | 处置 07-gaps 7.9：修/明确契约/登记平台差异 | ⬜ |
-| 377 | E-gate | 门禁 check_docs：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 378 | E-gate | 门禁 check_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 379 | E-gate | 门禁 check_origin：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 380 | E-gate | 门禁 check_cases：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
+| 370 | D-gaps | 处置 07-gaps 7.65：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 371 | D-gaps | 处置 07-gaps 7.66：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 372 | D-gaps | 处置 07-gaps 7.67：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 373 | D-gaps | 处置 07-gaps 7.68：修/明确契约/登记平台差异 | ❌ 不可执行：07-gaps 明确「不修」 |
+| 374 | D-gaps | 处置 07-gaps 7.7：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 375 | D-gaps | 处置 07-gaps 7.8：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 376 | D-gaps | 处置 07-gaps 7.9：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
+| 377 | E-gate | 门禁 check_docs：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ f138a23 |
+| 378 | E-gate | 门禁 check_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 6c99223 |
+| 379 | E-gate | 门禁 check_origin：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 3c8abfb |
+| 380 | E-gate | 门禁 check_cases：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ e6174c7 |
 | 381 | E-gate | 门禁 check_bad：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 382 | E-gate | 门禁 check_builtin_arity：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 383 | E-gate | 门禁 check_op_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
+| 382 | E-gate | 门禁 check_builtin_arity：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⛔ 已过时：已有 --self-test |
+| 383 | E-gate | 门禁 check_op_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⛔ 已过时：已有 --self-test |
 | 384 | E-gate | 门禁 check_static_words：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 385 | E-gate | 门禁 check_status_doc：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
+| 385 | E-gate | 门禁 check_status_doc：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 574f425 |
 | 386 | E-gate | 门禁 check_type_annot：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
 | 387 | E-gate | 门禁 qlmc_coverage：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
 | 388 | E-gate | 门禁 parallel_j4_gate：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
@@ -400,409 +403,409 @@
 | 392 | E-gate | 门禁 irdiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
 | 393 | E-gate | 门禁 emitdiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
 | 394 | E-gate | 门禁 bodydiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 395 | F-doc | 核对 docs/02-language.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 396 | F-doc | 核对 docs/02-language.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 397 | F-doc | 核对 docs/02-language.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 398 | F-doc | 核对 docs/02-language.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 399 | F-doc | 核对 docs/02-language.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 400 | F-doc | 核对 docs/02-language.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 401 | F-doc | 核对 docs/02-language.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 402 | F-doc | 核对 docs/02-language.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 403 | F-doc | 核对 docs/03-stdlib.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 404 | F-doc | 核对 docs/03-stdlib.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 405 | F-doc | 核对 docs/03-stdlib.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 406 | F-doc | 核对 docs/03-stdlib.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 407 | F-doc | 核对 docs/03-stdlib.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 408 | F-doc | 核对 docs/03-stdlib.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 409 | F-doc | 核对 docs/03-stdlib.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 410 | F-doc | 核对 docs/03-stdlib.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 411 | F-doc | 核对 docs/04-compiler.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 412 | F-doc | 核对 docs/04-compiler.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 413 | F-doc | 核对 docs/04-compiler.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 414 | F-doc | 核对 docs/04-compiler.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 415 | F-doc | 核对 docs/04-compiler.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 416 | F-doc | 核对 docs/04-compiler.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 417 | F-doc | 核对 docs/04-compiler.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 418 | F-doc | 核对 docs/04-compiler.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 419 | F-doc | 核对 docs/05-toolchain.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 420 | F-doc | 核对 docs/05-toolchain.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 421 | F-doc | 核对 docs/05-toolchain.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 422 | F-doc | 核对 docs/05-toolchain.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 423 | F-doc | 核对 docs/05-toolchain.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 424 | F-doc | 核对 docs/05-toolchain.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 425 | F-doc | 核对 docs/05-toolchain.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 426 | F-doc | 核对 docs/05-toolchain.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 427 | F-doc | 核对 docs/06-status.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 428 | F-doc | 核对 docs/06-status.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 429 | F-doc | 核对 docs/06-status.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 430 | F-doc | 核对 docs/06-status.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 431 | F-doc | 核对 docs/06-status.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 432 | F-doc | 核对 docs/06-status.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 433 | F-doc | 核对 docs/06-status.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 434 | F-doc | 核对 docs/06-status.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 435 | F-doc | 核对 docs/07-gaps.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 436 | F-doc | 核对 docs/07-gaps.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 437 | F-doc | 核对 docs/07-gaps.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 438 | F-doc | 核对 docs/07-gaps.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 439 | F-doc | 核对 docs/07-gaps.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 440 | F-doc | 核对 docs/07-gaps.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 441 | F-doc | 核对 docs/07-gaps.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 442 | F-doc | 核对 docs/07-gaps.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 443 | F-doc | 核对 docs/08-handoff.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 444 | F-doc | 核对 docs/08-handoff.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 445 | F-doc | 核对 docs/08-handoff.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 446 | F-doc | 核对 docs/08-handoff.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 447 | F-doc | 核对 docs/08-handoff.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 448 | F-doc | 核对 docs/08-handoff.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 449 | F-doc | 核对 docs/08-handoff.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 450 | F-doc | 核对 docs/08-handoff.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 451 | F-doc | 核对 docs/00-convention.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 452 | F-doc | 核对 docs/00-convention.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 453 | F-doc | 核对 docs/00-convention.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 454 | F-doc | 核对 docs/00-convention.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 455 | F-doc | 核对 docs/00-convention.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 456 | F-doc | 核对 docs/00-convention.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 457 | F-doc | 核对 docs/00-convention.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 458 | F-doc | 核对 docs/00-convention.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 459 | F-doc | 核对 docs/09-unified-core.md 第 1 片与实现一致（找过期断言） | ⬜ |
-| 460 | F-doc | 核对 docs/09-unified-core.md 第 2 片与实现一致（找过期断言） | ⬜ |
-| 461 | F-doc | 核对 docs/09-unified-core.md 第 3 片与实现一致（找过期断言） | ⬜ |
-| 462 | F-doc | 核对 docs/09-unified-core.md 第 4 片与实现一致（找过期断言） | ⬜ |
-| 463 | F-doc | 核对 docs/09-unified-core.md 第 5 片与实现一致（找过期断言） | ⬜ |
-| 464 | F-doc | 核对 docs/09-unified-core.md 第 6 片与实现一致（找过期断言） | ⬜ |
-| 465 | F-doc | 核对 docs/09-unified-core.md 第 7 片与实现一致（找过期断言） | ⬜ |
-| 466 | F-doc | 核对 docs/09-unified-core.md 第 8 片与实现一致（找过期断言） | ⬜ |
-| 467 | G-flow | 版本流程演练 #1：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 468 | G-flow | 版本流程演练 #2：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 469 | G-flow | 版本流程演练 #3：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 470 | G-flow | 版本流程演练 #4：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 471 | G-flow | 版本流程演练 #5：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 472 | G-flow | 版本流程演练 #6：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 473 | G-flow | 版本流程演练 #7：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 474 | G-flow | 版本流程演练 #8：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 475 | G-flow | 版本流程演练 #9：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 476 | G-flow | 版本流程演练 #10：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 477 | G-flow | 版本流程演练 #11：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 478 | G-flow | 版本流程演练 #12：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 479 | G-flow | 版本流程演练 #13：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 480 | G-flow | 版本流程演练 #14：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 481 | G-flow | 版本流程演练 #15：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 482 | G-flow | 版本流程演练 #16：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 483 | G-flow | 版本流程演练 #17：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 484 | G-flow | 版本流程演练 #18：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 485 | G-flow | 版本流程演练 #19：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 486 | G-flow | 版本流程演练 #20：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 487 | G-flow | 版本流程演练 #21：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 488 | G-flow | 版本流程演练 #22：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 489 | G-flow | 版本流程演练 #23：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 490 | G-flow | 版本流程演练 #24：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 491 | G-flow | 版本流程演练 #25：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 492 | G-flow | 版本流程演练 #26：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 493 | G-flow | 版本流程演练 #27：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 494 | G-flow | 版本流程演练 #28：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 495 | G-flow | 版本流程演练 #29：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 496 | G-flow | 版本流程演练 #30：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 497 | G-flow | 版本流程演练 #31：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 498 | G-flow | 版本流程演练 #32：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 499 | G-flow | 版本流程演练 #33：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 500 | G-flow | 版本流程演练 #34：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 501 | G-flow | 版本流程演练 #35：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 502 | G-flow | 版本流程演练 #36：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 503 | G-flow | 版本流程演练 #37：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 504 | G-flow | 版本流程演练 #38：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 505 | G-flow | 版本流程演练 #39：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 506 | G-flow | 版本流程演练 #40：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 507 | G-flow | 版本流程演练 #41：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 508 | G-flow | 版本流程演练 #42：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 509 | G-flow | 版本流程演练 #43：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 510 | G-flow | 版本流程演练 #44：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 511 | G-flow | 版本流程演练 #45：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 512 | G-flow | 版本流程演练 #46：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 513 | G-flow | 版本流程演练 #47：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 514 | G-flow | 版本流程演练 #48：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 515 | G-flow | 版本流程演练 #49：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 516 | G-flow | 版本流程演练 #50：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 517 | G-flow | 版本流程演练 #51：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 518 | G-flow | 版本流程演练 #52：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 519 | G-flow | 版本流程演练 #53：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 520 | G-flow | 版本流程演练 #54：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 521 | G-flow | 版本流程演练 #55：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 522 | G-flow | 版本流程演练 #56：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 523 | G-flow | 版本流程演练 #57：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 524 | G-flow | 版本流程演练 #58：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 525 | G-flow | 版本流程演练 #59：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 526 | G-flow | 版本流程演练 #60：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 527 | G-flow | 版本流程演练 #61：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 528 | G-flow | 版本流程演练 #62：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 529 | G-flow | 版本流程演练 #63：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 530 | G-flow | 版本流程演练 #64：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 531 | G-flow | 版本流程演练 #65：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 532 | G-flow | 版本流程演练 #66：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 533 | G-flow | 版本流程演练 #67：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 534 | G-flow | 版本流程演练 #68：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 535 | G-flow | 版本流程演练 #69：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 536 | G-flow | 版本流程演练 #70：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 537 | G-flow | 版本流程演练 #71：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 538 | G-flow | 版本流程演练 #72：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 539 | G-flow | 版本流程演练 #73：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 540 | G-flow | 版本流程演练 #74：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 541 | G-flow | 版本流程演练 #75：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 542 | G-flow | 版本流程演练 #76：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 543 | G-flow | 版本流程演练 #77：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 544 | G-flow | 版本流程演练 #78：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 545 | G-flow | 版本流程演练 #79：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ⬜ |
-| 546 | H-audit | 审计 bench/speed 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 547 | H-audit | 审计 examples 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 548 | H-audit | 审计 std/net 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 549 | H-audit | 审计 std/tls 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 550 | H-audit | 审计 tests/selfhost 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 551 | H-audit | 审计 std/park 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 552 | H-audit | 审计 std/fs 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 553 | H-audit | 审计 std/kv 第 1 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 554 | H-audit | 审计 bench/speed 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 555 | H-audit | 审计 examples 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 556 | H-audit | 审计 std/net 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 557 | H-audit | 审计 std/tls 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 558 | H-audit | 审计 tests/selfhost 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 559 | H-audit | 审计 std/park 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 560 | H-audit | 审计 std/fs 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 561 | H-audit | 审计 std/kv 第 2 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 562 | H-audit | 审计 bench/speed 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 563 | H-audit | 审计 examples 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 564 | H-audit | 审计 std/net 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 565 | H-audit | 审计 std/tls 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 566 | H-audit | 审计 tests/selfhost 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 567 | H-audit | 审计 std/park 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 568 | H-audit | 审计 std/fs 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 569 | H-audit | 审计 std/kv 第 3 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 570 | H-audit | 审计 bench/speed 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 571 | H-audit | 审计 examples 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 572 | H-audit | 审计 std/net 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 573 | H-audit | 审计 std/tls 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 574 | H-audit | 审计 tests/selfhost 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 575 | H-audit | 审计 std/park 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 576 | H-audit | 审计 std/fs 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 577 | H-audit | 审计 std/kv 第 4 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 578 | H-audit | 审计 bench/speed 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 579 | H-audit | 审计 examples 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 580 | H-audit | 审计 std/net 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 581 | H-audit | 审计 std/tls 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 582 | H-audit | 审计 tests/selfhost 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 583 | H-audit | 审计 std/park 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 584 | H-audit | 审计 std/fs 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 585 | H-audit | 审计 std/kv 第 5 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 586 | H-audit | 审计 bench/speed 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 587 | H-audit | 审计 examples 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 588 | H-audit | 审计 std/net 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 589 | H-audit | 审计 std/tls 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 590 | H-audit | 审计 tests/selfhost 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 591 | H-audit | 审计 std/park 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 592 | H-audit | 审计 std/fs 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 593 | H-audit | 审计 std/kv 第 6 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 594 | H-audit | 审计 bench/speed 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 595 | H-audit | 审计 examples 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 596 | H-audit | 审计 std/net 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 597 | H-audit | 审计 std/tls 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 598 | H-audit | 审计 tests/selfhost 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 599 | H-audit | 审计 std/park 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 600 | H-audit | 审计 std/fs 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 601 | H-audit | 审计 std/kv 第 7 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 602 | H-audit | 审计 bench/speed 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 603 | H-audit | 审计 examples 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 604 | H-audit | 审计 std/net 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 605 | H-audit | 审计 std/tls 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 606 | H-audit | 审计 tests/selfhost 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 607 | H-audit | 审计 std/park 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 608 | H-audit | 审计 std/fs 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 609 | H-audit | 审计 std/kv 第 8 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 610 | H-audit | 审计 bench/speed 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 611 | H-audit | 审计 examples 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 612 | H-audit | 审计 std/net 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 613 | H-audit | 审计 std/tls 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 614 | H-audit | 审计 tests/selfhost 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 615 | H-audit | 审计 std/park 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 616 | H-audit | 审计 std/fs 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 617 | H-audit | 审计 std/kv 第 9 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 618 | H-audit | 审计 bench/speed 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 619 | H-audit | 审计 examples 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 620 | H-audit | 审计 std/net 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 621 | H-audit | 审计 std/tls 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 622 | H-audit | 审计 tests/selfhost 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 623 | H-audit | 审计 std/park 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 624 | H-audit | 审计 std/fs 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 625 | H-audit | 审计 std/kv 第 10 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 626 | H-audit | 审计 bench/speed 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 627 | H-audit | 审计 examples 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 628 | H-audit | 审计 std/net 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 629 | H-audit | 审计 std/tls 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 630 | H-audit | 审计 tests/selfhost 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 631 | H-audit | 审计 std/park 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 632 | H-audit | 审计 std/fs 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 633 | H-audit | 审计 std/kv 第 11 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 634 | H-audit | 审计 bench/speed 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 635 | H-audit | 审计 examples 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 636 | H-audit | 审计 std/net 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 637 | H-audit | 审计 std/tls 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 638 | H-audit | 审计 tests/selfhost 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 639 | H-audit | 审计 std/park 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 640 | H-audit | 审计 std/fs 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 641 | H-audit | 审计 std/kv 第 12 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 642 | H-audit | 审计 bench/speed 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 643 | H-audit | 审计 examples 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 644 | H-audit | 审计 std/net 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 645 | H-audit | 审计 std/tls 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 646 | H-audit | 审计 tests/selfhost 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 647 | H-audit | 审计 std/park 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 648 | H-audit | 审计 std/fs 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 649 | H-audit | 审计 std/kv 第 13 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 650 | H-audit | 审计 bench/speed 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 651 | H-audit | 审计 examples 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 652 | H-audit | 审计 std/net 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 653 | H-audit | 审计 std/tls 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 654 | H-audit | 审计 tests/selfhost 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 655 | H-audit | 审计 std/park 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 656 | H-audit | 审计 std/fs 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 657 | H-audit | 审计 std/kv 第 14 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 658 | H-audit | 审计 bench/speed 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 659 | H-audit | 审计 examples 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 660 | H-audit | 审计 std/net 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 661 | H-audit | 审计 std/tls 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 662 | H-audit | 审计 tests/selfhost 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 663 | H-audit | 审计 std/park 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 664 | H-audit | 审计 std/fs 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 665 | H-audit | 审计 std/kv 第 15 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 666 | H-audit | 审计 bench/speed 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 667 | H-audit | 审计 examples 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 668 | H-audit | 审计 std/net 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 669 | H-audit | 审计 std/tls 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 670 | H-audit | 审计 tests/selfhost 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 671 | H-audit | 审计 std/park 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 672 | H-audit | 审计 std/fs 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 673 | H-audit | 审计 std/kv 第 16 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 674 | H-audit | 审计 bench/speed 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 675 | H-audit | 审计 examples 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 676 | H-audit | 审计 std/net 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 677 | H-audit | 审计 std/tls 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 678 | H-audit | 审计 tests/selfhost 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 679 | H-audit | 审计 std/park 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 680 | H-audit | 审计 std/fs 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 681 | H-audit | 审计 std/kv 第 17 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 682 | H-audit | 审计 bench/speed 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 683 | H-audit | 审计 examples 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 684 | H-audit | 审计 std/net 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 685 | H-audit | 审计 std/tls 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 686 | H-audit | 审计 tests/selfhost 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 687 | H-audit | 审计 std/park 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 688 | H-audit | 审计 std/fs 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 689 | H-audit | 审计 std/kv 第 18 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 690 | H-audit | 审计 bench/speed 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 691 | H-audit | 审计 examples 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 692 | H-audit | 审计 std/net 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 693 | H-audit | 审计 std/tls 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 694 | H-audit | 审计 tests/selfhost 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 695 | H-audit | 审计 std/park 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 696 | H-audit | 审计 std/fs 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 697 | H-audit | 审计 std/kv 第 19 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 698 | H-audit | 审计 bench/speed 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 699 | H-audit | 审计 examples 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 700 | H-audit | 审计 std/net 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 701 | H-audit | 审计 std/tls 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 702 | H-audit | 审计 tests/selfhost 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 703 | H-audit | 审计 std/park 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 704 | H-audit | 审计 std/fs 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 705 | H-audit | 审计 std/kv 第 20 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 706 | H-audit | 审计 bench/speed 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 707 | H-audit | 审计 examples 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 708 | H-audit | 审计 std/net 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 709 | H-audit | 审计 std/tls 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 710 | H-audit | 审计 tests/selfhost 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 711 | H-audit | 审计 std/park 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 712 | H-audit | 审计 std/fs 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 713 | H-audit | 审计 std/kv 第 21 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 714 | H-audit | 审计 bench/speed 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 715 | H-audit | 审计 examples 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 716 | H-audit | 审计 std/net 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 717 | H-audit | 审计 std/tls 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 718 | H-audit | 审计 tests/selfhost 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 719 | H-audit | 审计 std/park 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 720 | H-audit | 审计 std/fs 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 721 | H-audit | 审计 std/kv 第 22 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 722 | H-audit | 审计 bench/speed 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 723 | H-audit | 审计 examples 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 724 | H-audit | 审计 std/net 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 725 | H-audit | 审计 std/tls 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 726 | H-audit | 审计 tests/selfhost 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 727 | H-audit | 审计 std/park 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 728 | H-audit | 审计 std/fs 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 729 | H-audit | 审计 std/kv 第 23 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 730 | H-audit | 审计 bench/speed 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 731 | H-audit | 审计 examples 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 732 | H-audit | 审计 std/net 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 733 | H-audit | 审计 std/tls 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 734 | H-audit | 审计 tests/selfhost 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 735 | H-audit | 审计 std/park 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 736 | H-audit | 审计 std/fs 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 737 | H-audit | 审计 std/kv 第 24 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 738 | H-audit | 审计 bench/speed 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 739 | H-audit | 审计 examples 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 740 | H-audit | 审计 std/net 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 741 | H-audit | 审计 std/tls 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 742 | H-audit | 审计 tests/selfhost 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 743 | H-audit | 审计 std/park 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 744 | H-audit | 审计 std/fs 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 745 | H-audit | 审计 std/kv 第 25 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 746 | H-audit | 审计 bench/speed 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 747 | H-audit | 审计 examples 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 748 | H-audit | 审计 std/net 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 749 | H-audit | 审计 std/tls 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 750 | H-audit | 审计 tests/selfhost 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 751 | H-audit | 审计 std/park 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 752 | H-audit | 审计 std/fs 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 753 | H-audit | 审计 std/kv 第 26 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 754 | H-audit | 审计 bench/speed 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 755 | H-audit | 审计 examples 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 756 | H-audit | 审计 std/net 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 757 | H-audit | 审计 std/tls 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 758 | H-audit | 审计 tests/selfhost 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 759 | H-audit | 审计 std/park 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 760 | H-audit | 审计 std/fs 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 761 | H-audit | 审计 std/kv 第 27 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 762 | H-audit | 审计 bench/speed 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 763 | H-audit | 审计 examples 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 764 | H-audit | 审计 std/net 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 765 | H-audit | 审计 std/tls 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 766 | H-audit | 审计 tests/selfhost 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 767 | H-audit | 审计 std/park 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 768 | H-audit | 审计 std/fs 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 769 | H-audit | 审计 std/kv 第 28 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 770 | H-audit | 审计 bench/speed 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 771 | H-audit | 审计 examples 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 772 | H-audit | 审计 std/net 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 773 | H-audit | 审计 std/tls 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 774 | H-audit | 审计 tests/selfhost 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 775 | H-audit | 审计 std/park 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 776 | H-audit | 审计 std/fs 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 777 | H-audit | 审计 std/kv 第 29 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 778 | H-audit | 审计 bench/speed 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 779 | H-audit | 审计 examples 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 780 | H-audit | 审计 std/net 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 781 | H-audit | 审计 std/tls 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 782 | H-audit | 审计 tests/selfhost 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 783 | H-audit | 审计 std/park 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 784 | H-audit | 审计 std/fs 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 785 | H-audit | 审计 std/kv 第 30 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 786 | H-audit | 审计 bench/speed 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 787 | H-audit | 审计 examples 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 788 | H-audit | 审计 std/net 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 789 | H-audit | 审计 std/tls 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 790 | H-audit | 审计 tests/selfhost 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 791 | H-audit | 审计 std/park 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 792 | H-audit | 审计 std/fs 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 793 | H-audit | 审计 std/kv 第 31 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 794 | H-audit | 审计 bench/speed 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 795 | H-audit | 审计 examples 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 796 | H-audit | 审计 std/net 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 797 | H-audit | 审计 std/tls 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 798 | H-audit | 审计 tests/selfhost 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 799 | H-audit | 审计 std/park 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
-| 800 | H-audit | 审计 std/fs 第 32 批：四格/错误路径/边界值/静默错值 | ⬜ |
+| 395 | F-doc | 核对 docs/02-language.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 396 | F-doc | 核对 docs/02-language.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 397 | F-doc | 核对 docs/02-language.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 398 | F-doc | 核对 docs/02-language.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 399 | F-doc | 核对 docs/02-language.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 400 | F-doc | 核对 docs/02-language.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 401 | F-doc | 核对 docs/02-language.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 402 | F-doc | 核对 docs/02-language.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 403 | F-doc | 核对 docs/03-stdlib.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 404 | F-doc | 核对 docs/03-stdlib.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 405 | F-doc | 核对 docs/03-stdlib.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 406 | F-doc | 核对 docs/03-stdlib.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 407 | F-doc | 核对 docs/03-stdlib.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 408 | F-doc | 核对 docs/03-stdlib.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 409 | F-doc | 核对 docs/03-stdlib.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 410 | F-doc | 核对 docs/03-stdlib.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 411 | F-doc | 核对 docs/04-compiler.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 412 | F-doc | 核对 docs/04-compiler.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 413 | F-doc | 核对 docs/04-compiler.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 414 | F-doc | 核对 docs/04-compiler.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 415 | F-doc | 核对 docs/04-compiler.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 416 | F-doc | 核对 docs/04-compiler.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 417 | F-doc | 核对 docs/04-compiler.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 418 | F-doc | 核对 docs/04-compiler.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 419 | F-doc | 核对 docs/05-toolchain.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 420 | F-doc | 核对 docs/05-toolchain.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 421 | F-doc | 核对 docs/05-toolchain.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 422 | F-doc | 核对 docs/05-toolchain.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 423 | F-doc | 核对 docs/05-toolchain.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 424 | F-doc | 核对 docs/05-toolchain.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 425 | F-doc | 核对 docs/05-toolchain.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 426 | F-doc | 核对 docs/05-toolchain.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 427 | F-doc | 核对 docs/06-status.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 428 | F-doc | 核对 docs/06-status.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 429 | F-doc | 核对 docs/06-status.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 430 | F-doc | 核对 docs/06-status.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 431 | F-doc | 核对 docs/06-status.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 432 | F-doc | 核对 docs/06-status.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 433 | F-doc | 核对 docs/06-status.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 434 | F-doc | 核对 docs/06-status.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 435 | F-doc | 核对 docs/07-gaps.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 436 | F-doc | 核对 docs/07-gaps.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 437 | F-doc | 核对 docs/07-gaps.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 438 | F-doc | 核对 docs/07-gaps.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 439 | F-doc | 核对 docs/07-gaps.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 440 | F-doc | 核对 docs/07-gaps.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 441 | F-doc | 核对 docs/07-gaps.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 442 | F-doc | 核对 docs/07-gaps.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 443 | F-doc | 核对 docs/08-handoff.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 444 | F-doc | 核对 docs/08-handoff.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 445 | F-doc | 核对 docs/08-handoff.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 446 | F-doc | 核对 docs/08-handoff.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 447 | F-doc | 核对 docs/08-handoff.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 448 | F-doc | 核对 docs/08-handoff.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 449 | F-doc | 核对 docs/08-handoff.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 450 | F-doc | 核对 docs/08-handoff.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 451 | F-doc | 核对 docs/00-convention.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 452 | F-doc | 核对 docs/00-convention.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 453 | F-doc | 核对 docs/00-convention.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 454 | F-doc | 核对 docs/00-convention.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 455 | F-doc | 核对 docs/00-convention.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 456 | F-doc | 核对 docs/00-convention.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 457 | F-doc | 核对 docs/00-convention.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 458 | F-doc | 核对 docs/00-convention.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 459 | F-doc | 核对 docs/09-unified-core.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 460 | F-doc | 核对 docs/09-unified-core.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 461 | F-doc | 核对 docs/09-unified-core.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 462 | F-doc | 核对 docs/09-unified-core.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 463 | F-doc | 核对 docs/09-unified-core.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 464 | F-doc | 核对 docs/09-unified-core.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 465 | F-doc | 核对 docs/09-unified-core.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 466 | F-doc | 核对 docs/09-unified-core.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
+| 467 | G-flow | 版本流程演练 #1：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 468 | G-flow | 版本流程演练 #2：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 469 | G-flow | 版本流程演练 #3：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 470 | G-flow | 版本流程演练 #4：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 471 | G-flow | 版本流程演练 #5：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 472 | G-flow | 版本流程演练 #6：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 473 | G-flow | 版本流程演练 #7：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 474 | G-flow | 版本流程演练 #8：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 475 | G-flow | 版本流程演练 #9：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 476 | G-flow | 版本流程演练 #10：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 477 | G-flow | 版本流程演练 #11：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 478 | G-flow | 版本流程演练 #12：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 479 | G-flow | 版本流程演练 #13：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 480 | G-flow | 版本流程演练 #14：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 481 | G-flow | 版本流程演练 #15：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 482 | G-flow | 版本流程演练 #16：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 483 | G-flow | 版本流程演练 #17：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 484 | G-flow | 版本流程演练 #18：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 485 | G-flow | 版本流程演练 #19：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 486 | G-flow | 版本流程演练 #20：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 487 | G-flow | 版本流程演练 #21：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 488 | G-flow | 版本流程演练 #22：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 489 | G-flow | 版本流程演练 #23：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 490 | G-flow | 版本流程演练 #24：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 491 | G-flow | 版本流程演练 #25：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 492 | G-flow | 版本流程演练 #26：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 493 | G-flow | 版本流程演练 #27：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 494 | G-flow | 版本流程演练 #28：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 495 | G-flow | 版本流程演练 #29：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 496 | G-flow | 版本流程演练 #30：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 497 | G-flow | 版本流程演练 #31：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 498 | G-flow | 版本流程演练 #32：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 499 | G-flow | 版本流程演练 #33：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 500 | G-flow | 版本流程演练 #34：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 501 | G-flow | 版本流程演练 #35：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 502 | G-flow | 版本流程演练 #36：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 503 | G-flow | 版本流程演练 #37：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 504 | G-flow | 版本流程演练 #38：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 505 | G-flow | 版本流程演练 #39：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 506 | G-flow | 版本流程演练 #40：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 507 | G-flow | 版本流程演练 #41：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 508 | G-flow | 版本流程演练 #42：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 509 | G-flow | 版本流程演练 #43：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 510 | G-flow | 版本流程演练 #44：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 511 | G-flow | 版本流程演练 #45：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 512 | G-flow | 版本流程演练 #46：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 513 | G-flow | 版本流程演练 #47：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 514 | G-flow | 版本流程演练 #48：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 515 | G-flow | 版本流程演练 #49：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 516 | G-flow | 版本流程演练 #50：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 517 | G-flow | 版本流程演练 #51：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 518 | G-flow | 版本流程演练 #52：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 519 | G-flow | 版本流程演练 #53：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 520 | G-flow | 版本流程演练 #54：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 521 | G-flow | 版本流程演练 #55：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 522 | G-flow | 版本流程演练 #56：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 523 | G-flow | 版本流程演练 #57：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 524 | G-flow | 版本流程演练 #58：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 525 | G-flow | 版本流程演练 #59：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 526 | G-flow | 版本流程演练 #60：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 527 | G-flow | 版本流程演练 #61：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 528 | G-flow | 版本流程演练 #62：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 529 | G-flow | 版本流程演练 #63：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 530 | G-flow | 版本流程演练 #64：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 531 | G-flow | 版本流程演练 #65：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 532 | G-flow | 版本流程演练 #66：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 533 | G-flow | 版本流程演练 #67：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 534 | G-flow | 版本流程演练 #68：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 535 | G-flow | 版本流程演练 #69：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 536 | G-flow | 版本流程演练 #70：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 537 | G-flow | 版本流程演练 #71：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 538 | G-flow | 版本流程演练 #72：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 539 | G-flow | 版本流程演练 #73：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 540 | G-flow | 版本流程演练 #74：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 541 | G-flow | 版本流程演练 #75：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 542 | G-flow | 版本流程演练 #76：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 543 | G-flow | 版本流程演练 #77：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 544 | G-flow | 版本流程演练 #78：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 545 | G-flow | 版本流程演练 #79：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
+| 546 | H-audit | 审计 bench/speed 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 547 | H-audit | 审计 examples 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 548 | H-audit | 审计 std/net 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 549 | H-audit | 审计 std/tls 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 550 | H-audit | 审计 tests/selfhost 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 551 | H-audit | 审计 std/park 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 552 | H-audit | 审计 std/fs 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 553 | H-audit | 审计 std/kv 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 554 | H-audit | 审计 bench/speed 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 555 | H-audit | 审计 examples 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 556 | H-audit | 审计 std/net 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 557 | H-audit | 审计 std/tls 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 558 | H-audit | 审计 tests/selfhost 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 559 | H-audit | 审计 std/park 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 560 | H-audit | 审计 std/fs 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 561 | H-audit | 审计 std/kv 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 562 | H-audit | 审计 bench/speed 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 563 | H-audit | 审计 examples 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 564 | H-audit | 审计 std/net 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 565 | H-audit | 审计 std/tls 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 566 | H-audit | 审计 tests/selfhost 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 567 | H-audit | 审计 std/park 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 568 | H-audit | 审计 std/fs 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 569 | H-audit | 审计 std/kv 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 570 | H-audit | 审计 bench/speed 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 571 | H-audit | 审计 examples 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 572 | H-audit | 审计 std/net 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 573 | H-audit | 审计 std/tls 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 574 | H-audit | 审计 tests/selfhost 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 575 | H-audit | 审计 std/park 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 576 | H-audit | 审计 std/fs 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 577 | H-audit | 审计 std/kv 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 578 | H-audit | 审计 bench/speed 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 579 | H-audit | 审计 examples 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 580 | H-audit | 审计 std/net 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 581 | H-audit | 审计 std/tls 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 582 | H-audit | 审计 tests/selfhost 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 583 | H-audit | 审计 std/park 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 584 | H-audit | 审计 std/fs 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 585 | H-audit | 审计 std/kv 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 586 | H-audit | 审计 bench/speed 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 587 | H-audit | 审计 examples 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 588 | H-audit | 审计 std/net 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 589 | H-audit | 审计 std/tls 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 590 | H-audit | 审计 tests/selfhost 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 591 | H-audit | 审计 std/park 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 592 | H-audit | 审计 std/fs 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 593 | H-audit | 审计 std/kv 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 594 | H-audit | 审计 bench/speed 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 595 | H-audit | 审计 examples 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 596 | H-audit | 审计 std/net 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 597 | H-audit | 审计 std/tls 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 598 | H-audit | 审计 tests/selfhost 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 599 | H-audit | 审计 std/park 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 600 | H-audit | 审计 std/fs 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 601 | H-audit | 审计 std/kv 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 602 | H-audit | 审计 bench/speed 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 603 | H-audit | 审计 examples 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 604 | H-audit | 审计 std/net 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 605 | H-audit | 审计 std/tls 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 606 | H-audit | 审计 tests/selfhost 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 607 | H-audit | 审计 std/park 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 608 | H-audit | 审计 std/fs 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 609 | H-audit | 审计 std/kv 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 610 | H-audit | 审计 bench/speed 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 611 | H-audit | 审计 examples 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 612 | H-audit | 审计 std/net 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 613 | H-audit | 审计 std/tls 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 614 | H-audit | 审计 tests/selfhost 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 615 | H-audit | 审计 std/park 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 616 | H-audit | 审计 std/fs 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 617 | H-audit | 审计 std/kv 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 618 | H-audit | 审计 bench/speed 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 619 | H-audit | 审计 examples 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 620 | H-audit | 审计 std/net 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 621 | H-audit | 审计 std/tls 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 622 | H-audit | 审计 tests/selfhost 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 623 | H-audit | 审计 std/park 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 624 | H-audit | 审计 std/fs 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 625 | H-audit | 审计 std/kv 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 626 | H-audit | 审计 bench/speed 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 627 | H-audit | 审计 examples 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 628 | H-audit | 审计 std/net 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 629 | H-audit | 审计 std/tls 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 630 | H-audit | 审计 tests/selfhost 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 631 | H-audit | 审计 std/park 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 632 | H-audit | 审计 std/fs 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 633 | H-audit | 审计 std/kv 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 634 | H-audit | 审计 bench/speed 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 635 | H-audit | 审计 examples 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 636 | H-audit | 审计 std/net 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 637 | H-audit | 审计 std/tls 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 638 | H-audit | 审计 tests/selfhost 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 639 | H-audit | 审计 std/park 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 640 | H-audit | 审计 std/fs 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 641 | H-audit | 审计 std/kv 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 642 | H-audit | 审计 bench/speed 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 643 | H-audit | 审计 examples 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 644 | H-audit | 审计 std/net 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 645 | H-audit | 审计 std/tls 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 646 | H-audit | 审计 tests/selfhost 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 647 | H-audit | 审计 std/park 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 648 | H-audit | 审计 std/fs 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 649 | H-audit | 审计 std/kv 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 650 | H-audit | 审计 bench/speed 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 651 | H-audit | 审计 examples 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 652 | H-audit | 审计 std/net 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 653 | H-audit | 审计 std/tls 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 654 | H-audit | 审计 tests/selfhost 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 655 | H-audit | 审计 std/park 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 656 | H-audit | 审计 std/fs 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 657 | H-audit | 审计 std/kv 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 658 | H-audit | 审计 bench/speed 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 659 | H-audit | 审计 examples 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 660 | H-audit | 审计 std/net 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 661 | H-audit | 审计 std/tls 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 662 | H-audit | 审计 tests/selfhost 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 663 | H-audit | 审计 std/park 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 664 | H-audit | 审计 std/fs 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 665 | H-audit | 审计 std/kv 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 666 | H-audit | 审计 bench/speed 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 667 | H-audit | 审计 examples 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 668 | H-audit | 审计 std/net 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 669 | H-audit | 审计 std/tls 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 670 | H-audit | 审计 tests/selfhost 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 671 | H-audit | 审计 std/park 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 672 | H-audit | 审计 std/fs 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 673 | H-audit | 审计 std/kv 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 674 | H-audit | 审计 bench/speed 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 675 | H-audit | 审计 examples 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 676 | H-audit | 审计 std/net 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 677 | H-audit | 审计 std/tls 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 678 | H-audit | 审计 tests/selfhost 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 679 | H-audit | 审计 std/park 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 680 | H-audit | 审计 std/fs 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 681 | H-audit | 审计 std/kv 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 682 | H-audit | 审计 bench/speed 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 683 | H-audit | 审计 examples 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 684 | H-audit | 审计 std/net 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 685 | H-audit | 审计 std/tls 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 686 | H-audit | 审计 tests/selfhost 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 687 | H-audit | 审计 std/park 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 688 | H-audit | 审计 std/fs 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 689 | H-audit | 审计 std/kv 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 690 | H-audit | 审计 bench/speed 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 691 | H-audit | 审计 examples 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 692 | H-audit | 审计 std/net 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 693 | H-audit | 审计 std/tls 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 694 | H-audit | 审计 tests/selfhost 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 695 | H-audit | 审计 std/park 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 696 | H-audit | 审计 std/fs 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 697 | H-audit | 审计 std/kv 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 698 | H-audit | 审计 bench/speed 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 699 | H-audit | 审计 examples 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 700 | H-audit | 审计 std/net 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 701 | H-audit | 审计 std/tls 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 702 | H-audit | 审计 tests/selfhost 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 703 | H-audit | 审计 std/park 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 704 | H-audit | 审计 std/fs 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 705 | H-audit | 审计 std/kv 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 706 | H-audit | 审计 bench/speed 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 707 | H-audit | 审计 examples 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 708 | H-audit | 审计 std/net 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 709 | H-audit | 审计 std/tls 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 710 | H-audit | 审计 tests/selfhost 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 711 | H-audit | 审计 std/park 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 712 | H-audit | 审计 std/fs 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 713 | H-audit | 审计 std/kv 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 714 | H-audit | 审计 bench/speed 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 715 | H-audit | 审计 examples 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 716 | H-audit | 审计 std/net 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 717 | H-audit | 审计 std/tls 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 718 | H-audit | 审计 tests/selfhost 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 719 | H-audit | 审计 std/park 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 720 | H-audit | 审计 std/fs 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 721 | H-audit | 审计 std/kv 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 722 | H-audit | 审计 bench/speed 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 723 | H-audit | 审计 examples 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 724 | H-audit | 审计 std/net 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 725 | H-audit | 审计 std/tls 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 726 | H-audit | 审计 tests/selfhost 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 727 | H-audit | 审计 std/park 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 728 | H-audit | 审计 std/fs 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 729 | H-audit | 审计 std/kv 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 730 | H-audit | 审计 bench/speed 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 731 | H-audit | 审计 examples 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 732 | H-audit | 审计 std/net 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 733 | H-audit | 审计 std/tls 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 734 | H-audit | 审计 tests/selfhost 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 735 | H-audit | 审计 std/park 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 736 | H-audit | 审计 std/fs 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 737 | H-audit | 审计 std/kv 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 738 | H-audit | 审计 bench/speed 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 739 | H-audit | 审计 examples 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 740 | H-audit | 审计 std/net 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 741 | H-audit | 审计 std/tls 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 742 | H-audit | 审计 tests/selfhost 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 743 | H-audit | 审计 std/park 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 744 | H-audit | 审计 std/fs 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 745 | H-audit | 审计 std/kv 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 746 | H-audit | 审计 bench/speed 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 747 | H-audit | 审计 examples 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 748 | H-audit | 审计 std/net 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 749 | H-audit | 审计 std/tls 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 750 | H-audit | 审计 tests/selfhost 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 751 | H-audit | 审计 std/park 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 752 | H-audit | 审计 std/fs 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 753 | H-audit | 审计 std/kv 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 754 | H-audit | 审计 bench/speed 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 755 | H-audit | 审计 examples 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 756 | H-audit | 审计 std/net 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 757 | H-audit | 审计 std/tls 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 758 | H-audit | 审计 tests/selfhost 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 759 | H-audit | 审计 std/park 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 760 | H-audit | 审计 std/fs 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 761 | H-audit | 审计 std/kv 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 762 | H-audit | 审计 bench/speed 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 763 | H-audit | 审计 examples 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 764 | H-audit | 审计 std/net 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 765 | H-audit | 审计 std/tls 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 766 | H-audit | 审计 tests/selfhost 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 767 | H-audit | 审计 std/park 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 768 | H-audit | 审计 std/fs 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 769 | H-audit | 审计 std/kv 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 770 | H-audit | 审计 bench/speed 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 771 | H-audit | 审计 examples 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 772 | H-audit | 审计 std/net 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 773 | H-audit | 审计 std/tls 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 774 | H-audit | 审计 tests/selfhost 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 775 | H-audit | 审计 std/park 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 776 | H-audit | 审计 std/fs 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 777 | H-audit | 审计 std/kv 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 778 | H-audit | 审计 bench/speed 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 779 | H-audit | 审计 examples 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 780 | H-audit | 审计 std/net 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 781 | H-audit | 审计 std/tls 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 782 | H-audit | 审计 tests/selfhost 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 783 | H-audit | 审计 std/park 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 784 | H-audit | 审计 std/fs 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 785 | H-audit | 审计 std/kv 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 786 | H-audit | 审计 bench/speed 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 787 | H-audit | 审计 examples 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 788 | H-audit | 审计 std/net 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 789 | H-audit | 审计 std/tls 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 790 | H-audit | 审计 tests/selfhost 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 791 | H-audit | 审计 std/park 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 792 | H-audit | 审计 std/fs 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 793 | H-audit | 审计 std/kv 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 794 | H-audit | 审计 bench/speed 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 795 | H-audit | 审计 examples 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 796 | H-audit | 审计 std/net 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 797 | H-audit | 审计 std/tls 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 798 | H-audit | 审计 tests/selfhost 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 799 | H-audit | 审计 std/park 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+| 800 | H-audit | 审计 std/fs 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |

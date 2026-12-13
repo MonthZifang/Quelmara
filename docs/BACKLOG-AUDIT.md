@@ -98,6 +98,12 @@
 差分"。所以"被引用"不等于"已被 B-diff 覆盖"——这也是这 140 项里 120 项仍然
 需要做的原因。
 
+> **口径差（新发现）**：`tools/dev/check_cases.py` 把 `run_win_tests.py` 记进
+> `DIFF_GATES`，但 B-diff 的 66 个夹具在该文件里走的是 `case_selfcheck()`
+> （`qlm_pe` 构建，只测 stage-0）。所以 `check_cases --strict` 全绿只能证明
+> "夹具被某个档引用"，**不能证明 stage-0 vs qlmc 的差分覆盖**。这两个口径
+> 应该分开命名，否则会拿前者冒充后者。
+
 24 个"零引用"夹具（可直接开始）：`dbg2`、`kv_fixture`、`s_lcg_branch_sound`、
 `s_tail_ret0`、`selftest`、`t118_iface_own`、`t119_doc`、`t13`、`t130_router_dispatch`、
 `t14`、`t140_net6`、`t151`–`t157`（interp 系列）、`t187`、`t188`、`t192`、`t193`、
@@ -248,11 +254,38 @@
 
 ## 5. 本轮执行记录
 
-本轮按"便宜且直接提高质量"的标准，从 E-gate 里挑 5 项做完（详细验证与
-commit 见 §5.1–§5.5）。这 5 项都属于"给门禁加伪造回归自测"，
-每条都能在本地秒级看到红/绿。
+本轮按"便宜且直接提高质量"的标准，从 E-gate 里挑 5 项做完：
 
-（执行完成后回填具体 diff 与 SHA。）
+| # | 门禁 | 新增的判据 | 自测伪造的回归 | commit |
+|---:|---|---|---|---|
+| 377 | `check_docs` | 索引里的相对 Markdown 链接必须指向真实文件（死链检查） | 过期断言 / 缺标题 / 未进索引 / 索引死链 / 干净样本 | `f138a23` |
+| 378 | `check_names` | 文件**路径**里的旧名残留（不只扫内容） | 内容旧名 / 路径旧名 / `.ros` / `legacy-ok` 放行 / `ALLOW` 放行 / `archive` 放行 / 干净样本 | `6c99223` |
+| 379 | `check_origin` | `--self-test`（依赖/特征/产物三类判据） | 干净样本 / 第三方 import / 可选 import 放行 / 外部运行时特征 / 第三方产物目录 | `3c8abfb` |
+| 380 | `check_cases` | 抽出 `judge()`，五档判定可自测 | 差分档 / stage-0 WARN / 零引用 FAIL / 依赖模块放行 / `HELPER_OK` 自检 / strict | `e6174c7` |
+| 385 | `check_status_doc` | `--self-test`：`--from-json` 篡改数字后必须报红 | 未篡改副本绿 / 篡改副本红 | `574f425` |
+
+每项都做了"反向验证"：先伪造回归，确认门禁报红且点名；再跑真实仓库，
+确认仍然绿。`check_names` 的新路径判据还真的抓到了一个历史残留
+`archive/rosoto_old_v02.tar.gz`，于是补了带注释的 `archive/` 放行规则 <!-- legacy-ok: 历史归档路径，仅作证据 -->
+（而不是把新判据删掉）——这正是"假想回归"之外的真实收益。
+
+这 5 项完成后，清单里的 ✅ 为 5、⛔ 为 80、❌ 为 407、⬜ 为 308；
+"可直接执行"的剩余量从 213 降到 208。`BACKLOG.md` 已按审计结果同步状态，
+不再是一张每行都同样的 ⬜ 表。
+
+**没有做的 11 项**：`check_bad`、`check_static_words` 仍可在本地做；
+`check_type_annot` 门禁脚本不存在；其余 8 项要 `build/qlmc.exe`/wine/构建
+产物，只能进 CI。本轮不碰构建线，避免与其它并行线抢编译器进程。
+
+**验证命令**：
+
+```bash
+python3 tools/dev/check_docs.py --self-test && python3 tools/dev/check_docs.py
+python3 tools/dev/check_names.py --self-test && python3 tools/dev/check_names.py
+python3 tools/dev/check_origin.py --self-test && python3 tools/dev/check_origin.py
+python3 tools/dev/check_cases.py --self-test && python3 tools/dev/check_cases.py --strict
+python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py
+```
 
 ## 6. 复核命令
 
