@@ -96,6 +96,10 @@ PE 走 `CreateFileA/ReadFile/WriteFile/CloseHandle`（:25930、:26213），ELF �
 并且 `tests/elf_diff.py` 已在 CI 里对 127 例做过差分（docs/06-status.md:68）。
 **不需要去 `tools/stage0/qlm_native.py` 抄**（那边的 POSIX 实现在 :4112、:4235、:8832、:8926，语义与 qlmc 的 ELF 版一致）。
 
+> **已实测（2026-12-13）**：`write_text` → `read_text` → `file_exists` 三件套在 ELF 上端到端可用——
+> 同一份夹具分别由 `stage-0 --target native` 与 `qlmc --target elf`（PE/Wine 跑）编译，都输出
+> `12 / hello-rw-123 / 1`、rc=0。即 P2/P3 要复用的那条路不是纸面推断。
+
 ### 2.3 进程退出（2 个调用点，1 个函数）
 
 `_die`（:2222-2225）= `_TerminateProcess(_GetCurrentProcess(), code)` + `exit(code)` 兜底；
