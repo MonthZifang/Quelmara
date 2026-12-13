@@ -1,14 +1,14 @@
-# v4.320 — 内存可回收第二层：可配置堆上限 + 两侧 5 内建 + arena（区域分配）
+# v4.321 — 内存可回收第二层：可配置堆上限 + 两侧 5 内建 + arena（区域分配）
 
 - 日期：2026-12-13
-- 版本：v4.320（分支 `v4305`，合并基 `master@1f1bcaa`）
-  > **原定 v4.319，因生态三件套（`docs/versions/v4.319/`，分支 `v4318`）先落地，改号为 v4.320。**
+- 版本：v4.321（分支 `v4305`，合并基 `master@1f1bcaa`）
+  > **原定 v4.319：因生态三件套（`docs/versions/v4.319/`，分支 `v4318`）与 f64 静默错值 P0 修复（v4.320，`66590ca`）先落地，改号为 v4.321。**
 - 任务：用户原话"**写不出一个能跑过几小时的 HTTP 服务**"。
   v4.305 解决了小块复用（尺寸类空闲链），本版解决两件事：
   ① **可配置堆上限 + 超限可观测诊断**；② **arena（按请求生命周期整体释放）**。
 - 影响面：`bootstrap/qlmc/qlmc.qma`、`tools/stage0/qlm_native.py`、
-  `std/region.qma`（新）、`tests/selfhost/s103_arena_loop.qma`（新）、
-  `tests/selfhost/s104_heapcfg.qma`（新）、`tests/qlmc_test.py`（CASES +2）、
+  `std/region.qma`（新）、`tests/selfhost/s105_arena_loop.qma`（新）、
+  `tests/selfhost/s106_heapcfg.qma`（新）、`tests/qlmc_test.py`（CASES +2）、
   `docs/04-compiler.md` §11（新）、`docs/07-gaps.md` §7.66（新）、本 CHANGELOG。
 
 ## 0. 一句话结果（本阶段最重要的数字）
@@ -23,7 +23,7 @@ bytes_used_after_reset=0
 arena loop ok
 ```
 
-（`tests/selfhost/s103_arena_loop.qma`：每轮 1 KB 头 + 4 KB body + 64×32 B
+（`tests/selfhost/s105_arena_loop.qma`：每轮 1 KB 头 + 4 KB body + 64×32 B
 小对象 → `arena_reset`，重复 100,000 次；两侧 stdout **逐字节相同**、100k 轮
 <0.2 s。warmup 先做一次 32 KB 分配确保"增长路径"已被走过。）
 
@@ -82,7 +82,7 @@ arena loop ok
    运行库字符串要么内联，要么 main 早期登记；**禁止** `_gen_*` 里 push 后
    `FK_STR` 引用。
 
-## 三半、`std/` 模块命名的合法字符集（v4.320 首次踩到关键字撞车）
+## 三半、`std/` 模块命名的合法字符集（v4.321 首次踩到关键字撞车）
 
 **约束**：`std/` 下模块名走**普通标识符**词法（`import std.<name>` 里
 `<name>` 必须是 `T_NAME` 记号），因此：
@@ -95,7 +95,7 @@ arena loop ok
      `"std"` → 报 `找不到模块 tests/selfhost/std.qma`；
    - stage-0：`self.eat("NAME")` 直接抛 `期望 NAME，得到 'arena'`。
    **两侧报错形态完全不同，但根因同一个**（关键字撞车）。
-3. **已用名（截至 v4.320，73 个模块）**：`std/` 顶层 67 个 + 子目录 6 个
+3. **已用名（截至 v4.321，73 个模块）**：`std/` 顶层 67 个 + 子目录 6 个
    （`std/net/{addr,reactor,udp,udp6}`、`std/gen` 等）。命名新模块前：
    - `grep -n 'reserved\|keywords' tools/stage0/qlm.py` 看关键字表；
    - 或直接 `import std.<newname>` 试编一次（两侧都试）。
@@ -125,7 +125,7 @@ arena loop ok
   不（每线程自己的 arena，同 nginx per-worker pool）。
 - reset 后旧指针立即失效（UB）；debug 毒值让 use-after-reset 立刻暴露。
 
-## 五、"10 万请求 heap 恒定"的直接证明（`s103_arena_loop`）
+## 五、"10 万请求 heap 恒定"的直接证明（`s105_arena_loop`）
 
 - `arena_new(8192)`；**warmup 先做一次 32 KB 分配**把 arena 撑到第二块
   （覆盖"增长路径"，否则 `heap_used()==h0` 只证明"没走增长"，不是"增长后能复用"）；
@@ -137,7 +137,7 @@ arena loop ok
 - 实测（冷编编译器 + stage-0）：两侧 stdout **逐字节相同**，`heap_kb=48, delta=0`；
   100,000 轮耗时 <0.2 s。
 
-`tests/selfhost/s104_heapcfg.qma`：5 内建两侧语义差分（只断言关系，不钉默认值）。
+`tests/selfhost/s106_heapcfg.qma`：5 内建两侧语义差分（只断言关系，不钉默认值）。
 
 **CASES 注册**：`arena_loop` + `heapcfg` → `qlmc_test` **PASS=303 FAIL=0**
 （基线 299 + 4）。
@@ -166,7 +166,7 @@ arena loop ok
 | 冷编（stage-0 → qlmc，合并后源码） | **RC=0，331.5 s**（`bootstrap [0]`；本机与其他 agent 冷编并发，慢于常态 297 s）|
 | `bootstrap_test.py --strict` | **PASS（RC=0）** |
 | `[1]` stage-2（qlmc 编自己） | **10.9 s / 1,095,168 B** |
-| **`[2]` stage-2 与 stage-1 产物一致** | **100/100 组 PASS**，1 组平台跳过（`s50_syscall`）—— 主线 v4.307 后基线是 **98/98**；本版 **+2** 是本版新增的 `s103_arena_loop` + `s104_heapcfg`（差分夹具自动进 `[2]`），**不是产物变化** |
+| **`[2]` stage-2 与 stage-1 产物一致** | **100/100 组 PASS**，1 组平台跳过（`s50_syscall`）—— 主线 v4.307 后基线是 **98/98**；本版 **+2** 是本版新增的 `s105_arena_loop` + `s106_heapcfg`（差分夹具自动进 `[2]`），**不是产物变化** |
 | `[2.5]` 错误路径 | PASS（rc=2） |
 | `[3]` 不动点 stage-2 == stage-3（`-j1`） | **PASS，8.7 s**（v4.307 起 `-j` 依赖已用 `-j1` 隔离，§7.65） |
 
@@ -212,8 +212,8 @@ arena loop ok
 ### 7.6 其它
 
 - OOM 诊断两侧逐字节一致（见 §二）；
-- `s103` 两侧 stdout 逐字节相同（见 §五/§0）；
-- `s104` 两侧逐字节相同；
+- `s105` 两侧 stdout 逐字节相同（见 §五/§0）；
+- `s106` 两侧逐字节相同；
 - 未做 `VERSION` 变更（按惯例合并时主树对齐）。
 
 ## 八、文件
@@ -221,5 +221,5 @@ arena loop ok
 - `bootstrap/qlmc/qlmc.qma`：5 内建 inline IR + `RT_OOM` + allocator init 夹取（gated）
 - `tools/stage0/qlm_native.py`：5 内建 + `heapcap` gid + 上限判断
 - `std/region.qma`（新）：arena / region 分配器
-- `tests/selfhost/s103_arena_loop.qma`、`s104_heapcfg.qma`（新，注册 CASES）
+- `tests/selfhost/s105_arena_loop.qma`、`s106_heapcfg.qma`（新，注册 CASES）
 - `docs/04-compiler.md` §11、`docs/07-gaps.md` §7.66

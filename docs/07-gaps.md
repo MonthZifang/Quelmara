@@ -4723,7 +4723,7 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 #### 夹具口径（必须遵守）
 
-`tests/selfhost/s104_heapcfg.qma` **只断言关系、不打印绝对值**：
+`tests/selfhost/s106_heapcfg.qma` **只断言关系、不打印绝对值**：
 
 - `heap_reserved_mb() >= heap_limit_mb()`；
 - `heap_set_limit_mb(32)` 返回 `>0 && <=32`，随后 `heap_limit_mb() <= 32`；
