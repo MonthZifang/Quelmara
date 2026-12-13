@@ -21807,13 +21807,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // ---- 诊断 ----
     if bn == "eprint" {
-        let a = _lower_expr(fc, nd.b)
-        _ir_emit(fc, OP_ARG, 0, a, 0, 0)
-        _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_eprint(fc, nd)
     }
     // ---- v3.58：SIMD（XMM）基础四件 ----
     //
@@ -21876,130 +21870,29 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         return _bi_argv_at_elf(fc, _lower_expr(fc, nd.b))
     }
     if bn == "args" && _fn_index(fc, nd.a) < 0 {
-        if nd.b >= 0 {
-            eprint("qlmc: args() 不接受实参")
-            _die(2)
-        }
-        // 按名字查 `_qlm_args_impl` 的函数序号（`_name_id` 要 P，
-        // 这里只有 FnCtx，所以直接扫 `fc.names` —— 与 `_name_id_ro` 同构）
-        let mut aimpl = -1
-        let mut want = "_qlm_args_impl"
-        if fc.target == 1 {
-            want = "_qlm_args_elf"
-        }
-        let mut ni = 0
-        while ni < len(fc.names) {
-            if fc.names.get(ni) == want {
-                aimpl = ni
-            }
-            ni = ni + 1
-        }
-        if aimpl < 0 {
-            eprint("qlmc: 内部错误：args 预置实现缺失")
-            _die(2)
-        }
-        let fi = _fn_index(fc, aimpl)
-        if fi < 0 {
-            eprint("qlmc: 内部错误：args 预置实现未注册为函数")
-            _die(2)
-        }
-        // v4.302（§7.52）：走 `_bi_args`（单独函数，理由见那里：
-        // `_lower_builtin` 贴着 416 槽上限，不能在这里加局部变量）。
-        return _bi_args(fc, fi)
+        return _bi_lower_args(fc, nd)
     }
     // ---- 内存 ----
     if bn == "mem_alloc" {
-        let n = _lower_expr(fc, nd.b)
-        _ir_emit(fc, OP_ARG, 0, n, 0, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_ALLOC)
-        return d
+        return _bi_lower_mem_alloc(fc, nd)
     }
     if bn == "mem_free" {
         return _lower_mem_free(fc, nd)
     }
     if bn == "mem_load64" {
-        let p = _lower_expr(fc, nd.b)
-        let w = _lower_expr(fc, nd.c)
-        let a = _vnew(fc)
-        fc.vty.set(a, TY_INT)
-        // v4.51：常量下标 lowering 端换算字节（同 mem_store64）
-        if nd.c > 0 && fc.nodes.get(nd.c).op == E_NUM {
-            let cw = fc.nodes.get(nd.c).a
-            let cw8 = _vnew(fc)
-            fc.vty.set(cw8, TY_INT)
-            _ir_emit(fc, OP_CONST, cw8, 0, 0, cw * 8)
-            _ir_emit(fc, OP_ADD, a, p, cw8, 0)
-        } else {
-            _ir_emit(fc, OP_ADDRX, a, p, w, 8)
-        }
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_LOAD, d, a, 0, 8)
-        return d
+        return _bi_lower_mem_load64(fc, nd)
     }
     if bn == "mem_store64" {
-        let p = _lower_expr(fc, nd.b)
-        let w = _lower_expr(fc, nd.c)
-        let v = _lower_expr(fc, nd.n)
-        let a = _vnew(fc)
-        fc.vty.set(a, TY_INT)
-        // v4.51：**常量下标在 lowering 端换算成字节**。
-        // 语义是槽索引（×8，同 stage-0 的 mem_store64(p,w) 注释与
-        // docs/02-language.md L1261）。此前把常量 w 交给 ADDR X，
-        // 优化层把它折叠成 `p + w`（漏 ×8）—— 常量偏移写错位 8 倍。
-        // 变量下标仍走 ADDR X（发射器 shl rcx,3 恒正确）。
-        // 判断常量：_opt 的 cval 机制在 lowering 期没有 —— 这里用
-        // 【重放一次】的办法不可靠，改为直接查节点是否字面量。
-        if nd.c > 0 && fc.nodes.get(nd.c).op == E_NUM {
-            let cw = fc.nodes.get(nd.c).a
-            let cw8 = _vnew(fc)
-            fc.vty.set(cw8, TY_INT)
-            _ir_emit(fc, OP_CONST, cw8, 0, 0, cw * 8)
-            _ir_emit(fc, OP_ADD, a, p, cw8, 0)
-        } else {
-            _ir_emit(fc, OP_ADDRX, a, p, w, 8)
-        }
-        _ir_emit(fc, OP_STORE, 0, a, v, 8)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_mem_store64(fc, nd)
     }
     if bn == "mem_load8" {
-        let p = _lower_expr(fc, nd.b)
-        let i = _lower_expr(fc, nd.c)
-        let a = _vnew(fc)
-        fc.vty.set(a, TY_INT)
-        _ir_emit(fc, OP_ADD, a, p, i, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_LOAD8, d, a, 0, 0)
-        return d
+        return _bi_lower_mem_load8(fc, nd)
     }
     if bn == "mem_store8" {
-        let p = _lower_expr(fc, nd.b)
-        let i = _lower_expr(fc, nd.c)
-        let v = _lower_expr(fc, nd.n)
-        let a = _vnew(fc)
-        fc.vty.set(a, TY_INT)
-        _ir_emit(fc, OP_ADD, a, p, i, 0)
-        _ir_emit(fc, OP_STORE8, 0, a, v, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_mem_store8(fc, nd)
     }
     if bn == "mem_copy" {
-        let dp = _lower_expr(fc, nd.b)
-        let sp = _lower_expr(fc, nd.c)
-        let n = _lower_expr(fc, nd.n)
-        _ir_emit(fc, OP_MEMCPYN, n, dp, sp, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_mem_copy(fc, nd)
     }
     // v4.232：`syscall(n, a0..a5)` —— Linux 裸系统调用（内联发射）。
     //
@@ -22010,146 +21903,25 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 只在 ELF 目标可用：Windows 用户态不能直接发 `syscall` 指令，
     // 编译期 fail-fast 而不是产出一个会崩的可执行文件。
     if bn == "syscall" {
-        if _cur_target() != 1 {
-            eprint("qlmc: syscall() 只在 Linux（--target elf）后端可用 ——")
-            eprint("       Windows 用户态不能直接发 syscall 指令，要调 Win32 请用 @ffi")
-            _die(2)
-        }
-        let av = _call_args(fc, nd)
-        if len(av) < 1 {
-            eprint("qlmc: syscall(n, a0..a5) 至少需要一个实参（调用号）")
-            _die(2)
-        }
-        if len(av) > 7 {
-            eprint("qlmc: syscall 最多 6 个实参（调用号 + 6 个参数）")
-            _die(2)
-        }
-        // 调用号：必须是**整型字面量**（E_NUM）。不做常量折叠 ——
-        // lowering 阶段还没有 cval 表（那是优化层的），而 syscall 的编号
-        // 本来就该是写死的常量；要求字面量能提前抓出笔误，也避免"折了半天
-        // 折不出来"的模糊诊断。
-        let nv = av.get(0)
-        let nnd = fc.nodes.get(nv)
-        if nnd.op != E_NUM {
-            eprint("qlmc: syscall 的调用号必须是整型字面量（内核在 rax 里读它）")
-            _die(2)
-        }
-        let num = nnd.a
-        // 预留 6 个帧内暂存槽（rdi/rsi/rdx/r10/r8/r9 的落脚点）。
-        //
-        // 为什么必须过栈：6 个实参可能本来住在后面要写的参数寄存器里，
-        // 直接逐个 `_to_reg` 会互相踩。先全落栈、再统一装，顺序就无关了。
-        let spill = _st_units(fc, 6)
-        // **长度先存进变量**：`while k < len(av)` 这种"条件里调 len()"在
-        // qlmc 上会崩（实测：`while` 回跳处 vec index out of bounds）——
-        // 疑似 `len()` 的返回值在循环体里有 vec 操作后被复用错了寄存器。
-        // 存进局部变量后行为正常。
-        let nargs = len(av)
-        let mut k = 1
-        while k < nargs {
-            // **`av` 里是 AST 节点 id，不是 vreg** —— 必须先 `_lower_expr`
-            // 求值。这一步漏掉就是 v4.232 的第一版：直接把节点 id 当 vreg
-            // 发给 OP_SYSARG，`fc.vend.set(a, i)` 立刻越界（实测 a=2 > len=2）。
-            let v = _lower_expr(fc, av.get(k))
-            // **槽号放 imm 高 16 位，不放 dst**：`dst` 在 IR 里的约定是
-            // "vreg 编号"，很多 pass（`_end_local` 的 `fc.vty.get(ins.dst)`、
-            // use/ndef 数组）会拿它当下标 —— 塞槽号（400+）会越界崩。
-            _ir_emit(fc, OP_SYSARG, 0, v, 0, (spill << 16) | (k - 1))
-            k = k + 1
-        }
-        // 缺的参数补 0（内核只看用得到的，但寄存器要填满以免读到垃圾）
-        while k <= 6 {
-            let z = _vnew(fc)
-            fc.vty.set(z, TY_INT)
-            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
-            _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | (k - 1))
-            k = k + 1
-        }
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        // imm = (槽号 << 16) | 调用号。调用号必须 < 65536（Linux 最大约 450）。
-        if num < 0 || num > 0xFFFF {
-            eprint("qlmc: syscall 的调用号超出范围（0..65535，得到 " + num.to_str() + "）")
-            _die(2)
-        }
-        _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
-        return d
+        return _bi_lower_syscall(fc, nd)
     }
     // v4.227：`mem_move(dst, src, n)` —— 重叠安全的反向批量拷贝。
     // 与 mem_copy 同形，只是发到 RT_MEMMOVE。
     if bn == "mem_move" {
-        let dp = _lower_expr(fc, nd.b)
-        let sp = _lower_expr(fc, nd.c)
-        let n = _lower_expr(fc, nd.n)
-        _ir_emit(fc, OP_MEMMOVEN, n, dp, sp, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_mem_move(fc, nd)
     }
     if bn == "mem_zero" {
-        let p = _lower_expr(fc, nd.b)
-        let n = _lower_expr(fc, nd.c)
-        _ir_emit(fc, OP_ZERON, 0, p, n, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _bi_lower_mem_zero(fc, nd)
     }
     if bn == "mem_cmp" {
-        let a = _lower_expr(fc, nd.b)
-        let b = _lower_expr(fc, nd.c)
-        let n = _lower_expr(fc, nd.n)
-        _ir_emit(fc, OP_ARG, 0, a, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, b, 0, 1)
-        _ir_emit(fc, OP_ARG, 0, n, 0, 2)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMCMP)
-        return d
+        return _bi_lower_mem_cmp(fc, nd)
     }
     // ---- 串 ----
     if bn == "cstr" {
-        // qlmc 的 str = [len][bytes][NUL]，值就是数据指针 → 恒等。
-        // （stage-0 那边会新分配一份，语义等价：调用方只读。）
-        let a = _lower_expr(fc, nd.b)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_MOV, d, a, 0, 0)
-        return d
+        return _bi_lower_cstr(fc, nd)
     }
     if bn == "chr" {
-        // chr(n) -> 1 字节的 str
-        let n = _lower_expr(fc, nd.b)
-        let sz = _vnew(fc)
-        fc.vty.set(sz, TY_INT)
-        _ir_emit(fc, OP_CONST, sz, 0, 0, 10)
-        _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
-        let q = _vnew(fc)
-        fc.vty.set(q, TY_INT)
-        _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
-        let a0 = _vnew(fc)
-        fc.vty.set(a0, TY_INT)
-        _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
-        let one = _vnew(fc)
-        fc.vty.set(one, TY_INT)
-        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-        _ir_emit(fc, OP_STORE, 0, a0, one, 8)
-        let a1 = _vnew(fc)
-        fc.vty.set(a1, TY_INT)
-        _ir_emit(fc, OP_ADDRF, a1, q, 0, 8)
-        _ir_emit(fc, OP_STORE8, 0, a1, n, 0)
-        let a2 = _vnew(fc)
-        fc.vty.set(a2, TY_INT)
-        _ir_emit(fc, OP_ADDRF, a2, a1, 0, 1)
-        let z = _vnew(fc)
-        fc.vty.set(z, TY_INT)
-        _ir_emit(fc, OP_CONST, z, 0, 0, 0)
-        _ir_emit(fc, OP_STORE8, 0, a2, z, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_STR)
-        _ir_emit(fc, OP_MOV, d, a1, 0, 0)
-        return d
+        return _bi_lower_chr(fc, nd)
     }
     if bn == "substr" {
         // v4.256：实现搬到 `_bi_substr`。
@@ -22160,29 +21932,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // ---- 数值转换（v2.38）：与 stage-0 一致，用**函数**形式 to_float(x) / to_int(x) ----
     if bn == "to_float" || bn == "to_f64" {
-        let v = _lower_expr(fc, nd.b)
-        if fc.vty.get(v) == TY_F64 {
-            return v
-        }
-        return _to_f64(fc, v)
+        return _bi_lower_to_float(fc, nd)
     }
     if bn == "to_int" {
-        let v = _lower_expr(fc, nd.b)
-        let vt = fc.vty.get(v)
-        if vt == TY_F64 {
-            let d = _vnew(fc)
-            fc.vty.set(d, TY_INT)
-            _ir_emit(fc, OP_FTOI, d, v, 0, 0)  // v2.47：内联 cvttsd2si
-            return d
-        }
-        if vt == TY_STR {
-            _ir_emit(fc, OP_ARG, 0, v, 0, 0)
-            let d = _vnew(fc)
-            fc.vty.set(d, TY_INT)
-            _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_STR2INT)
-            return d
-        }
-        return v
+        return _bi_lower_to_int(fc, nd)
     }
     // ---- 文件 / 时钟 ----
     // v4.99：cores() -> 可用 CPU 数。
@@ -22196,10 +21949,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 两个后端都走 `RT_NCORES`：例程由 `_gen_ncores_elf` / `_gen_ncores_pe`
     // 按 target 生成，`_target_of` 的负值门禁会兜住"漏生成"（v4.255）。
     if bn == "cores" {
-        let cr = _vnew(fc)
-        fc.vty.set(cr, TY_INT)
-        _ir_emit(fc, OP_CALLRT, cr, 0, 0, RT_NCORES)
-        return cr
+        return _bi_lower_cores(fc, nd)
     }
     // v3.46：thread_yield() -> 0（让出时间片）
     //
@@ -22207,67 +21957,14 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // thread_yield 是"让别的线程先跑"（µs 级、会切上下文）。
     // `std/net/reactor` 的退避等待靠它把 CPU 还回去。
     if bn == "thread_yield" {
-        // v4.235：ELF 侧走 `sched_yield`(24) 裸 syscall —— 以前这条路
-        // 无条件发 `CALLIAT I_YIELD`（Win32 SwitchToThread），而 ELF 的
-        // IAT 表里根本没有那个槽，跑起来就是 SIGSEGV。
-        if fc.target == 1 {
-            return _bi_thread_yield_elf(fc)
-        }
-        let yret = _vnew(fc)
-        fc.vty.set(yret, TY_INT)
-        _ir_emit(fc, OP_CALLIAT, yret, 0, 0, I_YIELD)
-        let yz = _vnew(fc)
-        fc.vty.set(yz, TY_INT)
-        _ir_emit(fc, OP_CONST, yz, 0, 0, 0)
-        return yz
+        return _bi_lower_thread_yield(fc, nd)
     }
     // v3.46：wall_ms() -> int（真实墙钟毫秒，Unix epoch）
     if bn == "wall_ms" {
         return _bi_wall_ms(fc)
     }
     if bn == "file_exists" {
-        // v4.233：ELF 侧走 `access(path, F_OK=0)` —— 0 = 存在。
-        //
-        // 以前这条路**没有 ELF 分支**，于是 Linux 上编出来的程序会去调
-        // Win32 的 GetFileAttributesA（一个不存在的 IAT 槽），跑起来就是
-        // SIGSEGV（v4.233 实测：`write_text` 之后跟一句 `file_exists`
-        // 立刻崩）。这是"统一核心"里典型的**隐式 PE 依赖**。
-        if fc.target == 1 {
-            let pv = _lower_expr(fc, nd.b)
-            let z1 = _const_v(fc, 0)
-            let z2 = _const_v(fc, 0)
-            let z3 = _const_v(fc, 0)
-            // `access` 返回的是**原始 syscall 值**（0 或 -errno），
-            // 而 `file_exists` 的契约是**布尔**（PE 版发的是 setne）。
-            // 不转换的话 Linux 上"文件不存在"会返回 -2（-ENOENT），
-            // 在 `if` 里是真值 —— 语义正好反过来。
-            let r = _elf_syscall(fc, 21, pv, _const_v(fc, 0), z1, z2)
-            let zero = _const_v(fc, 0)
-            let d = _vnew(fc)
-            fc.vty.set(d, TY_INT)
-            _ir_emit(fc, OP_CMP, d, r, zero, 0x94)     // sete
-            return d
-        }
-        // GetFileAttributesA 返回 DWORD，INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF。
-        // 64 位比较前先掩到 32 位，免得高 32 位的"未定义"把判断带偏。
-        let pv = _lower_expr(fc, nd.b)
-        _ir_emit(fc, OP_ARG, 0, pv, 0, 0)
-        let r = _vnew(fc)
-        fc.vty.set(r, TY_INT)
-        _ir_emit(fc, OP_CALLIAT, r, 0, 0, I_FILEATTR)
-        let mask = _vnew(fc)
-        fc.vty.set(mask, TY_INT)
-        _ir_emit(fc, OP_CONST, mask, 0, 0, 4294967295)
-        let m = _vnew(fc)
-        fc.vty.set(m, TY_INT)
-        _ir_emit(fc, OP_AND, m, r, mask, 0)
-        let bad = _vnew(fc)
-        fc.vty.set(bad, TY_INT)
-        _ir_emit(fc, OP_CONST, bad, 0, 0, 4294967295)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CMP, d, m, bad, 0x95)      // setne
-        return d
+        return _bi_lower_file_exists(fc, nd)
     }
     if bn == "now_ns" {
         // v3.94：ELF 后端用 `clock_gettime(CLOCK_MONOTONIC)` ——
@@ -22280,10 +21977,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         return _bi_now_ns_pe(fc)
     }
     if bn == "mem_str" {
-        // mem_str(p, n) -> 拷 n 字节并补 NUL 的 str
-        let p = _lower_expr(fc, nd.b)
-        let n = _lower_expr(fc, nd.c)
-        return _bi_mem_str(fc, p, n)
+        return _bi_lower_mem_str(fc, nd)
     }
     // v3.42：tcp_listen(port) -> fd
     //
@@ -22361,26 +22055,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 的全部工程能力"。配置解析要一个 TOML 子集解析器 + 文件 I/O，
     // 而它的唯一消费者就是这四个数字。等真有需求再做成 `-D key=value`。
     if bn == "net_config" {
-        let kd = _vnew(fc)
-        fc.vty.set(kd, TY_INT)
-        // key 必须是编译期常量：这里直接看节点的字面量
-        let mut kv = 0
-        if nd.b >= 0 {
-            let kn = fc.nodes.get(nd.b)
-            if kn.op == E_NUM {
-                kv = kn.a
-            }
-        }
-        if kv == 0 {
-            _ir_emit(fc, OP_CONST, kd, 0, 0, 1000000)     // max_conns
-        } else if kv == 1 {
-            _ir_emit(fc, OP_CONST, kd, 0, 0, 4096)        // recv_buffer
-        } else if kv == 2 {
-            _ir_emit(fc, OP_CONST, kd, 0, 0, 1)           // io_threads（0=auto → 1）
-        } else {
-            _ir_emit(fc, OP_CONST, kd, 0, 0, 1)           // tcp_nodelay
-        }
-        return kd
+        return _bi_lower_net_config(fc, nd)
     }
     // v3.47：sleep_ms(ms) -> 0（`Sleep`，阻塞当前线程）
     //
@@ -22391,15 +22066,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 钳位逻辑放在两个后端的 helper 里，不在这里做 —— `_lower_builtin`
     // 的帧贴着 416 槽上限（§4.1），多两个局部变量就编不过自己。
     if bn == "sleep_ms" {
-        let ms = _lower_expr(fc, nd.b)
-        // v4.235：ELF 侧走 `nanosleep`(35)。参数是一个 `timespec`
-        // （tv_sec:8 + tv_nsec:8），所以要在堆上开 16 字节再填。
-        // 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的
-        // IAT 表里没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
-        if fc.target == 1 {
-            return _bi_sleep_ms_elf(fc, ms)
-        }
-        return _bi_sleep_ms_pe(fc, ms)
+        return _bi_lower_sleep_ms(fc, nd)
     }
     // v3.47：mem_load_acq(addr) -> int / mem_store_rel(addr, v) -> 0
     //
@@ -22411,20 +22078,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 它们的价值是把「发布-订阅」的意图写进源码：`std/sync` 的解锁用
     // `mem_store_rel`，读者用 `mem_load_acq`，换架构时改内建即可。
     if bn == "mem_load_acq" {
-        let la = _lower_expr(fc, nd.b)
-        let lad = _vnew(fc)
-        fc.vty.set(lad, TY_INT)
-        _ir_emit(fc, OP_LOAD, lad, la, 0, 8)
-        return lad
+        return _bi_lower_mem_load_acq(fc, nd)
     }
     if bn == "mem_store_rel" {
-        let sa = _lower_expr(fc, nd.b)
-        let sv = _lower_expr(fc, nd.c)
-        _ir_emit(fc, OP_STORE, 0, sa, sv, 8)
-        let sd = _vnew(fc)
-        fc.vty.set(sd, TY_INT)
-        _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
-        return sd
+        return _bi_lower_mem_store_rel(fc, nd)
     }
     // v3.47：spin_hint() -> 0（`pause` 指令）
     //
@@ -22432,11 +22089,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // spin_hint 是"再等一会儿"（ns 级、不切线程），thread_yield 是
     // "让别的线程先跑"（µs 级、会切上下文）。
     if bn == "spin_hint" {
-        _ir_emit(fc, OP_SPIN, 0, 0, 0, 0)
-        let sz = _vnew(fc)
-        fc.vty.set(sz, TY_INT)
-        _ir_emit(fc, OP_CONST, sz, 0, 0, 0)
-        return sz
+        return _bi_lower_spin_hint(fc, nd)
     }
     // v3.47：atomic_add(addr, v) -> old / atomic_cas(addr, expect, new) -> old
     //
@@ -22445,32 +22098,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     //
     // 返回值是**旧值**，调用方比较判断成功与否 —— 与 stage-0 同口径。
     if bn == "atomic_add" {
-        let aa = _lower_expr(fc, nd.b)
-        let av = _lower_expr(fc, nd.c)
-        let aa2 = _pin(fc, aa)
-        let av2 = _pin(fc, av)
-        _ir_emit(fc, OP_ARG, 0, aa2, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, av2, 0, 1)
-        let ad = _vnew(fc)
-        fc.vty.set(ad, TY_INT)
-        _ir_emit(fc, OP_CALLRT, ad, 0, 0, RT_AADD)
-        return ad
+        return _bi_lower_atomic_add(fc, nd)
     }
     if bn == "atomic_cas" {
-        let ca = _lower_expr(fc, nd.b)
-        let ce = _lower_expr(fc, nd.c)
-        let cn = _lower_expr(fc, nd.n)
-        let ca2 = _pin(fc, ca)
-        let ce2 = _pin(fc, ce)
-        let cn2 = _pin(fc, cn)
-        // 约定：rcx = 地址、rdx = 新值、r8 = expect
-        _ir_emit(fc, OP_ARG, 0, ca2, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, cn2, 0, 1)
-        _ir_emit(fc, OP_ARG, 0, ce2, 0, 2)
-        let cd = _vnew(fc)
-        fc.vty.set(cd, TY_INT)
-        _ir_emit(fc, OP_CALLRT, cd, 0, 0, RT_ACAS)
-        return cd
+        return _bi_lower_atomic_cas(fc, nd)
     }
     // v3.54：tcp_connect(host, port) -> fd（收 §7.40 的 tcp_connect 缺口）
     //
@@ -22495,25 +22126,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // v3.49：udp_sendto / udp_sendto6（重做，用 irdump 的 IAT 符号名复核）
     if bn == "udp_sendto" {
-        let s0 = _lower_expr(fc, nd.b)
-        let s1 = _lower_expr(fc, nd.c)
-        let s2 = _lower_expr(fc, nd.n)
-        let s3 = _lower_expr(fc, nd.slot)
-        // v4.322：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
-        if _cur_target() == 1 {
-            return _bi_udp_sendto_elf(fc, s0, s1, s2, s3)
-        }
-        return _bi_udp_sendto(fc, s0, s1, s2, s3, 0)
+        return _bi_lower_udp_sendto(fc, nd)
     }
     if bn == "udp_sendto6" {
-        if _cur_target() == 1 {
-            return _fail_udp6_elf()
-        }
-        let t0 = _lower_expr(fc, nd.b)
-        let t1 = _lower_expr(fc, nd.c)
-        let t2 = _lower_expr(fc, nd.n)
-        let t3 = _lower_expr(fc, nd.slot)
-        return _bi_udp_sendto(fc, t0, t1, t2, t3, 1)
+        return _bi_lower_udp_sendto6(fc, nd)
     }
     // v3.44：UDP 三个内建（解 std/net/udp、udp6、dns 三个模块）
     if bn == "udp_open" {
@@ -22546,22 +22162,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // udp_recvfrom_to(fd, cap, ms) -> str（带接收超时）
     if bn == "udp_recvfrom_to" {
-        let r0 = _pin(fc, _lower_expr(fc, nd.b))
-        let r1 = _pin(fc, _lower_expr(fc, nd.c))
-        let r2 = _pin(fc, _lower_expr(fc, nd.n))
-        if _cur_target() == 1 {
-            return _bi_udp_recvfrom_to_elf(fc, r0, r1, r2)
-        }
-        return _bi_udp_recvfrom_to(fc, r0, r1, r2, 0)
+        return _bi_lower_udp_recvfrom_to(fc, nd)
     }
     if bn == "udp_recvfrom6_to" {
-        if _cur_target() == 1 {
-            return _fail_udp6_elf()
-        }
-        let q0 = _pin(fc, _lower_expr(fc, nd.b))
-        let q1 = _pin(fc, _lower_expr(fc, nd.c))
-        let q2 = _pin(fc, _lower_expr(fc, nd.n))
-        return _bi_udp_recvfrom_to(fc, q0, q1, q2, 1)
+        return _bi_lower_udp_recvfrom6_to(fc, nd)
     }
     // v3.44：tcp_listen6(port) -> fd（IPv6 双栈监听）
     if bn == "tcp_listen6" {
@@ -22580,20 +22184,13 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // Quelmara 的 str 值**本身就是数据指针**（长度在 p-8），所以零成本：
     // 直接返回操作数。用途是把 str 喂给 tcp_send_n 这类零拷贝内建。
     if bn == "str_ptr" {
-        let v = _lower_expr(fc, nd.b)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_MOV, d, v, 0, 0)
-        return d
+        return _bi_lower_str_ptr(fc, nd)
     }
     // v3.39：target_arch() -> int（编译期常量：1 = x86_64 / 2 = aarch64）
     // qlmc 只产 x86-64 PE，所以恒为 1。语言没有条件编译，这个内建的作用
     // 是让库层选对常量（syscall 编号同时取决于 OS 与架构）。
     if bn == "target_arch" {
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 1)
-        return d
+        return _bi_lower_target_arch(fc, nd)
     }
     // v4.234：target_os() -> int（**编译期常量**：1 = Linux / 2 = Windows）
     //
@@ -22626,114 +22223,42 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         return _bi_heap_reserved_mb(fc)
     }
     if bn == "heap_set_limit_mb" {
-        let nv = _lower_expr(fc, nd.b)
-        return _bi_heap_set_limit_mb(fc, nv)
+        return _bi_lower_heap_set_limit_mb(fc, nd)
     }
     // v3.38：mem_diff(p1, p2, n) -> int（首个不同字节的下标，全等返回 n）
     if bn == "mem_diff" {
-        let p1 = _lower_expr(fc, nd.b)
-        let p2 = _lower_expr(fc, nd.c)
-        let nv = _lower_expr(fc, nd.n)
-        _ir_emit(fc, OP_ARG, 0, p1, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, p2, 0, 1)
-        _ir_emit(fc, OP_ARG, 0, nv, 0, 2)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMDIFF)
-        return d
+        return _bi_lower_mem_diff(fc, nd)
     }
     // v3.38：mem_xchg(addr, val) -> int（原子交换，返回旧值）
     if bn == "mem_xchg" {
-        let a = _lower_expr(fc, nd.b)
-        let v = _lower_expr(fc, nd.c)
-        _ir_emit(fc, OP_ARG, 0, a, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, v, 0, 1)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMXCHG)
-        return d
+        return _bi_lower_mem_xchg(fc, nd)
     }
     // v3.37：mem_chr(p, n, byte) -> int（首个匹配字节的下标，找不到 -1）
     if bn == "mem_chr" {
-        let p = _lower_expr(fc, nd.b)
-        let n = _lower_expr(fc, nd.c)
-        let bv = _lower_expr(fc, nd.n)
-        _ir_emit(fc, OP_ARG, 0, p, 0, 0)
-        _ir_emit(fc, OP_ARG, 0, n, 0, 1)
-        _ir_emit(fc, OP_ARG, 0, bv, 0, 2)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMCHR)
-        return d
+        return _bi_lower_mem_chr(fc, nd)
     }
     // v3.37：str_from_mem(data, n) -> str
     // 与 mem_str(p, n) 语义完全相同（从内存区间拷 n 字节、补 NUL、
     // 带长度头）。stage-0 里两者是分开的内建，std/ 用 str_from_mem 更多。
     if bn == "str_from_mem" {
-        let p = _lower_expr(fc, nd.b)
-        let n = _lower_expr(fc, nd.c)
-        return _bi_mem_str(fc, p, n)
+        return _bi_lower_str_from_mem(fc, nd)
     }
     // v3.36：mem_load32(p, i) -> int（读第 i 个 4 字节，零扩展）
     // 与 mem_load64 同构，只是宽度 4。std/crc32 / crc64 用它。
     if bn == "mem_load32" {
-        // **第 2 个参数是字节偏移，不是 4 字节下标**（与 mem_load64 的
-        // "第 w 个字"不同！）。实测 stage-0：mem_load32(q,1) 读的是
-        // 从偏移 1 开始的 4 字节。这里必须与它一致，否则差分对不上。
-        let p = _lower_expr(fc, nd.b)
-        let o = _lower_expr(fc, nd.c)
-        let a = _vnew(fc)
-        fc.vty.set(a, TY_INT)
-        _ir_emit(fc, OP_ADD, a, p, o, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_LOAD, d, a, 0, 4)
-        return d
+        return _bi_lower_mem_load32(fc, nd)
     }
     // v3.36：str_alloc(n) -> str（分配长度 n 的可写空串，len 头写 0，末尾 NUL）
     //
     // 返回**数据指针**（str 值约定）。std/ 里 join / split / gzip 用它
     // 批量构造：先 alloc 再 mem_store8 填充，比逐字节 vec push 快得多。
     if bn == "str_alloc" {
-        let n = _lower_expr(fc, nd.b)
-        let nine = _vnew(fc)
-        fc.vty.set(nine, TY_INT)
-        _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
-        let sz = _vnew(fc)
-        fc.vty.set(sz, TY_INT)
-        _ir_emit(fc, OP_ADD, sz, n, nine, 0)
-        _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
-        let q = _vnew(fc)
-        fc.vty.set(q, TY_INT)
-        _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
-        let a0 = _vnew(fc)
-        fc.vty.set(a0, TY_INT)
-        _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
-        _ir_emit(fc, OP_STORE, 0, a0, n, 8)          // 长度头 = n（不是 0）
-        let dstp = _vnew(fc)
-        fc.vty.set(dstp, TY_INT)
-        _ir_emit(fc, OP_ADDRF, dstp, q, 0, 8)
-        let endp = _vnew(fc)
-        fc.vty.set(endp, TY_INT)
-        _ir_emit(fc, OP_ADD, endp, dstp, n, 0)
-        let z = _vnew(fc)
-        fc.vty.set(z, TY_INT)
-        _ir_emit(fc, OP_CONST, z, 0, 0, 0)
-        _ir_emit(fc, OP_STORE8, 0, endp, z, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_STR)
-        _ir_emit(fc, OP_MOV, d, dstp, 0, 0)
-        return d
+        return _bi_lower_str_alloc(fc, nd)
     }
     // v3.36：mem_ptr(p, off) -> int（纯指针算术，返回值不带任何标记）
     // std/ 里 4 个模块用它做指针偏移。stage-0 的语义就是 p + off。
     if bn == "mem_ptr" {
-        let p = _lower_expr(fc, nd.b)
-        let o = _lower_expr(fc, nd.c)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_ADD, d, p, o, 0)
-        return d
+        return _bi_lower_mem_ptr(fc, nd)
     }
     // v3.36：static_word(i) -> int（进程级静态字区第 i 个槽的地址）
     //
@@ -22743,42 +22268,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     //
     // 地址 = &bss[STATICW_BSS_OFF] + i*8。用 LEA rip 相对 + FK_BSS 重定位。
     if bn == "static_word" {
-        // v4.161：**字面量下标做编译期越界检查**（对齐 stage-0 的 v3.23）。
-        //
-        // stage-0 在 `qlm_native.py` 里对 `static_word(<字面量>)` 检查
-        // `0 <= i < STATIC_SLOTS`，越界直接报语法错。qlmc 一直没有这条，
-        // 于是同一份源码在 qlmc 下会**静默**算出 `&bss[32] + i*8`——
-        // 越界时写到静态区之外，踩别的全局数据或直接崩。
-        //
-        // 这个检查是 v3.22 那次"测试夹具借用 120–123 槽位把程序搞崩"之后
-        // 专门加的（stage-0 注释里写着"以前越界是**静默**的"）。两个编译器
-        // 在"能不能编过"上必须同口径，否则差分测试会漏掉真实的静默越界。
-        //
-        // 与 `_xmm_slot` 同一手法：只认 `E_NUM` 字面量，运行期变量放行
-        // （静态判不了，与 stage-0 一致）。
-        if nd.b >= 0 {
-            let ic = fc.nodes.get(nd.b)
-            if ic.op == E_NUM && (ic.a < 0 || ic.a >= STATIC_SLOTS) {
-                eprint("qlmc: static_word(" + ic.a.to_str() + ") 越界：槽位下标必须在 " +
-                       "0.." + (STATIC_SLOTS - 1).to_str() + " 之间（共 " +
-                       STATIC_SLOTS.to_str() + " 个槽位）")
-                _die(2)
-            }
-        }
-        let i = _lower_expr(fc, nd.b)
-        let base = _vnew(fc)
-        fc.vty.set(base, TY_INT)
-        _ir_emit(fc, OP_BSSADDR, base, 0, 0, STATICW_BSS_OFF)
-        let eight = _vnew(fc)
-        fc.vty.set(eight, TY_INT)
-        _ir_emit(fc, OP_CONST, eight, 0, 0, 8)
-        let off = _vnew(fc)
-        fc.vty.set(off, TY_INT)
-        _ir_emit(fc, OP_MUL, off, i, eight, 0)
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_ADD, d, base, off, 0)
-        return d
+        return _bi_lower_static_word(fc, nd)
     }
     // v3.36：str_from_bytes(v: vec[int]) -> str
     //
@@ -22791,67 +22281,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 末尾补 NUL。与 _bi_mem_str 的布局一致（[len][bytes][NUL]），
     // 但数据源是 vec 槽而不是连续字节，所以不能直接复用。
     if bn == "str_from_bytes" {
-        // v3.36：str_from_bytes(v: vec[int]) -> str
-        //
-        // **签名**：收的是**一个 vec[int]**（不是 (p, n)），每个元素占
-        // 8 字节槽、只取**低字节**拼成串（见 qlm_native.py 的
-        // __str_from_bytes）。std/ 里有 17 个模块用它，是 qlmc 编 std/
-        // 失败的第一大原因。
-        //
-        // 布局与 _bi_mem_str 一致：[len][bytes][NUL]，返回数据指针。
-        let v = _lower_expr(fc, nd.b)
-        let vn = _vec_field(fc, v, 8)                 // vec 长度在 +8
-        let vp = _vec_field(fc, v, 0)                 // 数据指针在 +0
-        let nine = _vnew(fc)
-        fc.vty.set(nine, TY_INT)
-        _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
-        let sz = _vnew(fc)
-        fc.vty.set(sz, TY_INT)
-        _ir_emit(fc, OP_ADD, sz, vn, nine, 0)
-        _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
-        let q = _vnew(fc)
-        fc.vty.set(q, TY_INT)
-        _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
-        let a0 = _vnew(fc)
-        fc.vty.set(a0, TY_INT)
-        _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
-        _ir_emit(fc, OP_STORE, 0, a0, vn, 8)
-        let dstp = _vnew(fc)
-        fc.vty.set(dstp, TY_INT)
-        _ir_emit(fc, OP_ADDRF, dstp, q, 0, 8)
-        // 逐元素：i < n；取槽的低字节写进 dstp+i
-        let i = _vnew(fc)
-        fc.vty.set(i, TY_INT)
-        _ir_emit(fc, OP_CONST, i, 0, 0, 0)
-        let ltop = _newlab(fc.labs)
-        let ldone = _newlab(fc.labs)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
-        _ir_emit(fc, OP_JCMP, 0x8D, i, vn, ldone)     // jge .done
-        let bv = _vnew(fc)
-        fc.vty.set(bv, TY_INT)
-        _ir_emit(fc, OP_LOAD8X, bv, vp, i, 0)         // [vp + i*8] 的低字节
-        let da = _vnew(fc)
-        fc.vty.set(da, TY_INT)
-        _ir_emit(fc, OP_ADD, da, dstp, i, 0)
-        _ir_emit(fc, OP_STORE8, 0, da, bv, 0)
-        let one = _vnew(fc)
-        fc.vty.set(one, TY_INT)
-        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-        _ir_emit(fc, OP_ADD, i, i, one, 0)
-        _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
-        // 末尾 NUL
-        let endp = _vnew(fc)
-        fc.vty.set(endp, TY_INT)
-        _ir_emit(fc, OP_ADD, endp, dstp, vn, 0)
-        let zz = _vnew(fc)
-        fc.vty.set(zz, TY_INT)
-        _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
-        _ir_emit(fc, OP_STORE8, 0, endp, zz, 0)
-        let dd = _vnew(fc)
-        fc.vty.set(dd, TY_STR)
-        _ir_emit(fc, OP_MOV, dd, dstp, 0, 0)
-        return dd
+        return _bi_lower_str_from_bytes(fc, nd)
     }
     return -1
 }
@@ -22862,6 +22292,800 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
 ///
 /// 槽号必须是**字面量**（0..15）—— 它是编译期常量，直接进 `imm`。
 /// 运行期算出来的槽号没有意义：XMM 寄存器是物理的，不是数组。
+// ---------------------------------------------------------------------------
+// 帧槽提取：`_lower_builtin` 里**带局部变量**的分支体逐字搬到这里。
+//
+// 为什么：`Quelmara` 的帧分配（`_st_units`）每个局部变量/临时占一格且不跨
+// 作用域复用，`_lower_builtin` 这些分支的 181 个局部把帧顶到 410/416 槽。
+// 搬出后分派链只剩名字判断（零局部、零槽），新增内建不再吃主函数帧。
+// **分支体逐字未改**（只重缩进），`_lower_expr` / `_vnew` 的调用次序与原
+// 来完全一致 —— 这是产物逐字节等价的前提（见 08-handoff §4.1）。
+// ---------------------------------------------------------------------------
+
+/// `eprint` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_eprint(fc: FnCtx, nd: Node) -> int {
+    let a = _lower_expr(fc, nd.b)
+    _ir_emit(fc, OP_ARG, 0, a, 0, 0)
+    _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `args` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_args(fc: FnCtx, nd: Node) -> int {
+    if nd.b >= 0 {
+        eprint("qlmc: args() 不接受实参")
+        _die(2)
+    }
+    // 按名字查 `_qlm_args_impl` 的函数序号（`_name_id` 要 P，
+    // 这里只有 FnCtx，所以直接扫 `fc.names` —— 与 `_name_id_ro` 同构）
+    let mut aimpl = -1
+    let mut want = "_qlm_args_impl"
+    if fc.target == 1 {
+        want = "_qlm_args_elf"
+    }
+    let mut ni = 0
+    while ni < len(fc.names) {
+        if fc.names.get(ni) == want {
+            aimpl = ni
+        }
+        ni = ni + 1
+    }
+    if aimpl < 0 {
+        eprint("qlmc: 内部错误：args 预置实现缺失")
+        _die(2)
+    }
+    let fi = _fn_index(fc, aimpl)
+    if fi < 0 {
+        eprint("qlmc: 内部错误：args 预置实现未注册为函数")
+        _die(2)
+    }
+    // v4.302（§7.52）：走 `_bi_args`（单独函数，理由见那里：
+    // `_lower_builtin` 贴着 416 槽上限，不能在这里加局部变量）。
+    return _bi_args(fc, fi)
+}
+
+/// `mem_alloc` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_alloc(fc: FnCtx, nd: Node) -> int {
+    let n = _lower_expr(fc, nd.b)
+    _ir_emit(fc, OP_ARG, 0, n, 0, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_ALLOC)
+    return d
+}
+
+/// `mem_load64` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_load64(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let w = _lower_expr(fc, nd.c)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    // v4.51：常量下标 lowering 端换算字节（同 mem_store64）
+    if nd.c > 0 && fc.nodes.get(nd.c).op == E_NUM {
+        let cw = fc.nodes.get(nd.c).a
+        let cw8 = _vnew(fc)
+        fc.vty.set(cw8, TY_INT)
+        _ir_emit(fc, OP_CONST, cw8, 0, 0, cw * 8)
+        _ir_emit(fc, OP_ADD, a, p, cw8, 0)
+    } else {
+        _ir_emit(fc, OP_ADDRX, a, p, w, 8)
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, a, 0, 8)
+    return d
+}
+
+/// `mem_store64` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_store64(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let w = _lower_expr(fc, nd.c)
+    let v = _lower_expr(fc, nd.n)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    // v4.51：**常量下标在 lowering 端换算成字节**。
+    // 语义是槽索引（×8，同 stage-0 的 mem_store64(p,w) 注释与
+    // docs/02-language.md L1261）。此前把常量 w 交给 ADDR X，
+    // 优化层把它折叠成 `p + w`（漏 ×8）—— 常量偏移写错位 8 倍。
+    // 变量下标仍走 ADDR X（发射器 shl rcx,3 恒正确）。
+    // 判断常量：_opt 的 cval 机制在 lowering 期没有 —— 这里用
+    // 【重放一次】的办法不可靠，改为直接查节点是否字面量。
+    if nd.c > 0 && fc.nodes.get(nd.c).op == E_NUM {
+        let cw = fc.nodes.get(nd.c).a
+        let cw8 = _vnew(fc)
+        fc.vty.set(cw8, TY_INT)
+        _ir_emit(fc, OP_CONST, cw8, 0, 0, cw * 8)
+        _ir_emit(fc, OP_ADD, a, p, cw8, 0)
+    } else {
+        _ir_emit(fc, OP_ADDRX, a, p, w, 8)
+    }
+    _ir_emit(fc, OP_STORE, 0, a, v, 8)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `mem_load8` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_load8(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let i = _lower_expr(fc, nd.c)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_ADD, a, p, i, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD8, d, a, 0, 0)
+    return d
+}
+
+/// `mem_store8` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_store8(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let i = _lower_expr(fc, nd.c)
+    let v = _lower_expr(fc, nd.n)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_ADD, a, p, i, 0)
+    _ir_emit(fc, OP_STORE8, 0, a, v, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `mem_copy` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_copy(fc: FnCtx, nd: Node) -> int {
+    let dp = _lower_expr(fc, nd.b)
+    let sp = _lower_expr(fc, nd.c)
+    let n = _lower_expr(fc, nd.n)
+    _ir_emit(fc, OP_MEMCPYN, n, dp, sp, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `syscall` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_syscall(fc: FnCtx, nd: Node) -> int {
+    if _cur_target() != 1 {
+        eprint("qlmc: syscall() 只在 Linux（--target elf）后端可用 ——")
+        eprint("       Windows 用户态不能直接发 syscall 指令，要调 Win32 请用 @ffi")
+        _die(2)
+    }
+    let av = _call_args(fc, nd)
+    if len(av) < 1 {
+        eprint("qlmc: syscall(n, a0..a5) 至少需要一个实参（调用号）")
+        _die(2)
+    }
+    if len(av) > 7 {
+        eprint("qlmc: syscall 最多 6 个实参（调用号 + 6 个参数）")
+        _die(2)
+    }
+    // 调用号：必须是**整型字面量**（E_NUM）。不做常量折叠 ——
+    // lowering 阶段还没有 cval 表（那是优化层的），而 syscall 的编号
+    // 本来就该是写死的常量；要求字面量能提前抓出笔误，也避免"折了半天
+    // 折不出来"的模糊诊断。
+    let nv = av.get(0)
+    let nnd = fc.nodes.get(nv)
+    if nnd.op != E_NUM {
+        eprint("qlmc: syscall 的调用号必须是整型字面量（内核在 rax 里读它）")
+        _die(2)
+    }
+    let num = nnd.a
+    // 预留 6 个帧内暂存槽（rdi/rsi/rdx/r10/r8/r9 的落脚点）。
+    //
+    // 为什么必须过栈：6 个实参可能本来住在后面要写的参数寄存器里，
+    // 直接逐个 `_to_reg` 会互相踩。先全落栈、再统一装，顺序就无关了。
+    let spill = _st_units(fc, 6)
+    // **长度先存进变量**：`while k < len(av)` 这种"条件里调 len()"在
+    // qlmc 上会崩（实测：`while` 回跳处 vec index out of bounds）——
+    // 疑似 `len()` 的返回值在循环体里有 vec 操作后被复用错了寄存器。
+    // 存进局部变量后行为正常。
+    let nargs = len(av)
+    let mut k = 1
+    while k < nargs {
+        // **`av` 里是 AST 节点 id，不是 vreg** —— 必须先 `_lower_expr`
+        // 求值。这一步漏掉就是 v4.232 的第一版：直接把节点 id 当 vreg
+        // 发给 OP_SYSARG，`fc.vend.set(a, i)` 立刻越界（实测 a=2 > len=2）。
+        let v = _lower_expr(fc, av.get(k))
+        // **槽号放 imm 高 16 位，不放 dst**：`dst` 在 IR 里的约定是
+        // "vreg 编号"，很多 pass（`_end_local` 的 `fc.vty.get(ins.dst)`、
+        // use/ndef 数组）会拿它当下标 —— 塞槽号（400+）会越界崩。
+        _ir_emit(fc, OP_SYSARG, 0, v, 0, (spill << 16) | (k - 1))
+        k = k + 1
+    }
+    // 缺的参数补 0（内核只看用得到的，但寄存器要填满以免读到垃圾）
+    while k <= 6 {
+        let z = _vnew(fc)
+        fc.vty.set(z, TY_INT)
+        _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+        _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | (k - 1))
+        k = k + 1
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    // imm = (槽号 << 16) | 调用号。调用号必须 < 65536（Linux 最大约 450）。
+    if num < 0 || num > 0xFFFF {
+        eprint("qlmc: syscall 的调用号超出范围（0..65535，得到 " + num.to_str() + "）")
+        _die(2)
+    }
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    return d
+}
+
+/// `mem_move` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_move(fc: FnCtx, nd: Node) -> int {
+    let dp = _lower_expr(fc, nd.b)
+    let sp = _lower_expr(fc, nd.c)
+    let n = _lower_expr(fc, nd.n)
+    _ir_emit(fc, OP_MEMMOVEN, n, dp, sp, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `mem_zero` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_zero(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let n = _lower_expr(fc, nd.c)
+    _ir_emit(fc, OP_ZERON, 0, p, n, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `mem_cmp` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_cmp(fc: FnCtx, nd: Node) -> int {
+    let a = _lower_expr(fc, nd.b)
+    let b = _lower_expr(fc, nd.c)
+    let n = _lower_expr(fc, nd.n)
+    _ir_emit(fc, OP_ARG, 0, a, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, b, 0, 1)
+    _ir_emit(fc, OP_ARG, 0, n, 0, 2)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMCMP)
+    return d
+}
+
+/// `cstr` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_cstr(fc: FnCtx, nd: Node) -> int {
+    // qlmc 的 str = [len][bytes][NUL]，值就是数据指针 → 恒等。
+    // （stage-0 那边会新分配一份，语义等价：调用方只读。）
+    let a = _lower_expr(fc, nd.b)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_MOV, d, a, 0, 0)
+    return d
+}
+
+/// `chr` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_chr(fc: FnCtx, nd: Node) -> int {
+    // chr(n) -> 1 字节的 str
+    let n = _lower_expr(fc, nd.b)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_CONST, sz, 0, 0, 10)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let q = _vnew(fc)
+    fc.vty.set(q, TY_INT)
+    _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    _ir_emit(fc, OP_STORE, 0, a0, one, 8)
+    let a1 = _vnew(fc)
+    fc.vty.set(a1, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a1, q, 0, 8)
+    _ir_emit(fc, OP_STORE8, 0, a1, n, 0)
+    let a2 = _vnew(fc)
+    fc.vty.set(a2, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a2, a1, 0, 1)
+    let z = _vnew(fc)
+    fc.vty.set(z, TY_INT)
+    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+    _ir_emit(fc, OP_STORE8, 0, a2, z, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_STR)
+    _ir_emit(fc, OP_MOV, d, a1, 0, 0)
+    return d
+}
+
+/// `to_float` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_to_float(fc: FnCtx, nd: Node) -> int {
+    let v = _lower_expr(fc, nd.b)
+    if fc.vty.get(v) == TY_F64 {
+        return v
+    }
+    return _to_f64(fc, v)
+}
+
+/// `to_int` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_to_int(fc: FnCtx, nd: Node) -> int {
+    let v = _lower_expr(fc, nd.b)
+    let vt = fc.vty.get(v)
+    if vt == TY_F64 {
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        _ir_emit(fc, OP_FTOI, d, v, 0, 0)  // v2.47：内联 cvttsd2si
+        return d
+    }
+    if vt == TY_STR {
+        _ir_emit(fc, OP_ARG, 0, v, 0, 0)
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_STR2INT)
+        return d
+    }
+    return v
+}
+
+/// `cores` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_cores(fc: FnCtx, nd: Node) -> int {
+    let cr = _vnew(fc)
+    fc.vty.set(cr, TY_INT)
+    _ir_emit(fc, OP_CALLRT, cr, 0, 0, RT_NCORES)
+    return cr
+}
+
+/// `thread_yield` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_thread_yield(fc: FnCtx, nd: Node) -> int {
+    // v4.235：ELF 侧走 `sched_yield`(24) 裸 syscall —— 以前这条路
+    // 无条件发 `CALLIAT I_YIELD`（Win32 SwitchToThread），而 ELF 的
+    // IAT 表里根本没有那个槽，跑起来就是 SIGSEGV。
+    if fc.target == 1 {
+        return _bi_thread_yield_elf(fc)
+    }
+    let yret = _vnew(fc)
+    fc.vty.set(yret, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, yret, 0, 0, I_YIELD)
+    let yz = _vnew(fc)
+    fc.vty.set(yz, TY_INT)
+    _ir_emit(fc, OP_CONST, yz, 0, 0, 0)
+    return yz
+}
+
+/// `file_exists` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_file_exists(fc: FnCtx, nd: Node) -> int {
+    // v4.233：ELF 侧走 `access(path, F_OK=0)` —— 0 = 存在。
+    //
+    // 以前这条路**没有 ELF 分支**，于是 Linux 上编出来的程序会去调
+    // Win32 的 GetFileAttributesA（一个不存在的 IAT 槽），跑起来就是
+    // SIGSEGV（v4.233 实测：`write_text` 之后跟一句 `file_exists`
+    // 立刻崩）。这是"统一核心"里典型的**隐式 PE 依赖**。
+    if fc.target == 1 {
+        let pv = _lower_expr(fc, nd.b)
+        let z1 = _const_v(fc, 0)
+        let z2 = _const_v(fc, 0)
+        let z3 = _const_v(fc, 0)
+        // `access` 返回的是**原始 syscall 值**（0 或 -errno），
+        // 而 `file_exists` 的契约是**布尔**（PE 版发的是 setne）。
+        // 不转换的话 Linux 上"文件不存在"会返回 -2（-ENOENT），
+        // 在 `if` 里是真值 —— 语义正好反过来。
+        let r = _elf_syscall(fc, 21, pv, _const_v(fc, 0), z1, z2)
+        let zero = _const_v(fc, 0)
+        let d = _vnew(fc)
+        fc.vty.set(d, TY_INT)
+        _ir_emit(fc, OP_CMP, d, r, zero, 0x94)     // sete
+        return d
+    }
+    // GetFileAttributesA 返回 DWORD，INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF。
+    // 64 位比较前先掩到 32 位，免得高 32 位的"未定义"把判断带偏。
+    let pv = _lower_expr(fc, nd.b)
+    _ir_emit(fc, OP_ARG, 0, pv, 0, 0)
+    let r = _vnew(fc)
+    fc.vty.set(r, TY_INT)
+    _ir_emit(fc, OP_CALLIAT, r, 0, 0, I_FILEATTR)
+    let mask = _vnew(fc)
+    fc.vty.set(mask, TY_INT)
+    _ir_emit(fc, OP_CONST, mask, 0, 0, 4294967295)
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_AND, m, r, mask, 0)
+    let bad = _vnew(fc)
+    fc.vty.set(bad, TY_INT)
+    _ir_emit(fc, OP_CONST, bad, 0, 0, 4294967295)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CMP, d, m, bad, 0x95)      // setne
+    return d
+}
+
+/// `mem_str` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_str(fc: FnCtx, nd: Node) -> int {
+    // mem_str(p, n) -> 拷 n 字节并补 NUL 的 str
+    let p = _lower_expr(fc, nd.b)
+    let n = _lower_expr(fc, nd.c)
+    return _bi_mem_str(fc, p, n)
+}
+
+/// `net_config` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_net_config(fc: FnCtx, nd: Node) -> int {
+    let kd = _vnew(fc)
+    fc.vty.set(kd, TY_INT)
+    // key 必须是编译期常量：这里直接看节点的字面量
+    let mut kv = 0
+    if nd.b >= 0 {
+        let kn = fc.nodes.get(nd.b)
+        if kn.op == E_NUM {
+            kv = kn.a
+        }
+    }
+    if kv == 0 {
+        _ir_emit(fc, OP_CONST, kd, 0, 0, 1000000)     // max_conns
+    } else if kv == 1 {
+        _ir_emit(fc, OP_CONST, kd, 0, 0, 4096)        // recv_buffer
+    } else if kv == 2 {
+        _ir_emit(fc, OP_CONST, kd, 0, 0, 1)           // io_threads（0=auto → 1）
+    } else {
+        _ir_emit(fc, OP_CONST, kd, 0, 0, 1)           // tcp_nodelay
+    }
+    return kd
+}
+
+/// `sleep_ms` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_sleep_ms(fc: FnCtx, nd: Node) -> int {
+    let ms = _lower_expr(fc, nd.b)
+    // v4.235：ELF 侧走 `nanosleep`(35)。参数是一个 `timespec`
+    // （tv_sec:8 + tv_nsec:8），所以要在堆上开 16 字节再填。
+    // 以前这条路无条件发 `CALLIAT I_SLEEP`（Win32 Sleep），ELF 的
+    // IAT 表里没有那个槽 —— Linux 上 `sleep_ms(10)` 直接 SIGSEGV。
+    if fc.target == 1 {
+        return _bi_sleep_ms_elf(fc, ms)
+    }
+    return _bi_sleep_ms_pe(fc, ms)
+}
+
+/// `mem_load_acq` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_load_acq(fc: FnCtx, nd: Node) -> int {
+    let la = _lower_expr(fc, nd.b)
+    let lad = _vnew(fc)
+    fc.vty.set(lad, TY_INT)
+    _ir_emit(fc, OP_LOAD, lad, la, 0, 8)
+    return lad
+}
+
+/// `mem_store_rel` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_store_rel(fc: FnCtx, nd: Node) -> int {
+    let sa = _lower_expr(fc, nd.b)
+    let sv = _lower_expr(fc, nd.c)
+    _ir_emit(fc, OP_STORE, 0, sa, sv, 8)
+    let sd = _vnew(fc)
+    fc.vty.set(sd, TY_INT)
+    _ir_emit(fc, OP_CONST, sd, 0, 0, 0)
+    return sd
+}
+
+/// `spin_hint` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_spin_hint(fc: FnCtx, nd: Node) -> int {
+    _ir_emit(fc, OP_SPIN, 0, 0, 0, 0)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_CONST, sz, 0, 0, 0)
+    return sz
+}
+
+/// `atomic_add` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_atomic_add(fc: FnCtx, nd: Node) -> int {
+    let aa = _lower_expr(fc, nd.b)
+    let av = _lower_expr(fc, nd.c)
+    let aa2 = _pin(fc, aa)
+    let av2 = _pin(fc, av)
+    _ir_emit(fc, OP_ARG, 0, aa2, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, av2, 0, 1)
+    let ad = _vnew(fc)
+    fc.vty.set(ad, TY_INT)
+    _ir_emit(fc, OP_CALLRT, ad, 0, 0, RT_AADD)
+    return ad
+}
+
+/// `atomic_cas` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_atomic_cas(fc: FnCtx, nd: Node) -> int {
+    let ca = _lower_expr(fc, nd.b)
+    let ce = _lower_expr(fc, nd.c)
+    let cn = _lower_expr(fc, nd.n)
+    let ca2 = _pin(fc, ca)
+    let ce2 = _pin(fc, ce)
+    let cn2 = _pin(fc, cn)
+    // 约定：rcx = 地址、rdx = 新值、r8 = expect
+    _ir_emit(fc, OP_ARG, 0, ca2, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, cn2, 0, 1)
+    _ir_emit(fc, OP_ARG, 0, ce2, 0, 2)
+    let cd = _vnew(fc)
+    fc.vty.set(cd, TY_INT)
+    _ir_emit(fc, OP_CALLRT, cd, 0, 0, RT_ACAS)
+    return cd
+}
+
+/// `udp_sendto` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_udp_sendto(fc: FnCtx, nd: Node) -> int {
+    let s0 = _lower_expr(fc, nd.b)
+    let s1 = _lower_expr(fc, nd.c)
+    let s2 = _lower_expr(fc, nd.n)
+    let s3 = _lower_expr(fc, nd.slot)
+    // v4.322：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
+    if _cur_target() == 1 {
+        return _bi_udp_sendto_elf(fc, s0, s1, s2, s3)
+    }
+    return _bi_udp_sendto(fc, s0, s1, s2, s3, 0)
+}
+
+/// `udp_sendto6` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_udp_sendto6(fc: FnCtx, nd: Node) -> int {
+    if _cur_target() == 1 {
+        return _fail_udp6_elf()
+    }
+    let t0 = _lower_expr(fc, nd.b)
+    let t1 = _lower_expr(fc, nd.c)
+    let t2 = _lower_expr(fc, nd.n)
+    let t3 = _lower_expr(fc, nd.slot)
+    return _bi_udp_sendto(fc, t0, t1, t2, t3, 1)
+}
+
+/// `udp_recvfrom_to` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_udp_recvfrom_to(fc: FnCtx, nd: Node) -> int {
+    let r0 = _pin(fc, _lower_expr(fc, nd.b))
+    let r1 = _pin(fc, _lower_expr(fc, nd.c))
+    let r2 = _pin(fc, _lower_expr(fc, nd.n))
+    if _cur_target() == 1 {
+        return _bi_udp_recvfrom_to_elf(fc, r0, r1, r2)
+    }
+    return _bi_udp_recvfrom_to(fc, r0, r1, r2, 0)
+}
+
+/// `udp_recvfrom6_to` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_udp_recvfrom6_to(fc: FnCtx, nd: Node) -> int {
+    if _cur_target() == 1 {
+        return _fail_udp6_elf()
+    }
+    let q0 = _pin(fc, _lower_expr(fc, nd.b))
+    let q1 = _pin(fc, _lower_expr(fc, nd.c))
+    let q2 = _pin(fc, _lower_expr(fc, nd.n))
+    return _bi_udp_recvfrom_to(fc, q0, q1, q2, 1)
+}
+
+/// `str_ptr` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_str_ptr(fc: FnCtx, nd: Node) -> int {
+    let v = _lower_expr(fc, nd.b)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_MOV, d, v, 0, 0)
+    return d
+}
+
+/// `target_arch` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_target_arch(fc: FnCtx, nd: Node) -> int {
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 1)
+    return d
+}
+
+/// `heap_set_limit_mb` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_heap_set_limit_mb(fc: FnCtx, nd: Node) -> int {
+    let nv = _lower_expr(fc, nd.b)
+    return _bi_heap_set_limit_mb(fc, nv)
+}
+
+/// `mem_diff` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_diff(fc: FnCtx, nd: Node) -> int {
+    let p1 = _lower_expr(fc, nd.b)
+    let p2 = _lower_expr(fc, nd.c)
+    let nv = _lower_expr(fc, nd.n)
+    _ir_emit(fc, OP_ARG, 0, p1, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, p2, 0, 1)
+    _ir_emit(fc, OP_ARG, 0, nv, 0, 2)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMDIFF)
+    return d
+}
+
+/// `mem_xchg` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_xchg(fc: FnCtx, nd: Node) -> int {
+    let a = _lower_expr(fc, nd.b)
+    let v = _lower_expr(fc, nd.c)
+    _ir_emit(fc, OP_ARG, 0, a, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, v, 0, 1)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMXCHG)
+    return d
+}
+
+/// `mem_chr` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_chr(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let n = _lower_expr(fc, nd.c)
+    let bv = _lower_expr(fc, nd.n)
+    _ir_emit(fc, OP_ARG, 0, p, 0, 0)
+    _ir_emit(fc, OP_ARG, 0, n, 0, 1)
+    _ir_emit(fc, OP_ARG, 0, bv, 0, 2)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_MEMCHR)
+    return d
+}
+
+/// `str_from_mem` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_str_from_mem(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let n = _lower_expr(fc, nd.c)
+    return _bi_mem_str(fc, p, n)
+}
+
+/// `mem_load32` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_load32(fc: FnCtx, nd: Node) -> int {
+    // **第 2 个参数是字节偏移，不是 4 字节下标**（与 mem_load64 的
+    // "第 w 个字"不同！）。实测 stage-0：mem_load32(q,1) 读的是
+    // 从偏移 1 开始的 4 字节。这里必须与它一致，否则差分对不上。
+    let p = _lower_expr(fc, nd.b)
+    let o = _lower_expr(fc, nd.c)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_ADD, a, p, o, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, a, 0, 4)
+    return d
+}
+
+/// `str_alloc` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_str_alloc(fc: FnCtx, nd: Node) -> int {
+    let n = _lower_expr(fc, nd.b)
+    let nine = _vnew(fc)
+    fc.vty.set(nine, TY_INT)
+    _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_ADD, sz, n, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let q = _vnew(fc)
+    fc.vty.set(q, TY_INT)
+    _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, n, 8)          // 长度头 = n（不是 0）
+    let dstp = _vnew(fc)
+    fc.vty.set(dstp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, dstp, q, 0, 8)
+    let endp = _vnew(fc)
+    fc.vty.set(endp, TY_INT)
+    _ir_emit(fc, OP_ADD, endp, dstp, n, 0)
+    let z = _vnew(fc)
+    fc.vty.set(z, TY_INT)
+    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+    _ir_emit(fc, OP_STORE8, 0, endp, z, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_STR)
+    _ir_emit(fc, OP_MOV, d, dstp, 0, 0)
+    return d
+}
+
+/// `mem_ptr` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_mem_ptr(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    let o = _lower_expr(fc, nd.c)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_ADD, d, p, o, 0)
+    return d
+}
+
+/// `static_word` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_static_word(fc: FnCtx, nd: Node) -> int {
+    // v4.161：**字面量下标做编译期越界检查**（对齐 stage-0 的 v3.23）。
+    //
+    // stage-0 在 `qlm_native.py` 里对 `static_word(<字面量>)` 检查
+    // `0 <= i < STATIC_SLOTS`，越界直接报语法错。qlmc 一直没有这条，
+    // 于是同一份源码在 qlmc 下会**静默**算出 `&bss[32] + i*8`——
+    // 越界时写到静态区之外，踩别的全局数据或直接崩。
+    //
+    // 这个检查是 v3.22 那次"测试夹具借用 120–123 槽位把程序搞崩"之后
+    // 专门加的（stage-0 注释里写着"以前越界是**静默**的"）。两个编译器
+    // 在"能不能编过"上必须同口径，否则差分测试会漏掉真实的静默越界。
+    //
+    // 与 `_xmm_slot` 同一手法：只认 `E_NUM` 字面量，运行期变量放行
+    // （静态判不了，与 stage-0 一致）。
+    if nd.b >= 0 {
+        let ic = fc.nodes.get(nd.b)
+        if ic.op == E_NUM && (ic.a < 0 || ic.a >= STATIC_SLOTS) {
+            eprint("qlmc: static_word(" + ic.a.to_str() + ") 越界：槽位下标必须在 " +
+                   "0.." + (STATIC_SLOTS - 1).to_str() + " 之间（共 " +
+                   STATIC_SLOTS.to_str() + " 个槽位）")
+            _die(2)
+        }
+    }
+    let i = _lower_expr(fc, nd.b)
+    let base = _vnew(fc)
+    fc.vty.set(base, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, base, 0, 0, STATICW_BSS_OFF)
+    let eight = _vnew(fc)
+    fc.vty.set(eight, TY_INT)
+    _ir_emit(fc, OP_CONST, eight, 0, 0, 8)
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_MUL, off, i, eight, 0)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_ADD, d, base, off, 0)
+    return d
+}
+
+/// `str_from_bytes` 分支体（从 `_lower_builtin` 原样搬出）。
+fn _bi_lower_str_from_bytes(fc: FnCtx, nd: Node) -> int {
+    // v3.36：str_from_bytes(v: vec[int]) -> str
+    //
+    // **签名**：收的是**一个 vec[int]**（不是 (p, n)），每个元素占
+    // 8 字节槽、只取**低字节**拼成串（见 qlm_native.py 的
+    // __str_from_bytes）。std/ 里有 17 个模块用它，是 qlmc 编 std/
+    // 失败的第一大原因。
+    //
+    // 布局与 _bi_mem_str 一致：[len][bytes][NUL]，返回数据指针。
+    let v = _lower_expr(fc, nd.b)
+    let vn = _vec_field(fc, v, 8)                 // vec 长度在 +8
+    let vp = _vec_field(fc, v, 0)                 // 数据指针在 +0
+    let nine = _vnew(fc)
+    fc.vty.set(nine, TY_INT)
+    _ir_emit(fc, OP_CONST, nine, 0, 0, 9)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_ADD, sz, vn, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let q = _vnew(fc)
+    fc.vty.set(q, TY_INT)
+    _ir_emit(fc, OP_CALLRT, q, 0, 0, RT_ALLOC)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, q, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, vn, 8)
+    let dstp = _vnew(fc)
+    fc.vty.set(dstp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, dstp, q, 0, 8)
+    // 逐元素：i < n；取槽的低字节写进 dstp+i
+    let i = _vnew(fc)
+    fc.vty.set(i, TY_INT)
+    _ir_emit(fc, OP_CONST, i, 0, 0, 0)
+    let ltop = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_JCMP, 0x8D, i, vn, ldone)     // jge .done
+    let bv = _vnew(fc)
+    fc.vty.set(bv, TY_INT)
+    _ir_emit(fc, OP_LOAD8X, bv, vp, i, 0)         // [vp + i*8] 的低字节
+    let da = _vnew(fc)
+    fc.vty.set(da, TY_INT)
+    _ir_emit(fc, OP_ADD, da, dstp, i, 0)
+    _ir_emit(fc, OP_STORE8, 0, da, bv, 0)
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    _ir_emit(fc, OP_ADD, i, i, one, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    // 末尾 NUL
+    let endp = _vnew(fc)
+    fc.vty.set(endp, TY_INT)
+    _ir_emit(fc, OP_ADD, endp, dstp, vn, 0)
+    let zz = _vnew(fc)
+    fc.vty.set(zz, TY_INT)
+    _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
+    _ir_emit(fc, OP_STORE8, 0, endp, zz, 0)
+    let dd = _vnew(fc)
+    fc.vty.set(dd, TY_STR)
+    _ir_emit(fc, OP_MOV, dd, dstp, 0, 0)
+    return dd
+}
 fn _bi_xmm_load(fc: FnCtx, nd: Node) -> int {
     if nd.b < 0 || nd.c < 0 {
         eprint("qlmc: xmm_load(槽号, 地址) 需要两个实参")

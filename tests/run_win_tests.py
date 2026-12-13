@@ -634,6 +634,32 @@ def case_irdump():
             f"{r.stdout[-400:]}{r.stderr[-300:]}")
 
 
+def case_frame_slots():
+    """帧槽预算门禁：把 `SLOT_TEMP=416` 变成断言（帧槽改造）。
+
+    `tools/dev/check_frame_slots.py` 跑一次 `irdump` 清单（约 12s），检查
+    `_lower_builtin` / `_emit_ir` / `lex` / `parse` 的帧槽是否越预算。
+    `_emit_ir` 是 416（零余量）—— 门禁报 WARN 但不红；真正 >416 才 FAIL。
+    """
+    script = os.path.join(ROOT, "tools", "dev", "check_frame_slots.py")
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.exists(script):
+        skip("check_frame_slots.py 不存在，跳过")
+        return
+    if not os.path.exists(qlmc):
+        skip("帧槽预算：build/qlmc.exe 不存在，跳过")
+        return
+    r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+                       cwd=ROOT, capture_output=True, text=True,
+                       errors="replace", timeout=300)
+    line = [s for s in r.stdout.splitlines() if s.startswith("frame_slots:")]
+    if r.returncode == 0:
+        ok(f"帧槽预算：{line[-1] if line else 'PASS'}")
+    else:
+        bad(f"帧槽预算失败 rc={r.returncode} "
+            f"{line[-1] if line else r.stdout[-400:]}")
+
+
 def case_encoding_diag():
     """源文件编码错误诊断 + CLI 诊断出口（v3.32，收 §7.11）。
 
@@ -2210,6 +2236,8 @@ def main():
     case_udp_e2e()
     # v3.45：irdump 工具（查手写 IR 缺陷的唯一手段，自己也要有回归）
     case_irdump()
+    # 帧槽预算（SLOT_TEMP=416）：把"冷编 6 分钟才知道"变成立刻断言
+    case_frame_slots()
     # v3.46：thread_yield / wall_ms（性质断言：时间区间 + 单调性 + 不崩）
     case_selfcheck_to("qlmc_time", "tests/t189_qlmc_time.qma", 60)
     # v3.47：函数名作值 + int 变量间接调用（含三参与 static_word 槽往返）
