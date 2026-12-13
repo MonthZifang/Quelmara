@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=5
+direct=268 prereq=136 done=8
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -26,9 +26,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 0 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 5 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 8 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 0 |
-| **合计** | | **404** | **268** | **136** | **5** |
+| **合计** | | **404** | **268** | **136** | **8** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -495,7 +495,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ⬜ |
 | D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（ 新发现（v5.3 epoll 验收登记，本版不修）：空体函数被当成"无体声明"，直接调…） | — | M | ⬜ |
 
-## 7. E-gate（16 项：8 直接 + 8 前置；已完成 5）
+## 7. E-gate（16 项：8 直接 + 8 前置；已完成 8）
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -503,10 +503,10 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E02 | E-gate | `tools/dev/check_names.py` | `python3 tools/dev/check_names.py --self-test && python3 tools/dev/check_names.py` | tools/dev/check_names.py；`--self-test`；✅ 6c99223 | — | S | ✅ |
 | E03 | E-gate | `tools/dev/check_origin.py` | `python3 tools/dev/check_origin.py --self-test && python3 tools/dev/check_origin.py` | tools/dev/check_origin.py；`--self-test`；✅ 3c8abfb | — | S | ✅ |
 | E04 | E-gate | `tools/dev/check_cases.py` | `python3 tools/dev/check_cases.py --self-test && python3 tools/dev/check_cases.py` | tools/dev/check_cases.py；`--self-test`；✅ e6174c7 | — | S | ✅ |
-| E05 | E-gate | `tools/dev/check_bad.py` | `python3 tools/dev/check_bad.py --self-test && python3 tools/dev/check_bad.py`（先补 `--self-test`） | tools/dev/check_bad.py；**尚无** `--self-test` | — | S | ⬜ |
-| E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py`（先补 `--self-test`） | tools/dev/check_static_words.py；**尚无** `--self-test` | — | S | ⬜ |
+| E05 | E-gate | `tools/dev/check_bad.py` | `python3 tools/dev/check_bad.py --self-test && python3 tools/dev/check_bad.py` | tools/dev/check_bad.py；`--self-test`（12 条伪造回归）；✅ 5591ba8 | — | S | ✅ |
+| E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py` | tools/dev/check_static_words.py；`--self-test`（27 条伪造回归）；✅ 2ffd360 | — | S | ✅ |
 | E07 | E-gate | `tools/dev/check_status_doc.py` | `python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py` | tools/dev/check_status_doc.py；`--self-test`；✅ 574f425 | — | S | ✅ |
-| E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py`（先补 `--self-test`） | tools/dev/check_type_annot.py；**尚无** `--self-test` | — | S | ⬜ |
+| E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py` | tools/dev/check_type_annot.py；`--self-test`（真编坏样本）；✅ 5c9e9ee | — | S | ✅ |
 | E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 | E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
