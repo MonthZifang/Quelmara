@@ -1,0 +1,171 @@
+// std/region.qma —— 区域分配器（region / arena / pool，v4.306）
+//
+// **为什么模块名不叫 `std.arena`**：`arena` 是语言关键字（`arena { ... }` 块），
+// 词法器把它切成关键字，`import std.arena` 会在两侧都报错。API 名保留
+// `arena_*` 前缀（`arena` 作为标识符前缀不冲突）。
+//
+// ## 为什么需要它（不是 GC）
+//
+// `mem_free` 解决了**小块复用**（≤1024 B 尺寸类），但服务器的大块
+// （请求缓冲、响应体、连接结构体）仍然只增不减：全局堆 256/512 MB，
+// 每请求净增 40 KB → 一万多个请求就打穿。HTTP 请求的分配天然是
+// "**请求内短命、请求间互不相关**"，对应的正确抽象不是 GC，而是
+// **按请求生命周期整体释放** —— 这正是 nginx 的 `ngx_pool_t`、
+// Apache 的 `apr_pool_t`、Rust 的 `bumpalo` 做的事。
+//
+// 本模块在 **bump 分配器之上**实现：`arena_reset` 只回卷指针（O(1)），
+// 不扫描、不移动、不需要逐个 free。**块保留并跨请求复用**，所以
+// 稳态 heap 用量恒定（见 `tests/selfhost/s103_arena_loop.qma`）。
+//
+// ## 用法（推荐：每 worker/连接一个 arena，每请求 reset）
+//
+// ```quelmara
+// let a = arena_new(8192)          // 一次
+// while running {
+//     handle_request(a)            // 期间 arena_alloc 任意多
+//     arena_reset(a)               // 请求结束：整体释放，O(1)
+// }
+// ```
+//
+// ## 语义与误用警告
+//
+// * `arena_reset` **立即失效**该 arena 之前返回的所有指针。reset 后继续
+//   使用旧指针是 **UB**；调试时用 `arena_debug(a, 1)` 打开毒值填充
+//   （reset 把块内填 `0xDD`），use-after-reset 会立刻读到大片 0xDD 而不是
+//   玄学旧值。
+// * `arena_free` 只归还**句柄**；底层 chunk（通常远大于 1024 B）在 bump
+//   分配器下**不归还全局**（docs/07-gaps §7.62.2）。要长期稳定请复用同一
+//   arena + reset，而不是每请求 new/free。
+// * 线程安全：**不是**线程安全的。每个线程用自己的 arena（与 nginx 的
+//   per-worker pool 同模型）。
+//
+// ## 布局
+//
+// 句柄 = 7 字头：`[cur][end][chunk][cur_chunk][first_chunk][debug][used]`
+// 块 = `[next:8][cap:8][data...]`（data 容量 cap 字节，8 字节对齐）
+import std.core
+
+const ARENA_WORDS = 7
+
+/// 建一个 arena：首块数据容量 `chunk` 字节（<64 按 64 算，向上 8 对齐）。
+/// 返回句柄（7 字头指针）。
+pub fn arena_new(chunk: int) -> int {
+    let mut cs = chunk
+    if cs < 64 {
+        cs = 64
+    }
+    cs = cs - (cs % 8)
+    let h = mem_alloc(ARENA_WORDS * 8)
+    let blk = mem_alloc(16 + cs)
+    mem_store64(blk, 0, 0)              // next = 0（链尾）
+    mem_store64(blk, 1, cs)             // 本块数据容量
+    mem_store64(h, 0, blk + 16)         // cur
+    mem_store64(h, 1, blk + 16 + cs)    // end
+    mem_store64(h, 2, cs)               // 默认块容量
+    mem_store64(h, 3, blk)              // cur_chunk
+    mem_store64(h, 4, blk)              // first_chunk
+    mem_store64(h, 5, 0)                // debug
+    mem_store64(h, 6, 0)                // used
+    return h
+}
+
+/// 从 arena 分配 `n` 字节（向上 8 对齐；n<=0 按 1 算）。返回 8 字节对齐的指针。
+///
+/// 当前块放不下时：沿块链找**第一块容量足够的后续块**复用（reset 后
+/// 跨请求复用就靠这条）；都没有才 `mem_alloc` 追加一块（容量
+/// = max(默认块大小, n)）。这一步之后 heap 才可能增长 —— 稳态下不会。
+pub fn arena_alloc(a: int, n: int) -> int {
+    let mut need = n
+    if need < 1 {
+        need = 1
+    }
+    need = need + 7
+    need = need - (need % 8)
+    let cur = mem_load64(a, 0)
+    let end = mem_load64(a, 1)
+    if cur + need <= end {
+        mem_store64(a, 0, cur + need)
+        mem_store64(a, 6, mem_load64(a, 6) + need)
+        return cur
+    }
+    // 沿链找足够大的后续块
+    let mut c = mem_load64(a, 3)
+    let mut nxt = mem_load64(c, 0)
+    while nxt != 0 {
+        let cap = mem_load64(nxt, 1)
+        if cap >= need {
+            mem_store64(a, 3, nxt)
+            mem_store64(a, 0, nxt + 16 + need)
+            mem_store64(a, 1, nxt + 16 + cap)
+            mem_store64(a, 6, mem_load64(a, 6) + need)
+            return nxt + 16
+        }
+        c = nxt
+        nxt = mem_load64(c, 0)
+    }
+    // 追加新块到链尾
+    let mut cs = mem_load64(a, 2)
+    if cs < need {
+        cs = need
+    }
+    let blk = mem_alloc(16 + cs)
+    mem_store64(blk, 0, 0)
+    mem_store64(blk, 1, cs)
+    mem_store64(c, 0, blk)
+    mem_store64(a, 3, blk)
+    mem_store64(a, 0, blk + 16 + need)
+    mem_store64(a, 1, blk + 16 + cs)
+    mem_store64(a, 6, mem_load64(a, 6) + need)
+    return blk + 16
+}
+
+/// 整体释放：把 `cur` 回卷到首块开头（O(1)，块保留复用）。**之前返回的指针全部失效。**
+///
+/// 打开 debug 时把**所有块的数据区**填 0xDD（use-after-reset 会立刻暴露）。
+pub fn arena_reset(a: int) {
+    let f = mem_load64(a, 4)
+    // debug 毒值：沿块链把每块数据区填 0xDD
+    if mem_load64(a, 5) != 0 {
+        let mut c = f
+        while c != 0 {
+            let cap = mem_load64(c, 1)
+            let base = c + 16
+            let stop = base + cap
+            let mut p = base
+            while p < stop {
+                mem_store8(p, 0, 221)   // 0xDD
+                p = p + 1
+            }
+            c = mem_load64(c, 0)
+        }
+    }
+    let cap0 = mem_load64(f, 1)
+    mem_store64(a, 3, f)
+    mem_store64(a, 0, f + 16)
+    mem_store64(a, 1, f + 16 + cap0)
+    mem_store64(a, 6, 0)
+}
+
+/// 归还 arena 句柄（**只还 7 字头**；块在 bump 分配器下不归全局，见文件头警告）。
+pub fn arena_free(a: int) {
+    mem_free(a, ARENA_WORDS * 8)
+}
+
+/// 本 arena 自上次 reset 以来分配的字节数（含 8 对齐填充）。
+/// 服务器可用它做"每请求水位"观测/上限告警。
+pub fn arena_bytes_used(a: int) -> int {
+    return mem_load64(a, 6)
+}
+
+/// 打开/关闭 debug 毒值（返回切换后的状态）。**每 arena 独立**。
+///
+/// 与最初设计的"全局 `arena_debug(on)`"不同：服务器通常有多个 arena
+/// （每 worker 一个），全局开关会把无关 arena 也拖慢 —— 所以改成按句柄。
+pub fn arena_debug(a: int, on: int) -> int {
+    let v = 0
+    if on != 0 {
+        v = 1
+    }
+    mem_store64(a, 5, v)
+    return v
+}

@@ -86,7 +86,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "stage0"))
 #              **70/70 = 分母全绿**，std/ 下每个模块 qlmc 都编得过。
 #              注意"编得过"只是必要条件：真实可用性由差分夹具
 #              tests/selfhost/s40_generic.qma 保证（逐字节对照 stage-0））
-BASELINE = 71
+# v4.320：新增 std/region.qma（arena/区域分配）→ 可覆盖模块 71 → **72**
+# （模块总数 72 → 73；排 park_linux 平台性后 = 72）。覆盖率提升时按本文件
+# 的规矩把 BASELINE 一起上调（有意摩擦：让人看见进步）。
+BASELINE = 72
 
 QLMC_SRC = "bootstrap/qlmc/qlmc.qma"
 QLMC_EXE = os.path.join("build", "_qlmc_cov.exe")

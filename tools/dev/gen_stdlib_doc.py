@@ -31,6 +31,7 @@ DESC = {
     "std/b64.qma": "base64 编解码",
     "std/blake2b.qma": "BLAKE2b（RFC 7693）密码学哈希 + keyed / 变长输出",
     "std/core.qma": "标量小工具",
+    "std/region.qma": "区域分配器（arena，对齐 nginx `ngx_pool_t`）：按请求整块 reset、不逐个 free —— 在 bump 分配器之上实现，是长跑服务（HTTP/KV 等）控制堆增长的主要手段。",
     "std/crc64.qma": "CRC-64/XZ（ECMA-182 反射多项式，xz/zlib 容器的 64 位校验）",
     "std/cli.qma": "命令行 flag 解析（--k=v / --k v / -k v）",
     "std/csv.qma": "CSV 解析与生成（RFC 4180：引号包裹 / \"\" 转义 / 字段内换行 / CRLF 或 LF）",

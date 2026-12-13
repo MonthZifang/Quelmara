@@ -529,6 +529,11 @@ CASES = [
     # 清 2n、`mem_copy` 在 n>=8 时多搬 n 字节（37 → 69，越界踩坏堆块）。
     # 本夹具逐字节钉边界（第 n 字节必须原样保留）。
     ("zero_copy_len", "tests/selfhost/s94_zero_copy_len.qma"),
+    # v4.306：**arena**（按请求生命周期整体释放）—— 10 万次请求后全局堆
+    # 不增长（第一块+warmup 撑出的第二块跨请求复用）；heap_used 绝对值也打印。
+    ("arena_loop", "tests/selfhost/s105_arena_loop.qma"),
+    # v4.306：`heap_*` 五内建两侧语义差分（只断言关系，不钉默认预留量绝对值）。
+    ("heapcfg", "tests/selfhost/s106_heapcfg.qma"),
     # v4.292：PE 的 `SizeOfStackReserve` 从 1 MB 改成 16 MB（与 stage-0 对齐）。
     # stage-0 写 16 MB 的理由见 `tools/stage0/qlm_pe.py:424`：参考实现帧更大，
     # 编译器自身递归 lowering 超 1 MB 会 STACK_OVERFLOW。qlmc 产物以前只有 1 MB，
