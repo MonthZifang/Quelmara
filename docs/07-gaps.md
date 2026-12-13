@@ -4974,7 +4974,7 @@ wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.el
    或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
    看不到它（它不是内建）。
 
-### 7.70 ✅ 已修（v5.8.1）：`_ty_of_expr` 的五类漏项
+### 7.70 ✅ 已修（v5.9）：`_ty_of_expr` 的五类漏项
 
 v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
 `_check_type_annot` + stage-0 的 `Lower._check_type_annot`）。审计时确认：
@@ -4982,14 +4982,14 @@ v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
 报成 **`TY_INT`**（或硬编码元素类型），但运行期实际不是 int。v5.8 **只登记
 不修**，绕法是独立函数 `_ty_annot_actual` 显式分支 + 放行表，**不裸比类型码**。
 
-v5.8.1 修掉 1–4（qlmc + stage-0 元素类别同步），并把 `_ty_annot_actual` 里
+v5.9 修掉 1–4（qlmc + stage-0 元素类别同步），并把 `_ty_annot_actual` 里
 对应的显式绕行分支改为直接委托 `_ty_of_expr`；数组放行从"只比是数组"收窄为
 "元素类别必须一致"（整数宽度仍归 int 类，长度仍不比）。5（接口装箱）在
 qlmc 侧不适用（qlmc 不支持 `interface`，parse 期就拒），stage-0 侧本来就由
-`_annot_compatible` 的 `_is_iface(aex)` 放行 + let 降级装箱，v5.8.1 补了
+`_annot_compatible` 的 `_is_iface(aex)` 放行 + let 降级装箱，v5.9 补了
 stage-0-only 回归断言。
 
-| # | 形态 | 修改前 `_ty_of_expr` | v5.8.1 结果 | 直接比类型码会误报的写法 | 状态 |
+| # | 形态 | 修改前 `_ty_of_expr` | v5.9 结果 | 直接比类型码会误报的写法 | 状态 |
 |---|---|---|---|---|---|
 | 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `TY_BOOL` | `let ok: bool = a < b` | ✅ |
 | 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `TY_STR`（两侧都是 str） | `let s: str = "a" + b` | ✅ |
@@ -4999,14 +4999,14 @@ stage-0-only 回归断言。
 
 同一张审计表还记了一例（同属保守放行）：**`E_METHOD` 的 str 接收者**
 （`s.substr(...)` 等）只处理 `vec`/`map` 接收者，其余落 `TY_INT`；实际是方法
-返回类型。**它不在五类里，v5.8.1 未动** —— `_ty_annot_actual` 对 str 接收者
+返回类型。**它不在五类里，v5.9 未动** —— `_ty_annot_actual` 对 str 接收者
 方法仍返回 -1（放行），未来修类型推断时一并处理。
 
-**复核判据**（v5.8.1 实测）：
+**复核判据**（v5.9 实测）：
 `let ok: bool = a < b`、`let s: str = "a" + "b"`、`let b: bool = true`、
 `let a: [2]f64 = [1.0, 2.0]` 全部**接受**；`let x: int = "hello"` 两侧**拒绝**；
 `let a: [2]f64 = [1, 2]` 两侧**拒绝**（元素类别收窄）。
-证据：`docs/versions/v5.8.1/CHANGELOG.md`、`tests/selfhost/s115_tyinfer_gaps.qma`、
+证据：`docs/versions/v5.9/CHANGELOG.md`、`tests/selfhost/s115_tyinfer_gaps.qma`、
 `tests/bad/type_annot_array_mismatch.qma`、`tests/qlmc_test.py` 的
 「定长数组注解」/「接口隐式装箱」段。
 

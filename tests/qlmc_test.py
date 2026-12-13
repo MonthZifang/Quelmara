@@ -700,7 +700,7 @@ CASES = [
     # **必须是差分用例**：越界字节随串池布局变（实测 52），判据只能是
     # rc=1 + `index out of bounds` 诊断。
     ("gen_oob", "tests/selfhost/s109_gen_oob.qma"),
-    # v5.8.1：`_ty_of_expr` 的五类漏项（07-gaps §7.70）。这条夹具同时钉
+    # v5.9：`_ty_of_expr` 的五类漏项（07-gaps §7.70）。这条夹具同时钉
     # 带注解与不带注解两条路，重点是不带注解的那几条 —— 旧 qlmc 会静默
     # 打印 1 / 指针 / f64 位模式，只有两侧逐字节差分能抓。
     ("tyinfer_gaps", "tests/selfhost/s115_tyinfer_gaps.qma"),
@@ -1115,11 +1115,11 @@ def main():
     else:
         bad(f"合法注解被误报：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
 
-    # v5.8.1（收 §7.70.4）：定长数组注解的元素类别。v5.8 只比"是数组"，
+    # v5.9（收 §7.70.4）：定长数组注解的元素类别。v5.8 只比"是数组"，
     # 于是 `[2]f64 = [1, 2]` 会被接受（元素实际是 int，读成 f64 位模式）。
     # 修 `_ty_of_expr` 的 E_ARRLIT 后两侧都收窄成"元素类别必须一致"；
     # 负向夹具同时由 `tools/dev/check_bad.py` 扫到。
-    print("== 定长数组注解：元素类别必须一致（v5.8.1 收窄） ==")
+    print("== 定长数组注解：元素类别必须一致（v5.9 收窄） ==")
     arr_bad = os.path.join(ROOT, "tests", "bad",
                            "type_annot_array_mismatch.qma")
     r0 = subprocess.run([PY, CLI, "build", arr_bad, "--target", "win",
@@ -1155,7 +1155,7 @@ def main():
             bad(f"元素类别匹配的数组注解被误报：{rel} "
                 f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
 
-    # v5.8.1（收 §7.70.5）：**接口隐式装箱只在 stage-0 侧有意义** ——
+    # v5.9（收 §7.70.5）：**接口隐式装箱只在 stage-0 侧有意义** ——
     # qlmc 不支持 interface（parse 期就拒），所以这里只跑 stage-0。
     # 修复前 `E_STRUCTLIT` 对接口注解报具体 struct（`_ty_of_expr` 的形态），
     # 实际 `_actual_annot_kind` 走 `_is_iface` 放行 + let 降级装箱。

@@ -7280,7 +7280,7 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
 //   * `_lower_stmt` 的帧贴着 416 上限（§4.1）—— 检查只能在里面留一行调用；
 //   * `_ty_of_expr` 是"布局用"的类型推断。v5.8 审计发现它有五类漏项
 //     （§7.70），当时靠 `_ty_annot_actual` 的显式分支 + 放行表绕开；
-//     **v5.8.1 已修掉 7.70.1–7.70.4**（比较/逻辑、str 拼接、bool 字面量、
+//     **v5.9 已修掉 7.70.1–7.70.4**（比较/逻辑、str 拼接、bool 字面量、
 //     数组元素类型），`_ty_annot_actual` 对这几类改为直接委托
 //     `_ty_of_expr`。7.70.5（接口装箱）在 qlmc 侧不适用（qlmc 不支持
 //     interface）。`_ty_annot_actual` 仍对"拿不准"的形态返回 `-1` 放行：
@@ -7290,7 +7290,7 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
 //   * 任意整数宽度 ↔ int（存储点截断，v3.91 语义）；
 //   * int → f64（v4.246 `let x: f64 = <int 表达式>` 强制）；
 //   * int ↔ bool（0/1 当 bool 是既成写法，与 v3.31 `_check_arg_types` 同口径）；
-//   * vec/map/slice/chan/rc 只比**类别**，不比元素类型；定长数组 v5.8.1 起
+//   * vec/map/slice/chan/rc 只比**类别**，不比元素类型；定长数组 v5.9 起
 //     额外比**元素类别**（`_ty_elem` → `_annot_kind`），长度仍不比；
 //   * `&T` 引用没有运行期标签 → 不查；`closure` 已有更具体的专项检查。
 // ---------------------------------------------------------------------------
@@ -7399,7 +7399,7 @@ fn _annot_actual_text(fc: FnCtx, ty: int) -> str {
 
 /// 初始值表达式的**实际类型码**；拿不准返回 -1（放行）。
 ///
-/// v5.8.1（收 §7.70）：`_ty_of_expr` 的五类漏项修好之后，比较/逻辑、str 拼接、
+/// v5.9（收 §7.70）：`_ty_of_expr` 的五类漏项修好之后，比较/逻辑、str 拼接、
 /// bool 字面量、数组字面量元素类型**不再需要这里的显式绕行分支** ——
 /// 直接委托 `_ty_of_expr`，让"布局用类型"与"注解检查用类型"只有一个出处。
 /// 仍然保留的显式分支只覆盖 `_ty_of_expr` 不擅长/不敢下结论的形态
@@ -7538,7 +7538,7 @@ fn _annot_compat(fc: FnCtx, ann: int, act: int) -> bool {
     if ak == AK_SLICE { return vk == AK_SLICE || vk == AK_ARRAY }
     if ak == AK_ARRAY {
         if vk != AK_ARRAY { return false }
-        // v5.8.1（收 §7.70.4）：元素类型现在可信，按**元素类别**比。
+        // v5.9（收 §7.70.4）：元素类型现在可信，按**元素类别**比。
         // 长度仍不比（两侧的 `_ty_arr_len`/`arrv` 口径一致，但本版不引入
         // 新拒绝面）；整数宽度在 `_annot_kind` 里都归 AK_INT，所以
         // `[3]u8 = [300, 1, 258]` 这类既有写法仍然放行。
@@ -9253,7 +9253,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         // 以前这里直接 `exit(2)`（"只能出现在 let / 赋值 / 字段初始化里"），
         // 于是 `assert(a[0] == 44 && a[1] == 1, ...)` 里嵌的 `[...]` 编不过。
         //
-        // 元素类型从字面量第一个元素推（v5.8.1 起 `_ty_of_expr` 也走同一个
+        // 元素类型从字面量第一个元素推（v5.9 起 `_ty_of_expr` 也走同一个
         // `_arrlit_elem_ty`；声明侧的 `[N]u8` 由 `_lower_into_agg` 负责截断）。
         let ty = TY_ARRAY + (nd.b << 8) + _arrlit_elem_ty(fc, nid)
         let d = _new_var(fc, -1, ty)
@@ -9461,7 +9461,7 @@ fn _let_ty(fc: FnCtx, nid: int) -> int {
 
 /// 数组字面量的元素类型（取第一个元素）；空数组 / 推算不出时返回 `TY_INT`。
 ///
-/// v5.8.1（收 §7.70.4）：`E_ARRLIT` 的类型码以前**硬编码** `TY_INT`，
+/// v5.9（收 §7.70.4）：`E_ARRLIT` 的类型码以前**硬编码** `TY_INT`，
 /// 于是 `let a = [1.5, 2.5]` 把 a 推成 `[2]int` —— 值本身按 8 字节存对了，
 /// 但后续 `a[0]` 按 int 读，`print(a[0])` 打出位模式。元素类型只能从
 /// 字面量第一个元素推（`E_AINIT` 链头，`nd.a`），与 `_lower_expr` 的
@@ -9498,7 +9498,7 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
     }
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
-        // v5.8.1（收 §7.70.3）：`true`/`false` 在 parse 期是 `E_NUM + ty=TY_BOOL`
+        // v5.9（收 §7.70.3）：`true`/`false` 在 parse 期是 `E_NUM + ty=TY_BOOL`
         // （v4.239 的 `_node_bool`）。这里以前没有 E_NUM 分支，bool 字面量
         // 一路落到末尾 `return TY_INT` —— `let b: bool = true` 靠 v5.8 的
         // 放行表才没误报；修掉后 `_ty_of_expr` 自己也报 bool。
@@ -9636,7 +9636,7 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         return TY_INT
     }
     if nd.op == E_ARRLIT {
-        // v5.8.1（收 §7.70.4）：元素类型取第一个元素，不再硬编码 int。
+        // v5.9（收 §7.70.4）：元素类型取第一个元素，不再硬编码 int。
         // 空数组保持旧口径（元素位 = TY_INT），布局不变。
         return TY_ARRAY + (nd.b << 8) + _arrlit_elem_ty(fc, nid)
     }
@@ -9684,7 +9684,7 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         }
     }
     if nd.op == E_BIN {
-        // v5.8.1（收 §7.70.1）：比较 / 逻辑产生 **bool**，不是 int。
+        // v5.9（收 §7.70.1）：比较 / 逻辑产生 **bool**，不是 int。
         //
         // v2.38 的注释写"比较仍返回 int"，是当时只关心 f64 推断时留下的
         // 旧口径；`_emit_bin` 实际早就对比较返回 `TY_BOOL`（v3.79 收 §7.22）。
@@ -9693,7 +9693,7 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         if _fcmp_cc(nd.a) != 0 || nd.a == P_AND || nd.a == P_OR {
             return TY_BOOL
         }
-        // v5.8.1（收 §7.70.2）：字符串拼接返回 str。
+        // v5.9（收 §7.70.2）：字符串拼接返回 str。
         //
         // `"a" + b` 的两个操作数必须都是 str —— 与 stage-0 的
         // `arith()` 同口径（`str + int` 在那里是显式编译错误，不是拼接）。

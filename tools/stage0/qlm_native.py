@@ -1293,7 +1293,7 @@ class Lower:
     def _arr_of(fn, v):
         return getattr(fn, "arrv", {}).get(v) if isinstance(v, int) else None
 
-    # v5.8.1（收 §7.70.4）：数组字面量的**元素类别**（int/f64/bool/str），
+    # v5.9（收 §7.70.4）：数组字面量的**元素类别**（int/f64/bool/str），
     # 只给注解检查用。不要并进 `arr_elem`：那个表的 "f64"/窄类型名有
     # codegen 消费方（make_slice / 下标读 / simd），塞 "int" 进去会改变
     # 切片的元素标签。未知返回 None（注解检查放行）。
@@ -1785,7 +1785,7 @@ class Lower:
                 self.emit_bounds(fn, idx, n)
                 d = fn.new_v()
                 fn.emit("load", d, obj, idx)
-                # 元素值的类型标签：f64 位模式 / bool 打印（v5.8.1 收 §7.70.4：
+                # 元素值的类型标签：f64 位模式 / bool 打印（v5.9 收 §7.70.4：
                 # 数组字面量的元素类别现在可信；布尔数组读取要按 bool 打）
                 ek = self._arr_elem_kind(fn, obj)
                 if self.arr_elem.get(obj) == "f64" or ek == "f64":
@@ -4909,7 +4909,7 @@ class Lower:
         if ret[0] == "array":
             tmp = self.alloc_array(fn, ret[1])
             fn.emit("call", None, name, [tmp] + args)
-            # v5.8.1：返回声明的元素类别带进临时值（后续 let 复制能继续比）
+            # v5.9：返回声明的元素类别带进临时值（后续 let 复制能继续比）
             if len(ret) > 2:
                 self._mark_arr_elem_kind(
                     fn, tmp, self._annot_kind_of(ret[2])[0])
@@ -5606,12 +5606,12 @@ class Lower:
     #       - 具体 struct/enum → 接口（v1.81 隐式装箱；只在注解是接口时放行）
     #   * vec/map/slice/chan/rc 只比**类别**，不查元素类型 —— 元素推断在两侧
     #     口径不同，比下去会制造假阳性；
-    #   * 定长数组 v5.8.1（收 §7.70.4）起额外比**元素类别**：数组字面量的
+    #   * 定长数组 v5.9（收 §7.70.4）起额外比**元素类别**：数组字面量的
     #     元素类别在降级时记进 `arr_elem_kind`（int/f64/bool），注解侧用
     #     `_annot_kind_of(元素)`；长度仍不比。整数宽度在类别里都归 int，
     #     所以 `[3]u8 = [300, 1, 258]` 仍放行。
     #
-    # v5.8.1 只给数组字面量加了一份**旁路元数据**（`arr_elem_kind`），
+    # v5.9 只给数组字面量加了一份**旁路元数据**（`arr_elem_kind`），
     # 不改 `Infer` / `_ast_scalar_ty` / 发射形状。
     # ------------------------------------------------------------------
     ANNOT_INT_NAMES = frozenset((
@@ -5669,7 +5669,7 @@ class Lower:
             # struct / enum / 接口：细节留名字，struct→struct 时同名才算过
             return "agg", n, n
         if k == "array":
-            # v5.8.1（收 §7.70.4）：数组注解的元素类别作为细节带给
+            # v5.9（收 §7.70.4）：数组注解的元素类别作为细节带给
             # `_annot_compatible`，与 qlmc 的 `_ty_elem` 比对同口径。
             ek = self._annot_kind_of(ty[2])[0]
             return "array", text, ek
@@ -5700,7 +5700,7 @@ class Lower:
         if sn is not None:
             return "agg", sn, sn
         if self._arr_of(fn, spec) is not None:
-            # v5.8.1（收 §7.70.4）：元素类别取自字面量第一个元素（未知则 None，
+            # v5.9（收 §7.70.4）：元素类别取自字面量第一个元素（未知则 None，
             # 放行）。与 qlmc 的 `_ty_annot_actual` E_ARRLIT 同口径。
             return "array", "array", self._arr_elem_kind(fn, spec)
         if self._is_vec(fn, spec):
@@ -5748,7 +5748,7 @@ class Lower:
         if ak == "array":
             if vk != "array":
                 return False
-            # v5.8.1（收 §7.70.4）：元素类别可信时按类别比；长度仍不比。
+            # v5.9（收 §7.70.4）：元素类别可信时按类别比；长度仍不比。
             # `aex` 是注解元素类别（int/f64/bool/str），`vex` 是字面量/变量
             # 的实际类别；任一侧未知（None）就放行（数组形参、函数返回值）。
             if aex is None or vex is None:
@@ -7289,7 +7289,7 @@ class Lower:
                     self.arr_elem[dst] = ty[2][1]
                 if len(ty) > 2 and "f64" in str(ty[2]):
                     self.arr_elem[dst] = "f64"
-                # 形参的声明类型就是可信的元素类别（v5.8.1 §7.70.4）
+                # 形参的声明类型就是可信的元素类别（v5.9 §7.70.4）
                 if len(ty) > 2:
                     self._mark_arr_elem_kind(
                         fn, dst, self._annot_kind_of(ty[2])[0])
