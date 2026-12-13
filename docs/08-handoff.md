@@ -96,11 +96,15 @@ wine build/qlmc.exe build /tmp/g.qma --target elf -o /tmp/g && /tmp/g
 
 ### 4.1 帧槽 416 上限
 
-`_lower_builtin`、`_emit_ir`、`build_rdata`、`main` 这些大函数**贴着 416 槽上限**。
-往它们里面加任何代码，都可能让自举 stage-2 编不过自己。
+`_lower_builtin` 的带局部变量分支体已经抽成 `_bi_lower_*`，主函数只剩零局部
+分派链；`_emit_ir`、`build_rdata`、`main` 仍**贴着 416 槽上限**。往这些函数里
+加任何代码，都可能让自举 stage-2 编不过自己。
 
-**规则**：给这些函数加逻辑前，先抽独立函数。加完立刻跑
-`python tests/bootstrap_test.py --strict`。`_lower_simd_extra` 就是这么抽出来的。
+**规则**：新增内建/逻辑按 `_lower_builtin` 现在的形状 —— 处理代码放独立函数，
+分派行只留 `if bn == "..." { return _bi_xxx(fc, nd) }`。加完先跑
+`python tools/dev/check_frame_slots.py`（秒级，需 `build/qlmc.exe`；Linux 走 wine）
+看余量，再跑 `python tests/bootstrap_test.py --strict`。`_lower_simd_extra`
+就是这么抽出来的。
 
 ### 4.2 常量编号撞车
 
