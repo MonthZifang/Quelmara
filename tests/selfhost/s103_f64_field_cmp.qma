@@ -1,0 +1,108 @@
+// s103_f64_field_cmp —— 两个 f64 结构体字段**直接比较**时的静默错值（收 §7.64）
+//
+// 这是 §7.64「vreg 编号位移可能触发 f64 错值」的**稳定复现**：
+// 它不需要扰动编译器的 vreg 分配顺序，任何源码都能触发 —— 条件是
+// "同一个比较表达式里的两个操作数都是 f64 **内存装载**（结构体字段 / 数组元素）"。
+//
+// ## 根因（2025-12-13 定位，IR + 反汇编双证）
+//
+//  1. f64 临时值的分配：`_vnew` 把 `vstart = len(ir)` 记成区间起点，XMM0..3
+//     按 **vstart 升序**发放（`qlmc.qma` 的 f64 临时池那段）。
+//  2. `OP_LOAD` 的 f64 分支**把 XMM0 硬编码成 scratch**：
+//         movsd xmm0, [rax]        // 任何 f64 装载都先落到 XMM0
+//         _from_xmm(XMM0, dst)     // dst 恰好也是 XMM0 时是 no-op
+//     `OP_STORE` / `OP_MOV` / `ITOF` / `FTOI` / `FNEG` / `F64IMM` 同款。
+//  3. 比较运算的 dst 是 **int**，不会像 E_BIN(f64) 那样先占 XMM0。于是：
+//         LOAD v.y  -> 分配 XMM0，活到 FCMP
+//         LOAD v.x  -> 又发 `movsd xmm0,[rax]`  **把 v.y 踩掉**
+//         FCMP      -> 拿两个"同样的 v.x"比 —— 结果看起来像随机错值
+//     证据（修前当前编译器，`v = V{1.5, 2.5}`）：
+//         v.x < v.y   stage-0=true  qlmc=false
+//         v.y > v.x   stage-0=true  qlmc=false
+//         v.x == v.y  stage-0=false qlmc=true
+//         v.x != v.y  stage-0=true  qlmc=false
+//     `<=` / `>=` 修前"巧合正确"（两个操作数被踩成同一个值，<=/>= 恒真），
+//     所以本夹具把它们也钉上，防止"只修了 < 和 =="。
+//
+// ## 为什么既有夹具全绿
+//
+// `s21_f64` 只比较 f64 **变量**（变量住 XMM6-15 非易失池，不经过 XMM0
+// scratch），从不比较两个**字段**；`v.x + v.y` 这类算术有 f64 dst 先占
+// XMM0，也不触发。§7.64 原文的"vreg 编号位移"只是**触发方式之一**：
+// 它把 E_BIN 的 `d` 从"求值前分配"挪到"求值后"，让右操作数的 LOAD
+// 拿到 XMM0，于是连加法也中招（`to_int(v.x+v.y)` 3 vs 4）。
+//
+// 判据：逐字节与 stage-0 相同（期望值全部手算，见每行注释）。
+module s103
+
+struct V { x: f64, y: f64 }
+
+fn main() {
+    let v = V { x: 1.5, y: 2.5 }
+    let w = V { x: -3.25, y: 7.5 }
+
+    // ---- 1. 两个字段直接比较：六种运算符全钉 ----
+    if v.x < v.y { print(1) } else { print(0) }      // 1
+    if v.y > v.x { print(1) } else { print(0) }      // 1
+    if v.x == v.y { print(1) } else { print(0) }     // 0
+    if v.x != v.y { print(1) } else { print(0) }     // 1
+    if v.x <= v.y { print(1) } else { print(0) }     // 1（修前"巧合正确"）
+    if v.y >= v.x { print(1) } else { print(0) }     // 1（修前"巧合正确"）
+
+    // ---- 2. 负值字段也要覆盖（负数的比较走有符号 setcc）----
+    if w.x < w.y { print(1) } else { print(0) }      // 1
+    if w.x > w.y { print(1) } else { print(0) }      // 0
+    if w.x == w.y { print(1) } else { print(0) }     // 0
+
+    // ---- 3. 比较结果先存 bool 变量，再进条件 ----
+    let c1 = v.x < v.y
+    let c2 = w.y < w.x
+    if c1 { print(1) } else { print(0) }             // 1
+    if c2 { print(1) } else { print(0) }             // 0
+
+    // ---- 4. 对照组：变量参与的比较（住 XMM6-15，不经 scratch）必须仍正确 ----
+    let a = v.x
+    if a < v.y { print(1) } else { print(0) }        // 1
+    if a == v.x { print(1) } else { print(0) }       // 1
+
+    // ---- 5. 对照组：有 f64 dst 的算术（d 先占 XMM0）必须仍正确 ----
+    print(to_int(v.x + v.y))                         // 4
+    print(to_int(w.y - w.x))                         // 10（7.5-(-3.25)=10.75）
+    print(to_int(v.x * v.y))                         // 3（3.75 截断）
+
+    // ---- 6. 组合：字段比较进 && 表达式 ----
+    if v.x < v.y && v.y > w.x { print(1) } else { print(0) }   // 1
+
+    // ---- 7. **四个 f64 内存装载在同一个表达式里**（scratch 冲突的加强判据）----
+    //
+    // 两个字段比较只用 2 个装载，修复可能"恰好没踩"；这里同一表达式里
+    // 有 4 个装载、且两个 f64 dst 在装载之间保持活跃 —— 只要 scratch 还是
+    // XMM0（或 XMM1/XMM2），这里必错。修前实测 qlmc 打出 `0 1`，stage-0 `1 0`。
+    let a2 = V { x: 1.5, y: 2.5 }
+    let b2 = V { x: -3.25, y: 7.5 }
+    if (a2.x + a2.y) < (b2.x + b2.y) { print(1) } else { print(0) }   // 1
+    if (a2.x + a2.y) > (b2.x + b2.y) { print(1) } else { print(0) }   // 0
+    print(to_int((a2.x + a2.y) + (b2.x + b2.y)))                      // 8
+    print(to_int((a2.x * a2.y) + (b2.x * b2.y)))                      // -20
+
+    // ---- 8. 泛化：**内存装载**不只结构体字段 —— 数组 / vec / 切片元素同族 ----
+    //
+    // `_ty_maybe_f64` 修的是白名单漏掉 E_FIELD/E_INDEX/E_SLICE/...，所以
+    // 元素装载必须一起钉（否则"只修了字段、元素还错"会活过下一版）。
+    let arr: [2]f64 = [1.5, 2.5]
+    if arr[0] < arr[1] { print(1) } else { print(0) }        // 1
+    if arr[0] == arr[1] { print(1) } else { print(0) }       // 0
+
+    let fv = vec[f64].new(2)
+    fv.push(1.5)
+    fv.push(2.5)
+    if fv[0] < fv[1] { print(1) } else { print(0) }          // 1
+    if fv[1] > fv[0] { print(1) } else { print(0) }          // 1
+    if fv[0] < 2.0 { print(1) } else { print(0) }            // 1
+
+    let fd = arr[0] + arr[1]
+    print(to_int(fd))                                        // 4
+
+    let fsl = arr[0..2]
+    if fsl[0] < fsl[1] { print(1) } else { print(0) }        // 1
+}

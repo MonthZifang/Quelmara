@@ -4865,6 +4865,11 @@ const XMM3 = 3
 // XMM4/XMM5 既不在临时池（XMM0-3）也不在变量池（XMM6-15）→ **恒空闲**，
 // 用来当"不会与任何值撞车"的专用临时（别名处理、比较的左操作数）。
 const XMM_SCR = 4
+// v4.320（§7.64）：**第二个**恒空闲 scratch。需要同时用两个 scratch 的
+// 发射点（`FBIN` 的 dst 不在 XMM、而 b 又要从 GPR/帧槽搬进 XMM）用 XMM5。
+// **不能借 XMM1/XMM2** —— 它们在临时寄存器池里，可能正持有活跃的 f64 值；
+// 这正是 §7.64 那类"scratch 踩着活跃值"的错值来源。
+const XMM_SCR2 = 5
 
 // PE 常量（与 qlm_pe.py 同源，改一处必须改另一处）
 const IMAGE_BASE = 0x140000000
@@ -7297,10 +7302,24 @@ fn _emit_call_free(fc: FnCtx, stk: int) {
 }
 
 /// 两个操作数已经求好，把 `l <op> r` 发进 dst，返回结果类型
-/// 这个表达式**可能**是 f64 吗？（只认字面量 / 变量 / 一元 / 二元，绝不 fail-fast）
+/// 这个表达式**可能**是 f64 吗？（**绝不 fail-fast**）
 ///
-/// 为什么不直接用 `_ty_of_expr`：它内部会走 `_var_id`，变量还没登记时是**硬失败**。
-/// 类型推断（`let x = a + b`）会在各种时机被调用，不能因为"还没登记"就退出。
+/// 手工白名单只覆盖"肯定是 f64"的形态（字面量 / 变量 / 一元 / 二元），
+/// 其余交给 `_ty_of_expr` 兜底 —— **v4.320：最后这一步是必须的**。
+///
+/// 历史：v3.73 之前 `_ty_of_expr` 的 E_VAR 分支会调 `_var_id`（未登记变量
+/// 硬失败），所以这里只能手写白名单。v3.73 已把 E_VAR 改成
+/// `_try_var` / `_let_ty`（见那里的注释），`_ty_of_expr` 不再 fail-fast，
+/// 兜底是安全的 —— 但白名单一直没补，于是 **E_FIELD / E_INDEX / E_SLICE /
+/// E_CALL / E_METHOD 全部被当成 int**，造成 §7.64 的两类静默错值：
+///
+///   * `let d = v.x + v.y`（结构体 f64 字段的算术）→ d 被推断成 int，
+///     实测 `print(d)` / `to_int(d)` 都是 **3**（应为 4）——
+///     正是 §7.64 里"像按截断后的整数相加"的现象；
+///   * `if v.x < v.y`（字段在条件里比较）→ `_lower_cond` 拿不到 f64 信号，
+///     走**整数 `OP_JCMP`**（比的是 XMM 槽 / 垃圾）→ 结果随机。
+///
+/// 兜底用 `== TY_F64` 判定，不改变"可能"语义的保守性（不知道就还是 false）。
 fn _ty_maybe_f64(fc: FnCtx, nid: int) -> bool {
     if nid < 0 {
         return false
@@ -7326,7 +7345,9 @@ fn _ty_maybe_f64(fc: FnCtx, nid: int) -> bool {
             }
         }
     }
-    return false
+    // v4.320：兜底（E_FIELD / E_INDEX / E_SLICE / E_CALL / E_METHOD / …）。
+    // 递归只往下走、不会回到同一节点，所以没有循环风险。
+    return _ty_of_expr(fc, nid) == TY_F64
 }
 
 /// 比较运算符 -> f64 用的 setcc 操作码（0 = 不是比较）
@@ -8949,7 +8970,9 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
     if nd.op == E_BIN {
         // v2.38：算术里有一边是 f64 就整体是 f64（比较仍返回 int）。
         // 只加这一条，不动原有的 int/str 口径（避免波及既有行为）。
-        // 用 `_ty_maybe_f64` 而不是 `_ty_of_expr`：后者对未登记的变量是硬失败。
+        // v4.320：`_ty_maybe_f64` 现在已经**自己**兜底 `_ty_of_expr`（见那里的
+        // 注释），E_FIELD / E_INDEX / E_CALL 等 f64 形态也能被认出来了 ——
+        // 这里不需要再改。
         if nd.a != P_AND && nd.a != P_OR {
             if _fcmp_cc(nd.a) == 0 {
                 if _ty_maybe_f64(fc, nd.b) || _ty_maybe_f64(fc, nd.c) {
@@ -15633,8 +15656,10 @@ fn _emit_f64(fc: FnCtx, i: int) {
     let op = ins.op
     if op == OP_ITOF {
         // v2.55：dst(f64) = (f64)a(int)。dst 若在 XMM 里就直接写进去（一条指令）。
+        // v4.320（§7.64 同族）：dst 不在 XMM 时**借恒空闲的 XMM_SCR，不能用
+        // XMM0** —— XMM0 是可分配的 f64 临时寄存器，可能正持有活跃值。
         let dloc = fc.vloc.get(ins.dst)
-        let mut x = XMM0
+        let mut x = XMM_SCR
         if dloc >= XLOC {
             x = dloc - XLOC
         }
@@ -15658,12 +15683,21 @@ fn _emit_f64(fc: FnCtx, i: int) {
     }
     if op == OP_FTOI {
         // v2.55：dst(int) = (int)a(f64)。a 住 XMM 时是纯寄存器运算。
-        _to_xmm(fc, XMM0, ins.a)
-        _b(code, 0xF2)                         // cvttsd2si rax, xmm0
-        _rex2(code, 1, RAX, XMM0)
+        // v4.320（§7.64 同族）：**不能先把 a 搬进 XMM0** —— XMM0 可分配、
+        // 可能正持有活跃的 f64 临时值。a 已在 XMM 就直接当操作数（还省一条
+        // movaps）；否则借恒空闲的 XMM_SCR。
+        let aloc = fc.vloc.get(ins.a)
+        let mut ax = XMM_SCR
+        if aloc >= XLOC {
+            ax = aloc - XLOC
+        } else {
+            _to_xmm(fc, XMM_SCR, ins.a)
+        }
+        _b(code, 0xF2)                         // cvttsd2si rax, ax
+        _rex2(code, 1, RAX, ax)
         _b(code, 0x0F)
         _b(code, 0x2C)
-        _modrm(code, 3, RAX, XMM0)
+        _modrm(code, 3, RAX, ax)
         _store_rax(fc, fc.vloc.get(ins.dst))
         return
     }
@@ -15683,7 +15717,10 @@ fn _emit_f64(fc: FnCtx, i: int) {
             opc = 0x5E                         // divsd
         }
         let dloc = fc.vloc.get(ins.dst)
-        let mut x = XMM0
+        // v4.320（§7.64 同族）：dst 不在 XMM 时用恒空闲的 **XMM_SCR**，
+        // 不能用 XMM0（可分配、可能持有活跃 f64 值；`addsd` 算在活跃值上
+        // 会静默错值）。
+        let mut x = XMM_SCR
         if dloc >= XLOC {
             x = dloc - XLOC
         }
@@ -15701,12 +15738,11 @@ fn _emit_f64(fc: FnCtx, i: int) {
             // b 已经在某个 XMM 里 → 直接当第二操作数，别再搬一次
             _sse_rr(code, 1, opc, x, bloc - XLOC)
         } else {
-            let mut y = XMM1
-            if x == XMM1 {
-                y = XMM2
-            }
-            _to_xmm(fc, y, ins.b)
-            _sse_rr(code, 1, opc, x, y)
+            // v4.320（§7.64 同族）：b 从帧槽/GPR 搬进 XMM 的 scratch 用
+            // 恒空闲的 **XMM_SCR2(5)**，不能借 XMM1/XMM2（可分配临时寄存器，
+            // 可能正持有活跃 f64 值），也不能用 x 已经占着的 XMM_SCR。
+            _to_xmm(fc, XMM_SCR2, ins.b)
+            _sse_rr(code, 1, opc, x, XMM_SCR2)
         }
         // 结果在 x 里：dst 不是那个 XMM 时（dst 在槽/通用寄存器，或者上面
         // 因为别名把 x 换成了 XMM_SCR）要搬回去。
@@ -15721,27 +15757,38 @@ fn _emit_f64(fc: FnCtx, i: int) {
     }
     if op == OP_F64IMM {
         // v2.56：编译期算好的 f64 位模式 → `movabs rax, bits` + `movq xmm, rax`
+        // v4.320（§7.64 同族）：dst 不在 XMM 时借 XMM_SCR，**不用 XMM0**
+        // （可分配、可能持有活跃 f64 值）。
         let dloc = fc.vloc.get(ins.dst)
         _mov_imm(code, RAX, ins.imm)
         if dloc >= XLOC {
             _movq_x_from_r(code, dloc - XLOC, RAX)
         } else {
-            _movq_x_from_r(code, XMM0, RAX)
-            _from_xmm(fc, XMM0, ins.dst)
+            _movq_x_from_r(code, XMM_SCR, RAX)
+            _from_xmm(fc, XMM_SCR, ins.dst)
         }
         return
     }
     if op == OP_FNEG {
         // dst = -a：翻符号位（`btc rax, 63`），不再走运行库调用。
-        _to_xmm(fc, XMM0, ins.a)
-        _movq_r_from_x(code, RAX, XMM0)
+        // v4.320（§7.64 同族）：dst 在 XMM 时直接拿它当工作寄存器，
+        // 否则借 XMM_SCR —— **不能用 XMM0**（可分配、可能持有活跃值）。
+        let dloc = fc.vloc.get(ins.dst)
+        let mut x = XMM_SCR
+        if dloc >= XLOC {
+            x = dloc - XLOC
+        }
+        _to_xmm(fc, x, ins.a)
+        _movq_r_from_x(code, RAX, x)
         _b(code, 0x48)                         // btc rax, 63
         _b(code, 0x0F)
         _b(code, 0xBA)
         _b(code, 0xF8)
         _b(code, 63)
-        _movq_x_from_r(code, XMM0, RAX)
-        _from_xmm(fc, XMM0, ins.dst)
+        _movq_x_from_r(code, x, RAX)
+        if dloc < XLOC {
+            _from_xmm(fc, x, ins.dst)
+        }
         return
     }
     if op == OP_FCMP {
@@ -15757,8 +15804,11 @@ fn _emit_f64(fc: FnCtx, i: int) {
         } else if bloc >= XLOC {
             _sse_rr(code, 0, 0x2E, XMM_SCR, bloc - XLOC)
         } else {
-            _to_xmm(fc, XMM1, ins.b)
-            _sse_rr(code, 0, 0x2E, XMM_SCR, XMM1)
+            // v4.320（§7.64）：b 从 GPR/帧槽搬进 XMM 的 scratch 用恒空闲的
+            // XMM_SCR2(5) —— 原来借 XMM1，而 XMM1 在临时寄存器池里、可能
+            // 正持有活跃 f64 值。
+            _to_xmm(fc, XMM_SCR2, ins.b)
+            _sse_rr(code, 0, 0x2E, XMM_SCR, XMM_SCR2)
         }
         _b(code, 0x0F)                         // setcc al
         _b(code, ins.imm)
@@ -16610,8 +16660,15 @@ fn _emit_ir(fc: FnCtx, i: int) {
         let dloc = fc.vloc.get(ins.dst)
         // v2.55：任一侧是 XMM 时走 movsd/movq。位模式复制，语义与 mov 相同。
         if dloc >= XLOC || fc.vloc.get(ins.a) >= XLOC {
-            _to_xmm(fc, XMM0, ins.a)
-            _from_xmm(fc, XMM0, ins.dst)
+            // v4.320（§7.64 同族）：**不用 XMM0 中转**（它可分配、可能持有
+            // 活跃 f64 值，中转就会踩）。目的在 XMM → 直接搬进去（源可以是
+            // XMM / GPR / 帧槽，`_to_xmm` 三种都覆盖）；否则源在 XMM →
+            // 直接从源搬出来。
+            if dloc >= XLOC {
+                _to_xmm(fc, dloc - XLOC, ins.a)
+            } else {
+                _from_xmm(fc, fc.vloc.get(ins.a) - XLOC, ins.dst)
+            }
             return
         }
         if dloc > 0 {
@@ -16927,8 +16984,21 @@ fn _emit_ir(fc: FnCtx, i: int) {
         let dloc = fc.vloc.get(ins.dst)
         // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
         if fc.vty.get(ins.dst) == TY_F64 {
-            _sse_mem0(code, 1, 0x10, XMM0, RAX)    // movsd xmm0, [rax]
-            _from_xmm(fc, XMM0, ins.dst)
+            // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
+            //
+            // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
+            // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
+            // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
+            // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
+            //
+            // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
+            // 否则借恒空闲的 XMM_SCR(4)。
+            if dloc >= XLOC {
+                _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
+                return
+            }
+            _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
+            _from_xmm(fc, XMM_SCR, ins.dst)
             return
         }
         // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
@@ -16952,10 +17022,16 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     if op == OP_STORE {
         _to_reg(fc, RAX, ins.a)
-        // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm0`
+        // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm`
         if fc.vty.get(ins.b) == TY_F64 {
-            _to_xmm(fc, XMM0, ins.b)
-            _sse_mem0(code, 1, 0x11, XMM0, RAX)
+            // v4.320（§7.64 同族）：**scratch 不能用 XMM0**（可分配、可能
+            // 持有活跃 f64 值）。源在 XMM → 直接从源存；否则借 XMM_SCR。
+            if fc.vloc.get(ins.b) >= XLOC {
+                _sse_mem0(code, 1, 0x11, fc.vloc.get(ins.b) - XLOC, RAX)
+                return
+            }
+            _to_xmm(fc, XMM_SCR, ins.b)
+            _sse_mem0(code, 1, 0x11, XMM_SCR, RAX)
             return
         }
         _to_reg(fc, RCX, ins.b)

@@ -616,6 +616,16 @@ CASES = [
     # 多归约 / 只读外部捕获的**负向**夹具在 tests/bad/parfor_*.qma，
     # 由 `tools/dev/check_bad.py` 自动扫描 + 本文件 main 里的差分断言段覆盖。
     ("parfor_nested", "tests/selfhost/s102_parfor_nested.qma"),
+    # v4.320（§7.64 的**稳定复现**）：两个 f64 **结构体字段直接比较**是静默错值。
+    # 根因：f64 的 `OP_LOAD`/`OP_STORE`/`OP_MOV` 把 **XMM0 硬编码成 scratch**，
+    # 而 XMM0 同时在 f64 临时寄存器池（XMM0-3）里；比较运算的 dst 是 int、
+    # 不会先占 XMM0，于是"右操作数 LOAD 住进 XMM0 → 左操作数 LOAD 用 XMM0
+    # scratch 把它踩掉"，FCMP 变成拿同一个值自比。
+    # 修前实测（`V{1.5,2.5}`）：`v.x < v.y` stage-0 true / qlmc **false**，
+    # `v.x == v.y` false/**true**，`v.x != v.y` true/**false**。
+    # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
+    # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
+    ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
 ]
 
 
