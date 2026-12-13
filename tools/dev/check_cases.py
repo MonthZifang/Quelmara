@@ -70,7 +70,7 @@ v4.256 的初版把 `tests/run_win_tests.py` 列进 `DIFF_GATES`。但那个文�
 ```bash
 python3 tools/dev/check_cases.py             # 报告 + 零引用判红（默认口径）
 python3 tools/dev/check_cases.py --strict    # 已引用但未差分也判红（棘轮）
-python3 tools/dev/check_cases.py --strict --max-gap 205  # CI：只拦新增缺口
+python3 tools/dev/check_cases.py --strict --max-gap 176  # CI：只拦新增缺口
 python3 tools/dev/check_cases.py --report    # 只报不红（人工/日志）
 python3 tools/dev/check_cases.py -v          # 逐夹具列出被谁引用
 python3 tools/dev/check_cases.py --scope selfhost|root  # 收窄扫描范围
