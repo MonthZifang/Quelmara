@@ -20,6 +20,7 @@
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
+| 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) |
 
 ## 文档清单
 
@@ -39,6 +40,7 @@
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
 | `08-handoff.md` | 交接：现状、下一步顺序、反复踩的坑、工作流 | 实测数字（引用 06） |
 | `09-unified-core.md` | 「统一核心」= 自动并行的**编程模型**：现状缺口（G1–G7）、契约（P1–P3）、第一步候选、判据、风险 | 实测数字（引用 06）、两侧语义对齐的历史细节（读 07） |
+| `BACKLOG.md` | 800 项任务的枚举清单与派发顺序（v5.7） | 能力论证、实测数字（引用 06） |
 | `versions/vX.Y.Z/CHANGELOG.md` | 该版本的任务、改动、验证 | 当前状态口径 |
 
 ## 三条硬规则
