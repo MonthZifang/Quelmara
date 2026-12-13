@@ -95,6 +95,17 @@ def check_one(path):
     if rc1 != 0 or rc2 != 0:
         first = (err1 or err2).strip().splitlines()
         return rel, "skip", first[-1] if first else "build failed", 0
+    # aarch64 的 `tcp_send_n_to` 等待原语是 ppoll(73)：5 参数，timeout 是
+    # struct timespec 指针（x86-64 是 poll(7)：3 参数、直接吃毫秒）。
+    # syscall **号**可以归一化，但**参数形状不同**必然多出 timespec 构造
+    # （+6 条 IR）；被内联进调用方时还会让后续 vreg 编号整体位移，无法逐行
+    # 归一化。这是内核 ABI 差异，不是用户 IR 漂移 —— 运行期由
+    # `tests/at_abi_test.py` 的 qemu -strace 断言覆盖（ppoll 的 5 参数与
+    # 数据送达）。这里只对"含 TCP 发送超时运行库"的文件整体 SKIP，
+    # 不放宽其它任何 IR 的对拍。
+    if "__tcp_send_n_to" in out1 or "__tcp_send_n_to" in out2:
+        return rel, "skip", \
+            "aarch64 ppoll(5 参数) vs x86-64 poll(3 参数)：tcp_send_n_to 运行时", 0
     a, b = normalize(out1), normalize(out2)
     if a == b:
         return rel, "ok", "", a.count("\n")
