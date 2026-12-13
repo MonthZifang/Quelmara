@@ -7740,6 +7740,27 @@ fn _arr_check(fc: FnCtx, i: int, n: int) {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
+/// 右操作数是否是**编译期常量 0**（含 `-0`）。v4.307。
+///
+/// 只用于"常量除零在编译期拒绝"。不追求识别所有常量表达式：
+/// 优化器折出来的 `x / 0`（两边都是常量）由 `_fold_bin` 报，其余运行期守卫兜。
+fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
+    if nid < 0 || nid >= len(nodes) {
+        return 0
+    }
+    let nd = nodes.get(nid)
+    if nd.op == E_NUM && nd.a == 0 {
+        return 1
+    }
+    if nd.op == E_UN && nd.a == P_MINUS {
+        let c = nodes.get(nd.b)
+        if c.op == E_NUM && c.a == 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
 fn _lower_expr(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
@@ -8257,6 +8278,14 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_MOV, d, k, 0, 0)
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
+        }
+        // v4.307：**常量除零在编译期拒绝**（与 stage-0 同口径；消息体一致，
+        // CLI 前缀各自保留：qlmc `qlmc: ` / stage-0 `[qlm] 编译错误：`）。
+        // 运行期零除数由后面的 IR 层守卫 + `SID_DIV_FAIL` 兜底。
+        if (nd.a == P_SLASH || nd.a == P_PERCENT) &&
+           _node_const_zero(fc.nodes, nd.c) == 1 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
         }
         // 求值序：先右后左（v2.15 的差分口径，别改）
         let d = _vnew(fc)
@@ -10050,6 +10079,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
     if op == OP_DIV {
         // 除以 0 留着让运行期 idiv 抛（口径不变）；-1 也跳过：INT64_MIN/-1 会 #DE，
         // 编译器自己算也会溢出，两边都不该"折"。
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x / y)
             return 1
@@ -10057,6 +10092,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
         return 0
     }
     if op == OP_MOD {
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x % y)
             return 1

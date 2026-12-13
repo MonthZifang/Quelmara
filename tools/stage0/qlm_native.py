@@ -2328,6 +2328,10 @@ class Lower:
         return self._mark_float(fn, d, to_w) if to_w else d
 
     def arith(self, op, a, b, fn, env):
+        # v4.307：**常量除零在编译期拒绝**（与 qlmc 同口径；消息体逐字节一致）。
+        # 运行期零除数由 gen_bin 的守卫 + __div0_fail 兜底。
+        if op in ("/", "%") and isinstance(b, tuple) and b[0] == "imm" and b[1] == 0:
+            raise SyntaxError("integer division by zero")
         if op in ("&&", "||"):
             return self._mark_bool(fn, self.lower_logic(op, a, b, fn, env))
         wa, wb = self._float_of(fn, a), self._float_of(fn, b)
