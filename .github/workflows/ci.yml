@@ -37,10 +37,15 @@ jobs:
           python tools/dev/check_names.py
           python tools/dev/check_origin.py
           python tools/dev/check_docs.py
-          # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
+          # v4.256：每个夹具必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          python tools/dev/check_cases.py --strict
+          # v5.13（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
+          # 已移出差分档；扫描扩到根 tests/*.qma。--strict 不带 --max-gap
+          # 会在全部真实缺口上判红；CI 用当前缺口数做棘轮，只拦新增。
+          # 全量分布用 `python tools/dev/check_cases.py --report` 查看。
+          python tools/dev/check_cases.py --self-test
+          python tools/dev/check_cases.py --strict --max-gap 205
           # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
           # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
           python tools/dev/backlog_status.py --self-test
@@ -185,10 +190,15 @@ jobs:
           python tools/dev/check_names.py
           python tools/dev/check_origin.py
           python tools/dev/check_docs.py
-          # v4.256：每个 tests/selfhost/*.qma 必须真的进某个门禁。
+          # v4.256：每个夹具必须真的进某个门禁。
           # v4.254（s51_fs 从未注册）与 v4.255（s57_parfor 只在 stage-0
           # 脚本里跑）连着两版翻车都是这个根因，见 07-gaps §7.58/§7.59。
-          python tools/dev/check_cases.py --strict
+          # v5.13（P0）：run_win_tests.py 的 case_selfcheck 只编 stage-0，
+          # 已移出差分档；扫描扩到根 tests/*.qma。--strict 不带 --max-gap
+          # 会在全部真实缺口上判红；CI 用当前缺口数做棘轮，只拦新增。
+          # 全量分布用 `python tools/dev/check_cases.py --report` 查看。
+          python tools/dev/check_cases.py --self-test
+          python tools/dev/check_cases.py --strict --max-gap 205
           # v5.9：清单自己也是一道门禁 —— 总数/五元组/✅ commit/正文去重。
           # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
           python tools/dev/backlog_status.py --self-test

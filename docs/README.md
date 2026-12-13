@@ -46,6 +46,7 @@
 | `handoff/A64-PIE-MIGRATION.md` | Android/aarch64 ET_DYN 迁移判定：5 处绝对地址点、88 行改动、2–3 版；附 PoC 与差分冒烟 | 实测 27 SAME、t54 动态分发 |
 | `handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md` | 反证实验：只翻 e_type 会崩；只修 12/13 点会静默错输出 | qemu si_addr 地址 |
 | `handoff/P4-A64-EMISSION-PLAN.md` | qlmc AArch64 发射层：qlmc 后端形状、IR 目标无关性、30 个 x86 形状 opcode、四阶段+地基、**自举硬前置（qlmc 不能编 ELF）**、重估 44–68 人日 | 源码行号 |
+| `handoff/ELF-HOST-PORTABILITY-PLAN.md` | qlmc 自身宿主层去 Win32：不可移植点全量清单（**3 函数 / 10 调用点**，第一个撞墙的是 `_die`）、最小可用 4 处改动、**3–5 人日**、去 Wine 的三条路与三条风险 | 源码行号 + 实测 |
 | `handoff/VEC-INLINE-PLAN.md` | vec 内联布局重启的**可执行步骤 + 验证门槛**（前置 &T 引用语义） | 实测数字（引用 06-status） |
 | `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |

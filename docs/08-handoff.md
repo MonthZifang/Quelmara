@@ -377,24 +377,59 @@ v4.260 第一版就是这么炸的：冷编 293 s **成功**，但 `bootstrap_te
 两条断言），真失败返 0 的缺陷从 v4.233 活到 v4.257。**写夹具时把"路径"列一遍**
 （成功 / 幂等 / 各类失败），不要只写"主要功能"。
 
-### 7.5 `tools/dev/check_cases.py` 与 `tools/dev/diff_sweep.py`（v4.256 新增）
+### 7.5 `tools/dev/check_cases.py` 与 `tools/dev/diff_sweep.py`（v4.256 新增；v5.14 修口径）
 
-- **`check_cases.py --strict`**（已接进 CI 两个 job）：扫
-  `tests/selfhost/*.qma`，**有 `fn main` 的必须被某个门禁文件引用**。
+- **`check_cases.py`**（CI 两个 job 跑 `--self-test` + `--report`）：扫
+  `tests/selfhost/*.qma` 与根 `tests/*.qma`，**有 `fn main` 的必须被
+  至少一个夹具门禁引用**。差分档只认 `tests/qlmc_test.py` 的 `CASES`
+  （`elf_diff.py` 从同一张表派生）；`run_win_tests.py` **只按调用点解析**：
+  `case_selfcheck*` / `case_output` / `build` 走 `qlm_pe.transpile_win`，
+  是 **stage-0**，不是差分；`case_qlmc_*` / `_build_with_qlmc` 是 qlmc
+  单侧档。根目录历史 B-diff 大量未注册，`--strict` 会如实判红；CI 用
+  `--report` 每轮打印真实分布（只报不红），本地注册棘轮用 `--strict`。
+  `--self-test` 用伪造回归钉住判定：case_selfcheck-only 必须判红（不能
+  记差分）、注释里的路径不算引用、删掉唯一的引用后必须变零引用。
   v4.254（`s51_fs` 从未注册）与 v4.255（`s57_parfor` 只在 stage-0 脚本里跑）
   连着两版翻车是同一个根因 —— **两版 CHANGELOG 都写了"值得加一个门禁"，
   一直没人加**。现在有了。**结论：凡是"值得加门禁"的结论，当版就加。**
+- **check_cases v2 差分口径修正（v5.13 P0，第四个门禁盲区）**：初版把
+  `tests/run_win_tests.py` 列进 `DIFF_GATES`，但它的 `case_selfcheck` /
+  `case_selfcheck_to` / `case_output` 只走 `build()` →
+  `qlm_pe.transpile_win`，**只编 stage-0，从未调用 qlmc**。于是
+  `--strict` 的"差分档覆盖"把 stage-0 自检记成了差分。同一形状的第二个
+  盲区是扫描范围只到 `tests/selfhost/`，根 `tests/*.qma` 完全不可见。
+  现在：
+  * `DIFF_GATES` 只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py`
+    从它派生），`run_win_tests.py` 的引用按函数体分 stage-0 / qlmc 轨；
+  * 扫描范围 = `tests/selfhost/*.qma` + 根 `tests/*.qma`；
+  * 判据分四档：差分 / 已引用但未差分（仅 stage-0 / 仅 qlmc / 两侧引用
+    未对拍 / 仅其它脚本）/ 零引用 / 依赖模块；
+  * `--report` 只报不红；`--strict` 在**真实缺口**上红；CI 用
+    `--strict --max-gap <已知缺口数>` 做棘轮（只拦新增缺口，全量清单在
+    `--report` 里可见）；
+  * `--self-test` 用 AST 伪造的夹具注册状态覆盖
+    "case_selfcheck-only 必须判红"等回归，不再是只测常量表。
+  **口径边界**：其它脚本里的两侧对拍（如 `tests/args_e2e_test.py` 对
+  `t200_qlmc_args.qma`）也不计差分 —— 只有 `CASES` 是统一入口，想被记为
+  差分就登记进去；本门禁只做"注册状态"判定，不猜脚本内部的比较语义。
+  **教训：门禁的"档位"必须与它实际调用的编译器对齐 —— 一个文件出现在
+  某个脚本里，不等于被那个脚本两侧对拍过。**
 - **`diff_sweep.py`**：一个文件跑**四格**（stage-0/qlmc × PE/ELF），
   比 stdout 逐字节 + 退出码。`--only`/`--dir`/`-j` 都支持。
 
-### 7.6 `tests/elf_diff.py` **没有任何调用点** —— ELF 运行时差分在 CI 里是缺席的
+### 7.6 `tests/elf_diff.py` 曾"没有任何调用点" —— v4.271 起由 CI 的 `elfdiff` job 调用
 
-"进 `CASES` = 自动有 ELF 覆盖"**是错的**。`elf_diff.py` 是纯本地手动工具
-（用例表从 `CASES` 正则抓，非二元组写法会被静默漏掉）。
+"进 `CASES` = 自动有 ELF 覆盖"**是错的**。`elf_diff.py` 的用例表从
+`CASES` 抓（非二元组/三元组写法会被静默漏掉），所以它的覆盖上限就是
+`CASES`；v5.13 的 `check_cases.py` 只把它算差分档的**派生**，不单独扫文本
+（它有 0 个字面夹具引用）。
 
-**现状**：ELF 侧的运行时差分只能靠 `diff_sweep.py` 手动跑或本地跑。
-把它接进 CI 是待办（第三阶段）。**写 CHANGELOG 时要写清"这个工具在哪个
-CI 步骤里被执行"，不要只写"它支持什么"。**
+**现状**：v4.260 的"全仓零调用点"结论在 v4.271 已失效 ——
+`.github/workflows/ci.yml` 的 `elfdiff` job 跑
+`python tests/elf_diff.py --allow-known-red`。它仍是重工具（要
+`build/qlmc.exe` + wine），但 **ELF 侧运行时差分在 CI 里不是缺席的**。
+**写 CHANGELOG 时要写清"这个工具在哪个 CI 步骤里被执行"，不要只写
+"它支持什么"。**
 
 ### 7.7 `github.com:443` 被阻断时的推送法（v4.260 实测）
 
