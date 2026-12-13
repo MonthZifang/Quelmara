@@ -8317,20 +8317,21 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
         }
-        // v4.307：**常量除零在编译期拒绝**（与 stage-0 同口径；消息体一致，
-        // CLI 前缀各自保留：qlmc `qlmc: ` / stage-0 `[qlm] 编译错误：`）。
-        // 运行期零除数由后面的 IR 层守卫 + `SID_DIV_FAIL` 兜底。
-        if (nd.a == P_SLASH || nd.a == P_PERCENT) &&
-           _node_const_zero(fc.nodes, nd.c) == 1 {
-            eprint("qlmc: integer division by zero")
-            exit(2)
-        }
         // 求值序：先右后左（v2.15 的差分口径，别改）
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
-        // v4.307：除法/取模走**运行期零除数守卫**（诊断 + exit(1)）。
+        // v4.307：**整数**除法/取模：常量零编译期拒绝 + 运行期守卫。
+        // f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C/stage-0 同口径），
+        // **绝不能**套整数零守卫 —— 首版无条件加守卫导致 s21_f64 的
+        // `to_int(b / 3.0)` 出现 4→3 静默错值（f64 vreg 被整数比较破坏类型标记）。
         if nd.a == P_SLASH || nd.a == P_PERCENT {
-            return _lower_divmod(fc, nd.a, l, r)
+            if fc.vty.get(l) != TY_F64 && fc.vty.get(r) != TY_F64 {
+                if _node_const_zero(fc.nodes, nd.c) == 1 {
+                    eprint("qlmc: integer division by zero")
+                    exit(2)
+                }
+                return _lower_divmod(fc, nd.a, l, r)
+            }
         }
         let d = _vnew(fc)
         let t = _emit_bin(fc, nd.a, d, l, r)
