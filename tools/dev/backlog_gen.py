@@ -406,17 +406,17 @@ D_RETAIN = {
         size="M", dep="—"),
     "7.50": dict(
         obj="`now_ns` 缺陷 B：qlmc ELF 后端时钟/堆路径",
-        crit="`python3 tools/dev/diff_sweep.py --dir tests --only now_ns "
+        crit="`python3 tools/dev/diff_sweep.py --dir tests/selfhost --only now_ns "
              "--only s91_now_ns_heap --qlmc build/qlmc.exe`",
         size="M", dep="—"),
     "7.52": dict(
-        obj="`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]`",
+        obj="`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]`；qlmc 缺 `arg(i)`",
         crit="`python3 tools/dev/diff_sweep.py --dir tests --only args "
              "--qlmc build/qlmc.exe`",
         size="S", dep="—"),
     "7.60": dict(
         obj="`to_int(\"-9223372036854775808\")`：两侧都拒 INT64_MIN",
-        crit="`python3 tools/dev/diff_sweep.py --dir tests --only to_int "
+        crit="`python3 tools/dev/diff_sweep.py --dir tests --only toint "
              "--qlmc build/qlmc.exe`",
         size="S", dep="—"),
     "7.63": dict(

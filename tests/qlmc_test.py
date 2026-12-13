@@ -2246,6 +2246,44 @@ def main():
             f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
             f"stderr={r1.stderr[-160:]!r}")
 
+    # ---- v5.13：to_int 边界契约（§7.60）----
+    #
+    # 契约（v5.13 定档）：`to_int` 接受 [-2^63+1, 2^63-1]；
+    # "-9223372036854775808"（INT64_MIN 的**合法**十进制写法）两侧都
+    # 显式拒绝，且诊断正文逐字相同。正确接受它需要把累加改无符号幅度 +
+    # 按负号取 2^63 上限（qlmc 侧是手写机器码），单独一版做；在那之前
+    # 这里是**显式契约**，不是"漏改" —— 门禁钉住它，任何单侧修复都会红。
+    print("== to_int 边界契约：INT64_MIN 显式拒绝、两侧同文（§7.60） ==")
+    ti_src = os.path.join(BUILD, "to_int_edge.qma")
+    with open(ti_src, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                '    print(to_int("-9223372036854775807"))\n'
+                '    print(to_int("-9223372036854775808"))\n'
+                "}\n")
+    t0 = os.path.join(BUILD, "to_int_edge_s0.exe")
+    t1 = os.path.join(BUILD, "to_int_edge_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", ti_src, "--target", "win",
+                         "-o", t0], capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ti_src, "-o", t1],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        p0 = subprocess.run(_exe_runner(t0), capture_output=True)
+        p1 = subprocess.run(_exe_runner(t1), capture_output=True)
+        want_out = b"-9223372036854775807\n"
+        want_err = b"quelmara: str.to_int() invalid decimal input (fail-fast)\n"
+        if p0.stdout == want_out and p1.stdout == want_out \
+                and p0.returncode == 1 and p1.returncode == 1 \
+                and p0.stderr == want_err and p1.stderr == want_err:
+            ok("INT64_MIN 两侧同文拒绝；INT64_MIN+1 正常解析")
+        else:
+            bad(f"to_int 边界不符：stage0 out={p0.stdout!r} rc={p0.returncode} "
+                f"err={p0.stderr!r} / qlmc out={p1.stdout!r} rc={p1.returncode} "
+                f"err={p1.stderr!r}")
+    else:
+        bad(f"to_int 边界夹具编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
+            f"stderr={r1.stderr[-160:]!r}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")
