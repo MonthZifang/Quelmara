@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=9
+direct=268 prereq=136 done=11
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -25,10 +25,10 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
-| D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 1 |
+| D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 3 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 8 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 0 |
-| **合计** | | **404** | **268** | **136** | **9** |
+| **合计** | | **404** | **268** | **136** | **11** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -489,11 +489,11 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 |---|---|---|---|---|---|---|---|
 | D01 | D-gaps | `docs/07-gaps.md §7.25`：`tools/stage0/` 的 `eprint(<含 sret 聚合调用>)` 寄存器分配 | `printf 'fn main() {\n    let x =\n}\n' > build/bad_syntax.qma && python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_stage1.exe && build/qlmc_stage1.exe build build/bad_syntax.qma`（期望 rc=2，不是 139） | docs/07-gaps.md:L1711（已定性（v2.37）：stage-0 的 codegen 缺陷 —— stage-1 报…） | — | M | ⬜ |
 | D02 | D-gaps | `docs/07-gaps.md §7.50`：`now_ns` 缺陷 B：qlmc ELF 后端时钟/堆路径 | `python3 tools/dev/diff_sweep.py --dir tests --only now_ns --only s91_now_ns_heap --qlmc build/qlmc.exe` | docs/07-gaps.md:L3717（ 部分已修（v3.97）：qlmc ELF 后端 now_ns 相关的两个缺陷…） | — | M | ⬜ |
-| D03 | D-gaps | `docs/07-gaps.md §7.52`：`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]` | `python3 tools/dev/diff_sweep.py --dir tests --only args --qlmc build/qlmc.exe` | docs/07-gaps.md:L3914（ 待修（v4.250 登记）：args() 的返回类型两侧不一致…） | — | S | ⬜ |
+| D03 | D-gaps | `docs/07-gaps.md §7.52`：`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]`；qlmc 缺 `arg(i)` | `python3 tools/dev/diff_sweep.py --dir tests --only args --qlmc build/qlmc.exe` | docs/07-gaps.md:L3914（✅ 已修 v5.13：v4.302 收返回类型、本版补 `arg(i)`；四格 8/8 OK）；✅ f8fd2b6 | — | S | ✅ |
 | D04 | D-gaps | `docs/07-gaps.md §7.60`：`to_int("-9223372036854775808")`：两侧都拒 INT64_MIN | `python3 tools/dev/diff_sweep.py --dir tests --only to_int --qlmc build/qlmc.exe` | docs/07-gaps.md:L4416（ 待修（v4.256 登记）：两侧都拒合法的 INT64_MIN 十进制写法…） | — | S | ⬜ |
 | D05 | D-gaps | `docs/07-gaps.md §7.63`：顶层函数重复定义：两侧诊断不一致 | `printf 'fn f() {}\nfn f() {}\nfn main() {}\n' > build/dup.qma && build/qlmc.exe build build/dup.qma --target pe`（两侧同 rc=2/同诊断；stage-0 侧 rc=1；常绿夹具 `tests/bad/dup_fn.qma`） | docs/07-gaps.md:L4580（✅ 已修 v5.13：stage-0 补齐查重、qlmc 诊断改 `error:` 出口，两侧同文）；✅ e062e59 | — | S | ✅ |
 | D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ⬜ |
-| D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（ 新发现（v5.3 epoll 验收登记，本版不修）：空体函数被当成"无体声明"，直接调…） | — | M | ⬜ |
+| D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（✅ 已修 v5.13：空块补 S_NOP，IR 变 `CALL imm=0`；夹具 s104 进 CASES）；✅ c43fdd3 | — | M | ✅ |
 
 ## 7. E-gate（16 项：8 直接 + 8 前置；已完成 8）
 
