@@ -1267,24 +1267,33 @@ def main():
             bad(f"{rel} -lib --target elf 应成功：rc={r.returncode} "
                 f"artifact={have} {(r.stdout + r.stderr)[-160:]!r}")
 
-    def _elf_ir_probe(tag, src, need):
-        """irdump --target elf：CALLIAT 必须 0，SYSCALL 号集合必须含 need。"""
-        r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, "main",
-                                                "--target", "elf"],
-                           cwd=ROOT, capture_output=True, text=True)
-        ir = r.stdout or ""
-        n = len([ln for ln in ir.splitlines() if "CALLIAT" in ln])
+    def _elf_ir_probe(tag, src, need, fns=("main",)):
+        """irdump --target elf：CALLIAT 必须 0，SYSCALL 号集合必须含 need。
+
+        `fns` 是**要扫的函数名列表**：`irdump` 一次只 dump 一个函数，
+        所以多函数夹具（s110 的 main/_echo/_wake/_timer —— 拆开是为了
+        压 416 帧槽）必须逐个 dump 再取并集。只扫 `main` 会把 eventfd /
+        timerfd 的 syscall 号漏掉（v5.3 实测：第一次就是这么误报的）。
+        """
+        n = 0
         got = set()
-        for ln in ir.splitlines():
-            toks = ln.split()
-            if len(toks) < 3 or toks[1] not in ("SYSARG", "SYSCALL") or "imm=" not in ln:
-                continue
-            try:
-                v = int(ln.rsplit("imm=", 1)[1].split()[0])
-            except (ValueError, IndexError):
-                continue
-            if toks[1] == "SYSCALL":
-                got.add(v & 0xFFFF)
+        for fn in fns:
+            r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, fn,
+                                                    "--target", "elf"],
+                               cwd=ROOT, capture_output=True, text=True)
+            ir = r.stdout or ""
+            n += len([ln for ln in ir.splitlines() if "CALLIAT" in ln])
+            for ln in ir.splitlines():
+                toks = ln.split()
+                if (len(toks) < 3 or toks[1] not in ("SYSARG", "SYSCALL")
+                        or "imm=" not in ln):
+                    continue
+                try:
+                    v = int(ln.rsplit("imm=", 1)[1].split()[0])
+                except (ValueError, IndexError):
+                    continue
+                if toks[1] == "SYSCALL":
+                    got.add(v & 0xFFFF)
         if n == 0 and need.issubset(got):
             ok(f"irdump --target elf（{tag}）：CALLIAT=0 且 SYSCALL 含 "
                f"{sorted(need)}（真裸 syscall）")
@@ -1308,6 +1317,165 @@ def main():
         "    let raw = tcp_peer_raw(fd)\n"
         "    print(len(raw))\n"
         "}\n"), {41, 42, 52})
+
+    # ---- v5.3：ELF epoll reactor（内建 + 库 + 最小 echo）----
+    #
+    # 与 v4.322 / v4.323 的 UDP/TCP 同一纪律：**"编得过"不算数**。这里钉四件事：
+    #   ① IR：CALLIAT=0，且 epoll / eventfd / timerfd 的 syscall 号一个不少
+    #      （epoll_wait=232 / epoll_ctl=233 / timerfd_create=283 /
+    #        timerfd_settime=286 / eventfd2=290 / epoll_create1=291 /
+    #        read=0（eventfd_read 读走计数））；
+    #   ② 库：`std/net/reactor_linux.qma` 在 `-lib --target elf` 下编得过；
+    #   ③ 运行期：s110 夹具**真跑**（Linux 上直接 execve），stdout 逐字节比对
+    #      —— 里面同时钉住两条错误路径（epoll_ctl 无效 fd → -9；epoll_wait
+    #      超时 → 0 且真的等了 ~120ms）；
+    #   ④ 平台边界：PE 目标与 stage-0 都必须**明确拒绝**（不是静默编过）。
+    #
+    # **s110 有意不在 CASES 里**：CASES 的判据是"stage-0 与 qlmc 各编一次 PE、
+    # 逐字节差分"，而 epoll 内建只有 qlmc 的 ELF 后端有 —— 四格不成立。
+    # 四格矩阵的实测结果写在夹具头部的表里（qlmc-ELF 跑；其余三格编译期拒绝）。
+    print("== ELF epoll：内建 + reactor_linux 库 + 最小 echo ==")
+    s110 = os.path.join(ROOT, "tests/selfhost/s110_epoll_echo.qma")
+    _elf_ir_probe("s110", s110, {0, 232, 233, 283, 286, 290, 291},
+                  fns=("main", "_echo", "_wake", "_timer"))
+
+    def _is_elf(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read(4) == b"\x7fELF"
+        except OSError:
+            return False
+
+    # ② 库：Linux 版 reactor 必须能作为 ELF 库编出来
+    out_rx = os.path.join(BUILD, "elf_reactor_linux.bin")
+    if os.path.exists(out_rx):
+        os.remove(out_rx)
+    r = subprocess.run(_exe_runner(QLMC) + [
+        "build", os.path.join(ROOT, "std/net/reactor_linux.qma"),
+        "-lib", "--target", "elf", "-o", out_rx],
+        cwd=ROOT, capture_output=True, text=True)
+    if r.returncode == 0 and _is_elf(out_rx):
+        ok(f"std/net/reactor_linux.qma -lib --target elf：rc=0 且产物是 ELF"
+           f"（{os.path.getsize(out_rx)} 字节）")
+    else:
+        bad(f"std/net/reactor_linux.qma -lib --target elf 应成功：rc={r.returncode} "
+            f"artifact={os.path.exists(out_rx)} "
+            f"{(r.stdout + r.stderr)[-200:]!r}")
+
+    # ③ 运行期：s110 真跑（预期 stdout 是确定的 40 行）
+    _S110_OUT = (
+        "true\ntrue\n-9\n0\n0\ntrue\n"
+        "true\ntrue\n1\n1\n0\ntrue\n"
+        "0\n5\n1\n1\ntrue\nhello\n"
+        "5\n5\nhello\n0\n0\n0\n"
+        "0\ntrue\n0\n8\n1\n777\n"
+        "1\n0\ntrue\n0\n0\n1\n"
+        "555\ntrue\n1\ns110 ok\n"
+    )
+    out_s110 = os.path.join(BUILD, "s110_epoll_echo.elf")
+    if os.path.exists(out_s110):
+        os.remove(out_s110)
+    r = subprocess.run(_exe_runner(QLMC) + [
+        "build", s110, "--target", "elf", "-o", out_s110],
+        cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0 or not _is_elf(out_s110):
+        bad(f"s110 --target elf 构建失败：rc={r.returncode} "
+            f"{(r.stdout + r.stderr)[-200:]!r}")
+    elif os.name == "nt":
+        ok("s110 --target elf：rc=0 且产物是 ELF（Windows host 跳过 execve —— 平台差异）")
+    else:
+        try:
+            os.chmod(out_s110, 0o755)
+            rr = subprocess.run([out_s110], capture_output=True, timeout=60)
+            got = rr.stdout.decode("utf-8", "replace")
+            if rr.returncode == 0 and got == _S110_OUT:
+                ok("s110 实跑：epoll echo 全流程 stdout 逐字节一致（40 行）")
+            else:
+                bad(f"s110 实跑不符：rc={rr.returncode} "
+                    f"stdout={got[:160]!r}（期望 {_S110_OUT[:60]!r}…）")
+        except subprocess.TimeoutExpired:
+            bad("s110 实跑超时（epoll_wait 挂死？）")
+
+    # ④ 平台边界：PE 目标必须**明确拒绝**（不是静默编过）
+    out_pe = os.path.join(BUILD, "s110_epoll_pe.exe")
+    if os.path.exists(out_pe):
+        os.remove(out_pe)
+    r = subprocess.run(_exe_runner(QLMC) + [
+        "build", s110, "--target", "win", "-o", out_pe],
+        cwd=ROOT, capture_output=True, text=True)
+    msg = r.stdout + r.stderr
+    if r.returncode != 0 and not os.path.exists(out_pe) and "只在 Linux" in msg:
+        ok("s110 --target win：明确拒绝（epoll 内建只在 ELF）且无产物")
+    else:
+        bad(f"s110 --target win 应被拒绝：rc={r.returncode} "
+            f"artifact={os.path.exists(out_pe)} {msg[-160:]!r}")
+    # stage-0 没有 epoll 内建（本版只补 qlmc）：必须拒绝，且登记为平台缺口
+    out_s0 = os.path.join(BUILD, "s110_epoll_s0.exe")
+    if os.path.exists(out_s0):
+        os.remove(out_s0)
+    r = subprocess.run([PY, CLI, "build", s110, "--target", "native",
+                        "-o", out_s0], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0 and not os.path.exists(out_s0):
+        ok("s110 --target native（stage-0）：拒绝（stage-0 无 epoll 内建 —— 平台缺口已登记）")
+    else:
+        bad(f"stage-0 应拒绝 epoll 内建：rc={r.returncode} "
+            f"{(r.stdout + r.stderr)[-160:]!r}")
+
+    # ⑤ reactor 本体端到端（Linux）：线程里跑 net_serve，主线程当客户端。
+    # 这是 `std/net/reactor_linux.qma` 的**运行期**证据 —— 只有 -lib 编译不够。
+    if os.name == "nt":
+        ok("reactor_linux 端到端：Windows host 跳过（ELF 产物不能 execve）")
+    else:
+        rx_src = _write_snip("v53_reactor_echo", (
+            "import std.net.reactor_linux\n"
+            "\n"
+            "fn cb_conn(fd: int) {\n"
+            "}\n"
+            "\n"
+            "fn cb_data(fd: int, data: str) -> int {\n"
+            "    let _n = tcp_send(fd, data)\n"
+            "    return 1\n"
+            "}\n"
+            "\n"
+            "fn cb_close(fd: int) {\n"
+            "}\n"
+            "\n"
+            "fn srv(arg: int) {\n"
+            "    let _r = net_serve(46351, 128, cb_conn, cb_data, cb_close)\n"
+            "}\n"
+            "\n"
+            "fn main() {\n"
+            "    thread_start(srv, 0)\n"
+            "    sleep_ms(300)\n"
+            "    let c = tcp_connect(\"127.0.0.1\", 46351)\n"
+            "    print(tcp_send(c, \"ping\"))\n"
+            "    print(tcp_recv_to(c, 64, 2000))\n"
+            "    print(tcp_send(c, \"pong2\"))\n"
+            "    print(tcp_recv_to(c, 64, 2000))\n"
+            "    print(tcp_close(c))\n"
+            "    print(\"reactor ok\")\n"
+            "    exit(0)\n"
+            "}\n"))
+        out_rx2 = os.path.join(BUILD, "v53_reactor_echo.elf")
+        r = subprocess.run(_exe_runner(QLMC) + [
+            "build", rx_src, "--target", "elf", "-o", out_rx2],
+            cwd=ROOT, capture_output=True, text=True)
+        want_rx = "4\nping\n5\npong2\n0\nreactor ok\n"
+        if r.returncode != 0 or not _is_elf(out_rx2):
+            bad(f"reactor_linux 端到端构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+        else:
+            try:
+                os.chmod(out_rx2, 0o755)
+                rr = subprocess.run([out_rx2], capture_output=True, timeout=60)
+                got = rr.stdout.decode("utf-8", "replace")
+                if rr.returncode == 0 and got == want_rx:
+                    ok("reactor_linux 端到端：线程 net_serve + 客户端 echo 往返一致")
+                else:
+                    bad(f"reactor_linux 端到端不符：rc={rr.returncode} "
+                        f"stdout={got[:160]!r}（期望 {want_rx!r}）")
+            except subprocess.TimeoutExpired:
+                bad("reactor_linux 端到端超时（net_serve 挂死？）")
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
