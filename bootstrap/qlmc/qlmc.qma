@@ -1993,13 +1993,31 @@ fn _rename_in_list(p: P, head: int, from: int, to: int) {
         }
         p.nodes.set(cur, Node { op: nd.op, a: na, b: nd.b, c: nd.c, n: nd.n,
                                 slot: nd.slot, ty: nd.ty, nx: nd.nx })
-        // 递归子块与 else 链
-        if nd.n >= 0 && nd.op != S_LET && nd.op != S_ASSIGN {
+        // v4.317：**then 体在 `b`、while 体也在 `b`**（S_IF 的 `n` 只是
+        // else 链头；S_WHILE 的 `n` 恒为 -1）。原来这里只递归 `nd.n`，
+        // 于是嵌套在 if-then / while 里的 `s = s + i` **不会被改名**成
+        // worker 的累加器 —— 归约识别修好之后，降低期直接报
+        // "未定义变量 s"（实测：`if i % 3 == 0 { s += i }` 形状全中）。
+        // 其余子块仍按 `n` 递归（S_FOR / S_FOREACH / S_PARFOR 的体在 `n`）。
+        //
+        // 注意：`_clone_list` 只深拷顶层链，嵌套块节点与原始体**共享**。
+        // 这里是原地改名，会把原始体里的嵌套节点也改掉 —— 安全，因为
+        // `S_PARFOR` 降低只走 worker（`nd.ty`），原始体不再被降低。
+        if nd.op == S_IF {
+            _rename_in_list(p, nd.b, from, to)
             _rename_in_list(p, nd.n, from, to)
+            _rename_expr(p, nd.a, from, to)
+        } else if nd.op == S_WHILE {
+            _rename_in_list(p, nd.b, from, to)
+            _rename_expr(p, nd.a, from, to)
+        } else {
+            if nd.n >= 0 && nd.op != S_LET && nd.op != S_ASSIGN {
+                _rename_in_list(p, nd.n, from, to)
+            }
+            // 表达式子树里也可能有 E_VAR（如 `s = s + x` 的右值）
+            _rename_expr(p, nd.b, from, to)
+            _rename_expr(p, nd.c, from, to)
         }
-        // 表达式子树里也可能有 E_VAR（如 `s = s + x` 的右值）
-        _rename_expr(p, nd.b, from, to)
-        _rename_expr(p, nd.c, from, to)
         cur = nd.nx
     }
 }
@@ -2095,9 +2113,24 @@ fn _collect_stmt_names(p: P, head: int, out: vec[int]) {
         } else if nd.op == S_EXPR || nd.op == S_RETURN ||
                   nd.op == S_PRINT || nd.op == S_EXIT || nd.op == S_DEFER {
             _collect_names(p, nd.a, out)
-        } else if nd.op == S_IF || nd.op == S_WHILE {
+        } else if nd.op == S_IF {
             _collect_names(p, nd.a, out)
+            // v4.317：**then 体在 `b`、while 体在 `b`**（见 S_IF/S_WHILE 的
+            // 节点布局注释：S_IF = a 条件 / b then 头 / c then 数 / n else 头；
+            // S_WHILE = a 条件 / b 体头 / c 体数）。
+            //
+            // v4.244 起这里只递归了 `nd.n` —— 对 S_IF 那只是 **else** 链头、
+            // 对 S_WHILE 干脆是 -1（while 的 n 从不赋值）。于是 then 体与
+            // while 体里的名字**整个被漏掉**：嵌套 `+=` 归约不识别（退化成
+            // 串行）、then/while 里的自由变量诊断漏报 → worker 读到未初始化
+            // 的帧槽（静默错值）。stage-0 的 walk_stmts 是完整递归的，两侧
+            // 在嵌套形状上必然分叉，本版补齐。块链的末节点 nx = -1，
+            // 所以从 `nd.b` 单独 walk 不会越界到兄弟语句。
+            _collect_stmt_names(p, nd.b, out)
             _collect_stmt_names(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_names(p, nd.a, out)
+            _collect_stmt_names(p, nd.b, out)
         } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_names(p, nd.b, out)
             _collect_names(p, nd.c, out)
@@ -2135,8 +2168,17 @@ fn _collect_pluseq(p: P, head: int, out: vec[int]) {
                 }
             }
         }
-        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
-           nd.op == S_FOREACH || nd.op == S_PARFOR {
+        // v4.317：同 `_collect_stmt_names`，**then 体 / while 体在 `b`**。
+        // 原来只递归 `nd.n`（S_IF 的 else 链头；S_WHILE 的 n 恒为 -1），
+        // 于是嵌套在 then/while 里的 `+=` 归约完全识别不到 —— qlmc 会退化成
+        // 串行 for（结果对但没并行），而 stage-0 完整递归、会拿去并行归约。
+        // 两侧在嵌套形状上的行为分叉由此而来。
+        if nd.op == S_IF {
+            _collect_pluseq(p, nd.b, out)
+            _collect_pluseq(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_pluseq(p, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_pluseq(p, nd.n, out)
         }
         cur = nd.nx
@@ -2152,8 +2194,15 @@ fn _collect_let_names(p: P, head: int, out: vec[int]) {
         if nd.op == S_LET {
             if _vec_has_i(out, nd.a) == 0 { out.push(nd.a) }
         }
-        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
-           nd.op == S_FOREACH || nd.op == S_PARFOR {
+        // v4.317：同 `_collect_stmt_names`，**then 体 / while 体在 `b`**。
+        // 漏掉它们会让"循环体自己的 let"被误判成归约变量（或反过来），
+        // 嵌套形状的归约识别跟着错。
+        if nd.op == S_IF {
+            _collect_let_names(p, nd.b, out)
+            _collect_let_names(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_let_names(p, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_let_names(p, nd.n, out)
         }
         cur = nd.nx
@@ -2177,6 +2226,39 @@ fn _p_is_fn_name(p: P, nid: int) -> int {
         i = i + 1
     }
     return 0
+}
+
+/// v4.317：**多个归约变量必须响亮拒绝**（与 stage-0 同一条消息体）。
+///
+/// 为什么拒绝而不是修对：stage-0 的共享输出数组只有 T 个槽（每线程一个），
+/// **没有"归约变量"这一维** —— worker 回写 `for r in reds { out[tid] = accs[r] }`
+/// 让所有归约变量挤同一个槽、`sorted(reds)` 里最后一个活下来，父侧再把它
+/// 加进每一个变量。实测 `parfor i in 0..100 { s += i  t += 1 }` 打出
+/// s=100 / t=100（应为 4950/100），**静默错值**。多累加器要的是真正的
+/// 并行归约语义，不是本阶段能做的 —— 所以与 stage-0 同口径编译期拒绝。
+///
+/// 判据与 stage-0 同构：收集循环体里所有 `x += ...` 的变量，排除循环变量
+/// 与循环体自己 `let` 出来的局部变量，**剩下多于一个就拒**。
+/// 消息体与 `tools/stage0/qlm_native.py` 的 `PARFOR_MULTI_RED_MSG` 逐字
+/// 相同 —— `tests/qlmc_test.py` 的「parfor 多归约」段会剥掉 CLI 前缀后
+/// 逐字比较，改一边必须同步改另一边。
+fn _parfor_check_multi_red(p: P, pos: vec[int], loopname: int, body: int) {
+    let mut peq = vec[int].new(4)
+    _collect_pluseq(p, body, peq)
+    let mut lets = vec[int].new(4)
+    _collect_let_names(p, body, lets)
+    let mut n = 0
+    let mut q = 0
+    while q < len(peq) {
+        let cand = peq.get(q)
+        if cand != loopname && _vec_has_i(lets, cand) == 0 {
+            n = n + 1
+        }
+        q = q + 1
+    }
+    if n > 1 {
+        _fail(p, pos, "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量（多变量并行归约需要真正的并行归约语义支持）")
+    }
 }
 
 /// v4.100：`parfor` 循环体引用了外部变量就给出**可操作的诊断**。
@@ -3659,6 +3741,11 @@ fn _stmt(p: P, pos: vec[int]) -> int {
                 r = r + 1
             }
         }
+        // v4.317：**多归约变量先拒**（stage-0 的共享 out 数组没有"归约变量"
+        // 这一维，多变量会静默错值；见 `_parfor_check_multi_red` 的函数头）。
+        // 放在捕获诊断之前：多变量时两侧给的是同一条"单一归约变量"消息，
+        // 而不是把第二个变量误报成"外部变量"。
+        _parfor_check_multi_red(p, pos, _name_id(p, nm.s), body)
         // v4.100：先给"引用了外部变量"一个明确诊断（而不是降低期的
         // 模糊"未定义变量"）。
         _parfor_check_captures(p, pos, _name_id(p, nm.s), red, body)
