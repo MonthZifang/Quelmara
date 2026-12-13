@@ -1,4 +1,4 @@
-// s102_udp_loopback —— v4.320：ELF 后端的 IPv4 UDP 裸 syscall（四格必须一致）
+// s102_udp_loopback —— v4.322：ELF 后端的 IPv4 UDP 裸 syscall（四格必须一致）
 //
 // 修前 qlmc ELF 没有 tcp_*/udp_* 内建，撞 IAT 发射期门禁编不过；本版补了
 // socket=41/sendto=44/recvfrom=45/bind=49/setsockopt=54（x86-64 Linux 裸 syscall）。

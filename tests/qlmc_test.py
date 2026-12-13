@@ -576,7 +576,7 @@ CASES = [
     # 两条各一个夹具：fail-fast 会退出进程，两个失败点不能放同一程序。
     ("read_text_fail", "tests/selfhost/s100_read_text_fail.qma"),
     ("write_text_fail", "tests/selfhost/s101_write_text_fail.qma"),
-    # v4.320：**ELF 后端的 IPv4 UDP 裸 syscall**。修前 qlmc ELF 没有
+    # v4.322：**ELF 后端的 IPv4 UDP 裸 syscall**。修前 qlmc ELF 没有
     # udp_* 内建（撞 IAT 发射期门禁）；本版补 socket/sendto/recvfrom/bind/
     # setsockopt。判据是 loopback 真发真收 + 0 长度包 + 超时返回空串，
     # PE/ELF 两侧 stdout 逐字节相同 —— 只有"真发出去"才能打出 4/ping。
@@ -949,10 +949,10 @@ def main():
     else:
         ok("stage-0 Darwin --target native：拒绝后无产物")
 
-    # ---- v4.320：ELF 网络内建的正/负例（"能编能跑"不是"编过就算"）----
+    # ---- v4.322：ELF 网络内建的正/负例（"能编能跑"不是"编过就算"）----
     print("== ELF UDP：std 模块编得过 / v6 明确拒绝 / IR 无 CALLIAT ==")
     for rel, expect_ok in (
-            ("std/net/udp.qma", True),     # v4.320 新解锁
+            ("std/net/udp.qma", True),     # v4.322 新解锁
             ("std/net/dns.qma", True),     # 依赖 udp_open/udp_sendto/udp_recvfrom_to
             ("std/net/udp6.qma", False)):  # IPv6 未实现 -> 必须明确拒绝
         out = os.path.join(BUILD, "udp_lib_" + os.path.basename(rel) + ".bin")

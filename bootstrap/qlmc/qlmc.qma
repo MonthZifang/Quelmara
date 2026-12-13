@@ -4819,7 +4819,7 @@ const SYS_MMAP = 9
 const SYS_MUNMAP = 11
 const SYS_CLONE = 56
 const SYS_FUTEX = 202
-// v4.320：ELF 网络内建用的 socket 系调用号（x86-64 Linux）。
+// v4.322：ELF 网络内建用的 socket 系调用号（x86-64 Linux）。
 // 与 `SYS_WRITE` 等同一张表；**rcx 被 syscall 指令占用**，第 4 参是 r10
 // （由 `_emit_syscall` 的槽序 0..5 = rdi/rsi/rdx/r10/r8/r9 保证）。
 const SYS_SOCKET = 41
@@ -21399,7 +21399,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let s1 = _lower_expr(fc, nd.c)
         let s2 = _lower_expr(fc, nd.n)
         let s3 = _lower_expr(fc, nd.slot)
-        // v4.320：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
+        // v4.322：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
         if _cur_target() == 1 {
             return _bi_udp_sendto_elf(fc, s0, s1, s2, s3)
         }
@@ -24862,7 +24862,7 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     return d
 }
 
-/// v4.320：**6 参**裸 syscall（x86-64 Linux）。
+/// v4.322：**6 参**裸 syscall（x86-64 Linux）。
 ///
 /// 现有 `_elf_syscall` 只占 4 个参数槽（write/openat 够用），而 UDP 的
 /// `sendto`/`recvfrom` 是 6 参：
@@ -24898,7 +24898,7 @@ fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     return d
 }
 
-/// v4.320：ELF 侧系统调用失败判据 —— **任意负数**（`-errno`），不是只有 -1。
+/// v4.322：ELF 侧系统调用失败判据 —— **任意负数**（`-errno`），不是只有 -1。
 ///
 /// PE 用 `_net_fail_if_neg1`（Win32 的失败统一是 -1）；Linux 的 syscall
 /// 失败返回 `-errno`（`-EACCES=-13`、`-EADDRINUSE=-98`…），所以必须判 `< 0`。
@@ -24917,21 +24917,21 @@ fn _net_fail_if_neg_elf(fc: FnCtx, v: int, code: int) {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
-/// v4.320：ELF 目标上的 IPv6 UDP **编译期拒绝**。
+/// v4.322：ELF 目标上的 IPv6 UDP **编译期拒绝**。
 ///
 /// 本版只补 IPv4 UDP（sendto/recvfrom 的 sockaddr_in 16B）；IPv6 的
 /// `sockaddr_in6`（28B）+ `AF_INET6`（Linux=10，Windows=23）是下一块。
 /// **明确拒绝而不是留个运行期坑**：v4.306 刚堵掉两条"编过但不跑"的
 /// 静默成功（macho / Darwin native），这里不重蹈。
 fn _fail_udp6_elf() -> int {
-    eprint("qlmc: udp_*6 系列尚未实现 ELF 后端（v4.320 只补了 IPv4 UDP）")
+    eprint("qlmc: udp_*6 系列尚未实现 ELF 后端（v4.322 只补了 IPv4 UDP）")
     eprint("       ELF 目标请暂用 IPv4 UDP，或改用 --target pe；")
     eprint("       这是编译期明确拒绝，不做成\"编过但运行期崩\"。")
     exit(2)
     return 0
 }
 
-/// v4.320：构造 IPv4 `sockaddr_in`（16B，堆上）—— ELF 的 bind/sendto 共用。
+/// v4.322：构造 IPv4 `sockaddr_in`（16B，堆上）—— ELF 的 bind/sendto 共用。
 ///
 /// 布局（小端内存，与 PE 侧逐字节同构）：
 ///   [0..1] family = AF_INET(2)   [2..3] port（网络序）
@@ -24998,7 +24998,7 @@ fn _bi_udp_sin_in(fc: FnCtx, ip: int, port: int) -> int {
     return sinp
 }
 
-/// v4.320：ELF 侧 `udp_open() -> fd`（`socket(AF_INET, SOCK_DGRAM, 0)`）。
+/// v4.322：ELF 侧 `udp_open() -> fd`（`socket(AF_INET, SOCK_DGRAM, 0)`）。
 fn _bi_udp_open_elf(fc: FnCtx) -> int {
     let af = _const_v(fc, 2)          // AF_INET
     let ty = _const_v(fc, 2)          // SOCK_DGRAM
@@ -25008,7 +25008,7 @@ fn _bi_udp_open_elf(fc: FnCtx) -> int {
     return s
 }
 
-/// v4.320：ELF 侧 `udp_bind(fd, port) -> 0`。
+/// v4.322：ELF 侧 `udp_bind(fd, port) -> 0`。
 fn _bi_udp_bind_elf(fc: FnCtx, fd: int, port: int) -> int {
     let fdp = _pin(fc, fd)
     let z = _const_v(fc, 0)
@@ -25021,7 +25021,7 @@ fn _bi_udp_bind_elf(fc: FnCtx, fd: int, port: int) -> int {
     return d
 }
 
-/// v4.320：ELF 侧 `udp_sendto(fd, ip, port, data) -> 发送字节数`。
+/// v4.322：ELF 侧 `udp_sendto(fd, ip, port, data) -> 发送字节数`。
 fn _bi_udp_sendto_elf(fc: FnCtx, fd: int, ip: int, port: int,
                       data: int) -> int {
     let fdp = _pin(fc, fd)
@@ -25037,7 +25037,7 @@ fn _bi_udp_sendto_elf(fc: FnCtx, fd: int, ip: int, port: int,
     return r
 }
 
-/// v4.320：ELF 侧 `udp_recvfrom(fd, cap) -> str`（单 datagram，源地址丢弃）。
+/// v4.322：ELF 侧 `udp_recvfrom(fd, cap) -> str`（单 datagram，源地址丢弃）。
 ///
 /// `recvfrom(fd, buf, cap, 0, NULL, NULL)`：Linux 允许 addr/addrlen 都为
 /// NULL（源地址不需要），比 stage-0 再分配 32B 源地址缓冲更简单，语义一致。
@@ -25080,7 +25080,7 @@ fn _bi_udp_recvfrom_elf(fc: FnCtx, fd: int, cap: int) -> int {
     return out
 }
 
-/// v4.320：ELF 侧 `udp_recvfrom_to(fd, cap, ms) -> str`（带接收超时）。
+/// v4.322：ELF 侧 `udp_recvfrom_to(fd, cap, ms) -> str`（带接收超时）。
 ///
 /// 做法与 stage-0 POSIX 完全同构：`setsockopt(SOL_SOCKET=1, SO_RCVTIMEO=20)`
 /// 写 `struct timeval{ms/1000, (ms%1000)*1000}`，再 `recvfrom`。
