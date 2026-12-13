@@ -887,6 +887,63 @@ def main():
                 else:
                     ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
 
+    # ---- v4.306：目标平台门禁（两个"静默成功"必须明确拒绝）----
+    #
+    # 背景：跨平台现状审计发现两条**静默产出不可执行产物**的路：
+    #   ① qlmc `--target macho`：只有容器写入器，运行库仍是 Win32 IAT、
+    #      没有 __DATA/__BSS；实测 70/71 个 std 模块都能"静默编过"。
+    #   ② stage-0 在 Darwin 上 `--target native`：`native` 是「裸 ELF64」
+    #      后端名，产出 Linux ELF（macOS 上 Exec format error），但用户会
+    #      以为编出了 macOS 程序。
+    # 修法：两条都 fail-fast。这里钉住"必须报错且不产生产物"。
+    print("== 目标平台门禁：macho（qlmc）与 Darwin native（stage-0）必须拒绝 ==")
+    macho_src = os.path.join(BUILD, "target_gate_macho.qma")
+    with open(macho_src, "w", encoding="utf-8") as f:
+        f.write('fn main() { print("x") }\n')
+    macho_out = os.path.join(BUILD, "target_gate_macho.bin")
+    if os.path.exists(macho_out):
+        os.remove(macho_out)
+    r = subprocess.run(_exe_runner(QLMC) + ["build", macho_src,
+                                            "--target", "macho", "-o", macho_out],
+                       cwd=ROOT, capture_output=True, text=True)
+    terr = r.stderr or ""
+    if r.returncode == 2 and "macho" in terr and "未实现" in terr:
+        ok("qlmc --target macho：明确拒绝（rc=2 且点名'未实现运行库'）")
+    else:
+        bad(f"qlmc --target macho 应明确拒绝：rc={r.returncode} "
+            f"stderr={terr[-200:]!r}")
+    if os.path.exists(macho_out):
+        bad("qlmc --target macho 被拒绝后仍留下了产物文件 —— 必须不产出")
+    else:
+        ok("qlmc --target macho：拒绝后无产物")
+    # stage-0：模拟 Darwin（platform.system()='Darwin'）——走的是同一份
+    # `build()` 分支；断言 rc=1、诊断含 "--target native"/"ELF"/"macOS"。
+    sim = os.path.join(BUILD, "darwin_native_gate.py")
+    with open(sim, "w", encoding="utf-8") as f:
+        f.write("import sys, platform, os\n"
+                "platform.system = lambda: 'Darwin'\n"
+                "platform.machine = lambda: 'x86_64'\n"
+                f"sys.path.insert(0, {os.path.join(ROOT, 'tools', 'stage0')!r})\n"
+                "import qlm_cli\n"
+                f"sys.argv = ['qlm_cli.py', 'build', "
+                f"{os.path.join(ROOT, 'examples', 'hello.qma')!r}, "
+                "'--target', 'native', '-o', " 
+                f"{os.path.join(BUILD, 'darwin_gate_out')!r}]\n"
+                "try:\n"
+                "    print('RC=', qlm_cli.main())\n"
+                "except SystemExit as e:\n"
+                "    print('RC=', e.code)\n")
+    r = subprocess.run([PY, sim], cwd=ROOT, capture_output=True, text=True)
+    txt = (r.stdout or "") + (r.stderr or "")
+    if "RC= 1" in txt and "--target native" in txt and "ELF" in txt and "macOS" in txt:
+        ok("stage-0 Darwin --target native：明确拒绝（rc=1 且诊断点名 macOS/ELF）")
+    else:
+        bad(f"stage-0 Darwin --target native 应明确拒绝：out={txt[-260:]!r}")
+    if os.path.exists(os.path.join(BUILD, "darwin_gate_out")):
+        bad("stage-0 Darwin --target native 被拒绝后仍留下了产物 —— 必须不产出")
+    else:
+        ok("stage-0 Darwin --target native：拒绝后无产物")
+
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
         out0 = os.path.join(BUILD, f"qlmc_{name}_stage0.exe")

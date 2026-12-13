@@ -63,7 +63,7 @@ def require_source(path):
     _rs(path)
 
 # 版本号口径：与 docs/versions/ 下的目录一致（vX.Y → "X.Y.0"，补丁 → "X.Y.Z"）
-VERSION = "4.301.0"
+VERSION = "4.311.0"
 
 def _default_target():
     """当前主机默认只选自研后端；不把 C99 当产品默认链路。"""
@@ -167,6 +167,22 @@ def build(src, target=DEFAULT_TARGET, out=None, dump_ir=False, optimize=True,
     base = os.path.splitext(os.path.basename(src))[0]
     if target is None:
         raise RuntimeError("当前主机没有自研默认后端；请显式指定 --target c（仅交叉验证/自举）或安装受支持的目标工具链")
+    # v4.306：**Darwin 上 `--target native` 不再静默产 ELF**。
+    #
+    # `native` 是「x86_64 裸 ELF64」后端的名字，不是"当前平台"。在 Linux 上
+    # 它就是 host-native；在 macOS 上产出的 ELF **无法执行**（Exec format
+    # error），用户会误以为编出了 macOS 程序。qlmc 的 Mach-O 后端目前只有
+    # 容器写入器、没有运行库（v4.306 审计；qlmc 侧已 fail-fast），所以
+    # stage-0 这里也明确拒绝，等 macOS 运行库落地后再接。
+    #
+    # 用 SyntaxError 而不是 RuntimeError：CLI 顶层只捕获 SyntaxError 并打成
+    # `[qlm] 编译错误：…`（rc=1），RuntimeError 会带 traceback。
+    if target == "native" and platform.system().lower() == "darwin":
+        raise SyntaxError(
+            "--target native 是「x86_64 裸 ELF64」后端，产出的是 **Linux ELF**；"
+            "macOS 上无法执行（Exec format error）。Darwin 主机不再静默产 ELF："
+            "qlmc 的 Mach-O 运行库尚未实现（见 docs/versions/v4.306/CHANGELOG.md），"
+            "macOS 上请暂勿使用 --target native")
     if out is None:
         out = os.path.join("build", base + OUT_EXT.get(target, ""))
     if dbg_info and target != "win":
