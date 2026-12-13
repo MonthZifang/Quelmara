@@ -92,6 +92,8 @@ DIFF_GATES = ["tests/qlmc_test.py", "tests/elf_diff.py"]
 STAGE0_GATES = ["tests/run_native_tests.sh", "tests/run_tests.sh"]
 # 需要解析调用点的 stage-0 / qlmc 混合文件。
 WIN_GATE = "tests/run_win_tests.py"
+# stage-0 引用档：同一个文件里既有 stage-0 也有 qlmc，不能整文件算一档。
+STAGE0_REF_GATES = [WIN_GATE]
 
 # run_win_tests.py 里只编 stage-0 的函数（第二个参数是夹具路径）。
 STAGE0_CALLS = {"case_selfcheck", "case_selfcheck_to", "case_output", "build"}
@@ -384,7 +386,7 @@ def _collect_refs(corpus):
     for rel, src in corpus.items():
         if rel in ("tests/qlmc_test.py", "tests/elf_diff.py"):
             continue
-        if rel == WIN_GATE:
+        if rel in STAGE0_REF_GATES:
             for path, tier, line, detail in _collect_win_refs(rel, src):
                 refs[path].append((rel, tier, line, detail))
         elif rel in STAGE0_GATES:
