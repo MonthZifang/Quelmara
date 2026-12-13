@@ -509,7 +509,7 @@ fn _is_digit(c: int) -> bool {
 ///
 /// 转义规则与普通字符串完全一致（`\n \t \" \\ \xNN`），`{{` / `}}`
 /// 产出字面花括号。花括号**不嵌套**（与 stage-0 同口径）。
-fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
+fn _lex_fstr(src: str, q: int, line: int, col: int, toks: vec[Tok]) -> int {
     _tok(toks, T_FSTR_START, 0, "", line)
     let n = len(src)
     let mut i = q + 1
@@ -519,16 +519,19 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
         if c == 92 && i + 1 < n {
             // 转义：直接吞两字节进 buf，交给 _unescape_str 统一解码
             buf = buf + chr(c) + chr(src[i + 1])
+            col = col + 2
             i = i + 2
             continue
         }
         if c == 123 && i + 1 < n && src[i + 1] == 123 {
             buf = buf + chr(123)
+            col = col + 2
             i = i + 2
             continue
         }
         if c == 125 && i + 1 < n && src[i + 1] == 125 {
             buf = buf + chr(125)
+            col = col + 2
             i = i + 2
             continue
         }
@@ -540,12 +543,12 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
             }
             let j = _find_rbrace(src, i + 1)
             if j < 0 {
-                eprint("qlmc: line " + line.to_str() + ": 字符串插值缺少右花括号")
+                eprint("qlmc: line " + line.to_str() + ", col " + col.to_str() + ": 字符串插值缺少右花括号")
                 exit(2)
             }
             let inner = _trim(src, i + 1, j)
             if len(inner) == 0 {
-                eprint("qlmc: line " + line.to_str() + ": 插值表达式为空")
+                eprint("qlmc: line " + line.to_str() + ", col " + col.to_str() + ": 插值表达式为空")
                 exit(2)
             }
             // 段内就地 lex。注意 `lex` 只产记号，不做别的（不会递归进 f"…"，
@@ -560,6 +563,7 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
                 }
                 k = k + 1
             }
+            col = col + (j + 1 - i)
             i = j + 1
             continue
         }
@@ -572,9 +576,10 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
             return i + 1
         }
         buf = buf + chr(c)
+        col = col + 1
         i = i + 1
     }
-    eprint("qlmc: line " + line.to_str() + ": 插值字符串缺少右引号")
+    eprint("qlmc: line " + line.to_str() + ", col " + col.to_str() + ": 插值字符串缺少右引号")
     exit(2)
     return i
 }
@@ -778,8 +783,8 @@ fn _tok(toks: vec[Tok], k: int, n: int, s: str, line: int) {
 ///
 /// 抽成独立函数是为了不给 `lex` 加局部变量：`lex` 的帧也接近上限，
 /// 而这段有三个 eprint 字面量。与 `_fail_iat_on_elf` 同一手法。
-fn _fail_fstring(line: int) {
-    eprint("qlmc: line " + line.to_str() + ": 插值字符串 f\"...\" 尚未在 qlmc 上实现")
+fn _fail_fstring(line: int, col: int) {
+    eprint("qlmc: line " + line.to_str() + ", col " + col.to_str() + ": 插值字符串 f\"...\" 尚未在 qlmc 上实现")
     eprint("  它是语言特性（docs/02-language.md「插值字符串」，v1.61），")
     eprint("  stage-0 支持、qlmc 还没有。绕过办法：")
     eprint("    print(\"n=\" + n.to_str())      // 手工拼接")
@@ -791,15 +796,18 @@ fn lex(src: str, toks: vec[Tok]) -> int {
     let n = len(src)
     let mut i = 0
     let mut line = 1
+    let mut col = 1
     while i < n {
         let c = src[i]
         // 换行 / 空白
         if c == 10 {
             line = line + 1
+            col = 1
             i = i + 1
             continue
         }
         if c == 13 || c == 32 || c == 9 {
+            col = col + 1
             i = i + 1
             continue
         }
@@ -807,6 +815,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         if c == 47 && i + 1 < n && src[i + 1] == 47 {
             while i < n && src[i] != 10 {
                 i = i + 1
+                col = col + 1
             }
             continue
         }
@@ -837,10 +846,13 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                     j = j + 1
                 }
                 if cnt == 0 {
-                    eprint("qlmc: " + substr(src, i, 2) + " 后面缺少数字 @ line " + line.to_str())
+                    eprint("qlmc: line " + line.to_str() + ", col " +
+                           col.to_str() + ": " + substr(src, i, 2) +
+                           " 后面缺少数字")
                     exit(2)
                 }
                 _tok(toks, T_NUM, v, "", line)
+                col = col + (j - i)
                 i = j
                 continue
             }
@@ -887,6 +899,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                     break
                 }
                 _tok(toks, T_FNUM, 0, substr(src, st, i - st), line)
+                col = col + (i - st)
                 continue
             }
             let mut v = 0
@@ -899,6 +912,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                 q = q + 1
             }
             _tok(toks, T_NUM, v, "", line)
+            col = col + (i - st)
             continue
         }
         // 插值字符串 `f"..."`（v1.61 的语言特性，**qlmc 侧尚未实现**）。
@@ -919,7 +933,9 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         //
         // 判据是 `f` 紧跟 `"`，所以 `let f = 5` / `let fx = "ab"` 不受影响。
         if c == 102 && i + 1 < n && src[i + 1] == 34 {
-            i = _lex_fstr(src, i + 1, line, toks)
+            let old = i
+            i = _lex_fstr(src, i + 1, line, col + 2, toks)
+            col = col + (i - old)
             continue
         }
         // 标识符 / 关键字
@@ -935,6 +951,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
             } else {
                 _tok(toks, T_NAME, 0, w, line)
             }
+            col = col + (j - i)
             i = j
             continue
         }
@@ -964,10 +981,12 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                 j = j + 1
             }
             if j >= n {
-                eprint("qlmc: 字符串未闭合 @ line " + line.to_str())
+                eprint("qlmc: line " + line.to_str() + ", col " +
+                       col.to_str() + ": 字符串未闭合")
                 exit(2)
             }
             _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
+            col = col + (j + 1 - i)
             i = j + 1
             continue
         }
@@ -981,21 +1000,25 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         if c == 62 && i + 3 < n && src[i + 1] == 62 && src[i + 2] == 62 &&
            src[i + 3] == 61 {
             _tok(toks, T_PUNCT, P_USHREQ, "", line)
+            col = col + 4
             i = i + 4
             continue
         }
         if c == 62 && i + 2 < n && src[i + 1] == 62 && src[i + 2] == 62 {
             _tok(toks, T_PUNCT, P_USHR, "", line)
+            col = col + 3
             i = i + 3
             continue
         }
         if c == 60 && i + 2 < n && src[i + 1] == 60 && src[i + 2] == 61 {
             _tok(toks, T_PUNCT, P_SHLEQ, "", line)
+            col = col + 3
             i = i + 3
             continue
         }
         if c == 62 && i + 2 < n && src[i + 1] == 62 && src[i + 2] == 61 {
             _tok(toks, T_PUNCT, P_SHREQ, "", line)
+            col = col + 3
             i = i + 3
             continue
         }
@@ -1053,10 +1076,12 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         else if c == 91 { p1 = P_LBRACK }
         else if c == 93 { p1 = P_RBRACK }
         if p1 == 0 {
-            eprint("qlmc: 不认识的字符 '" + chr(c) + "' @ line " + line.to_str())
+            eprint("qlmc: line " + line.to_str() + ", col " + col.to_str() +
+                   ": 非法字符 '" + chr(c) + "'")
             exit(2)
         }
         _tok(toks, T_PUNCT, p1, "", line)
+        col = col + 1
         i = i + 1
     }
     _tok(toks, T_EOF, 0, "", line)
@@ -2349,6 +2374,112 @@ fn _set_nx(p: P, id: int, nx: int) {
                            slot: nd.slot, ty: nd.ty, nx: nx })
 }
 
+// ---------------------------------------------------------------------------
+// `substr` 字面量的编译期 UTF-8 边界检查（v4.323）
+//
+// 语言层 `str` 是**字节串**（`len` / `substr` / `s[i]` 全按字节）。切点落在
+// 多字节 UTF-8 字符中间会产出**非法 UTF-8**，但运行期不检查（会拖慢所有
+// substr）。只有"字面量 + 常量下标"能在编译期静态判定 —— 本组函数只覆盖
+// 那个子集，与 stage-0 的 `substr_literal_utf8_cut`（`tools/stage0/qlm.py`）
+// 逐字节一致：两边都报 `line N: substr 切在...（字节 lo..end）...`。
+//
+// 非法字节按 1 字节一个"字符"处理（与 std/utf8 的 `utf8_count` /
+// `utf8_slice` 同口径），所以 `"\xE4"` 这种本来就非法的字面量不会误报。
+// ---------------------------------------------------------------------------
+
+fn _utf8_cont(b: int) -> bool {
+    return b >= 0x80 && b <= 0xBF
+}
+
+/// `pos` 是否落在 `data` 里某个**合法**多字节 UTF-8 字符中间。
+fn _utf8_cut_inside(data: str, pos: int) -> bool {
+    let n = len(data)
+    let mut i = 0
+    while i < n {
+        let b = data[i]
+        let mut ln = 1
+        if b < 0x80 {
+            ln = 1
+        } else if b >= 0xC2 && b <= 0xDF {
+            if i + 1 < n && _utf8_cont(data[i + 1]) {
+                ln = 2
+            }
+        } else if b == 0xE0 {
+            if i + 2 < n && data[i + 1] >= 0xA0 && data[i + 1] <= 0xBF &&
+               _utf8_cont(data[i + 2]) {
+                ln = 3
+            }
+        } else if (b >= 0xE1 && b <= 0xEC) || (b >= 0xEE && b <= 0xEF) {
+            if i + 2 < n && _utf8_cont(data[i + 1]) &&
+               _utf8_cont(data[i + 2]) {
+                ln = 3
+            }
+        } else if b == 0xED {
+            if i + 2 < n && data[i + 1] >= 0x80 && data[i + 1] <= 0x9F &&
+               _utf8_cont(data[i + 2]) {
+                ln = 3
+            }
+        } else if b == 0xF0 {
+            if i + 3 < n && data[i + 1] >= 0x90 && data[i + 1] <= 0xBF &&
+               _utf8_cont(data[i + 2]) && _utf8_cont(data[i + 3]) {
+                ln = 4
+            }
+        } else if b >= 0xF1 && b <= 0xF3 {
+            if i + 3 < n && _utf8_cont(data[i + 1]) &&
+               _utf8_cont(data[i + 2]) && _utf8_cont(data[i + 3]) {
+                ln = 4
+            }
+        } else if b == 0xF4 {
+            if i + 3 < n && data[i + 1] >= 0x80 && data[i + 1] <= 0x8F &&
+               _utf8_cont(data[i + 2]) && _utf8_cont(data[i + 3]) {
+                ln = 4
+            }
+        } else {
+            ln = 1
+        }
+        if ln > 1 && i < pos && pos < i + ln {
+            return true
+        }
+        i = i + ln
+    }
+    return false
+}
+
+/// 调用节点 `cid` 若是 `substr("<literal>", 常量, 常量)` 且切点落在多字节
+/// 字符中间，就 fail-fast。非字面量 / 非常量一律放行（运行期语义不变）。
+fn _check_substr_lit(p: P, cid: int, line: int) {
+    let nd = p.nodes.get(cid)
+    if nd.a < 0 || nd.a >= len(p.names) {
+        return
+    }
+    if p.names.get(nd.a) != "substr" {
+        return
+    }
+    if nd.b < 0 || nd.c < 0 || nd.n < 0 {
+        return
+    }
+    let sn = p.nodes.get(nd.b)
+    let lo = p.nodes.get(nd.c)
+    let cn = p.nodes.get(nd.n)
+    if sn.op != E_STR || lo.op != E_NUM || cn.op != E_NUM {
+        return
+    }
+    if sn.a < 0 || sn.a >= len(p.strs) || lo.a < 0 || cn.a <= 0 {
+        return
+    }
+    let s = p.strs.get(sn.a)
+    let end = lo.a + cn.a
+    if end > len(s) {
+        return                       // 越界由运行期 fail-fast 负责
+    }
+    if _utf8_cut_inside(s, lo.a) || _utf8_cut_inside(s, end) {
+        eprint("qlmc: line " + line.to_str() +
+               ": substr 切在多字节 UTF-8 字符中间（字节 " +
+               lo.a.to_str() + ".." + end.to_str() + "），字符级切片请用 std/utf8")
+        _die(2)
+    }
+}
+
 /// 后缀：`.字段` 与 `[下标]`，可链式
 fn _postfix(p: P, pos: vec[int], base: int) -> int {
     let mut e = base
@@ -2651,7 +2782,7 @@ fn _unary(p: P, pos: vec[int]) -> int {
 
 /// 解析 `(实参列表)` 并造一个调用形状的节点（E_CALL / E_SPAWN 共用）。
 /// 实参：前 4 个放 b/c/n/slot，第 5 个起挂 nx 链（v2.29 放开个数）。
-fn _call_node(p: P, pos: vec[int], op: int, nid: int) -> int {
+fn _call_node(p: P, pos: vec[int], op: int, nid: int, line: int) -> int {
     _eat_p(p, pos, P_LPAREN)
     let args = vec[int].new(4)
     while !_is_p(p, pos, P_RPAREN) {
@@ -2687,6 +2818,9 @@ fn _call_node(p: P, pos: vec[int], op: int, nid: int) -> int {
             i = i + 1
         }
         _set_nx(p, cid, first)
+    }
+    if op == E_CALL {
+        _check_substr_lit(p, cid, line)
     }
     return cid
 }
@@ -3336,7 +3470,7 @@ fn _primary(p: P, pos: vec[int]) -> int {
         if !_is_p(p, pos, P_LPAREN) {
             _fail(p, pos, "spawn 后面必须是函数调用")
         }
-        let sid = _call_node(p, pos, E_SPAWN, _name_id(p, nm.s))
+        let sid = _call_node(p, pos, E_SPAWN, _name_id(p, nm.s), nm.line)
         return _postfix(p, pos, sid)
     }
     if t.k == T_KW && t.n == K_FN {
@@ -3608,7 +3742,7 @@ fn _primary(p: P, pos: vec[int]) -> int {
             }
         }
         if _is_p(p, pos, P_LPAREN) {
-            return _postfix(p, pos, _call_node(p, pos, E_CALL, nid))
+            return _postfix(p, pos, _call_node(p, pos, E_CALL, nid, t.line))
         }
         return _postfix(p, pos, _node(p, E_VAR, nid, -1, -1))
     }
