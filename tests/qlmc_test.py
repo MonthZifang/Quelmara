@@ -514,6 +514,15 @@ CASES = [
     # 编译器自身递归 lowering 超 1 MB 会 STACK_OVERFLOW。qlmc 产物以前只有 1 MB，
     # 深递归程序在它上面更早栈溢出。夹具递归 10000 层并钉住求和。
     ("deep_recursion", "tests/selfhost/s95_deep_recursion.qma"),
+    # v4.294：**零窗口下的发送超时**（t167）。旧实现走
+    # `setsockopt(SO_SNDTIMEO)` —— Win32 上它对"对端窗口关死后阻塞的 send"
+    # 完全不生效（设 5 s 照样挂 40 s+，t167 注释与 stage-0 都记着这条）。
+    # 本版改成与 stage-0 同算法：`select(等可写, ms) → send(剩余)`，
+    # 超时/错误**返回已发字节数（可为 0）、不 fail-fast、不加新退出码**；
+    # 为此新增一个 IAT 槽 `select`（ws2_32 组第 16 项，逻辑槽 37）。
+    # **必须是差分用例**：单侧最多看出"没挂死"，只有逐字节比对才能钉住
+    # "短写返回 0 + 耗时在 ms 附近（不是 0 毫秒假成功、也不是挂死）"的完整口径。
+    ("sendtimeout", "tests/t167_sendtimeout.qma"),
 ]
 
 
