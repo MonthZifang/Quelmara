@@ -31,7 +31,7 @@
 | — | `mov_imm` 立即数 | L75-81 | MOVZ/MOVK | ✅ 与基址无关（syscall 号等） | 无关 |
 | — | 重定位表 / `.dynamic` | `write_elf_a64` L745-754 | **完全没有**（无节头、无 PT_DYNAMIC、无 PT_INTERP） | 内核不会替我们修，必须自己修 | — |
 
-**ABS-3 容易误判的地方**（实测确认）：接口值 `{data, vt}` 里存的 vtable *基址*
+**A3 容易误判的地方**（实测确认）：接口值 `{data, vt}` 里存的 vtable *基址*
 走的是 A2（`'fnaddr'`，`qlm_native.py:5818`）——A2 换成 ADRP+ADD 后，
 运行期写进结构体的指针自动是正确地址。**真正烤死的是槽内容**。
 
