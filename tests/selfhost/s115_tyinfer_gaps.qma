@@ -1,0 +1,67 @@
+// s115_tyinfer_gaps —— `_ty_of_expr` 的五类漏项（收 07-gaps §7.70）
+//
+// v5.8 的注解检查靠显式分支 + 放行表绕开了它们，所以 `let x: T = ...`
+// 能工作；但任何**新的**基于 `_ty_of_expr` 的检查都会踩。本夹具钉的是
+// "类型推断本身"（不靠注解），因为注解路径会掩盖布局类型错误：
+//
+//   7.70.1  E_BIN 比较/逻辑        → 旧 `TY_INT`（`print(ok)` 打 1）
+//   7.70.2  E_BIN 字符串拼接        → 旧 `TY_INT`（`print(s)` 打指针）
+//   7.70.3  E_NUM 的 true/false    → 旧 `TY_INT`（`print(b)` 打 1）
+//   7.70.4  E_ARRLIT 元素类型       → 旧硬编码 int（`a[0]` 按 int 读 f64）
+//
+// 每类都同时给"带注解"和"不带注解"两种写法：带注解的走 `_ty_annot_actual`
+// （v5.8 已覆盖），不带注解的走 `_ty_of_expr`（本版修的就是它）。
+// 7.70.5（接口隐式装箱）只在 stage-0 有意义 —— qlmc 不支持 interface，
+// 由 `tests/qlmc_test.py` 的 stage-0-only 断言覆盖。
+//
+// **必须是差分用例**：旧 qlmc 编这份源码时能编过，但运行输出与 stage-0
+// 不同（1 vs true / 指针 vs "ab" / f64 的位模式）—— 只有逐字节比对能抓。
+
+module s115
+
+fn main() {
+    let a = 3
+    let b = 7
+
+    // 7.70.1：注解与推断两条路都要 bool
+    let ok: bool = a < b
+    print(ok)
+    let ok2 = a < b
+    print(ok2)
+    let lg = a < b && b < 10
+    print(lg)
+
+    // 7.70.2：str 拼接（两个字面量 / 字面量+变量）
+    let s: str = "a" + "b"
+    print(s)
+    let t = "x" + "y"
+    print(t)
+    let u = "n=" + "1"
+    print(u)
+    // E_METHOD 的 str 接收者仍是 §7.70 之外的已知漏项：注解检查保留
+    // "任一侧是 str 就报 str" 的保守放行，否则这两个合法写法会被误报。
+    let ns: str = "n=" + a.to_str()
+    print(ns)
+    let ns2: str = a.to_str() + "!"
+    print(ns2)
+
+    // 7.70.3：bool 字面量
+    let bt: bool = true
+    print(bt)
+    let bf = false
+    print(bf)
+
+    // 7.70.4：数组字面量的元素类型（f64 / int / u8 窄元素）
+    let fa = [1.5, 2.5]
+    print(fa[0])
+    print(fa[1])
+    let ia: [2]int = [1, 2]
+    print(ia[0] + ia[1])
+    // bool 数组：元素类别必须从 bool 字面量认出来（不能当成 int 1/0）
+    let ba: [2]bool = [true, false]
+    print(ba[0])
+    print(ba[1])
+    let ua: [3]u8 = [300, 1, 258]
+    print(ua[0])
+    print(ua[2])
+}
