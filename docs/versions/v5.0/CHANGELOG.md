@@ -146,3 +146,56 @@ wine build/qlmc.exe build /tmp/imm.qma -o /tmp/imm.exe 2>&1 | tail -2
    只检查"名字整体重绑定"（`S_ASSIGN` 且 `E_VAR` 直接就是该名字）。
 7. **416 帧**：`_check_immutable`/`_node_line` 独立成函数；`_lower_stmt` 里只加**一行调用**。
 8. **别只在 qlmc 侧加**（会制造新分叉）；步骤④ stage-0 同款，消息格式与判据对齐。
+
+### 8.4 步骤②落地记录（`v4303`，2026-12-13，已完成并停在这里）
+
+**实现**（§8.1 的 10 条全部落地；commits `f6c49c0`/`b908666`/`970e6e4`/`307e6d8`/`fa66289`）：
+
+| # | 落地 |
+|---|---|
+| 1–4 | `FnCtx.vmut` **独立 vec**（`vpin` 未动）+ `_new_fc`/`_fc_reset`/`_vnew` 三处配平（与 vreg 等长） |
+| 5–8 | 独立 `_check_immutable`（`_lower_stmt` 里只有一行调用）+ `S_LET` 写 vmut + `S_ASSIGN` 接线；复合赋值与 `defer x = ...` 同路径；`S_ASG_FIELD`/`S_ASG_INDEX` 不查（trap #6） |
+| 9–10 | `P.stmtline` 平行表（**唯一 push 点 `_node`**）+ `_stmt` 拆薄壳（唯一写者，递归返回时恢复外层行号）+ `_node_line` 缺行号 → `qlmc: 内部错误：节点 N 缺少行号` + rc=2 |
+
+**两处必要偏离（都有实测理由，不是随手改）**：
+
+- `_node_line(fc: FnCtx, nid)` 而不是指引里的 `(p: P, nid)`：`_lower_stmt` **拿不到 P**
+  （lowering 只有 FnCtx）。行号表仍由 `P.stmtline` 在 parse 期建好，经 `_new_fc`
+  传入 FnCtx（只读、跨线程共享、`_fc_reset` **不清空**）。
+- "当前语句行号"用 static_word 槽 60（`SW_STMTLINE`），不给按值传的 `P` 再加字段
+  （每加一个字段 = 每个收它的函数帧 +1 槽，§4.7）。实测 FnCtx +2 字段仍过 416，
+  但行号状态不再额外占帧。
+- 诊断退出用 `_die(2)`（TerminateProcess）而不是裸 `exit(2)`：stage-0 产物在
+  lowering 深调用 `exit` 实测**稳定挂死**（诊断已打印、rc=124，loader 自旋；
+  `WINEDEBUG=+relay` 改时序才退）。顺手把源码里其余 **124 处**裸 `exit(2)`
+  统一成 `_die(2)`（`fa66289`）；负向用例（未定义变量/内建参数个数）由挂死变 rc=2。
+
+**自举时抓到的漏网违例**：`_match` 的 `want_v`（v4.249 引入，`qlmc.qma:2483`）
+上轮审计漏掉，已改 `let mut want_v` —— 审计口径"qlmc.qma 0 处"实际是 **1 处**。
+
+**实测（最终冷编 md5 `6ec27a56b9c40d5e346e231243cdb842`，7 032 832 B）**：
+
+| 项 | 结果 |
+|---|---|
+| 错误消息 | `error: line 3: 不可变绑定 x 不能重新赋值（若需重绑定请写成 \`let mut x\`）`，rc=2 |
+| `bootstrap --strict` | `[1]` PASS 6.0 s；`[2]` **96/96** PASS（3 组跳过：s45_aesmain / s50_syscall / s90_str_escapes）；`[2.5]` PASS rc=2 |
+| `[3]` 不动点 | **未达成（字节不同）—— v4.317 已判定的结构性必红**：stage2 是 `-j auto`、stage3 是 `-j1`。**同 -j 下不动点成立**：stage2 == stage2(-j8)（`361fc467…`），stage3 == stage4(-j1)（`998c41da…`） |
+| `qlmc_test --qlmc build/impl/qlmc.exe` | PASS=285 **FAIL=4**（4 例全部是 std 未修：s45_aesmain / str_escapes / t44_str / t46_json） |
+| `qlmc_coverage.py` | **41 / 71**（30 个失败全部是 std 的 let 重绑定，见下） |
+| 文本门禁 | check_names / check_origin / check_cases --strict / check_static_words 全 PASS |
+| `fmt --check` | NEED —— **改前基线同样 NEED**（不是本次引入） |
+
+**顺带修复（分支既有问题，不修则门禁必红）**：`v4303` 的合并 `1b87210` 在
+`tools/stage0/qlm_cli.py` 上丢了 v4.306 的 Darwin 平台门禁（master 有、测试也在），
+已按 master 逐字恢复（`6066574`），恢复后与 master 只差 VERSION。
+
+**step③ 精确入口（留给下一个 agent）**：std 的根因文件（首个报错）：
+`std/str:326(w)`、`std/aes:24(v)`、`std/rand:23(x)`、`std/httpdate:54(s)`、
+`std/json:704(root)`、`std/logfile:69(m)`、`std/sse:58(st)`、`std/tls_client:309(start)`、
+`std/ws:163(st)`、`std/uuid:23(x)`；其余 20 个失败模块是 import 传染。
+非退出式 collector 扫出 std 根因声明 **22 处**（含 regex/log/tls13/x509/url/sha512/
+net/c /rand_cs 里的次级违例）。修完 std 后覆盖率应回到 71/71、`[2]` 回到 98/98、
+`qlmc_test` 回到 FAIL=0。**不要再改 qlmc 侧**（本步已对齐格式）。
+
+**遗留边界（既有缺陷，非本版引入）**：qlmc 的 `vmap` 不随块出栈（v4303 之前就如此），
+跨块遮蔽时 `_var_id` 会取到内层绑定，新检查继承该边界；gated 用例未触发。
