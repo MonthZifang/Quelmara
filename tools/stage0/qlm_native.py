@@ -906,6 +906,7 @@ class Lower:
         self.uses_arena = False
         self.uses_join = False
         self.uses_bounds = False
+        self.uses_div0 = False      # v4.307：整数除零 fail-fast helper
         self.uses_f64_str = False
         self.uses_str_to_int = False
         self.uses_args = False
@@ -2537,6 +2538,21 @@ class Lower:
         if (op == "mod" and isinstance(b, tuple) and b[0] == "imm" and b[1] > 0
                 and self._is_nonneg(fn, a)):
             self._mark_nonneg(fn, d, b[1] - 1)             # 模非负（仅非负被除数）
+        if op in ("/", "%") and not (isinstance(b, tuple) and b[0] == "imm"):
+            # v4.307：**运行期零除数守卫**（诊断 + exit(1)，与 qlmc SID_DIV_FAIL 同消息）。
+            # 只对"除数不是编译期常量"的形态发；常量非零已由上面的强度削减/
+            # 魔数路径处理，常量 0 已在 arith 入口编译期拒绝。
+            self.uses_div0 = True
+            kind = "div" if op == "/" else "mod"
+            l_dz = fn.label("div0f")
+            l_ok = fn.label("div0o")
+            fn.emit("jz", b, l_dz)
+            fn.emit("bin", kind, d, a, b)
+            fn.emit("jmp", l_ok)
+            fn.emit("label", l_dz)
+            fn.emit("call", None, "__div0_fail", [])
+            fn.emit("label", l_ok)
+            return d
         if op not in ("add", "sub", "mul", "div", "mod", "and", "or", "xor", "shl", "shr", "sar"):
             opmap = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod",
                      "&": "and", "|": "or", "^": "xor",
@@ -7119,6 +7135,20 @@ class Lower:
             f.emit("args", [])
             bp = f.new_v()
             f.emit("movaddr", bp, gid_b)
+            self.emit_write(f, 2, bp, ("imm", len(msg.encode("utf-8"))))
+            self.emit_exit(f, ("imm", 1))
+            f.emit("ret", ("imm", 0))
+            self.out.append(f)
+
+        if self.uses_div0:
+            # v4.307：整数除零（与 qlmc 的 SID_DIV_FAIL 同一条消息）。
+            msg = "quelmara: integer division by zero (fail-fast)\n"
+            gid_dz = self.intern_str(msg)
+            f = Fn("__div0_fail")
+            f.no_inline = True
+            f.emit("args", [])
+            bp = f.new_v()
+            f.emit("movaddr", bp, gid_dz)
             self.emit_write(f, 2, bp, ("imm", len(msg.encode("utf-8"))))
             self.emit_exit(f, ("imm", 1))
             f.emit("ret", ("imm", 0))

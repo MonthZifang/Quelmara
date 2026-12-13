@@ -371,6 +371,16 @@ const SID_TCP_CONNECT_FAIL = 9
 /// v4.301 把这两条一起对齐（与 v4.262 的 `tcp_connect` 同一批）。
 const SID_READ_TEXT_FAIL = 10
 const SID_WRITE_TEXT_FAIL = 11
+/// **整数除零**的运行时诊断消息（v4.307）。
+///
+/// 第 **12** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__div0_fail`：`"quelmara: integer division by zero (fail-fast)\n"`，
+/// 去掉末尾换行（`RT_EPRINT` 会自己补）。
+///
+/// **为什么必须有**：`10 / 0` 以前直接落硬件 `idiv` → PE 上静默
+/// `0xC0000094`（div by zero 异常）、ELF 上 SIGFPE，**零输出**。
+/// 违反项目"fail-fast 要响亮"的原则（v4.262 起）。
+const SID_DIV_FAIL = 12
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1952,6 +1962,8 @@ fn _seed_reserved_strs(strs: vec[str]) {
     // `__read_fail` / `__write_fail`）。同样在末尾 push。
     strs.push("quelmara: read_text() failed (fail-fast)")
     strs.push("quelmara: write_text() failed (fail-fast)")
+    // v4.307：整数除零（对齐 stage-0 的 `__div0_fail`，末尾 push）。
+    strs.push("quelmara: integer division by zero (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -7761,6 +7773,32 @@ fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
     return 0
 }
 
+/// 除法/取模的**运行期零除数守卫**（v4.307）。
+///
+/// 在真正发 `OP_DIV/OP_MOD` 之前插一次 `cmp r, 0` + `je <fail>`；命中就走
+/// `_bounds_fail_ir(SID_DIV_FAIL)`（诊断 + exit(1)，与 stage-0 同消息）。
+///
+/// **为什么抽独立函数**：`_lower_expr` 是大函数，这里要 5 个局部量
+/// （d/z/lf/lok/t），就地写有 416 槽风险（v4.256 `_bi_substr` 的同一教训）。
+///
+/// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
+/// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
+/// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
+fn _lower_divmod(fc: FnCtx, opnd: int, l: int, r: int) -> int {
+    let d = _vnew(fc)
+    let z = _map_const(fc, 0)
+    let lf = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, r, z, lf)      // je：除数为 0 → fail
+    let t = _emit_bin(fc, opnd, d, l, r)
+    fc.vty.set(d, t)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lf)
+    _bounds_fail_ir(fc, SID_DIV_FAIL)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return d
+}
+
 fn _lower_expr(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
@@ -8288,9 +8326,13 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             exit(2)
         }
         // 求值序：先右后左（v2.15 的差分口径，别改）
-        let d = _vnew(fc)
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
+        // v4.307：除法/取模走**运行期零除数守卫**（诊断 + exit(1)）。
+        if nd.a == P_SLASH || nd.a == P_PERCENT {
+            return _lower_divmod(fc, nd.a, l, r)
+        }
+        let d = _vnew(fc)
         let t = _emit_bin(fc, nd.a, d, l, r)
         fc.vty.set(d, t)
         return d
