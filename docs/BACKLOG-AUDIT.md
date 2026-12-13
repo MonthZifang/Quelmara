@@ -308,3 +308,29 @@ grep -c '^### 7\..*🟡' docs/07-gaps.md
 # 已有自测的门禁
 grep -l -- '--self-test' tools/dev/*.py
 ```
+
+## 7. 重建时的实测更正（v5.8.0，2026-12-13）
+
+按本审计重建清单时，[`tools/dev/backlog_gen.py`](../tools/dev/backlog_gen.py)
+重新枚举了仓库对象，发现审计基准本身有三处**漏枚举**、一处**误判**、
+一处**新盲区**。本节的数字是重建后的口径；§0–§6 保留为历史审计记录。
+
+| 对象 | 审计写法 | 实测 | 根因 |
+|---|---:|---:|---|
+| 根 `tests/*.qma` | 140 | **231** | 旧生成器用了 `t1*` 前缀：覆盖 `t1/t10..t19/t100..t199`，漏掉 `t3..t9`、`t20..t99`、`t200..t203`、`win_*`。B-diff 保留项从 120 变成 200 |
+| `std/**/*.qma` | 73 | **74** | 旧表有 6 个扁平假路径（`std/net_addr`），真实是 `std/net/addr.qma` 等；另漏 `std/net/reactor_linux.qma` |
+| qlmc 内建分派 | 96 | **106** | v5.8 合入 epoll/eventfd/timerfd 10 个（arity 表 83 + 豁免 23） |
+| `07-gaps 7.61` | 太大 | **已过时** | 15 行分叉表逐行核对：全部 ✅ 已修或平台差异，没有可执行的剩余 |
+| `check_cases` | 差分口径正确 | **把 stage-0 记成差分** | `DIFF_GATES` 含 `run_win_tests.py`，但其根夹具走 `case_selfcheck`（只编 stage-0，从未调用 qlmc）。见 [`BACKLOG.md`](BACKLOG.md) §8 |
+
+**重建结果**：旧 800 项 = **311 保留 + 489 删除**（406 模板 / 81 已过时 /
+1 太大 / 1 不修）；真实清单 **404 项** = 311 + 92 个补录对象
+（B +80 / C +10 / A +1 / D +1）+ 1 个 P0。
+
+**可复现**：
+
+```bash
+python3 tools/dev/backlog_gen.py            # 打印真实枚举计数
+python3 tools/dev/backlog_gen.py --check    # 与 docs/BACKLOG.md 逐字节比
+python3 tools/dev/backlog_status.py --self-test
+```

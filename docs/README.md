@@ -17,13 +17,14 @@
 | 知道什么还不能做、下一步做什么 | [`07-gaps.md`](07-gaps.md) |
 | 刚接手：现在在哪、下一步、有哪些坑 | [`08-handoff.md`](08-handoff.md) |
 | 搞清「统一核心」到底指什么、自动并行要满足什么契约、第一步做什么 | [`09-unified-core.md`](09-unified-core.md) |
-| 找还有哪些活没干（800 项任务清单） | [`BACKLOG.md`](BACKLOG.md) |
-| 看 800 项任务清单之前，先看可执行性分类与取舍 | [`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md) |
-| 领任务 / 查某项状态 | [`BACKLOG.md`](BACKLOG.md) |
+| 找还有哪些活没干（404 项真实清单） | [`BACKLOG.md`](BACKLOG.md) |
+| 看任务清单之前，先看可执行性分类与取舍（旧 800 项审计） | [`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md) |
+| 领任务 / 查某项状态 / 看五元组格式 | [`BACKLOG.md`](BACKLOG.md) |
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
-| 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) |
+| 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) 的 §0–§7 |
+| 看删掉了哪些项、为什么（489 项） | [`BACKLOG.md`](BACKLOG.md) 的 §9 |
 
 ## 文档清单
 
@@ -43,10 +44,8 @@
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
 | `08-handoff.md` | 交接：现状、下一步顺序、反复踩的坑、工作流 | 实测数字（引用 06） |
 | `09-unified-core.md` | 「统一核心」= 自动并行的**编程模型**：现状缺口（G1–G7）、契约（P1–P3）、第一步候选、判据、风险 | 实测数字（引用 06）、两侧语义对齐的历史细节（读 07） |
-| `BACKLOG.md` | **800 项任务清单**：从 `std/` 模块表、`tests/` 文件表、`qlmc.qma` 内建名、`07-gaps` 条目、门禁清单、文档清单等真实枚举展开。执行规则=完成一项立刻派下一项、始终 5 路并行 | — |
-| `BACKLOG.md` | **原始 800 项**任务清单与逐项状态；只做可执行项 | 分类理由与取舍（读 BACKLOG-AUDIT） |
-| `BACKLOG-AUDIT.md` | 800 项**可执行性分类**（可直接执行/需要前置/太大/已过时/不可执行）、证据、改进建议 | 具体执行记录（读 BACKLOG / versions） |
-| `BACKLOG.md` | 800 项任务的枚举清单与派发顺序（v5.7） | 能力论证、实测数字（引用 06） |
+| `BACKLOG.md` | **404 项真实任务清单**：A/B/C/D/E 五类对象由 `tools/dev/backlog_gen.py` 从仓库真实枚举，每项五元组（对象/判据/证据/依赖/规模）；§9 是旧 800 项里删掉的 489 项及原因；结构门禁 `tools/dev/backlog_status.py` | 能力论证、实测数字（引用 06） |
+| `BACKLOG-AUDIT.md` | 旧 800 项的**可执行性分类**（可直接执行/需要前置/太大/已过时/不可执行）、证据、改进建议；§7 是重建时的实测更正（漏枚举 / 误判） | 具体执行记录（读 BACKLOG / versions） |
 | `versions/vX.Y.Z/CHANGELOG.md` | 该版本的任务、改动、验证 | 当前状态口径 |
 
 ## 三条硬规则
