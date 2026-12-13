@@ -199,3 +199,113 @@ net/c /rand_cs 里的次级违例）。修完 std 后覆盖率应回到 71/71、
 
 **遗留边界（既有缺陷，非本版引入）**：qlmc 的 `vmap` 不随块出栈（v4303 之前就如此），
 跨块遮蔽时 `_var_id` 会取到内层绑定，新检查继承该边界；gated 用例未触发。
+
+### 8.5 步骤③落地记录（`v4303`，2026-12-13）
+
+**合并主线**：`master` = `cbc0b7a`（v4.322）。任务书写的 `005c34f` 在本仓库
+**不存在**（`git cat-file -t 005c34f` → not a valid object）；`master` 最新即
+`cbc0b7a`，已含 `80ffe65`（stage-2 改 `-j1`）与 v4.320–v4.322。合并 commit
+`b611573`，无残留冲突。
+
+唯一冲突在 `bootstrap/qlmc/qlmc.qma` 的 `_compile_range`：两侧取并集 ——
+保留 v4.306 的 `SW_HEAPSET`/`SW_HEAPRES` 常量，同时保留 v5.0 的
+`stmtline: vec[int]` 形参。合并后 64 个静态字槽全满，`SW_STMTLINE` 与
+`SW_HEAPSET` 都是 60；已在 `SW_STMTLINE` 注释写明这是**有意别名**
+（qlmc 自己从不调用 heap 内建，两个语义不会同时活跃），`[2]`/`[3]` 实测通过。
+
+**合并带进来的第二个回归（不属于 std 的 let）**：v4.307 的常量除零诊断与
+v4.322 的 ELF UDP6 拒绝在主线里用裸 `exit(2)`。v4303 的 `fa66289` 已把本分支
+的 124 处统一为 `_die(2)`，但新合入的这 4 处不在其中 —— wine 下
+`print(10 / 0)` 会**先打印 `qlmc: integer division by zero` 再挂死**（rc=124），
+`qlmc_test` 直接卡死。已把这 4 处改回 `_die(2)`（`cbe22ce`），实测 rc=2。
+
+**修复口径**：**22 个赋值点 / 16 个 `let` 声明 / 13 个根因文件**。
+上轮入口清单的 10 个位置里有 2 个是**纯 import 传染**
+（`uuid` → `rand`、`tls_client` → `x509`）；`logfile` 既自己有一处
+（`:57`，首个报错是 `log:69` 是因为它先 import `std.log`）。真正漏掉的
+根因是 `log`、`regex`、`tls13`、`x509`，以及合并新增的
+`std/region.qma`（v4.320 新模块，上轮扫描时还不存在）。
+
+| # | 根因文件 | 声明（`let` → `let mut`） | 重绑定行（共 22 处） |
+|---|---|---|---|
+| 1 | `std/str.qma` | `:320 w` | `:326`、`:329` |
+| 2 | `std/aes.qma` | `:22 v` | `:24` |
+| 3 | `std/rand.qma` | `:22 x` | `:23`、`:24`、`:25`、`:26`、`:28` |
+| 4 | `std/httpdate.qma` | `:52 s` | `:54` |
+| 5 | `std/json.qma` | `:699 root` | `:704` |
+| 6 | `std/log.qma` | `:67 m` | `:69` |
+| 7 | `std/logfile.qma` | `:57 m` | `:59` |
+| 8 | `std/sse.qma` | `:55 st` | `:58` |
+| 9 | `std/tls13.qma` | `:70 s` | `:72` |
+| 10 | `std/ws.qma` | `:157 st` | `:163` |
+| 11 | `std/x509.qma` | `:306 start` | `:309` |
+| 12 | `std/regex.qma` | `:280 lo`、`:281 open_ended`、`:282 hi`、`:316 close` | `:285`、`:286`、`:288`、`:289`、`:318` |
+| 13 | `std/region.qma` | `:165 v` | `:167` |
+
+**根因 vs import 传染**（合并后基线 **41/72**，31 个失败模块）：
+
+- **13 个根因文件**：上表 13 个（`region` 由合并新增）。
+- **18 个传染模块**（本身没有违例，只是 import 了根因）：
+
+| 传染模块 | 首个报错（来自根因） |
+|---|---|
+| `std/cookie`、`std/csv`、`std/http`、`std/httpc`、`std/kv`、`std/mime`、`std/multipart`、`std/net/addr`、`std/net/udp6`、`std/path`、`std/router`、`std/staticfile`、`std/url` | `line 326 w`（`str:326`） |
+| `std/httpc_net` | `line 326 w`（`str:326`；还间接受 `aes`/`tls13`/`x509`） |
+| `std/tls_client` | `line 309 start`（`x509:309`；还间接受 `aes`/`tls13`） |
+| `std/tls_net` | `line 309 start`（`x509:309`；还间接受 `aes`/`tls13`） |
+| `std/x509roots` | `line 309 start`（`x509:309`） |
+| `std/uuid` | `line 23 x`（`rand:23`） |
+
+`std/regex` 与 `std/logfile` **既是根因、又 import 另一个根因**
+（regex ← str，logfile ← log）；它们记在根因表，不重复计入 18 个传染模块。
+
+**逐处判断的两个例子**（不是批量 sed）：
+
+- **真重绑定**：`std/str.qma:320 w` 是 `str_join` 的输出游标 —— 每轮先
+  `w = w + pn`，分隔符分支再 `w = w + sl`，下一轮 `mem_copy` 必须读到新值。
+  写成 `let w2 = w + pn` 只会得到"本轮的新值"，下一轮循环仍读旧 `w`；
+  要真用新变量就得复制循环/改递归，不是换个名字能解决的。
+- **同文件对比**：`std/x509.qma` 有三处 `let start`，只有 `:306` 是
+  `while` 游标（`:309` 递增）→ 改 `mut`；`:116`、`:549` 只算一次切片
+  起点 → **保持不可变、一个字节没动**。这条对比说明是按声明逐个判断的。
+- **为什么没有一处改成"新变量"**：本轮 22 处都是"同一逻辑值在循环/分支/
+  懒初始化里连续更新"，不是"旧值已死、换个名字"那种可替换形态。最接近的
+  候选是 `std/log.qma:67 m` / `std/aes.qma:22 v`（早返回可以绕开重绑定），
+  但那样会改控制流 → 产物字节必变；本轮的硬判据是"根因文件产物 md5
+  改前改后相同"（下表 13/13 相同），所以统一用 `let mut`。若下一版允许
+  产物变化，这两处可以再按不可变风格重写。
+
+**产物逐字节证明**（同一 `qlmc`；改前用去掉 `_check_immutable` 退出、只报告的
+collector 编，改后用正常 `qlmc` 编，均 `-lib`；collector 对无违例模块与正常
+`qlmc` 的产物逐字节相同，已用 `std/sha256.qma` 实测）：
+
+| 根因文件 | 字节 | 改前 md5 = 改后 md5 |
+|---|---:|---|
+| `std/aes.qma` | 28 160 | `272c00839fe36f6e3f85d4ae155c8b57` |
+| `std/httpdate.qma` | 16 384 | `5514875b3eb34845e5b2243edf00e7b1` |
+| `std/json.qma` | 36 864 | `16aef6e0410be9e62899c98c4908d7f9` |
+| `std/log.qma` | 17 920 | `6c8099d5750605f78baa53c255b55772` |
+| `std/logfile.qma` | 25 600 | `17336569e612f72f36453180b27be7e2` |
+| `std/rand.qma` | 7 168 | `8702895f143c5b72fe8de4cd8fba4ff7` |
+| `std/regex.qma` | 40 448 | `cd820fb636defbaeabc31882d6072522` |
+| `std/region.qma` | 8 192 | `ab99ad9d98aecb3fa2306d393d1493ff` |
+| `std/sse.qma` | 26 624 | `67a3da3fe202c9183f907ba8ad268304` |
+| `std/str.qma` | 24 064 | `54e5e18a8e748fb1f53567324b18c332` |
+| `std/tls13.qma` | 60 928 | `22386aa8a4353ee44b98e572e51064af` |
+| `std/ws.qma` | 36 864 | `c1437b3a4dc074371f70e685ece56a1f` |
+| `std/x509.qma` | 120 320 | `4bae8fdd86dca0c368712fb7837300bd` |
+
+**最终 qlmc 冷编**：`build/impl/qlmc.exe` 7 427 072 B，
+md5 `c059cfbe86b8c2dcad3ebffc73447500`（`QLM_NO_CACHE=1`，343 s）。
+
+**验收实测**（合并后口径；主线 v4.322 比任务书的 v4.321 多一个
+`tests/selfhost/s107_udp_loopback.qma`，所以 `[2]` 组数是 102 不是 101）：
+
+| 项 | 结果 |
+|---|---|
+| `bootstrap_test.py --strict` | `[0]` PASS 345.7 s；`[1]` PASS 11.6 s；**`[2]` 102/102 PASS**（1 组 `s50_syscall` 平台跳过）；`[2.5]` PASS rc=2；**`[3]` 不动点 PASS** 9.7 s |
+| `qlmc_coverage.py` | **72 / 72** PASS（排除 `std/park_linux.qma` 平台模块 → 72/73） |
+| `qlmc_test.py --qlmc build/impl/qlmc.exe` | **PASS=311 FAIL=0**。首次并行跑（与 bootstrap/coverage 同时）唯一失败是 `s67_thread_elf`：stdout 逐字节相同、退出码 rc=-11（wine 线程收尾）；空载单跑 20/20 全过，全套重跑 PASS=311 FAIL=0 —— 记为 wine 负载下的线程收尾 flake，与本步改动无关 |
+| `std -lib` | **72/73**（72 可编 + `park_linux` 平台排除） |
+| 文本门禁 | `check_names` / `check_origin` / `check_cases --strict` 全 PASS（107 夹具，103 可执行 / 4 依赖模块，差分覆盖 103/103） |
+| `fmt --check` | NEED —— 改前基线同样 NEED（不是本步引入） |
