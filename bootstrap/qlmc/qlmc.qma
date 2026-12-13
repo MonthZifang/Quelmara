@@ -25914,6 +25914,19 @@ fn _gen_die(ctx: Ctx) {
     let c1 = _call_rip(code)
     _addfix(ctx.fixes, c1, I_GETSTD, 3)
     _mov_rr(code, RCX, RAX)
+    // v4.292：**把 stderr 句柄存进 [rsp+0x30]**，供下面"补换行"的 WriteFile 用。
+    //
+    // 以前这里只把句柄放进 RCX（第一次 WriteFile 用），后面补换行时
+    // `_mov_rsp_load(code, RCX, 0x30)` 读的是**从未写过的栈槽** —— 即
+    // `RT_CAT`（断言消息拼接）调用路径留下的栈字。于是补换行写到哪儿
+    // **取决于消息长度**（未初始化读，UB）：
+    //   · 残留字恰好等于 stdout 句柄 → 断言失败时 stdout 多一个换行字节；
+    //     实测拼接长度 27..30（"assert failed: "(15) + 12..15）这一段会中；
+    //   · 残留字是无效值 → 换行**静默丢失**（stderr 少一个字节，短消息段常见）；
+    //   · 残留字恰好等于 stderr 句柄 → 看起来正常（>=31 的段）。
+    // 所以"为什么只有 12..15"的答案是：只有这一段残留字恰好等于 stdout 句柄；
+    // 修好后与长度**完全无关**。
+    _mov_rsp_store(code, 0x30, RAX)
     _mov_rsp_load(code, RDX, 0x28)
     _mov_rsp_load(code, R8, 0x28)
     _len_of(code, R8, R8)
