@@ -18419,7 +18419,7 @@ fn _fail_iat_on_elf(slot: int) {
     _die(2)
 }
 
-fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
     let sub = ins.b
     let dloc = fc.vloc.get(ins.dst)
@@ -18484,7 +18484,7 @@ fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
-fn _emit_ir_case_stored(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // 值是 ins.dst（STORE* 不写寄存器，dst 槽空着）；CL 是最稳的 8 位寄存器。
     let mut isbyte = 0
     if op == OP_STORE8D || op == OP_STORE8X {
@@ -18564,7 +18564,7 @@ fn _emit_ir_case_ret(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
-fn _emit_ir_case_loadd(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+fn _emit_ir_case_loadd(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     // 一条搞定：`mov d, [base+disp]` / `mov d, [base+idx*8]`
     // （LOAD8* 是 `movzx d, byte [...]`）。原来要 lea+mov+mov 三条算地址。
     let dloc = fc.vloc.get(ins.dst)
@@ -18613,6 +18613,124 @@ fn _emit_ir_case_loadd(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_load(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    _to_reg(fc, RAX, ins.a)
+    let dloc = fc.vloc.get(ins.dst)
+    // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
+    if fc.vty.get(ins.dst) == TY_F64 {
+        // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
+        //
+        // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
+        // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
+        // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
+        // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
+        //
+        // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
+        // 否则借恒空闲的 XMM_SCR(4)。
+        if dloc >= XLOC {
+            _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
+            return
+        }
+        _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
+        _from_xmm(fc, XMM_SCR, ins.dst)
+        return
+    }
+    // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
+    // 于是 mem_load32 会读到 8 字节（高 32 位脏），差分立刻对不上。
+    if ins.imm == 4 {
+        if dloc > 0 {
+            _mov_load32(code, dloc - 1, RAX, 0)
+        } else {
+            _mov_load32(code, RAX, RAX, 0)
+            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+        }
+        return
+    }
+    if dloc > 0 {
+        _mov_load(code, dloc - 1, RAX, 0)
+    } else {
+        _mov_load(code, RAX, RAX, 0)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
+fn _emit_ir_case_bit(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let mut rr = 0x21            // and
+    let mut rm = 0x23
+    if op == OP_OR {
+        rr = 0x09
+        rm = 0x0B
+    }
+    if op == OP_XOR {
+        rr = 0x31
+        rm = 0x33
+    }
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let d = dloc - 1
+        if fc.vloc.get(ins.b) == dloc {
+            _bin_alias(fc, d, ins.a, ins.b, rr, rm)
+        } else {
+            _to_reg(fc, d, ins.a)
+            _bin_into(fc, d, ins.b, rr, rm)
+        }
+    } else {
+        _to_reg(fc, RAX, ins.a)
+        _bin_into(fc, RAX, ins.b, rr, rm)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
+fn _emit_ir_case_print(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    if ins.imm == TY_STR {
+        _to_reg(fc, RCX, ins.a)
+        let p = _call_rel(code)
+        _addfix(fc.fixes, p, RT_PSTR, FK_RT)
+    } else if ins.imm == TY_BOOL {
+        _to_reg(fc, RCX, ins.a)
+        let p = _call_rel(code)
+        _addfix(fc.fixes, p, RT_PBOOL, FK_RT)
+    } else {
+        _to_reg(fc, RAX, ins.a)
+        let p = _call_rel(code)
+        _addfix(fc.fixes, p, RT_PINT, FK_RT)
+    }
+    return
+}
+
+fn _emit_ir_case_lea(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_STR)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_STR)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
+fn _emit_ir_case_bssaddr(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    // dst = &bss[imm]：与 OP_LEA 同构，只是重定位类型是 FK_BSS
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_BSS)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_BSS)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -18633,7 +18751,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_BINI {
-        return _emit_ir_case_bini(fc, i, ins, code, op)
+        return _emit_ir_case_bini(fc, ins, code, op)
     }
     if op == OP_CSUBNS {
         // 抽成独立函数：`_emit_ir` 的帧已经贴着 `SLOT_TEMP` 上限，
@@ -18706,32 +18824,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     // ---- 位运算（v2.28）：and/or/xor 与 add/sub 同形，只是 ALU 操作码不同 ----
     if op == OP_AND || op == OP_OR || op == OP_XOR {
-        let mut rr = 0x21            // and
-        let mut rm = 0x23
-        if op == OP_OR {
-            rr = 0x09
-            rm = 0x0B
-        }
-        if op == OP_XOR {
-            rr = 0x31
-            rm = 0x33
-        }
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let d = dloc - 1
-            if fc.vloc.get(ins.b) == dloc {
-                _bin_alias(fc, d, ins.a, ins.b, rr, rm)
-            } else {
-                _to_reg(fc, d, ins.a)
-                _bin_into(fc, d, ins.b, rr, rm)
-            }
-        } else {
-            _to_reg(fc, RAX, ins.a)
-            _bin_into(fc, RAX, ins.b, rr, rm)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_bit(fc, ins, code, op)
     }
+
     // 移位：计数必须在 CL（`D3 /ext`）。x86 的 64 位移位会把 CL 自动掩成 6 位，
     // 所以 `x << 64` 等于 `x << 0`——stage-0 也是这个行为（运行时不做越界检查），
     // 这里保持一致，不要自作聪明加检查。
@@ -18939,21 +19034,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return _emit_ir_case_ret(fc, i, ins, code, op)
     }
     if op == OP_PRINT {
-        if ins.imm == TY_STR {
-            _to_reg(fc, RCX, ins.a)
-            let p = _call_rel(code)
-            _addfix(fc.fixes, p, RT_PSTR, FK_RT)
-        } else if ins.imm == TY_BOOL {
-            _to_reg(fc, RCX, ins.a)
-            let p = _call_rel(code)
-            _addfix(fc.fixes, p, RT_PBOOL, FK_RT)
-        } else {
-            _to_reg(fc, RAX, ins.a)
-            let p = _call_rel(code)
-            _addfix(fc.fixes, p, RT_PINT, FK_RT)
-        }
-        return
+        return _emit_ir_case_print(fc, ins, code, op)
     }
+
     if op == OP_EXIT {
         if fc.target == 1 {
             // ELF：用 syscall exit_group，不用 CALL —— CALL 是寄存器
@@ -18969,34 +19052,13 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LEA {
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_STR)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_STR)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_lea(fc, ins, code, op)
     }
+
     if op == OP_BSSADDR {
-        // dst = &bss[imm]：与 OP_LEA 同构，只是重定位类型是 FK_BSS
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_BSS)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_BSS)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_bssaddr(fc, ins, code, op)
     }
+
     if op == OP_SPIN {
         _b(code, 0xF3)
         _b(code, 0x90)                     // pause
@@ -19157,7 +19219,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOADD || op == OP_LOADX || op == OP_LOAD8D || op == OP_LOAD8X {
-        return _emit_ir_case_loadd(fc, i, ins, code, op)
+        return _emit_ir_case_loadd(fc, ins, code, op)
     }
     if op == OP_LOAD8I {
         // dst = 零扩展 [a + b]（SIB scale=0 即 ×1）
@@ -19202,7 +19264,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
-        return _emit_ir_case_stored(fc, i, ins, code, op)
+        return _emit_ir_case_stored(fc, ins, code, op)
     }
     if op == OP_DIVC {
         _emit_divc(fc, code, ins, i)
@@ -19366,46 +19428,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOAD {
-        _to_reg(fc, RAX, ins.a)
-        let dloc = fc.vloc.get(ins.dst)
-        // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
-        if fc.vty.get(ins.dst) == TY_F64 {
-            // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
-            //
-            // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
-            // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
-            // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
-            // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
-            //
-            // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
-            // 否则借恒空闲的 XMM_SCR(4)。
-            if dloc >= XLOC {
-                _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
-                return
-            }
-            _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
-            _from_xmm(fc, XMM_SCR, ins.dst)
-            return
-        }
-        // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
-        // 于是 mem_load32 会读到 8 字节（高 32 位脏），差分立刻对不上。
-        if ins.imm == 4 {
-            if dloc > 0 {
-                _mov_load32(code, dloc - 1, RAX, 0)
-            } else {
-                _mov_load32(code, RAX, RAX, 0)
-                _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-            }
-            return
-        }
-        if dloc > 0 {
-            _mov_load(code, dloc - 1, RAX, 0)
-        } else {
-            _mov_load(code, RAX, RAX, 0)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_load(fc, ins, code, op)
     }
+
     if op == OP_STORE {
         _to_reg(fc, RAX, ins.a)
         // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm`
