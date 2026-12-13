@@ -2,7 +2,7 @@
 
 - 日期：2026-12-13
 - 性质：**只做调研，不改代码、不改 `VERSION`、不冷编**
-- 基线：`a623e84`（v5.11.0）
+- 基线：`19db3b5`（写作时 HEAD；v5.11.0）。写作期间上游仍在合入 arm64/PIE 实验，行号以该基线为准。
 - 结论一句话：**Android 的 aarch64 裸 syscall 路线在技术上是通的，阶段 0 已经有可执行的最小证据；真正的工作量不在“能不能编码”，而在“把 qlmc 产品链补到 aarch64”和“把 Android 的部署形态（adb shell 独立程序 vs APK 内 JNI）定清楚”。**
 
 ---
@@ -64,7 +64,15 @@ hello, arm64
 rc=0
 ```
 
-这证明了三件事：AArch64 指令编码可被独立验证；`ET_DYN` 静态 PIE 的 ELF 布局在 Linux 内核/qemu 下能跑；裸 `_start` + `svc` 不需要 libc。**它还没有证明 Android 真机/模拟器能跑，也没有接入 `--target arm64`。**
+这证明了三件事：AArch64 指令编码可被独立验证；`ET_DYN` 静态 PIE 的 ELF 布局在 Linux 内核/qemu 下能跑；裸 `_start` + `svc` 不需要 libc。**它还没有证明 Android 真机/模拟器能跑，也没有接入 `--target arm64`。** [E23][E24]
+
+**这条 165 B 证据的边界要说准**：hello 只有 `adr`（PC 相对）和立即数形式的 syscall 号，没有全局变量、函数指针、vtable；它证明的是“ELF 头 + 内核 ET_DYN 装载”这一层，不是“旧后端整体可 PIE”。并发轨已经把这个边界做成了实验：
+
+- `docs/handoff/A64-PIE-MIGRATION.md`：旧后端 805 行里，指令流地址 100% 可换 PC 相对；唯一需要运行期机制的是 **vtable 槽**（数据段里的 8 字节函数绝对地址）。PoC 为 **+61/−27 行（88 行）单文件改动**，27 个程序 ET_EXEC/ET_DYN stdout 逐字节一致。
+- `docs/handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md`：只把 `e_type` 从 2 改成 3 会 SIGSEGV；执行路径上要修 **13 个点**（用户代码只占 2 个，其余来自内联运行库）；修到 12 个时 rc=0 但 stdout 少一个换行（静默错输出）。
+- **`tests/a64_emu.py` 对这类 bug 会假绿**：它按固定 `0x400078` 装载、根本不读 ELF 的 `e_type`，也不解析 `PT_LOAD`/BSS；PIE 迁移必须同时补模拟器（+42 行）并用 qemu 的随机 bias 做红线。
+
+**这直接把 A 路线的 PIE 成本从“重写寻址层”降到“2–3 版、约 88 行后端 + 42 行模拟器”**；但它仍然要求 stdout 逐字节对拍，不能只看 rc。
 
 ---
 
@@ -183,7 +191,7 @@ Android 侧的要求/趋势：
 
 | 项 | 现状 | 需要做什么 | 证据 |
 |---|---|---|---|
-| PIE | `ET_EXEC`；HEAD 的手搓 hello 是 `ET_DYN`，但没接进编译器 | 产品化改为 `ET_DYN`；全局地址/函数地址改成 PC 相对或启动时自 relocate | [E6][E7] |
+| PIE | `ET_EXEC`；HEAD 的手搓 hello 是 `ET_DYN`，但没接进编译器 | 产品化改为 `ET_DYN`；全局/函数地址改 `ADRP+ADD`；vtable 槽启动期按链接地址算 load_bias 修正（88 行 PoC） | [E6][E7][E23] |
 | 16 KB 页 | `p_align=0x1000` | 至少 `p_align=0x4000`；`p_offset`/`p_vaddr` 同余；GNU_RELRO 结尾 16 KB 对齐（若以后加 RELRO） | [E16] |
 | W^X | 单段 `RWE` | 拆成 `R-X` 代码段 + `RW-` 数据段；加 `PT_GNU_STACK`（RW，非执行） | [E13] |
 | 段头 | 无 section header | 静态可执行文件不经过 linker，不是硬要求；但若做 JNI `.so`，API 26+ linker 会检查 `e_shentsize` 等 | [E13] |
@@ -307,18 +315,18 @@ adb shell '/data/local/tmp/qhello; echo rc=$?'
 
 **形态**：与现在 x86-64 ELF 同构；AArch64 指令编码 + ELF 写出 + `svc`；无 libc、无解释器。
 
-**现状**：阶段 0 已有 805 行发射器 + 独立编码器 + 165 B PIE hello；阶段 0 的 `--target arm64` 仍是 ET_EXEC；qlmc 没有 A64 发射层。
+**现状**：阶段 0 已有 805 行发射器 + 独立编码器 + 165 B PIE hello；阶段 0 的 `--target arm64` 仍是 ET_EXEC；qlmc 没有 A64 发射层。PIE 迁移已有并发轨的 88 行单文件 PoC（+61/−27）与 27 程序差分，唯一需要运行期机制的是 vtable 槽（`docs/handoff/A64-PIE-MIGRATION.md`）；它不是“重写寻址层”。
 
 **工作量拆分**：
 
 | 阶段 | 内容 | 人日 | 版本 |
 |---|---|---:|---:|
-| A0 | 阶段 0 的 Android 验证：修 `*at` ABI、`exit_group`、把 `ET_DYN` 接进 `--target arm64`、16 KB 对齐、拆 R-X/RW、`PT_GNU_STACK`；真机跑 hello/fib/socket | **4–7** | 2–3 |
+| A0 | 阶段 0 的 Android 验证：修 `*at` ABI、`exit_group`、把 `ET_DYN` 接进 `--target arm64`（含 88 行 PIE 迁移 + 42 行模拟器补丁）、16 KB 对齐、拆 R-X/RW、`PT_GNU_STACK`；真机跑 hello/fib/socket | **5–8** | 2–3 |
 | A1 | qlmc A64 发射层（子集：整型/字符串/vec/struct/interface；不含线程/网络） | **15–22** | 3–4 |
 | A2 | qlmc A64 全量对齐（f64、map/chan/spawn、parfor、socket/epoll、异常边界） | **10–18** | 2–3 |
 | A3 | APK 内 JNI `.so`：位置无关、section headers、`JNI_OnLoad`、W^X/16 KB、Android linker 元数据 | **15–25** | 3–4 |
-| **A 合计（独立程序，A0+A1+A2）** | 纯 Quelmara 产品链的 Android 独立程序 | **29–47** | **7–10** |
-| **A 合计（含 APK，A0–A3）** | 独立程序 + JNI | **44–72** | **10–14** |
+| **A 合计（独立程序，A0+A1+A2）** | 纯 Quelmara 产品链的 Android 独立程序 | **30–48** | **7–10** |
+| **A 合计（含 APK，A0–A3）** | 独立程序 + JNI | **45–73** | **10–14** |
 
 **优点**：保持“无 libc、无 LLVM/GCC/CRT”的产品定位；QuIR/优化/分配器 100% 复用；阶段 0 的资产直接可用。
 **风险**：qlmc 的 A64 发射层是真正的大头；PIE 需要把全局/函数地址从绝对 `movz/movk` 改成 PC 相对或启动时 relocate；`*at`/`ppoll`/`epoll_pwait` 的 ABI 差异会持续咬人。
@@ -367,8 +375,8 @@ adb shell '/data/local/tmp/qhello; echo rc=$?'
 | 维度 | A 裸 syscall | B NDK/C | C 动态 Bionic |
 |---|---|---|---|
 | 产品纯度 | ✅ 最高 | ❌ 违背 §0 | ⚠️ 引入 libc |
-| Android 独立程序 MVP | **4–7 人日** | 3–5 人日 | 20–30 人日 |
-| 产品链全量 | 29–47 人日 | 18–30 人日 | 20–30 人日 |
+| Android 独立程序 MVP | **5–8 人日** | 3–5 人日 | 20–30 人日 |
+| 产品链全量 | 30–48 人日 | 18–30 人日 | 20–30 人日 |
 | APK 内 JNI | 15–25 人日（A3） | 10–20 人日（C 后端） | 8–15 人日（C2） |
 | 版本数 | 7–14 | 4–7 | 5–10 |
 | 主要风险 | qlmc A64 发射层；PIE/ABI 差异 | 双产品链；C 后端不完整 | 重定位/linker 兼容；定位冲突 |
@@ -399,9 +407,9 @@ adb shell '/data/local/tmp/qhello; echo rc=$?'
 | 阶段 | 做什么 | 验证什么 | 人日 | 版本 |
 |---|---|---|---:|---:|
 | **P0** | 真机跑 HEAD 的 165 B `ET_DYN` hello（`adb push` + `chmod` + `adb shell`） | Android 内核是否接受静态 PIE、SELinux 是否允许 `/data/local/tmp` 执行 | 0.5 | 0（现有资产） |
-| **P1** | 跑 `--target arm64` 的 hello/fib（当前 ET_EXEC） | 编译器产物（不只是手搓 ELF）在 Android 上能否跑；`exit`/`write`/`mmap` 是否正确 | 1 | 1 |
+| **P1** | 跑 `--target arm64` 的 hello/fib（当前 ET_EXEC） | 编译器产物（不只是手搓 ELF）在 Android 上能否跑；`exit`/`write`/`mmap` 是否正确 | 0.5 | 1 |
 | **P2** | 修 `*at` ABI、`ppoll`/`epoll_pwait`、`exit_group`；加 socket echo + file IO 用例 | syscall 表/参数顺序在 Android 上正确；网络/文件路径可用 | 2–3 | 1 |
-| **P3** | 把 `ET_DYN` 接进 `--target arm64`；16 KB 对齐；拆 R-X/RW；`PT_GNU_STACK` | PIE/16 KB/W^X 的 Android 兼容性；API 21/29/35 矩阵 | 3–5 | 1–2 |
+| **P3** | 把 `ET_DYN` 接进 `--target arm64`（88 行 PoC + 42 行模拟器补丁）；16 KB 对齐；拆 R-X/RW；`PT_GNU_STACK`；`pie_sweep` 逐字节红线 | PIE/16 KB/W^X 的 Android 兼容性；API 21/29/35 矩阵 | 2–4 | 1–2 |
 | **P4** | qlmc A64 发射层子集：编码 + `_start` + 整型/字符串/vec/struct/interface | 自举产品链能产 AArch64 可执行；与 stage0 行为对拍 | 10–15 | 2–3 |
 | **P5** | qlmc A64 全量：f64、map/chan/spawn、parfor、socket/epoll | 产品链功能对齐；Android 上跑真实程序 | 10–18 | 2–3 |
 | **P6**（可选） | JNI `.so`：位置无关、section headers、`JNI_OnLoad`、APK 打包 | 能装进 APK；Android linker 接受 | 15–25 | 3–4 |
@@ -453,6 +461,8 @@ qemu-aarch64 build/hello_arm64_probe
 ```
 
 CI 的 Linux job 可以装 `qemu-user` 跑这一层；它验证指令编码、ELF 布局、syscall ABI，但**不验证 Android 的 SELinux/seccomp/linker**。
+
+**验证陷阱（已实测）**：`tests/a64_emu.py` 固定从 `0x400078` 装载，且不读 ELF 的 `e_type`/`PT_LOAD`；把 `e_type` 改成 `ET_DYN` 它照跑，绝对地址/vtable 槽的 PIE bug 会被判绿。P1 改 `ADRP` 后它还会因“未实现指令”直接报错。PIE 迁移必须：① 同版补 `ADR/ADRP/LDR-literal` 解码 + 读 `e_entry`/`PT_LOAD`/BSS/随机 bias（+42 行）；② 用 `tools/dev/pie_sweep.py` 做 ET_EXEC vs ET_DYN 的 **stdout 逐字节** 红线；③ qemu 做真实 loader 冒烟。见 [E23]。
 
 ### 5.3 GitHub Actions 有没有 Android emulator？
 
@@ -589,6 +599,8 @@ printf 'ping\n' | nc 127.0.0.1 9000
 | [E20] | GitHub changelog 2023-02-23：`https://blog.github.com/changelog/2023-02-23-hardware-accelerated-android-virtualization-on-actions-windows-and-linux-larger-hosted-runners/`（larger Linux runner 支持 KVM 加速） |
 | [E21] | GitHub hosted runners：`https://docs.github.com/en/actions/reference/runners/github-hosted-runners`（`ubuntu-24.04-arm` 4 vCPU/16 GB；`macos-latest` arm64 3 vCPU/7 GB） |
 | [E22] | 本仓库 HEAD：`tools/dev/gen_hello_arm64.py`、`tools/dev/verify_arm64_enc.py`；`c60cc39` / `6af7175`。实测 `qemu-aarch64` 输出 `hello, arm64`、rc=0 |
+| [E23] | 本仓库并发轨：`docs/handoff/A64-PIE-MIGRATION.md`（805 行旧后端绝对地址清点、A3 vtable 槽、88 行 PoC、27 程序差分、模拟器假绿、+42 行补丁、`pie_sweep.py`） |
+| [E24] | 本仓库并发轨：`docs/handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md`（只翻 `e_type` 的 13 点/静默错输出/关 ASLR 无效） |
 
 ### 7.1 本仓库源码索引
 
@@ -622,4 +634,4 @@ printf 'ping\n' | nc 127.0.0.1 9000
 
 ## 9. 最终建议（给决策者的一句话）
 
-**批准 A0（4–7 人日）先做 Android 真机 go/no-go；A0 通过后再批 A1/A2（25–40 人日）把 qlmc 的 AArch64 发射层做成产品能力。B 只用于 CI 对拍，不发货；C 暂缓，直到“必须装进 APK 且必须用 bionic”成为硬需求。**
+**批准 A0（5–8 人日）先做 Android 真机 go/no-go；A0 通过后再批 A1/A2（25–40 人日）把 qlmc 的 AArch64 发射层做成产品能力。B 只用于 CI 对拍，不发货；C 暂缓，直到“必须装进 APK 且必须用 bionic”成为硬需求。**
