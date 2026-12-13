@@ -50,6 +50,9 @@ fn main() {
     // 等线程真正结束：返回 WAIT_OBJECT_0 == 0。之后的读内存才是稳定的。
     let w = WaitForSingleObject(h, 5000)
     print(w)
+    // v5.7：**先确认线程结束再读 p[0]**。若超时（w != 0），线程可能还在写，
+    // 此时读 p[0] 就是读"回调还没写"的值 —— 判据必须只在写完之后取。
+    assert(w == 0, "CreateThread 的线程没有在 5 s 内结束")
 
     // 回调执行的证据：不是"程序没崩"，而是它真的按 RCX 收到的指针写了 123。
     let got = mem_load64(p, 0)
@@ -58,7 +61,6 @@ fn main() {
     let closed = CloseHandle(h)
     print(one(closed))
 
-    assert(w == 0, "CreateThread 的线程没有在 5 s 内结束")
     assert(got == 123, "回调没有把 p[0] 写成 123（RCX 实参没传对？）")
     assert(closed != 0, "CloseHandle 失败")
 }

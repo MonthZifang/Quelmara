@@ -64,6 +64,27 @@ QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 SRC_QLMC = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
 BUILD = os.path.join(ROOT, "build")
 
+# v5.7：**回调夹具 stdout 的大整数门禁**。
+#
+# 回调夹具的判据只允许"语义值"（0/1/123/456/789 这种）。句柄号、指针、
+# 未初始化堆内存的特征都是**大整数**；真 Windows 上 `TimerOrWaitFired` 的
+# 高 56 位未定义，s113/s114 曾把整个 RDX 原样打印成 11696336896 /
+# 11701381633 —— wine 上高位数碰巧是 0，所以本机三次全绿、CI 才红。
+# 这条门禁不看"期望值写没写对"，只看 stdout 里有没有大整数：夹具一写错
+# （窄形参写错 / 漏初始化 / 读错槽）就立刻红，不再等某台机器的寄存器残值。
+CB_STDOUT_MAX_ABS = 1024
+_CB_STDOUT_INT_RE = re.compile(rb"-?\d+")
+
+
+def cb_stdout_big_ints(out):
+    """回调夹具 stdout 里绝对值 > CB_STDOUT_MAX_ABS 的整数。
+
+    用绝对值而不是只抓正数：未定义位若被符号扩展，会打印成同样大的负数。
+    """
+    vals = [int(m.group()) for m in _CB_STDOUT_INT_RE.finditer(out)]
+    return [v for v in vals if abs(v) > CB_STDOUT_MAX_ABS]
+
+
 # v4.123：这里曾经有一个 EXPECTED_OUTPUTS 逃生口，用来把 `unsigned_scope`
 # 的期望值钉成手写的 C 语义——因为 stage-0 当时在那种控制流形状上算错。
 # 那是**拿测试绕过被测 bug**：只要被测编译器一直错，测试就一直绿。
@@ -614,6 +635,13 @@ CASES = [
     #   109：1 参线程回调 → `1 / 0 / 123 / 1`
     #   110：2 参等待回调 → `1 / 1 / 1 / 789 / 0`（fired=0 表示等到对象）
     #   111：7 参出向 + 2 参定时器回调 → `1 / 1 / 456 / 1`（fired=1 表示定时器）
+    #
+    # v5.7：s113/s114 的 `fired` 形参声明成 **u8**（TimerOrWaitFired 是
+    # **1 字节 BOOLEAN**）：Win64 只保证实参寄存器低 8 位；真 Windows 上 RDX
+    # 高 56 位是堆指针（CI 实得 11696336896 / 11701381633），wine 上碰巧是 0。
+    # qlmc 的窄形参在入口 OP_TRUNC，把高位丢掉；另：p[8] 初值 -1 区分
+    # "回调没跑"，0/1 才是触发语义；下面的 `cb_stdout_big_ints` 门禁钉住
+    # "stdout 不许出现大整数"。
     ("cb_thread", "tests/selfhost/s112_cb_thread.qma", b"1\n0\n123\n1\n"),
     ("cb_wait", "tests/selfhost/s113_cb_wait.qma", b"1\n1\n1\n789\n0\n"),
     ("cb_timer", "tests/selfhost/s114_cb_timer.qma", b"1\n1\n456\n1\n"),
@@ -1566,6 +1594,19 @@ def main():
         else:
             ok("qlmc _emit_call_args: shadow / 栈实参 / 寄存器实参布局代码在位")
 
+    # v5.7：**回调 stdout 大整数门禁的自检**。两个坏值是 2026-12-13 windows
+    # CI 的实测输出（s113/s114 把 BOOLEAN 高 56 位的堆指针原样打印）；正常
+    # 值不能被误伤。门禁自己没在看时，这里必须红 —— 否则"门禁绿"是假绿。
+    _gate_probe = [
+        (b"1\n1\n1\n789\n11696336896\n", [11696336896]),
+        (b"1\n1\n456\n11701381633\n", [11701381633]),
+        (b"1\n1\n456\n1\n", []),
+    ]
+    if all(cb_stdout_big_ints(src) == want for src, want in _gate_probe):
+        ok("回调 stdout 大整数门禁自检：两个 CI 真实坏值被抓、正常值不误伤")
+    else:
+        bad("回调 stdout 大整数门禁自检失败 —— 门禁逻辑没在看或有误伤")
+
     for case in CASES:
         name, rel = case[0], case[1]
         # v4.325：三元组 = "stage-0 结构性不可执行"的 qlmc-only 夹具
@@ -1614,6 +1655,17 @@ def main():
                     f"rc={b.returncode}/{b2.returncode} "
                     f"stdout={b.stdout[:120]!r} / {b2.stdout[:120]!r} "
                     f"stderr={b.stderr[-120:]!r}")
+            # v5.7：回调夹具的 stdout 不许出现大整数。**即使期望值比对已经
+            # 通过**也要查 —— 期望值本身可能被误改成未定义内存的值；大整数
+            # 是句柄/指针/未初始化堆的特征，不是回调语义。
+            big = cb_stdout_big_ints(b.stdout) + cb_stdout_big_ints(b2.stdout)
+            if big:
+                bad(f"{name}: 回调夹具 stdout 出现绝对值 >{CB_STDOUT_MAX_ABS} 的整数 "
+                    f"{big[:4]}（共 {len(big)} 个）—— 句柄/指针/未初始化内存"
+                    f"不允许进入判据；BOOLEAN 形参要用 u8（或掩掉高位），并初始化被读槽")
+            else:
+                ok(f"{name}: 回调 stdout 无 >{CB_STDOUT_MAX_ABS} 的整数"
+                   f"（无句柄/指针/未初始化内存特征）")
             if show_time:
                 print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms")
             continue

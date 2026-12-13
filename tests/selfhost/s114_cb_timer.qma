@@ -28,10 +28,12 @@ fn one(v: int) -> int {
     return 0
 }
 
+// 轮询到**被断言的那个槽**被回调写过为止（上限 3 s）。
+// p[8] 初值 -1 = 回调没写；一次性定时器触发后变成 1。
 fn wait_ctx(p: int) -> int {
     let mut i = 0
     while i < 300 {
-        if mem_load64(p, 0) == 456 {
+        if mem_load64(p, 8) != -1 {
             return 1
         }
         Sleep(10)
@@ -41,7 +43,12 @@ fn wait_ctx(p: int) -> int {
 }
 
 // Windows 从 RCX 传 ctx、RDX 传 TimerOrWaitFired；定时器触发时是 1。
-fn timer_cb(ctx: int, fired: int) -> int {
+// **TimerOrWaitFired 是 BOOLEAN（1 字节）**：Win64 ABI 只保证寄存器实参
+// 的低 8 位，高 56 位未定义（真 Windows 上 RDX 高位数是堆指针 0x2b9xxxxxx，
+// wine 上碰巧是 0）。所以第 2 个形参声明成 **u8**（不是 int）：qlmc 在
+// 函数入口按窄类型截断（OP_TRUNC），把高 56 位丢掉；声明成 int 会把整个
+// RDX 存进 p[8]，真 Windows 上打印 ~1.1e10 的未定义位。
+fn timer_cb(ctx: int, fired: u8) -> int {
     mem_store64(ctx, 0, 456)
     mem_store64(ctx, 8, fired)
     return 0
@@ -63,7 +70,12 @@ fn main() {
     let fired_ok = wait_ctx(p)
     assert(fired_ok == 1, "CreateTimerQueueTimer 的回调没有在 3 s 内跑")
     print(mem_load64(p, 0))                // 456：ctx（RCX）
-    print(mem_load64(p, 8))                // 1：定时器触发（RDX）
+    // 先打印再断言：真 Windows 上若又存进 BOOLEAN 的未定义高位，这一行会
+    // 把大整数带进 stdout，qlmc_test 的 `cb_stdout_big_ints` 门禁直接点名。
+    // -1 = 回调根本没跑；1 = 定时器触发（低 8 位）；0 不是定时器语义。
+    let fired = mem_load64(p, 8)
+    print(fired)                           // 1：定时器触发（RDX 低 8 位）
+    assert(fired == 1, "TimerOrWaitFired 应为 1（定时器触发），-1=回调没跑")
 
     // INVALID_HANDLE_VALUE = -1：删掉队列里的全部定时器并等回调收尾。
     let del = DeleteTimerQueueEx(q, -1)
