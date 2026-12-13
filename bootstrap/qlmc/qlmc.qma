@@ -1189,7 +1189,25 @@ const SW_MOD_ID = 64      // 当前 parse 的模块号（0 = 主文件，1.. = �
 // v3.94：**当前目标容器**（0 = PE32+, 1 = ELF64）。编译期常量，但
 // `_new_fc` 在很深的调用链里（`_compile_range` → 工作线程），再穿一层参数
 // 会波及十几个函数签名，所以用 static_word（编译期单值，与 SW_MOD_ID 同理）。
+//
+// v5.21（A64-0）：这个字现在同时承载**架构轴**（与容器轴**正交**）：
+//
+//     bit 0..7   容器：0 = PE32+ / 1 = ELF64 / 2 = Mach-O
+//     bit 8..    架构：1 = x86-64 / 2 = AArch64（0 = 没设过，按 x86-64 读）
+//
+// 为什么打包进同一个 static_word，而不是新开一个槽：**128 个槽已经一个不剩**
+// （64..127 见上面的定义表；74..121 还是整块泛型模板表，中间没有空位）。
+// 扩 `STATIC_SLOTS` 要同时改三处常量，还会改**每个产物**的 .bss 大小 ——
+// 那属于 A64-0 不该碰的东西。
+//
+// 打包对读侧是**语义隔离**的：`_cur_target()` 只取低 8 位（33 处
+// `target == 1` 的 ELF 分支因此一行都不用改，A64 全盘复用），
+// `_cur_arch()` 只取高位。两条轴互不干扰，这正是 P4 方案 §3.0 要的形状。
 const SW_TARGET = 68
+/// 架构码（放在 `SW_TARGET` 的 bit 8 起）。0 表示"没设过"，读成 x86-64。
+const ARCH_X64 = 1
+const ARCH_A64 = 2
+const ARCH_SHIFT = 8
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -5548,6 +5566,11 @@ const ELF_EHDR = 64              // ELF64 头长度
 const ELF_PHDR = 56              // 程序头长度
 const ELF_ENTRY_OFF = ELF_EHDR + ELF_PHDR   // 代码起点（= 0x78）
 const ELF_TEXT_RVA = ELF_ENTRY_OFF
+// v5.21（A64-0）：ELF `e_machine`。容器写入器**只实现 x86-64**（见 `build_elf`
+// 的入口判据）；183 先作为参数铺好，A64-1 才真正往里填 AArch64 的入口/
+// 重定位（ADRP+ADD 两字窗口、B imm26 / B.cond imm19）。
+const EM_X86_64 = 0x3E
+const EM_AARCH64 = 0xB7
 
 // ---- v4.101：Mach-O (x86-64) 后端常量 ----
 //
@@ -7270,14 +7293,48 @@ fn _new_fc(nodes: vec[Node], names: vec[str], fns: vec[Fn], rt: vec[int],
     return fc
 }
 
-/// 读当前目标容器（0 = PE32+, 1 = ELF64）。
+/// 读当前目标容器（0 = PE32+, 1 = ELF64, 2 = Mach-O）。
+///
+/// v5.21（A64-0）：`SW_TARGET` 的 bit 8 起是**架构**（见那里的注释），
+/// 这里只取低 8 位 —— 于是 33 处 `fc.target == 1` / `_cur_target() == 1` 的
+/// ELF 语义分支对 arm64 **原样复用**，不需要各自加 arch 判断。
 fn _cur_target() -> int {
-    return mem_load64(static_word(SW_TARGET), 0)
+    return mem_load64(static_word(SW_TARGET), 0) & 0xFF
 }
 
-/// 写当前目标容器。
+/// 读当前架构（1 = x86-64 / 2 = AArch64）。
+///
+/// 0 表示"这个进程还没设过"（`static_word` 初始为 0），按 x86-64 读：
+/// 与历史行为一致 —— 没设过就是原来那套单 ISA 后端。默认值走这条兜底，
+/// 而不是要求每个调用点先 `_set_arch()`，是因为 `_emit_fn` 的调用点在
+/// 工作线程里，漏设一次就会静默走错发射器。
+fn _cur_arch() -> int {
+    let a = mem_load64(static_word(SW_TARGET), 0) >>> ARCH_SHIFT
+    if a == 0 {
+        return ARCH_X64
+    }
+    return a
+}
+
+/// 写当前目标容器（保留架构位）。
 fn _set_target(t: int) {
-    mem_store64(static_word(SW_TARGET), 0, t)
+    mem_store64(static_word(SW_TARGET), 0, t | (_cur_arch() << ARCH_SHIFT))
+}
+
+/// 写当前架构（保留容器位）。与 `_set_target` 同一手法，两条轴互不覆盖。
+fn _set_arch(a: int) {
+    mem_store64(static_word(SW_TARGET), 0, _cur_target() | (a << ARCH_SHIFT))
+}
+
+/// 当前架构对应的 ELF `e_machine`。
+///
+/// v5.21（A64-0）：只给容器层用。`build_elf` 本版只实现 x86-64，
+/// 返回值 183 会在那里被明确拒绝（见它的入口判据）。
+fn _cur_e_machine() -> int {
+    if _cur_arch() == ARCH_A64 {
+        return EM_AARCH64
+    }
+    return EM_X86_64
 }
 
 /// 读堆上限（MB）。0 = 用编译期默认。
@@ -18637,6 +18694,23 @@ fn _frame_bytes(fc: FnCtx) -> int {
 
 /// 一个函数：序言（保存用到的 callee-saved）+ 体 + 尾声
 fn _emit_fn(fc: FnCtx) {
+    // v5.21（A64-0）：**arch 轴的分派点**。
+    //
+    // P4 方案 §4.2 的结论是"绕开、不塞进 `_emit_ir`"：`_emit_ir` 的帧贴线
+    // （v5.20 是 372，历史上 417 就编不过自己），而且它是 x86 发射器本体 ——
+    // 往里加任何东西都有改动 x86 产物的风险。
+    //
+    // 分派放在**序言之前**，不是 IR 循环里，有两个理由：
+    //  ① A64 要换掉的是整个序言/尾声（x29/x30、x19-x28、16B 对齐），不是
+    //     逐条 IR 的替换，接缝就应该在"整个函数"这一层；
+    //  ② A64-0 的 stub 在**发出任何字节之前**就退出，不会有人拿到半截
+    //     x86 序言当产物。
+    // A64-1 要做的就是把这个 stub 换成真正的 `_emit_fn_a64`（序言+逐条
+    // `_emit_ir_a64`+尾声），x86 侧一行不动。
+    if _cur_arch() == ARCH_A64 {
+        _emit_fn_a64(fc)
+        return
+    }
     _tri("emit_fn vregs", len(fc.vloc))
     let code = fc.code
     let used = vec[int].new(N_VARREG)
@@ -18734,6 +18808,24 @@ fn _emit_fn(fc: FnCtx) {
         i = i - 1
     }
     _ret(code)
+}
+
+/// AArch64 发射层（**A64-0 只有骨架，没有发射**）。
+///
+/// 为什么先做成 stub 并 `_die(2)`：A64-1 要写的是"32 位定长编码器 + IR→A64
+/// 发射 + A64 序言/尾声 + 运行库最小集"，那是 10–14 人日的一整块。A64-0 的
+/// 判据是**边界**：`--target arm64` 必须明确报未实现、rc=2、不产出任何文件。
+///
+/// 最坏的失败模式不是"编不过"，而是**静默产出一个 x86-64 产物冒充 arm64**
+/// —— 那样后续所有差分都会绿（两侧是同一份 x86 码），而产品全是错码。
+/// 本项目已经踩过 `a64_emu` 固定基址假绿、`check_bad` 只跑 stage-0 这类坑，
+/// 所以这里宁可 `_die`。
+fn _emit_fn_a64(fc: FnCtx) {
+    eprint("qlmc: --target arm64 的发射层尚未实现（A64-0 只落地了 arch 轴骨架）")
+    eprint("       ELF 容器语义已按 arch 轴复用，但 AArch64 指令编码、")
+    eprint("       帧/ABI（x29/x30、x19-x28）、运行库与 syscall 层属于 A64-1..A64-4。")
+    eprint("       明确报未实现，不产出 x86-64 产物冒充 arm64。")
+    _die(2)
 }
 
 /// __zero(r8 = 地址, rcx = 字节数)：逐字节清零
@@ -23584,10 +23676,16 @@ fn _bi_lower_str_ptr(fc: FnCtx, nd: Node) -> int {
 }
 
 /// `target_arch` 分支体（从 `_lower_builtin` 原样搬出）。
+///
+/// v5.21（A64-0）：返回值从**硬编码 1** 改成读 arch 轴。
+/// x86-64 上 `_cur_arch()` 仍是 1 ⇒ 发生的 IR 与改动前**逐条相同**
+/// （都是 `OP_CONST 1`），所以 x86 产物不受影响；`--target arm64` 下才是 2。
+/// 这条也让 `target_arch()` 与 stage-0 的口径对齐（stage-0 的 a64 后端
+/// 一直返回 2，见 `tests/irdiff.py` 的归一化注释）。
 fn _bi_lower_target_arch(fc: FnCtx, nd: Node) -> int {
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
-    _ir_emit(fc, OP_CONST, d, 0, 0, 1)
+    _ir_emit(fc, OP_CONST, d, 0, 0, _cur_arch())
     return d
 }
 
@@ -31583,8 +31681,29 @@ fn _write_segname(blob: vec[int], s: str) {
     }
 }
 
+/// ELF64 容器写出器。
+///
+/// v5.21（A64-0）：`e_machine` 变成**参数**（以前硬编码 0x3E），这样 A64-1
+/// 接容器时不用再动签名。但**本版只实现 x86-64**：其余值在入口就明确拒绝。
+///
+/// 为什么拒绝而不是"先写个 e_machine=183 的头上去"：ELF 的机器码、入口、
+/// 重定位（现在是 rel32 / RIP 相对）全部是 x86-64 形状，换个 machine 字段
+/// 只会产出"头说 AArch64、体是 x86"的文件 —— 那是**静默错码**，比报错坏得多
+/// （同 `--target macho` 的 v4.306 结论）。A64-1 会在这里按 arch 分叉：
+/// 入口 0x400078 不变，但 rel32 回填要换成 ADRP+ADD 两字窗口与 imm26/imm19。
 fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
-             blob: vec[int]) -> int {
+             blob: vec[int], e_machine: int) -> int {
+    if e_machine != EM_X86_64 {
+        // 这道闸是**第二道**：第一道在 `_emit_fn`（arch==A64 → stub → _die）。
+        // 保留它是因为"没有函数可发射"的源（`-lib` 的纯常量模块）根本不会
+        // 走到 `_emit_fn`，只在容器这一层才会露出 —— 少了这道闸，那种源
+        // 会写出一个 x86 容器冒充 arm64。
+        eprint("qlmc: build_elf 只实现 e_machine=" + EM_X86_64.to_str() +
+               "（本次要 " + e_machine.to_str() + "）")
+        eprint("       --target arm64 在 A64-0 只落地了 arch 轴骨架，")
+        eprint("       AArch64 容器与重定位层尚未实现（A64-1），不产出任何文件。")
+        _die(2)
+    }
     let text_len = len(code)
     let rdata_len = len(rdata)
     let total = ELF_ENTRY_OFF + text_len + rdata_len
@@ -31600,7 +31719,7 @@ fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
     _b(blob, 0)                      // EI_OSABI = SYSV
     _zero(blob, 8)                   // EI_PAD
     _w16(blob, 2)                    // e_type = ET_EXEC
-    _w16(blob, 0x3E)                 // e_machine = EM_X86_64
+    _w16(blob, e_machine)            // e_machine（参数；本版只实现 EM_X86_64）
     _w32(blob, 1)                    // e_version
     _w64(blob, ELF_BASE + ELF_ENTRY_OFF)   // e_entry
     _w64(blob, ELF_EHDR)             // e_phoff
@@ -31864,7 +31983,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -32681,7 +32800,12 @@ fn main() {
     let mut is_lib = 0
     // v3.94：目标容器格式。`--target elf` / `--target pe`（默认 pe，与历史行为一致）。
     // 机器码完全相同，只有外层容器和运行库的 syscall 版本不同。
+    //
+    // v5.21（A64-0）：**架构是另一条轴**（`ARCH_X64` / `ARCH_A64`）。
+    // `--target arm64` = 容器 ELF（tgt=1）+ arch=2 —— 不是 `target=3`，
+    // 这样 33 处 `target == 1` 的 ELF 分支全部复用（P4 方案 §3.0）。
     let mut tgt = 0
+    let mut arch = ARCH_X64
     let mut i = 2
     while i < len(a) {
         if a[i] == "-o" && i + 1 < len(a) {
@@ -32750,15 +32874,24 @@ fn main() {
             i = i + 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
+            // v5.21（A64-0）：`arm64` / `aarch64` **不是第三种容器**。
+            // 容器语义仍是 ELF（tgt=1），只是把架构轴拨到 2 ——
+            // 发射器据此走 `_emit_fn_a64`（A64-0 里是明确报未实现的 stub）。
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
                 tgt = 1
+                arch = ARCH_X64
             } else if a[i + 1] == "pe" || a[i + 1] == "win" {
                 tgt = 0
+                arch = ARCH_X64
             } else if a[i + 1] == "macho" || a[i + 1] == "macos" ||
                       a[i + 1] == "mac" {
                 tgt = 2
+                arch = ARCH_X64
+            } else if a[i + 1] == "arm64" || a[i + 1] == "aarch64" {
+                tgt = 1
+                arch = ARCH_A64
             } else {
-                eprint("qlmc: --target 只支持 pe / elf / macho（得到 " + a[i + 1] + "）")
+                eprint("qlmc: --target 只支持 pe / elf / macho / arm64（得到 " + a[i + 1] + "）")
                 _die(2)
             }
         }
@@ -32774,7 +32907,11 @@ fn main() {
     // 让自检也覆盖并行路径；确需单线程时调用方自己传 `-j1`。
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
+    //
+    // v5.21：架构与容器**打包在同一个 static_word 的不同位段**（见 SW_TARGET
+    // 的定义），两个 setter 各自保留对方那一段，所以调用顺序不影响结果。
     _set_target(tgt)
+    _set_arch(arch)
     // v4.306：**macho 目标明确拒绝**（静默成功比明确拒绝坏得多）。
     //
     // 现在 `--target macho` 只完成了「容器写入器」（`build_macho`），平台层
@@ -33265,7 +33402,7 @@ _gen_memcmp(ctx)
 
     let blob = vec[int].new(8192)
     if tgt == 1 {
-        let _t = build_elf(code, rdata, bss_sz, blob)
+        let _t = build_elf(code, rdata, bss_sz, blob, _cur_e_machine())
     } else if tgt == 2 {
         let _t2 = build_macho(code, rdata, bss_sz, blob)
     } else {
