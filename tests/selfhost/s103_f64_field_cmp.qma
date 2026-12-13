@@ -84,4 +84,25 @@ fn main() {
     if (a2.x + a2.y) > (b2.x + b2.y) { print(1) } else { print(0) }   // 0
     print(to_int((a2.x + a2.y) + (b2.x + b2.y)))                      // 8
     print(to_int((a2.x * a2.y) + (b2.x * b2.y)))                      // -20
+
+    // ---- 8. 泛化：**内存装载**不只结构体字段 —— 数组 / vec / 切片元素同族 ----
+    //
+    // `_ty_maybe_f64` 修的是白名单漏掉 E_FIELD/E_INDEX/E_SLICE/...，所以
+    // 元素装载必须一起钉（否则"只修了字段、元素还错"会活过下一版）。
+    let arr: [2]f64 = [1.5, 2.5]
+    if arr[0] < arr[1] { print(1) } else { print(0) }        // 1
+    if arr[0] == arr[1] { print(1) } else { print(0) }       // 0
+
+    let fv = vec[f64].new(2)
+    fv.push(1.5)
+    fv.push(2.5)
+    if fv[0] < fv[1] { print(1) } else { print(0) }          // 1
+    if fv[1] > fv[0] { print(1) } else { print(0) }          // 1
+    if fv[0] < 2.0 { print(1) } else { print(0) }            // 1
+
+    let fd = arr[0] + arr[1]
+    print(to_int(fd))                                        // 4
+
+    let fsl = arr[0..2]
+    if fsl[0] < fsl[1] { print(1) } else { print(0) }        // 1
 }
