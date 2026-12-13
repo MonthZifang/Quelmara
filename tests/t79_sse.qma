@@ -23,7 +23,7 @@ fn main() {
     let m0f = mem_alloc(16)
     let out = mem_alloc(16)
     let nib = mem_alloc(16)
-    let i = 0
+    let mut i = 0
     while i < 16 {
         mem_store8(m0f, i, 0x0F)
         // 半字节位反序表：0->0, 1->8, 2->4, 3->C, …

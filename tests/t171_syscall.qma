@@ -27,12 +27,12 @@ fn main() {
     // 取"返回值 > 0 的那个"。这是刻意的：夹具要能在两个后端跑同一份源码。
     let pid_x64 = syscall(SYS_GETPID_X64, 0, 0, 0, 0, 0, 0)
     let pid_a64 = syscall(SYS_GETPID_A64, 0, 0, 0, 0, 0, 0)
-    let pid = pid_x64
+    let mut pid = pid_x64
     if pid_x64 <= 0 {
         pid = pid_a64
     }
     assert(pid > 0, "[1] getpid 必须返回正数（两个架构至少一个对）")
-    let pid2 = syscall(SYS_GETPID_X64, 0, 0, 0, 0, 0, 0)
+    let mut pid2 = syscall(SYS_GETPID_X64, 0, 0, 0, 0, 0, 0)
     if pid_x64 <= 0 {
         pid2 = syscall(SYS_GETPID_A64, 0, 0, 0, 0, 0, 0)
     }
@@ -40,7 +40,7 @@ fn main() {
 
     // ---- [2] write：往 stdout 写一行 ----
     let msg = "syscall write ok\n"
-    let n = syscall(SYS_WRITE_X64, 1, str_ptr(msg), len(msg), 0, 0, 0)
+    let mut n = syscall(SYS_WRITE_X64, 1, str_ptr(msg), len(msg), 0, 0, 0)
     if n <= 0 {
         n = syscall(SYS_WRITE_A64, 1, str_ptr(msg), len(msg), 0, 0, 0)
     }

@@ -576,6 +576,129 @@ def parse_version(text, what, line):
     return (nums[0], nums[1], nums[2])
 
 
+class _ImmutCheck:
+    """v5.6：`let` 不可变绑定检查（与 qlmc 的 `_check_immutable` 同口径）。
+
+    为什么要独立成一个类、且**在解析期**做：
+
+    * v5.0 只给 qlmc 侧加了这条检查，stage-0 侧漏了。于是
+      `fn main() { let x = 1  x = 2  print(x) }` 在 qlmc 上是编译错误，
+      在 stage-0 上却 rc=0 且打印 `2` —— **两侧分叉**，正是阶段一要消灭的。
+    * 解析期做是因为行号只在这里存在：AST 语句元组不带行号（后端报
+      语义错时通常不报行号）。qlmc 的诊断带 `line N:`，stage-0 的正文
+      必须逐字一致，所以检查必须发生在还能拿到 token 行号的地方。
+    * 独立成类/独立方法，避免往 `parse_stmt` / `parse_block` 里塞局部
+      变量和状态。
+
+    语义边界（与 qlmc `_check_immutable` / `FnCtx.vmut` 完全一致）：
+
+    * 只有 `let`（无 `mut`）绑定不可重新赋值；`let mut` 可以；
+    * 形参 / `for` / `parfor` / `foreach` 变量 / `match` 模式绑定 /
+      闭包形参都是**可变**绑定（qlmc 的 vmut 是 0）；
+    * 只查“名字整体重绑定” `x = ...`。`x.y = ...` / `x[i] = ...`
+      是字段/元素写，不是重绑定 x —— 不归这里管；
+    * 闭包体是**另一个函数作用域**：用 `begin_function/end_function`
+      隔离，外层不可见、捕获变量也不在这里判（stage-0 对捕获写入另有
+      “捕获按值快照”的诊断，不能让本检查抢先报错）；
+    * `defer x = ...` 在块尾执行。与 qlmc 的降级顺序一致，这条检查也
+      推迟到块尾、按 LIFO 执行；因此 defer 之后同块声明的 `let` 也能
+      参与判定。
+
+    **作用域必须照抄 qlmc，而不是按“直觉的块作用域”写**（v5.6 实测）：
+
+    qlmc 的 `_var_id` 先查 `bind` 栈（match 模式绑定）再逆序查**函数级**
+    `vmap`，而 `_lower_block` 从不 pop `vmap`。于是 `let` 在 qlmc 里是
+    **函数级、后者覆盖前者、块结束后仍然生效**：
+
+        let mut x = 1
+        if true { let x = 5 }   // 这个 let 覆盖函数级 x
+        x = 7                    // qlmc 解析到内层不可变 x -> 拒绝
+
+    若按块作用域实现，这里会解析到外层 `let mut x` 而放行 —— 与 qlmc
+    分叉（v5.6 实测：qlmc rc=2，块作用域版 rc=0；反例「外层 let、块内
+    let mut」则 qlmc rc=0、块作用域版 rc=2）。因此：
+      * `func_decls`：函数级 name -> 是否不可变，不随块弹出；
+      * `bind_scopes`：match 模式绑定，按臂 push/pop，查找优先于 func_decls；
+      * `blocks`：仅用于收 defer 队列，块尾按 qlmc 的 LIFO 顺序检查。
+
+    行号消息正文与 qlmc **逐字节一致**（CLI 前缀各有各的惯例：
+    stage-0 是 `[qlm] 编译错误：`，qlmc 是 `qlmc: ` + `error: `）。
+    """
+
+    def __init__(self, fail):
+        self._fail = fail           # (line, name) -> 抛 SyntaxError / 收集
+        self.func_decls = {}        # 函数级：name -> 是否不可变
+        self.bind_scopes = []       # match 模式绑定（qlmc 的 bind 栈）
+        self.blocks = []            # 每个块一条 defer 队列 [[(line, name)]]
+        self.in_defer = 0           # >0：当前正在解析 defer 的内层语句
+        self._saved = []            # 闭包/函数边界：暂存外层全部状态
+
+    # ---- 块：只管 defer 队列，不建造词法作用域 ----
+    def push_block(self):
+        self.blocks.append([])
+
+    def pop_block(self):
+        if not self.blocks:
+            return
+        pending = self.blocks.pop()
+        # defer 是块退出时 LIFO 执行；qlmc 也是在 `_emit_defers` 里
+        # 逐条降级 S_ASSIGN 时才检查，所以这里同样逆序。
+        for line, name in reversed(pending):
+            self._check(name, line)
+
+    # ---- match 模式绑定：只在该臂可见（qlmc `_bind_push/_bind_pop`）----
+    def push_binds(self):
+        self.bind_scopes.append({})
+
+    def pop_binds(self):
+        if self.bind_scopes:
+            self.bind_scopes.pop()
+
+    def declare_bind(self, name):
+        """模式绑定可变（qlmc 的 vmut=0）。"""
+        if self.bind_scopes:
+            self.bind_scopes[-1][name] = False
+
+    # ---- 普通绑定（let / 形参 / 循环变量） ----
+    def declare(self, name, mutable):
+        """登记一个绑定。mutable=True 表示 `let mut` / 形参 / 循环变量。"""
+        if not self.in_defer:
+            self.func_decls[name] = not mutable
+
+    def assign(self, name, line):
+        """遇到 `name = ...`（含复合赋值）时调用。"""
+        if self.in_defer:
+            if self.blocks:
+                self.blocks[-1].append((line, name))
+            return
+        self._check(name, line)
+
+    def lookup(self, name):
+        """最近一次声明是否不可变；未声明返回 None（交给后端报未定义）。"""
+        for sc in reversed(self.bind_scopes):
+            if name in sc:
+                return sc[name]
+        return self.func_decls.get(name)
+
+    def _check(self, name, line):
+        if self.lookup(name) is True:
+            self._fail(line, name)
+
+    # ---- 函数/闭包边界 ----
+    def begin_function(self):
+        """进入函数/闭包体：形参是可变绑定，外层作用域不可见。"""
+        self._saved.append((self.func_decls, self.bind_scopes,
+                            self.blocks, self.in_defer))
+        self.func_decls = {}
+        self.bind_scopes = []
+        self.blocks = []
+        self.in_defer = 0
+
+    def end_function(self):
+        self.func_decls, self.bind_scopes, self.blocks, self.in_defer = \
+            self._saved.pop()
+
+
 class Parser:
     def __init__(self, toks, consts=None, generic_fns=None, ifaces=None,
                  lenient_iface=False, src=None):
@@ -683,6 +806,14 @@ class Parser:
         # 注册成结构体后，布局/拷贝/形参/返回值/vec 元素全部复用既有聚合机制；
         # 用户在类型位写 `closure`（`let f: closure` / `fn apply(f: closure)`）。
         self.structs.setdefault("closure", list(CLOSURE_FIELDS))
+        # v5.6：`let` 不可变绑定检查（解析期，行号唯一可得的地方）。
+        self._immut = _ImmutCheck(self._immut_fail)
+
+    def _immut_fail(self, line, name):
+        """不可变绑定被重新赋值：诊断正文与 qlmc `_check_immutable` 逐字一致。"""
+        raise SyntaxError(
+            f"line {line}: 不可变绑定 {name} 不能重新赋值"
+            f"（若需重绑定请写成 `let mut {name}`）")
 
     def _prescan(self):
         """顶层预扫描：先把 struct 名字登记下来。
@@ -1570,7 +1701,12 @@ class Parser:
                 # 内建测试块：test "名字" { ... }（SPEC §8 `quelmara test`）
                 self.next()
                 name = self.eat("STR").val
-                tests.append({"name": name, "body": self.parse_block()})
+                # v5.6：每个 test 块会被合成为独立函数，不可变检查也按
+                # 独立函数作用域处理（不能让上个 test 的 let 漏进下一个）。
+                self._immut.begin_function()
+                body = self.parse_block()
+                self._immut.end_function()
+                tests.append({"name": name, "body": body})
             else:
                 t = self.peek()
                 raise SyntaxError(
@@ -2855,7 +2991,12 @@ class Parser:
             self.next()
             ret = self.parse_type()
         if self.at("SYM", "{"):
+            # v5.6：函数体是独立作用域；形参可变（qlmc 里 vmut=0）。
+            self._immut.begin_function()
+            for _pname, _pty in params:
+                self._immut.declare(_pname, True)
             body = self.parse_block()
+            self._immut.end_function()
         else:
             # 无函数体：仅 @extern("C") 声明允许（parse_program 校验注解存在）
             body = None
@@ -2875,11 +3016,21 @@ class Parser:
     # ---- 语句 ----
     def parse_block(self):
         self.eat("SYM", "{")
+        # v5.6：块不建立词法作用域（qlmc 的 vmap 是函数级），只登记
+        # 本块的 defer 队列，块尾按 LIFO 做不可变检查。
+        self._immut.push_block()
         stmts = []
         while not self.at("SYM", "}"):
             stmts.append(self.parse_stmt())
         self.eat("SYM", "}")
+        self._immut.pop_block()
         return stmts
+
+    def _parse_loop_block(self, var):
+        """v5.6：循环变量是可变绑定（qlmc 只把 `let` 写 vmut）。
+        qlmc 的 vmap 不随循环体退出，所以变量作用域是函数级。"""
+        self._immut.declare(var, True)
+        return self.parse_block()
 
     def parse_stmt(self):
         t = self.peek()
@@ -2920,6 +3071,9 @@ class Parser:
             node = ("let", mut, name, self.parse_expr())
             if anno is not None:
                 node = node + (("as", anno),)
+            # v5.6：`let` = 不可变绑定，`let mut` = 可变。登记发生在初值
+            # 解析完之后 —— `let x = x` 的右值引用的是外层 x。
+            self._immut.declare(name, mut)
             return node
         if t.kind == "if":
             return self.parse_if()
@@ -2936,11 +3090,11 @@ class Parser:
                 self.next()
                 hi = self.parse_expr()
                 return ("for" if t.kind == "for" else "parfor",
-                        var, first, hi, self.parse_block())
+                        var, first, hi, self._parse_loop_block(var))
             if t.kind == "parfor":
                 raise SyntaxError(f"line {t.line}: parfor 只支持 parfor v in lo..hi")
             # for x in <map|vec>：遍历（v1.2）
-            return ("foreach", var, first, self.parse_block())
+            return ("foreach", var, first, self._parse_loop_block(var))
         if t.kind == "return":
             self.next()
             if self.at("SYM", "}"):
@@ -2957,7 +3111,14 @@ class Parser:
             # LIFO 执行（正常落到块尾 / return / break / continue 跳出均算）。
             # 变量取【退出时】的值（同块内后绑定可见，内层块 shadow 不可见）。
             self.next()
-            stmt = self.parse_stmt()
+            # v5.6：defer 的内层赋值在块尾才执行；不可变检查也推迟到
+            # 块尾（见 `_ImmutCheck.pop`），与 qlmc `_emit_defers` 的
+            # S_ASSIGN 降级顺序一致。
+            self._immut.in_defer += 1
+            try:
+                stmt = self.parse_stmt()
+            finally:
+                self._immut.in_defer -= 1
             if stmt[0] not in ("expr", "assign", "assign_field", "assign_index"):
                 raise SyntaxError(
                     f"line {t.line}: defer 只支持表达式/赋值语句，得到 {stmt[0]!r}")
@@ -2977,6 +3138,9 @@ class Parser:
             op = self.next().val
             rhs = self.parse_expr()
             if isinstance(expr, tuple) and expr[0] == "name":
+                # v5.6：`x = ...` / `x += ...` 都是重绑定（与 qlmc S_ASSIGN 同口径）。
+                # 字段写 `x.y = ...` / 下标写 `x[i] = ...` 不在这里检查。
+                self._immut.assign(expr[1], t.line)
                 return ("assign", expr[1], op, rhs)
             if isinstance(expr, tuple) and expr[0] in ("path", "field"):
                 return ("assign_field", expr, op, rhs)
@@ -3001,10 +3165,18 @@ class Parser:
         while not self.at("SYM", "}"):
             pat = self.parse_pattern()
             self.eat("SYM", "=>")
+            # v5.6：match 模式绑定是可变绑定（qlmc 的 vmut=0），只在该臂可见
+            # （qlmc 用 `_bind_push/_bind_pop`，查找优先于函数级 vmap）。
+            self._immut.push_binds()
+            if pat[0] == "pat":
+                for _bind in pat[2]:
+                    if _bind:
+                        self._immut.declare_bind(_bind)
             if self.at("SYM", "{"):
                 body = ("block", self.parse_block())
             else:
                 body = ("expr", self.parse_expr())
+            self._immut.pop_binds()
             arms.append((pat, body))
         self.eat("SYM", "}")
         return ("match", scrut, arms)
@@ -3473,7 +3645,14 @@ class Parser:
         if not self.at("SYM", "{"):
             raise SyntaxError(
                 f"line {t.line}: 闭包字面量必须有函数体 {{ ... }}")
+        # v5.6：闭包体是独立函数作用域。外层绑定不可见（捕获写入由
+        # `_lambda_captures` 用“捕获按值快照”的诊断拦，不能在这里抢先）；
+        # 形参是可变绑定。
+        self._immut.begin_function()
+        for _pname, _pty in params:
+            self._immut.declare(_pname, True)
         body = self.parse_block()
+        self._immut.end_function()
         names = [n for n, _ in params]
         if len(set(names)) != len(names):
             raise SyntaxError(f"line {t.line}: 闭包形参重名：{names}")

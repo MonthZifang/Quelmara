@@ -8,7 +8,7 @@ pub fn ws_greet(name: str) -> str {
 
 fn str_alloc_concat(a: str, b: str) -> str {
     let s = str_alloc(len(a) + len(b))
-    let w = mem_ptr(s, 0)
+    let mut w = mem_ptr(s, 0)
     mem_copy(w, a, len(a))
     w = mem_ptr(w, len(a))
     mem_copy(w, b, len(b))
