@@ -68,6 +68,14 @@ KNOWN_RED = {
         "（stage-0 native 有运行时解析）。属**既有能力缺口**，见 docs/07-gaps §4.6b。",
         "07-gaps §4.6b",
     ),
+    "sendtimeout": (
+        "qlmc 的 `--target elf` 没有网络能力：`t167_sendtimeout.qma` 里的 "
+        "`tcp_send_n_to` 会撞 IAT 发射期门禁、**编译期拒绝**（与 `tcp_connect_fail` 同因）；"
+        "stage-0 native 有 POSIX 分支所以编得过 → 记「能力分叉」。"
+        "v4.294 把该夹具注册进 `CASES` 后才被 `elf_diff` 看见（它按 `CASES` 取用例），"
+        "属**既有能力缺口**，不是新回归。",
+        "07-gaps §7.61（ELF 网络能力缺口）",
+    ),
     "tcp_connect_fail": (
         "qlmc 的 `--target elf` 没有网络能力：`tcp_connect` 会撞 v4.236 的 IAT "
         "发射期门禁、**编译期拒绝**（槽 19 = WSAStartup）；stage-0 native 有 POSIX "
