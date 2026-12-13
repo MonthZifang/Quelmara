@@ -18,6 +18,9 @@ fn RegisterWaitForSingleObject(a: int, b: int, c: int, d: int, e: int, f: int) -
 @ffi("kernel32.dll", "SetEvent")
 fn SetEvent(h: int) -> int
 
+@ffi("kernel32.dll", "ResetEvent")
+fn ResetEvent(h: int) -> int
+
 @ffi("kernel32.dll", "UnregisterWaitEx")
 fn UnregisterWaitEx(h: int, completion: int) -> int
 
@@ -76,8 +79,12 @@ fn main() {
 
     // 传句柄值（不是 mem_alloc 出来的槽地址）；-1 = INVALID_HANDLE_VALUE，
     // 阻塞到回调真正收尾，随后才能安全关事件。
+    // 先复位手动重置事件：它还亮着时线程池可能继续排队同一个回调，
+    // 复位后就没有新的触发源了。
+    let reset = ResetEvent(ev)
     let unreg = UnregisterWaitEx(mem_load64(ph, 0), -1)
     let closed = CloseHandle(ev)
+    assert(reset != 0, "ResetEvent 失败")
     assert(unreg != 0, "UnregisterWait 失败")
     assert(closed != 0, "CloseHandle(event) 失败")
 }
