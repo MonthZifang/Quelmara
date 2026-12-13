@@ -8581,7 +8581,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             if fc.vty.get(l) != TY_F64 && fc.vty.get(r) != TY_F64 {
                 if _node_const_zero(fc.nodes, nd.c) == 1 {
                     eprint("qlmc: integer division by zero")
-                    exit(2)
+                    _die(2)
                 }
                 return _lower_divmod(fc, nd.a, d, l, r)
             }
@@ -10393,7 +10393,7 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
         // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
         if y == 0 {
             eprint("qlmc: integer division by zero")
-            exit(2)
+            _die(2)
         }
         if y != 0 && y != -1 {
             out.set(0, x / y)
@@ -10406,7 +10406,7 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
         // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
         if y == 0 {
             eprint("qlmc: integer division by zero")
-            exit(2)
+            _die(2)
         }
         if y != 0 && y != -1 {
             out.set(0, x % y)
@@ -25605,7 +25605,7 @@ fn _fail_udp6_elf() -> int {
     eprint("qlmc: udp_*6 系列尚未实现 ELF 后端（v4.322 只补了 IPv4 UDP）")
     eprint("       ELF 目标请暂用 IPv4 UDP，或改用 --target pe；")
     eprint("       这是编译期明确拒绝，不做成\"编过但运行期崩\"。")
-    exit(2)
+    _die(2)
     return 0
 }
 
