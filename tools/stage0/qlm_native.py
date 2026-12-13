@@ -847,9 +847,17 @@ _BUILTIN_SCALAR_RET = {
 # timer / reactor / sync 抢的是同一批槽位 —— 症状是"同时用 std.log 和
 # std.timer 就静默崩溃"。槽位只有 8 字节，扩一倍 = 256 字节静态区。
 #
+# v5.3：64 -> 128。v5.2 时 64 个槽位再次**一个不剩**：qlmc 编译器私有状态
+# 与"目标程序 ABI"（std 的 0..39、heap 的 60/61）混在同一张表里，已经出现
+# 6 个别名槽 —— 其中 SW_HEAPMB=8 与泛型模板表 SW_GT_BASE=8 重叠，实测
+# "用了泛型模板后 --heap-mb / --trace / str 越界检查全部静默失效"。
+# 本次把 0..63 永久留给目标程序 ABI、编译器私有槽整体搬到 64..127。
+# bss 只多 512 字节；产物字节会变，由 bootstrap 的 [2] 等价 + [3] 不动点
+# 证明"变是一致的"。
+#
 # 加新槽位：先看 tools/dev/check_static_words.py 的 REGISTRY 有没有空位，
-# 那个门禁会强制源码与登记表一致。
-STATIC_SLOTS = 64
+# 那个门禁会强制源码/登记表一致，并拒绝同一槽号两个名字。
+STATIC_SLOTS = 128
 
 
 # v1.33：GHASH 用的 SSE 族（xmm 槽 + 立即数），与 AES 族分开登记便于排查

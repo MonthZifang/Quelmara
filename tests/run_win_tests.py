@@ -746,11 +746,11 @@ def case_static_word_oob():
     src = os.path.join(ROOT, "build", "_oob_probe.qma")
     with open(src, "w", encoding="utf-8") as f:
         f.write('import std.core\nfn main() {\n'
-                '    mem_store64(static_word(64), 0, 1)\n'
+                '    mem_store64(static_word(128), 0, 1)\n'
                 '    print("unreachable")\n}\n')
     try:
         qlm_pe.transpile_win(src)
-        bad("static_word(64) 越界没有在编译期报错（会静默踩内存）")
+        bad("static_word(128) 越界没有在编译期报错（会静默踩内存）")
     except SyntaxError as e:
         ok(f"static_word 越界编译期报错（{e}）") if "越界" in str(e) \
             else bad(f"static_word 越界报错信息不对：{e}")
