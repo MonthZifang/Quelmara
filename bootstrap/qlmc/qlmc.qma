@@ -531,12 +531,12 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
             let j = _find_rbrace(src, i + 1)
             if j < 0 {
                 eprint("qlmc: line " + line.to_str() + ": 字符串插值缺少右花括号")
-                exit(2)
+                _die(2)
             }
             let inner = _trim(src, i + 1, j)
             if len(inner) == 0 {
                 eprint("qlmc: line " + line.to_str() + ": 插值表达式为空")
-                exit(2)
+                _die(2)
             }
             // 段内就地 lex。注意 `lex` 只产记号，不做别的（不会递归进 f"…"，
             // 因为段内出现 f" 也会被同一个分支正确处理）。
@@ -565,7 +565,7 @@ fn _lex_fstr(src: str, q: int, line: int, toks: vec[Tok]) -> int {
         i = i + 1
     }
     eprint("qlmc: line " + line.to_str() + ": 插值字符串缺少右引号")
-    exit(2)
+    _die(2)
     return i
 }
 
@@ -774,7 +774,7 @@ fn _fail_fstring(line: int) {
     eprint("  stage-0 支持、qlmc 还没有。绕过办法：")
     eprint("    print(\"n=\" + n.to_str())      // 手工拼接")
     eprint("  或改用 stage-0：python3 tools/stage0/qlm_cli.py build ...")
-    exit(2)
+    _die(2)
 }
 
 fn lex(src: str, toks: vec[Tok]) -> int {
@@ -828,7 +828,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                 }
                 if cnt == 0 {
                     eprint("qlmc: " + substr(src, i, 2) + " 后面缺少数字 @ line " + line.to_str())
-                    exit(2)
+                    _die(2)
                 }
                 _tok(toks, T_NUM, v, "", line)
                 i = j
@@ -955,7 +955,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
             }
             if j >= n {
                 eprint("qlmc: 字符串未闭合 @ line " + line.to_str())
-                exit(2)
+                _die(2)
             }
             _tok(toks, T_STR, 0, _unescape_str(buf, 0, len(buf)), line)
             i = j + 1
@@ -1044,7 +1044,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
         else if c == 93 { p1 = P_RBRACK }
         if p1 == 0 {
             eprint("qlmc: 不认识的字符 '" + chr(c) + "' @ line " + line.to_str())
-            exit(2)
+            _die(2)
         }
         _tok(toks, T_PUNCT, p1, "", line)
         i = i + 1
@@ -1210,7 +1210,7 @@ fn _gt_add(nid: int, lo: int, hi: int, tname: int) {
         // 注意：const 名直接当方法接收者时 stage-0 不内联（07-gaps §7.41），
         // 必须加括号 `(GT_MAX)` 才走常量内联路径。
         eprint("qlmc: 泛型模板超过上限（" + (GT_MAX).to_str() + " 个）")
-        exit(2)
+        _die(2)
     }
     mem_store64(static_word(SW_GT_BASE + n * GT_STRIDE), 0, nid)
     mem_store64(static_word(SW_GT_BASE + n * GT_STRIDE + 1), 0, lo)
@@ -1358,7 +1358,7 @@ fn _vtypes_add(stt: vec[int], elem: int) -> int {
     if n >= VTYPES_MAX - 1 {
         // 超限只能 fail-fast：静默截断会让不同类型拿到同一码 = 静默错编
         eprint("qlmc: 元素类型表溢出（" + (VTYPES_MAX - 1).to_str() + " 条）")
-        exit(2)
+        _die(2)
     }
     stt.set(VTYPES_BASE + 1 + n, elem)
     stt.set(VTYPES_BASE, n + 1)
@@ -1393,7 +1393,7 @@ fn _rtypes_add(stt: vec[int], base: int) -> int {
     }
     if n >= RTYPES_MAX - 1 {
         eprint("qlmc: 引用类型表溢出（" + (RTYPES_MAX - 1).to_str() + " 条）")
-        exit(2)
+        _die(2)
     }
     stt.set(RTYPES_BASE + 1 + n, base)
     stt.set(RTYPES_BASE, n + 1)
@@ -1427,7 +1427,7 @@ fn _vtypes_str(stt: vec[int]) -> int {
     }
     // 没登记过 —— 返回 0 是不安全的（可能正好是别的类型），必须 fail-fast
     eprint("qlmc: 内部错误：vec[str] 的元素类型未在 parse 期登记")
-    exit(2)
+    _die(2)
     return 0
 }
 
@@ -1820,6 +1820,12 @@ fn _TerminateProcess(h: int, code: int) -> bool
 /// （§7.34：先正确打印诊断，再 0xC0000005）。TerminateProcess 不做这些，
 /// 直接结束进程。编译器没有需要 flush 的缓冲（print/eprint 都是 WriteFile），
 /// 所以硬退出没有副作用。
+///
+/// v5.0：**所有编译期错误出口统一走这里**。原来还有 124 处裸 `exit(2)`
+/// （ExitProcess），在 stage-0 产物上从 lowering 深处调用时实测**稳定挂死**
+/// （不是 AV 而是 loader 自旋：诊断已打印、进程 rc=124，`+relay` 改时序后
+/// 才退得出去）。负向用例（未定义变量 / 内建参数个数）都会踩到；换成
+/// TerminateProcess 后同样两例干净退 2。新代码**不要再写裸 `exit(2)`**。
 fn _die(code: int) {
     _TerminateProcess(_GetCurrentProcess(), code)
     exit(code)                       // 万一 TerminateProcess 失败
@@ -4402,7 +4408,7 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                     if bt < 0 {
                         eprint("qlmc: 推不出泛型实参（" +
                                names.get(nd.a) + "）")
-                        exit(2)
+                        _die(2)
                     }
                     // 这个 (模板, 类型) 组合展开过没有？
                     // `done` 是三元组 (gi, bt, 特化名 id)：展开过的组合要
@@ -4556,7 +4562,7 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     // 报的是 "vec index out of bounds"，跟泛型毫无关系，极难定位。
     if len(fns) < 1 {
         eprint("qlmc: 内部错误：泛型模板展开后没有产出函数")
-        exit(2)
+        _die(2)
     }
     return fns.get(len(fns) - 1).name
 }
@@ -6668,12 +6674,12 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     if a > 0 && a >= len(fc.vend) {
         eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 a=" + a.to_str()
                + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
-        exit(2)
+        _die(2)
     }
     if b > 0 && b >= len(fc.vend) {
         eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 b=" + b.to_str()
                + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
-        exit(2)
+        _die(2)
     }
     if a > 0 {
         fc.vend.set(a, i)
@@ -6826,7 +6832,7 @@ fn _st_units(fc: FnCtx, n: int) -> int {
         eprint("  当前函数：" + fc.names.get(fc.fns.get(fc.cells.get(C_CFI)).name))
         eprint("  需要 " + (s + n).to_str() + " 个槽（已用 " + s.to_str() + "，本次要 " + n.to_str() + "）")
         eprint("  可用 --slot-limit N 或 Quelmara.toml [build] slot_limit 放宽（上限 " + MAX_SLOT.to_str() + "）")
-        exit(2)
+        _die(2)
     }
     fc.cells.set(C_ST, s + n)
     return s
@@ -6941,7 +6947,7 @@ fn _var_id(fc: FnCtx, nid: int) -> int {
     } else {
         eprint("qlmc: 未定义变量（名字 id " + nid.to_str() + " 越界）")
     }
-    exit(2)
+    _die(2)
     return -1
 }
 
@@ -7492,7 +7498,7 @@ fn _fnum_put(fc: FnCtx, sid: int, ad: int) {
     let nc = fc.cells.get(C_FNUM_NC)
     if nc >= FNUM_MAX {
         eprint("qlmc: 一个函数里超过 " + (FNUM_MAX).to_str() + " 个不同的 f64 字面量")
-        exit(2)
+        _die(2)
     }
     _cell_set(fc, C_FNUM_CACHE0 + 2 * nc, sid)
     _cell_set(fc, C_FNUM_CACHE0 + 2 * nc + 1, ad)
@@ -7507,7 +7513,7 @@ fn _fnum_flag(fc: FnCtx, slot: int) {
     let nf = fc.cells.get(C_FNUM_NF)
     if nf >= FNUM_MAX {
         eprint("qlmc: 一个函数里超过 " + (FNUM_MAX).to_str() + " 个不同的 f64 字面量")
-        exit(2)
+        _die(2)
     }
     _cell_set(fc, C_FNUM_FLAG0 + nf, slot)
     _cell_set(fc, C_FNUM_NF, nf + 1)
@@ -7537,7 +7543,7 @@ fn _f64k_put(fc: FnCtx, sid: int, slot: int, bits: int) {
     }
     if n >= F64K_MAX {
         eprint("qlmc: 一个函数里超过 " + (F64K_MAX).to_str() + " 个 f64 字面量常量")
-        exit(2)
+        _die(2)
     }
     _cell_set(fc, C_F64K0 + 3 * n, sid)
     _cell_set(fc, C_F64K0 + 3 * n + 1, slot)
@@ -7582,7 +7588,7 @@ fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
             return TY_BOOL      // 比较产生 bool（v3.79，收 §7.22）
         }
         eprint("qlmc: f64 只支持 + - * / 与比较")
-        exit(2)
+        _die(2)
     }
     if tl == TY_STR || tr == TY_STR {
         if op == P_PLUS {
@@ -7627,7 +7633,7 @@ fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
             return TY_BOOL
         }
         eprint("qlmc: 字符串只支持 + / == / != / < / <= / > / >=")
-        exit(2)
+        _die(2)
     }
     if op == P_PLUS {
         _ir_emit(fc, OP_ADD, dst, l, r, 0)
@@ -7678,7 +7684,7 @@ fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
     let cc = _cmp_cc(op)
     if cc == 0 {
         eprint("qlmc: 不支持的运算符 " + op.to_str())
-        exit(2)
+        _die(2)
     }
     // ---- 聚合的 == / != 走**结构比较**（v3.78，收 §7.6）----
     //
@@ -7780,7 +7786,7 @@ fn _addr_of(fc: FnCtx, nid: int) -> int {
         let loc = fc.vloc.get(v)
         if loc >= 0 {
             eprint("qlmc: 只有聚合变量能取地址：" + fc.names.get(nd.a))
-            exit(2)
+            _die(2)
         }
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
@@ -7805,7 +7811,7 @@ fn _addr_of(fc: FnCtx, nid: int) -> int {
         return a
     }
     eprint("qlmc: 这个表达式不能取地址")
-    exit(2)
+    _die(2)
     return 0
 }
 
@@ -7814,13 +7820,13 @@ fn _addr_field(fc: FnCtx, base_nid: int, fname: int) -> int {
     let bty = fc.cells.get(C_ADDRTY)
     if bty < TY_STRUCT || bty >= TY_ARRAY {
         eprint("qlmc: 只有 struct 有字段：" + fc.names.get(fname))
-        exit(2)
+        _die(2)
     }
     let si = bty - TY_STRUCT
     let fi = _st_field_idx(fc, si, fname)
     if fi < 0 {
         eprint("qlmc: struct 没有字段 " + fc.names.get(fname))
-        exit(2)
+        _die(2)
     }
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
@@ -7898,7 +7904,7 @@ fn _addr_index(fc: FnCtx, base_nid: int, ix_nid: int) -> int {
     let bty = fc.cells.get(C_ADDRTY)
     if bty < TY_ARRAY {
         eprint("qlmc: 只有定长数组能切片下标")
-        exit(2)
+        _die(2)
     }
     let ix = _lower_expr(fc, ix_nid)
     // v4.123：定长数组补越界检查。此前 vec（_vec_check）/ slice（_slice_check）/
@@ -8003,7 +8009,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             eprint("            ③ 十进制指数超过 400")
             eprint("  绕过：用 std/f64 的 f64_parse(\"...\")，或改写成可折叠的字面量")
             eprint("  见 docs/07-gaps.md §4.6b")
-            exit(2)
+            _die(2)
         }
         // v2.55：槽里存的是 8 字节位模式（f64 已是标量）。每次求值只要一条
         // `movsd`（以前是"取槽地址 + 当作 f64 值"，地址在寄存器里到处搬）。
@@ -8106,7 +8112,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             // f64 的一元 `-`：翻符号位（不能走 OP_NEG —— 那是对地址取负）
             if nd.a != P_MINUS {
                 eprint("qlmc: f64 只支持一元 -")
-                exit(2)
+                _die(2)
             }
             // v2.55：内联成"翻符号位"（以前是 2×ARG + CALLRT(__f64_neg)）
             let d = _vnew(fc)
@@ -8211,7 +8217,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             let a = _lower_expr(fc, nd.b)
             if fc.vty.get(a) != TY_STR {
                 eprint("qlmc: len() 只支持 str 与 vec")
-                exit(2)
+                _die(2)
             }
             let d = _vnew(fc)
             fc.vty.set(d, TY_INT)
@@ -8223,7 +8229,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         if fc.names.get(nd.a) == "join" && _fn_index(fc, nd.a) < 0 {
             if nd.b < 0 || nd.c >= 0 {
                 eprint("qlmc: join(handle) 需要且只需要一个实参")
-                exit(2)
+                _die(2)
             }
             let hv = _lower_expr(fc, nd.b)
             let d = _vnew(fc)
@@ -8296,7 +8302,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 return d
             }
             eprint("qlmc: 未定义函数 " + fc.names.get(nd.a))
-            exit(2)
+            _die(2)
         }
         let fret = fc.fns.get(fi).ret_t
         let mut argbase = 0
@@ -8324,7 +8330,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             eprint("qlmc: 函数 " + fc.names.get(nd.a) + " 需要 " +
                    fc.fns.get(fi).np.to_str() + " 个实参，给了 " +
                    len(av).to_str() + " 个")
-            exit(2)
+            _die(2)
         }
         let vals = vec[int].new(4)
         let mut ai = 0
@@ -8339,7 +8345,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 let argnd = fc.nodes.get(av.get(ai))
                 if argnd.op != E_VAR {
                     eprint("qlmc: 引用形参的实参必须是变量（第 " + (ai + 1).to_str() + " 个）")
-                    exit(2)
+                    _die(2)
                 }
                 let v = _var_id(fc, argnd.a)
                 if fc.vloc.get(v) > 0 {
@@ -8603,7 +8609,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         return a
     }
     eprint("qlmc: 不支持的表达式节点 " + nd.op.to_str())
-    exit(2)
+    _die(2)
     return 0
 }
 
@@ -8615,7 +8621,7 @@ fn _lower_match(fc: FnCtx, nid: int, dst: int, ep: int) {
     let sty = fc.vty.get(scrut)
     if sty < TY_ENUM || sty >= TY_ARRAY {
         eprint("qlmc: match 的被匹配值必须是 enum（实际 " + sty.to_str() + "）")
-        exit(2)
+        _die(2)
     }
     let ei = sty - TY_ENUM
     let lend = _newlab(fc.labs)
@@ -8677,7 +8683,7 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
             // 把地址存进去（v2.38）。
             if _ty_is_agg(fty) && fty != TY_F64 {
                 eprint("qlmc: 嵌套聚合字段本版不支持")
-                exit(2)
+                _die(2)
             }
             let mut v = _lower_expr(fc, fd.b)
             // v3.92（收 §7.46）：**struct 窄字段在写入点截断**。
@@ -8765,7 +8771,7 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
     let sty = fc.vty.get(src)
     if sty != dty {
         eprint("qlmc: 聚合赋值两侧类型不一致")
-        exit(2)
+        _die(2)
     }
     let a0 = _vnew(fc)
     fc.vty.set(a0, TY_INT)
@@ -9069,7 +9075,7 @@ fn _lower_into_raw(fc: FnCtx, nid: int, dst: int) {
             // v2.55：f64 的 `-x` 是翻符号位（以前走运行库调用）
             if nd.a != P_MINUS {
                 eprint("qlmc: f64 只支持一元 -")
-                exit(2)
+                _die(2)
             }
             _ir_emit(fc, OP_FNEG, dst, a, 0, 0)
             return
@@ -9270,7 +9276,7 @@ fn _lower_loop_exit(fc: FnCtx, want_cont: int, ep: int) -> int {
     let d = fc.cells.get(C_LD)
     if d < 1 {
         eprint("qlmc: break / continue 不在循环里")
-        exit(2)
+        _die(2)
     }
     let base = fc.cells.get(C_LDBASE + d - 1)
     let cur = fc.cells.get(C_DEF)
@@ -9669,7 +9675,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         let hty = fc.vty.get(hv)
         if hty < TY_VEC || hty >= TY_SLICE {
             eprint("qlmc: for k in ... 只支持遍历 vec 与 map")
-            exit(2)
+            _die(2)
         }
         // ---- map 遍历（v3.55）：遍历**占用前缀** `[0, count)` ----
         //
@@ -9872,7 +9878,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         }
         if _ty_is_agg(fc.vty.get(v)) {
             eprint("qlmc: print 只支持 int / bool / str")
-            exit(2)
+            _die(2)
         }
         _ir_emit(fc, OP_PRINT, 0, v, 0, fc.vty.get(v))
         return
@@ -9887,7 +9893,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     eprint("qlmc: 不支持的语句节点 " + nd.op.to_str())
-    exit(2)
+    _die(2)
 }
 
 // Whole-function, pure single-int self recursion only. Validate before mutating IR.
@@ -10490,7 +10496,7 @@ fn _opt_check_use(ir: vec[Ir], use: vec[int], tag: str) {
     if bad > 0 {
         eprint("qlmc[opt-check] " + tag + ": " + bad.to_str() +
                " 个 vreg 的 use 计数不一致（优化 pass 计数不配对）")
-        exit(2)
+        _die(2)
     }
 }
 
@@ -13599,7 +13605,7 @@ fn _temp_start_order(fc: FnCtx) -> vec[int] {
             let st = fc.vstart.get(v)
             if st < 0 || st > n {
                 eprint("qlmc: invalid temporary interval start")
-                exit(2)
+                _die(2)
             }
             next.set(v, head.get(st))
             head.set(st, v)
@@ -13874,7 +13880,7 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
             }
             if placed == 0 {
                 eprint("qlmc: 活跃临时值超过 " + tpool.to_str() + " 个")
-                exit(2)
+                _die(2)
             }
         }
         oi = oi + 1
@@ -13927,7 +13933,7 @@ fn _to_reg(fc: FnCtx, r: int, v: int) {
         _mov_load(fc.code, r, RBP, _slot_disp(-loc - 1))
     } else {
         eprint("qlmc: 内部错误：值 " + v.to_str() + " 未分配位置")
-        exit(2)
+        _die(2)
     }
 }
 
@@ -13948,7 +13954,7 @@ fn _to_xmm(fc: FnCtx, x: int, v: int) {
         return
     }
     eprint("qlmc: 内部错误：f64 值 " + v.to_str() + " 未分配位置")
-    exit(2)
+    _die(2)
 }
 
 /// 把 XMM `x` 写进 `v` 的位置
@@ -13968,7 +13974,7 @@ fn _from_xmm(fc: FnCtx, x: int, v: int) {
         return
     }
     eprint("qlmc: 内部错误：f64 值 " + v.to_str() + " 未分配位置")
-    exit(2)
+    _die(2)
 }
 
 /// 若 `v` 的 f64 值在帧槽里，返回槽号；否则 -1（给"内存操作数"快路径用）
@@ -15566,7 +15572,7 @@ fn _emit_jcmpi(fc: FnCtx, ins: Ir) {
     }
     if cc < 0x80 || cc > 0x8F {
         eprint("qlmc: 内部错误：OP_JCMPI 的条件码必须是 jcc（0x80..0x8F）")
-        exit(2)
+        _die(2)
     }
     // v2.76：值已经在寄存器里就直接比那个寄存器，别再为"约定 RCX"搬一趟。
     // `cmp r64, imm` 是只读操作数，任意寄存器都行。
@@ -16026,7 +16032,7 @@ fn _fail_iat_on_elf(slot: int) {
            slot.to_str() + " = " + _iat_name(slot) + "）")
     eprint("  这通常意味着某个内建缺少 `if fc.target == 1` 的 ELF 分支。")
     eprint("  见 docs/07-gaps.md §4 与 docs/versions/v4.235/CHANGELOG.md。")
-    exit(2)
+    _die(2)
 }
 
 fn _emit_ir(fc: FnCtx, i: int) {
@@ -16102,7 +16108,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
             }
             if ext < 0 {
                 eprint("qlmc: 内部错误：OP_BINI 的子操作码 " + sub.to_str() + " 不支持")
-                exit(2)
+                _die(2)
             }
             _to_reg(fc, d, ins.a)
             _alu_imm(code, ext, d, ins.imm)
@@ -16128,7 +16134,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         // dst = (a <cc> imm) ? 1 : 0。cc 在 ins.b（setcc 码），常量在 ins.imm
         if ins.b < 0x90 || ins.b > 0x9F {
             eprint("qlmc: 内部错误：OP_CMPI 的条件码必须是 setcc（0x90..0x9F）")
-            exit(2)
+            _die(2)
         }
         let aloc = fc.vloc.get(ins.a)
         let mut ar = RAX
@@ -16268,7 +16274,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         // 比较结果变成"上一次的 AL"。v2.27 踩过一次，这里必须拦下。
         if ins.imm < 0x90 || ins.imm > 0x9F {
             eprint("qlmc: 内部错误：OP_CMP 的条件码必须是 setcc（0x90..0x9F），拿到 " + ins.imm.to_str())
-            exit(2)
+            _die(2)
         }
         let aloc = fc.vloc.get(ins.a)
         let mut ar = RAX
@@ -16334,7 +16340,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         // v2.53：`cmp r64, [base±8]` —— 省掉"先把长度装进寄存器"那一条。
         if ins.dst < 0x80 || ins.dst > 0x8F {
             eprint("qlmc: 内部错误：OP_JCMPV/STR 的条件码必须是 jcc（0x80..0x8F）")
-            exit(2)
+            _die(2)
         }
         _to_reg(fc, RAX, ins.a)
         _to_reg(fc, RCX, ins.b)
@@ -16365,7 +16371,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         // 同理：dst 必须是 jcc 码（0x80..0x8F）
         if ins.dst < 0x80 || ins.dst > 0x8F {
             eprint("qlmc: 内部错误：OP_JCMP 的条件码必须是 jcc（0x80..0x8F），拿到 " + ins.dst.to_str())
-            exit(2)
+            _die(2)
         }
         let aloc = fc.vloc.get(ins.a)
         let mut ar = RAX
@@ -17062,7 +17068,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     eprint("qlmc: 内部错误：未知 IR 操作 " + op.to_str())
-    exit(2)
+    _die(2)
 }
 
 /// 一个函数实际需要的帧字节数（v2.44）。
@@ -17286,7 +17292,7 @@ fn _cmd_irdump(nodes: vec[Node], stmtline: vec[int], names: vec[str],
     }
     if len(want_fn) > 0 && hit == 0 {
         eprint("qlmc: 找不到函数 " + want_fn)
-        exit(2)
+        _die(2)
     }
 }
 
@@ -17316,7 +17322,7 @@ fn _frame_bytes(fc: FnCtx) -> int {
     if fb > 4096 {
         eprint("qlmc: 帧超过 4 KB（" + fb.to_str() + " 字节）—— 需要栈探测，本版没有")
         eprint("  当前函数：" + fc.names.get(fc.fns.get(fc.cells.get(C_CFI)).name))
-        exit(2)
+        _die(2)
     }
     return fb
 }
@@ -19397,7 +19403,7 @@ fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
         let fixes = fc.fixes
         if off + len(code) + len(labs) * 8 + len(fixes) * 24 + 64 > cap {
             eprint("qlmc: 编译缓冲不够（线程 " + wid.to_str() + "）")
-            exit(2)
+            _die(2)
         }
         let coff = off
         let mut i = 0
@@ -19601,7 +19607,7 @@ fn _lower_slice(fc: FnCtx, nd: Node) -> int {
         blen = _map_const(fc, _ty_size(fc, bty) / 8)
     } else {
         eprint("qlmc: 只有数组 / vec / 切片能切片")
-        exit(2)
+        _die(2)
     }
     let lo = _pin(fc, _lower_expr(fc, nd.b))
     let hi = _pin(fc, _lower_expr(fc, nd.c))
@@ -20515,25 +20521,25 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
         // `eprint("..." + expr)` 这种拼接，s3_manyfns 的编译就从 19 ms 涨到 33 ms
         // （这段代码从不执行，纯 stage-0 代码生成的敏感性，见坑表 #35）。
         eprint("qlmc: spawn 的目标必须是用户函数")
-        exit(2)
+        _die(2)
     }
     let f = fc.fns.get(fi)
     if f.body < 0 {
         eprint("qlmc: spawn 的目标不能是 @ffi 声明")
-        exit(2)
+        _die(2)
     }
     if _ty_is_agg(f.ret_t) {
         eprint("qlmc: spawn 暂不支持聚合返回值")
-        exit(2)
+        _die(2)
     }
     if f.ret_t == TY_STR {
         eprint("qlmc: spawn 暂不支持 str 返回值")
-        exit(2)
+        _die(2)
     }
     let av = _call_args(fc, nd)
     if len(av) != f.np {
         eprint("qlmc: spawn 的实参个数与目标函数形参不符")
-        exit(2)
+        _die(2)
     }
     let vals = vec[int].new(4)
     let mut ai = 0
@@ -20541,7 +20547,7 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
         let v = _lower_expr(fc, av.get(ai))
         if _ty_is_agg(fc.vty.get(v)) {
             eprint("qlmc: spawn 的实参暂不支持聚合")
-            exit(2)
+            _die(2)
         }
         vals.push(v)
         ai = ai + 1
@@ -20921,7 +20927,7 @@ fn _check_builtin_arity(fc: FnCtx, nd: Node, bn: str) {
     if len(av) != want {
         eprint("qlmc: 内建 " + bn + " 需要 " + want.to_str() +
                " 个实参，给了 " + len(av).to_str() + " 个")
-        exit(2)
+        _die(2)
     }
 }
 
@@ -21029,21 +21035,21 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     if bn == "_qlm_argc" && _fn_index(fc, nd.a) < 0 {
         if fc.target != 1 {
             eprint("qlmc: _qlm_argc 只在 ELF 目标上存在（内部内建）")
-            exit(2)
+            _die(2)
         }
         return _bi_argc_elf(fc)
     }
     if bn == "_qlm_argv_at" && _fn_index(fc, nd.a) < 0 {
         if fc.target != 1 {
             eprint("qlmc: _qlm_argv_at 只在 ELF 目标上存在（内部内建）")
-            exit(2)
+            _die(2)
         }
         return _bi_argv_at_elf(fc, _lower_expr(fc, nd.b))
     }
     if bn == "args" && _fn_index(fc, nd.a) < 0 {
         if nd.b >= 0 {
             eprint("qlmc: args() 不接受实参")
-            exit(2)
+            _die(2)
         }
         // 按名字查 `_qlm_args_impl` 的函数序号（`_name_id` 要 P，
         // 这里只有 FnCtx，所以直接扫 `fc.names` —— 与 `_name_id_ro` 同构）
@@ -21061,12 +21067,12 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         }
         if aimpl < 0 {
             eprint("qlmc: 内部错误：args 预置实现缺失")
-            exit(2)
+            _die(2)
         }
         let fi = _fn_index(fc, aimpl)
         if fi < 0 {
             eprint("qlmc: 内部错误：args 预置实现未注册为函数")
-            exit(2)
+            _die(2)
         }
         let d = _vnew(fc)
         // v3.65：`args()` 返回 `vec[str]`。`TY_STR` 的元素下标由
@@ -21182,16 +21188,16 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         if _cur_target() != 1 {
             eprint("qlmc: syscall() 只在 Linux（--target elf）后端可用 ——")
             eprint("       Windows 用户态不能直接发 syscall 指令，要调 Win32 请用 @ffi")
-            exit(2)
+            _die(2)
         }
         let av = _call_args(fc, nd)
         if len(av) < 1 {
             eprint("qlmc: syscall(n, a0..a5) 至少需要一个实参（调用号）")
-            exit(2)
+            _die(2)
         }
         if len(av) > 7 {
             eprint("qlmc: syscall 最多 6 个实参（调用号 + 6 个参数）")
-            exit(2)
+            _die(2)
         }
         // 调用号：必须是**整型字面量**（E_NUM）。不做常量折叠 ——
         // lowering 阶段还没有 cval 表（那是优化层的），而 syscall 的编号
@@ -21201,7 +21207,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let nnd = fc.nodes.get(nv)
         if nnd.op != E_NUM {
             eprint("qlmc: syscall 的调用号必须是整型字面量（内核在 rax 里读它）")
-            exit(2)
+            _die(2)
         }
         let num = nnd.a
         // 预留 6 个帧内暂存槽（rdi/rsi/rdx/r10/r8/r9 的落脚点）。
@@ -21239,7 +21245,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         // imm = (槽号 << 16) | 调用号。调用号必须 < 65536（Linux 最大约 450）。
         if num < 0 || num > 0xFFFF {
             eprint("qlmc: syscall 的调用号超出范围（0..65535，得到 " + num.to_str() + "）")
-            exit(2)
+            _die(2)
         }
         _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
         return d
@@ -21882,7 +21888,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
                 eprint("qlmc: static_word(" + ic.a.to_str() + ") 越界：槽位下标必须在 " +
                        "0.." + (STATIC_SLOTS - 1).to_str() + " 之间（共 " +
                        STATIC_SLOTS.to_str() + " 个槽位）")
-                exit(2)
+                _die(2)
             }
         }
         let i = _lower_expr(fc, nd.b)
@@ -21985,7 +21991,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
 fn _bi_xmm_load(fc: FnCtx, nd: Node) -> int {
     if nd.b < 0 || nd.c < 0 {
         eprint("qlmc: xmm_load(槽号, 地址) 需要两个实参")
-        exit(2)
+        _die(2)
     }
     let slot = _xmm_slot(fc, nd.b, "xmm_load")
     let addr = _lower_expr(fc, nd.c)
@@ -22003,7 +22009,7 @@ fn _bi_xmm_load(fc: FnCtx, nd: Node) -> int {
 fn _bi_xmm_store(fc: FnCtx, nd: Node) -> int {
     if nd.b < 0 || nd.c < 0 {
         eprint("qlmc: xmm_store(地址, 槽号) 需要两个实参")
-        exit(2)
+        _die(2)
     }
     let addr = _lower_expr(fc, nd.b)
     let slot = _xmm_slot(fc, nd.c, "xmm_store")
@@ -22021,7 +22027,7 @@ fn _bi_xmm_store(fc: FnCtx, nd: Node) -> int {
 fn _bi_xmm_rr(fc: FnCtx, nd: Node, opc: int, pf: int) -> int {
     if nd.b < 0 || nd.c < 0 {
         eprint("qlmc: SIMD 槽间运算需要两个槽号实参")
-        exit(2)
+        _die(2)
     }
     let dst = _xmm_slot(fc, nd.b, "SIMD")
     let src = _xmm_slot(fc, nd.c, "SIMD")
@@ -22116,7 +22122,7 @@ fn _lower_simd_extra(fc: FnCtx, nd: Node, bn: str) -> int {
 fn _bi_xmm_shift(fc: FnCtx, nd: Node, opc: int, group: int) -> int {
     if nd.b < 0 || nd.c < 0 {
         eprint("qlmc: SIMD 移位需要 (槽, imm8) 两个实参")
-        exit(2)
+        _die(2)
     }
     let slot = _xmm_slot(fc, nd.b, "SIMD 移位")
     let imm8 = _xmm_imm8(fc, nd.c)
@@ -22136,7 +22142,7 @@ fn _bi_xmm_shift(fc: FnCtx, nd: Node, opc: int, group: int) -> int {
 fn _bi_xmm_ri(fc: FnCtx, nd: Node, opc: int, mmap: int) -> int {
     if nd.b < 0 || nd.c < 0 || nd.n < 0 {
         eprint("qlmc: 三字节 SIMD 指令需要三个实参")
-        exit(2)
+        _die(2)
     }
     let dst = _xmm_slot(fc, nd.b, "SIMD")
     let src = _xmm_slot(fc, nd.c, "SIMD")
@@ -22156,11 +22162,11 @@ fn _xmm_imm8(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op != E_NUM {
         eprint("qlmc: SIMD 的立即数必须是编译期常量")
-        exit(2)
+        _die(2)
     }
     if nd.a < 0 || nd.a > 255 {
         eprint("qlmc: SIMD 的立即数越界（0..255），得到 " + nd.a.to_str())
-        exit(2)
+        _die(2)
     }
     return nd.a
 }
@@ -22202,7 +22208,7 @@ fn _xmm_slot(fc: FnCtx, nid: int, who: str) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op != E_NUM {
         eprint("qlmc: " + who + " 的槽号必须是字面量（0..15）")
-        exit(2)
+        _die(2)
     }
     // **0..7**：stage-0 的报错信息写着 "xmm 槽参数必须是 0-7 的编译期常量"。
     // 虽然 XMM 有 16 个寄存器，但 8..15 是 Win64 的**非易失**寄存器，
@@ -22210,7 +22216,7 @@ fn _xmm_slot(fc: FnCtx, nid: int, who: str) -> int {
     // 为与基准同口径、也为了避免静默破坏调用方的 XMM8..15，限制在 0..7。
     if nd.a < 0 || nd.a > 7 {
         eprint("qlmc: " + who + " 的槽号越界（0..7），得到 " + nd.a.to_str())
-        exit(2)
+        _die(2)
     }
     return nd.a
 }
@@ -25327,7 +25333,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
     if fc.names.get(nd.b) == "to_f64" {
         if nd.c >= 0 {
             eprint("qlmc: to_f64() 不接受实参")
-            exit(2)
+            _die(2)
         }
         let ad = _to_f64(fc, h)
         return ad
@@ -25337,7 +25343,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             // f64 -> int：向零截断（cvttsd2si），与 stage-0 同口径
             if nd.c >= 0 {
                 eprint("qlmc: to_int() 不接受实参")
-                exit(2)
+                _die(2)
             }
             let d = _vnew(fc)
             fc.vty.set(d, TY_INT)
@@ -25355,17 +25361,17 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             // `true.to_int().to_str()` 得 "true"（不是 "1"）。
             if nd.c >= 0 {
                 eprint("qlmc: to_int() 不接受实参")
-                exit(2)
+                _die(2)
             }
             return h
         }
         if hty != TY_STR {
             eprint("qlmc: to_int() 只用于 str / f64 / int / bool")
-            exit(2)
+            _die(2)
         }
         if nd.c >= 0 {
             eprint("qlmc: to_int() 不接受实参")
-            exit(2)
+            _die(2)
         }
         _ir_emit(fc, OP_ARG, 0, h, 0, 0)
         let d = _vnew(fc)
@@ -25376,7 +25382,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
     if fc.names.get(nd.b) == "to_str" {
         if nd.c >= 0 {
             eprint("qlmc: to_str() 不接受实参")
-            exit(2)
+            _die(2)
         }
         // v4.162：**f64 的 .to_str() 必须走 `__f64_fmt`，不能走 `__i64_fmt`**。
         //
@@ -25479,11 +25485,11 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             return _map_del(fc, nd, hp)
         }
         eprint("qlmc: map 只支持 .set(k,v) / .get(k) / .has(k) / .len() / .del(k)")
-        exit(2)
+        _die(2)
     }
     if hty < TY_VEC || hty >= TY_ARRAY {
         eprint("qlmc: 只有 vec 有 .push/.get/.len 方法")
-        exit(2)
+        _die(2)
     }
     let et = _vtypes_elem(fc.stt, hty)
     let stride = _ty_size(fc, et)
@@ -25498,7 +25504,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
     if m == "push" {
         if nd.c < 0 {
             eprint("qlmc: push 需要一个实参")
-            exit(2)
+            _die(2)
         }
         let mut x = _lower_expr(fc, nd.c)
         // v3.92（收 §7.46）：vec 窄元素在 push 点截断
@@ -25547,7 +25553,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
     if m == "get" {
         if nd.c < 0 {
             eprint("qlmc: get 需要一个实参")
-            exit(2)
+            _die(2)
         }
         let i = _lower_expr(fc, nd.c)
         _vec_check(fc, h, i, 0)   // .get()：运行时方法
@@ -25585,7 +25591,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         // std/ 的 ds / json / path / regex 四个模块都用到它。
         if nd.c >= 0 {
             eprint("qlmc: pop() 不接受实参")
-            exit(2)
+            _die(2)
         }
         let len = _vec_field(fc, h, 8)
         // 空 vec：len <= 0 必须 fail-fast（与 stage-0 一致，不能静默读越界）
@@ -25628,7 +25634,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
     if m == "set" {
         if nd.n < 0 {
             eprint("qlmc: set 需要两个实参")
-            exit(2)
+            _die(2)
         }
         let i = _lower_expr(fc, nd.c)
         let mut x = _lower_expr(fc, nd.n)
@@ -25655,7 +25661,7 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         return d
     }
     eprint("qlmc: vec 只支持 .push(x) / .get(i) / .set(i,x) / .len() / .clear() / .pop()")
-    exit(2)
+    _die(2)
     return 0
 }
 
@@ -27797,17 +27803,17 @@ fn _target_of(ctx: Ctx, id: int, kind: int, rdata_rva: int, bss_rva: int,
             // 给一个明确的诊断而不是去查 main 然后报"没有 main"。
             if ctx.is_lib == 1 {
                 eprint("qlmc: lib 模式下仍有代码引用入口点（内部错误）")
-                exit(2)
+                _die(2)
             }
             let mi = _name_id_ro(ctx, "main")
             if mi < 0 {
                 eprint("qlmc: 没有 main（编库请加 -lib）")
-                exit(2)
+                _die(2)
             }
             let fi = _fn_index_ctx(ctx, mi)
             if fi < 0 {
                 eprint("qlmc: 没有 main（编库请加 -lib）")
-                exit(2)
+                _die(2)
             }
             return ctx.fnpos.get(fi)
         }
@@ -27852,7 +27858,7 @@ fn _target_of(ctx: Ctx, id: int, kind: int, rdata_rva: int, bss_rva: int,
     if rtp < 0 {
         eprint("qlmc: 内部错误：运行库例程 RT_" + id.to_str()
                + " 在当前 target 上从未生成（缺少 _gen_* 调用或 target 分支）")
-        exit(2)
+        _die(2)
     }
     return rtp
 }
@@ -27885,7 +27891,7 @@ fn resolve_fn(ctx: Ctx, arb: int, fi: int, base: int, rdata_rva: int,
         if kind == FK_LAB {
             if id < 0 || id >= lcnt {
                 eprint("qlmc: 内部错误：标签越界 " + id.to_str())
-                exit(2)
+                _die(2)
             }
             target = base + mem_load64(rbase, loff / 8 + id)
         } else {
@@ -28229,14 +28235,14 @@ fn _read_text(path: str) -> str {
     let h = _CreateFileA(cstr(path), GEN_READ, 1, 0, OPEN_EXISTING, ATTR_NORMAL, 0)
     if h == -1 {
         eprint("qlmc: 打不开源文件 " + path)
-        exit(2)
+        _die(2)
     }
     let sz = _GetFileSize(h, 0)
     let buf = mem_alloc(sz + 1)
     let got = mem_alloc(8)
     if !_ReadFile(h, buf, sz, got, 0) {
         eprint("qlmc: 读文件失败 " + path)
-        exit(2)
+        _die(2)
     }
     _CloseHandle(h)
     mem_store8(buf, sz, 0)
@@ -28248,7 +28254,7 @@ fn write_file(path: str, buf: vec[int]) -> int {
                          ATTR_NORMAL, 0)
     if h == -1 {
         eprint("qlmc: 打不开输出文件 " + path)
-        exit(2)
+        _die(2)
     }
     let n = len(buf)
     let p = mem_alloc(n + 8)
@@ -28260,7 +28266,7 @@ fn write_file(path: str, buf: vec[int]) -> int {
     let got = mem_alloc(8)
     if !_WriteFile(h, p, n, got, 0) {
         eprint("qlmc: 写文件失败 " + path)
-        exit(2)
+        _die(2)
     }
     _CloseHandle(h)
     return 0
@@ -28684,7 +28690,7 @@ fn main() {
     let a = _args()
     if len(a) < 1 {
         _usage()
-        exit(2)
+        _die(2)
     }
     if a[0] == "version" {
         print("qlmc 0.5（Quelmara 写的 stage-1 编译器，子集 S20：int/bool/str/f64 + struct/数组/enum/vec（可扩容、元素可为聚合）/map/切片 + 位运算/移位 + 进制字面量 + const 常量表达式 + else if + spawn/join + 内存/串/诊断内建 + str 下标 + defer + import + @ffi + 闭包 + 聚合形参返回 + 形参实参不限个数 + for；IR + 线性扫描 + 并行）")
@@ -28692,7 +28698,7 @@ fn main() {
     }
     if len(a) < 2 {
         _usage()
-        exit(2)
+        _die(2)
     }
     let cmd = a[0]
     let src = a[1]
@@ -28730,7 +28736,7 @@ fn main() {
             let mb = a[i + 1].to_int()
             if mb < 1 || mb > 65536 {
                 eprint("qlmc: --heap-mb 取值 1..65536（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
             _set_heap_mb(mb)
         }
@@ -28739,7 +28745,7 @@ fn main() {
             if sl < 64 || sl > MAX_SLOT {
                 eprint("qlmc: --slot-limit 取值 64.." + MAX_SLOT.to_str() +
                        "（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
             mem_store64(static_word(SW_SLOTLIM), 0, sl)
         }
@@ -28747,7 +28753,7 @@ fn main() {
             let hn = a[i + 1].to_int()
             if hn < 1 || hn > 8 {
                 eprint("qlmc: --hoist-per-head 取值 1..8（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
             mem_store64(static_word(SW_HOISTN), 0, hn)
             i = i + 1
@@ -28756,7 +28762,7 @@ fn main() {
             let hd = a[i + 1].to_int()
             if hd < 1 || hd <= 0 {
                 eprint("qlmc: --hoist-dcnt 取值 >= 1（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
             mem_store64(static_word(SW_HOISTDC), 0, hd)
             i = i + 1
@@ -28768,7 +28774,7 @@ fn main() {
             let la = a[i + 1].to_int()
             if la < 0 || la > 64 {
                 eprint("qlmc: --loop-align 取值 0..64（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
             mem_store64(static_word(SW_LOOPALIGN), 0, la + 1)
             i = i + 1
@@ -28783,7 +28789,7 @@ fn main() {
                 tgt = 2
             } else {
                 eprint("qlmc: --target 只支持 pe / elf / macho（得到 " + a[i + 1] + "）")
-                exit(2)
+                _die(2)
             }
         }
         i = i + 1
@@ -28816,11 +28822,11 @@ fn main() {
         eprint("       运行库仍发 Win32 IAT、没有 __DATA/__BSS 段、入口是 PE 桩）")
         eprint("       —— 产出的二进制无法运行，明确拒绝而不是静默输出。")
         eprint("       详见 docs/versions/v4.306/CHANGELOG.md")
-        exit(2)
+        _die(2)
     }
     if !file_exists(src) {
         eprint("qlmc: 找不到 " + src)
-        exit(2)
+        _die(2)
     }
     let text = _read_text(src)
 
@@ -28909,7 +28915,7 @@ fn main() {
             let mpath = _find_module(dir, mod)
             if len(mpath) == 0 {
                 eprint("qlmc: 找不到模块 " + dir + mod + ".qma")
-                exit(2)
+                _die(2)
             }
             let mt = _read_text(mpath)
             let mtk = vec[Tok].new(256)
@@ -29002,7 +29008,7 @@ fn main() {
     }
     if len(fns) < 1 {
         eprint("qlmc: 源文件里没有函数")
-        exit(2)
+        _die(2)
     }
 
     // true/false 先占位（bool 打印通道要用）
@@ -29271,7 +29277,7 @@ _gen_memcmp(ctx)
         if pe_bss != real_bss {
             eprint("qlmc: 内部错误：bss RVA 不一致 " + pe_bss.to_str() +
                    " vs " + real_bss.to_str())
-            exit(2)
+            _die(2)
         }
     }
     write_file(out, blob)
