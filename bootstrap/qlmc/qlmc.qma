@@ -5842,6 +5842,14 @@ struct FnCtx {
     vstart: vec[int]    // vreg → 起始 IR 下标
     vend: vec[int]      // vreg → 最后使用 IR 下标
     vpin: vec[int]      // 1 = 变量（位置固定），0 = 临时值
+    // v5.0：**let 不可变绑定**。与 `vpin` **分开一张表**是刻意的：
+    // `vpin` 有约 20 个读点全按**二值语义**消费（0 = 临时 / !=0 = 变量），
+    // 把它扩成 0/1/2 会让未来任何 `==1` 的读点静默错判（见 v5.0
+    // CHANGELOG §二 的审计）。这里只由 `S_LET` 降级写入、只在
+    // `_check_immutable` 里读。
+    //   1 = `let` 不可变绑定
+    //   0 = 可写（`let mut` / 形参 / for 变量 / 临时值）
+    vmut: vec[int]
     vmap: vec[int]      // 名字 id（与 vval 平行）
     vval: vec[int]      // 名字 → vreg
     cells: vec[int]     // 计数器组：C_ST / C_NV / C_EP / C_LD / C_BD / C_ADDRTY
@@ -6426,6 +6434,7 @@ fn _fc_reset(fc: FnCtx) {
     fc.vstart.clear()
     fc.vend.clear()
     fc.vpin.clear()
+    fc.vmut.clear()
     fc.vmap.clear()
     fc.vval.clear()
     fc.loops.clear()
@@ -6438,6 +6447,7 @@ fn _fc_reset(fc: FnCtx) {
     fc.vstart.push(0)
     fc.vend.push(0)
     fc.vpin.push(0)
+    fc.vmut.push(0)
     fc.vdecl.push(TY_INT)
     fc.cells.set(C_ST, 0)
     _cell_set(fc, C_FNUM_NF, 0)
@@ -6482,7 +6492,8 @@ fn _new_fc(nodes: vec[Node], names: vec[str], fns: vec[Fn], rt: vec[int],
                      vloc: vec[int].new(32), vty: vec[int].new(32),
                      vdecl: vec[int].new(32),
                      vstart: vec[int].new(32), vend: vec[int].new(32),
-                     vpin: vec[int].new(32), vmap: vec[int].new(16),
+                     vpin: vec[int].new(32), vmut: vec[int].new(32),
+                     vmap: vec[int].new(16),
                      vval: vec[int].new(16), cells: cells,
                      rt: rt, stt: stt,
                      df: vec[int].new(16),
@@ -6585,6 +6596,7 @@ fn _vnew(fc: FnCtx) -> int {
     fc.vstart.push(len(fc.ir))
     fc.vend.push(0)
     fc.vpin.push(0)
+    fc.vmut.push(0)
     fc.vdecl.push(TY_INT)
     return len(fc.vloc) - 1
 }
