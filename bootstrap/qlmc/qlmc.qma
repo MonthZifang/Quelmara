@@ -19097,6 +19097,34 @@ fn _emit_ir_case_leafn(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_const(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    // v2.55：f64 目的 —— imm 是整数值，要转成 double 位模式。
+    // 0 用 `xorps`（全零 = +0.0，3 字节），其余走 cvtsi2sd。
+    // **不要在这里开局部变量** —— `_emit_ir` 贴着 384 槽的帧上限，
+    // 多一个就编不过自己（v2.55 踩过两次）。表达式直接内联。
+    if dloc >= XLOC {
+        if ins.imm == 0 {
+            _sse_rr(code, 0, 0x57, dloc - XLOC, dloc - XLOC)   // xorps x, x
+        } else {
+            _mov_imm(code, RAX, ins.imm)
+            _b(code, 0xF2)                                     // cvtsi2sd x, rax
+            _rex2(code, 1, dloc - XLOC, RAX)
+            _b(code, 0x0F)
+            _b(code, 0x2A)
+            _modrm(code, 3, dloc - XLOC, RAX)
+        }
+        return
+    }
+    if dloc > 0 {
+        _mov_imm(code, dloc - 1, ins.imm)
+    } else {
+        // v2.44：直接写帧槽（8 字节），不再"先搬 rax 再存"（18 字节）
+        _mov_imm_mem(code, RBP, _slot_disp(-dloc - 1), ins.imm)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -19521,31 +19549,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return _emit_ir_case_leafn(fc, ins, code, op)
     }
     if op == OP_CONST {
-        let dloc = fc.vloc.get(ins.dst)
-        // v2.55：f64 目的 —— imm 是整数值，要转成 double 位模式。
-        // 0 用 `xorps`（全零 = +0.0，3 字节），其余走 cvtsi2sd。
-        // **不要在这里开局部变量** —— `_emit_ir` 贴着 384 槽的帧上限，
-        // 多一个就编不过自己（v2.55 踩过两次）。表达式直接内联。
-        if dloc >= XLOC {
-            if ins.imm == 0 {
-                _sse_rr(code, 0, 0x57, dloc - XLOC, dloc - XLOC)   // xorps x, x
-            } else {
-                _mov_imm(code, RAX, ins.imm)
-                _b(code, 0xF2)                                     // cvtsi2sd x, rax
-                _rex2(code, 1, dloc - XLOC, RAX)
-                _b(code, 0x0F)
-                _b(code, 0x2A)
-                _modrm(code, 3, dloc - XLOC, RAX)
-            }
-            return
-        }
-        if dloc > 0 {
-            _mov_imm(code, dloc - 1, ins.imm)
-        } else {
-            // v2.44：直接写帧槽（8 字节），不再"先搬 rax 再存"（18 字节）
-            _mov_imm_mem(code, RBP, _slot_disp(-dloc - 1), ins.imm)
-        }
-        return
+        return _emit_ir_case_const(fc, ins, code, op)
     }
     if op == OP_MOV {
         let dloc = fc.vloc.get(ins.dst)
