@@ -17556,6 +17556,48 @@ fn _emit_ir_case_loadd(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_load(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    _to_reg(fc, RAX, ins.a)
+    let dloc = fc.vloc.get(ins.dst)
+    // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
+    if fc.vty.get(ins.dst) == TY_F64 {
+        // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
+        //
+        // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
+        // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
+        // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
+        // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
+        //
+        // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
+        // 否则借恒空闲的 XMM_SCR(4)。
+        if dloc >= XLOC {
+            _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
+            return
+        }
+        _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
+        _from_xmm(fc, XMM_SCR, ins.dst)
+        return
+    }
+    // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
+    // 于是 mem_load32 会读到 8 字节（高 32 位脏），差分立刻对不上。
+    if ins.imm == 4 {
+        if dloc > 0 {
+            _mov_load32(code, dloc - 1, RAX, 0)
+        } else {
+            _mov_load32(code, RAX, RAX, 0)
+            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+        }
+        return
+    }
+    if dloc > 0 {
+        _mov_load(code, dloc - 1, RAX, 0)
+    } else {
+        _mov_load(code, RAX, RAX, 0)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -18309,46 +18351,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOAD {
-        _to_reg(fc, RAX, ins.a)
-        let dloc = fc.vloc.get(ins.dst)
-        // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
-        if fc.vty.get(ins.dst) == TY_F64 {
-            // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
-            //
-            // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
-            // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
-            // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
-            // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
-            //
-            // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
-            // 否则借恒空闲的 XMM_SCR(4)。
-            if dloc >= XLOC {
-                _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
-                return
-            }
-            _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
-            _from_xmm(fc, XMM_SCR, ins.dst)
-            return
-        }
-        // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
-        // 于是 mem_load32 会读到 8 字节（高 32 位脏），差分立刻对不上。
-        if ins.imm == 4 {
-            if dloc > 0 {
-                _mov_load32(code, dloc - 1, RAX, 0)
-            } else {
-                _mov_load32(code, RAX, RAX, 0)
-                _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-            }
-            return
-        }
-        if dloc > 0 {
-            _mov_load(code, dloc - 1, RAX, 0)
-        } else {
-            _mov_load(code, RAX, RAX, 0)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_load(fc, ins, code, op)
     }
+
     if op == OP_STORE {
         _to_reg(fc, RAX, ins.a)
         // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm`
