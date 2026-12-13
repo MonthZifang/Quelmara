@@ -272,6 +272,10 @@ ELF 侧自动走这条现成路**。
 3. **对 A64 是同一笔投资**：A64 上要的也是"用内建而不是 `@ffi`"，这份改动在 A64 上原样成立；
 4. **判据清晰**：`stage-0 --target native` 一次编过 + ELF qlmc 编自己逐字节不动点，两条就能证明"不靠 Wine"。
 
+需要说清边界：**去 Wine ≠ 去 Python**。改完后 `tools/stage0`（Python）仍会出现一次——它是引导种子，
+与 Rust/Go 的 bootstrap 同构，不在**运行时链**上；而 Wine 会从整条链里消失。
+若要求"连种子也不能是 Python"，那是另一个量级的工程（得先有能自举的 stage-0），不在本文范围。
+
 先做 **`-j1` 的 M1**（4–7 人日），把 `-jN`（ELF `clone` 线程）留到第二阶段：
 它不影响"能跑"，只会影响"编得多快"，而 ELF 线程栈/`clone` 是另一类风险（§5 风险 2）。
 
@@ -286,7 +290,10 @@ ELF 侧自动走这条现成路**。
   `python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target native`。
 - 不确定：stage-0 的 ELF 后端从未编过 **qlmc 自身**这种体量/形状（`spawn`、单调用点内联、
   f64 栈槽、700+ 函数）。已知它有过"含 `spawn_child` 的函数被内联时断言失败"一类缺陷
-  （`docs/06-status.md:9926-9935` 记录同类）。
+  （`docs/06-status.md:9926-9935` 记录，v4.298 已修）。
+- **已实测（部分消解）**：stage-0 `--target native` 能编并跑通 spawn 形状的夹具——
+  `s19_spawn`（17,063 B，rc=0）与 `s97_nested_spawn`（10,851 B，rc=0），
+  即"ELF 后端遇 spawn/嵌套 spawn 就断言失败"这条已知坑不再是黑盒。剩下的未知只在**体量**（33k 行）。
 - 退路：先走 `stage-1 PE(Wine)` → `--target elf` 产出第一个 ELF qlmc（这一步今天就能做，只是产物不能自举）；
   等 ELF qlmc 能自举后，再回头要求 stage-0 直出。
 - **判据**：`stage-0 --target native` 的产物能编 `tests/selfhost/s1_basics.qma` 且 stdout/rc 与 PE 版一致；
