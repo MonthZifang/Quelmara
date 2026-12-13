@@ -614,9 +614,9 @@ CASES = [
     #   109：1 参线程回调 → `1 / 0 / 123 / 1`
     #   110：2 参等待回调 → `1 / 1 / 1 / 789 / 0`（fired=0 表示等到对象）
     #   111：7 参出向 + 2 参定时器回调 → `1 / 1 / 456 / 1`（fired=1 表示定时器）
-    ("cb_thread", "tests/selfhost/s109_cb_thread.qma", b"1\n0\n123\n1\n"),
-    ("cb_wait", "tests/selfhost/s110_cb_wait.qma", b"1\n1\n1\n789\n0\n"),
-    ("cb_timer", "tests/selfhost/s111_cb_timer.qma", b"1\n1\n456\n1\n"),
+    ("cb_thread", "tests/selfhost/s112_cb_thread.qma", b"1\n0\n123\n1\n"),
+    ("cb_wait", "tests/selfhost/s113_cb_wait.qma", b"1\n1\n1\n789\n0\n"),
+    ("cb_timer", "tests/selfhost/s114_cb_timer.qma", b"1\n1\n456\n1\n"),
     # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
     # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
     # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
@@ -1456,10 +1456,10 @@ def main():
 
     _CB_IR = [
         # tag, 夹具, main 里 @ffi 槽 → 实参个数, 回调名, 回调形参个数
-        ("s109", "s109_cb_thread", {38: 6, 39: 2, 40: 1}, "worker", 1),
-        ("s110", "s110_cb_wait", {38: 4, 39: 6, 40: 1, 41: 2, 42: 1, 43: 1},
+        ("s109", "s112_cb_thread", {38: 6, 39: 2, 40: 1}, "worker", 1),
+        ("s110", "s113_cb_wait", {38: 4, 39: 6, 40: 1, 41: 2, 42: 1, 43: 1},
          "wait_cb", 2),
-        ("s111", "s111_cb_timer", {38: 0, 39: 7, 40: 2}, "timer_cb", 2),
+        ("s111", "s114_cb_timer", {38: 0, 39: 7, 40: 2}, "timer_cb", 2),
     ]
     for tag, stem, expect, cb_name, cb_np in _CB_IR:
         src = os.path.join(ROOT, "tests", "selfhost", stem + ".qma")
