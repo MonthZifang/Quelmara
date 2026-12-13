@@ -581,6 +581,11 @@ CASES = [
     # 两条各一个夹具：fail-fast 会退出进程，两个失败点不能放同一程序。
     ("read_text_fail", "tests/selfhost/s100_read_text_fail.qma"),
     ("write_text_fail", "tests/selfhost/s101_write_text_fail.qma"),
+    # v4.322：**ELF 后端的 IPv4 UDP 裸 syscall**。修前 qlmc ELF 没有
+    # udp_* 内建（撞 IAT 发射期门禁）；本版补 socket/sendto/recvfrom/bind/
+    # setsockopt。判据是 loopback 真发真收 + 0 长度包 + 超时返回空串，
+    # PE/ELF 两侧 stdout 逐字节相同 —— 只有"真发出去"才能打出 4/ping。
+    ("udp_loopback", "tests/selfhost/s107_udp_loopback.qma"),
     # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
     # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
     # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
@@ -1146,6 +1151,58 @@ def main():
             bad(f"运行期除零 {op}：期望两侧 rc=1 且 stderr 一致；实得 "
                 f"s0 rc={r0.returncode} {r0.stderr[-120:]!r} / "
                 f"qlmc rc={r1.returncode} {r1.stderr[-120:]!r}")
+
+    # ---- v4.322：ELF 网络内建的正/负例（"能编能跑"不是"编过就算"）----
+    print("== ELF UDP：std 模块编得过 / v6 明确拒绝 / IR 无 CALLIAT ==")
+    for rel, expect_ok in (
+            ("std/net/udp.qma", True),     # v4.322 新解锁
+            ("std/net/dns.qma", True),     # 依赖 udp_open/udp_sendto/udp_recvfrom_to
+            ("std/net/udp6.qma", False)):  # IPv6 未实现 -> 必须明确拒绝
+        out = os.path.join(BUILD, "udp_lib_" + os.path.basename(rel) + ".bin")
+        if os.path.exists(out):
+            os.remove(out)
+        r = subprocess.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
+                                                "-lib", "--target", "elf",
+                                                "-o", out],
+                           cwd=ROOT, capture_output=True, text=True)
+        have = os.path.exists(out)
+        if expect_ok:
+            if r.returncode == 0 and have:
+                ok(f"{rel} -lib --target elf：rc=0 有产物（ELF 网络内建生效）")
+            else:
+                bad(f"{rel} -lib --target elf 应成功：rc={r.returncode} "
+                    f"artifact={have} {(r.stdout + r.stderr)[-160:]!r}")
+        else:
+            if r.returncode != 0 and not have:
+                ok(f"{rel} -lib --target elf：明确拒绝（rc={r.returncode}）且无产物")
+            else:
+                bad(f"{rel} -lib --target elf 应被拒绝：rc={r.returncode} "
+                    f"artifact={have} —— 不允许'编过但运行期崩'")
+    # IR 层证据：ELF 目标的 UDP 探针不得出现任何 CALLIAT（IAT），
+    # 且必须真的发出 socket/sendto/recvfrom/bind 四个 syscall 号。
+    r = subprocess.run(_exe_runner(QLMC) + ["irdump",
+                                            os.path.join(ROOT, "tests/selfhost/s107_udp_loopback.qma"),
+                                            "main", "--target", "elf"],
+                       cwd=ROOT, capture_output=True, text=True)
+    ir = r.stdout or ""
+    n_iat = len([ln for ln in ir.splitlines() if "CALLIAT" in ln])
+    nums = set()
+    for ln in ir.splitlines():
+        toks = ln.split()
+        if len(toks) < 3 or toks[1] not in ("SYSARG", "SYSCALL") or "imm=" not in ln:
+            continue
+        try:
+            v = int(ln.rsplit("imm=", 1)[1].split()[0])
+        except (ValueError, IndexError):
+            continue
+        if toks[1] == "SYSCALL":
+            nums.add(v & 0xFFFF)
+    need = {41, 44, 45, 49}
+    if n_iat == 0 and need.issubset(nums):
+        ok(f"irdump --target elf：CALLIAT=0 且 SYSYSCALL 含 {sorted(need)}（真裸 syscall）")
+    else:
+        bad(f"irdump --target elf 不符：CALLIAT={n_iat} nums={sorted(nums)}"
+            f"（应 CALLIAT=0 且含 {sorted(need)}）")
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
