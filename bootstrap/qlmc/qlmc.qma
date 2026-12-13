@@ -7784,8 +7784,7 @@ fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
 /// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
 /// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
 /// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
-fn _lower_divmod(fc: FnCtx, opnd: int, l: int, r: int) -> int {
-    let d = _vnew(fc)
+fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int) -> int {
     let z = _map_const(fc, 0)
     let lf = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
@@ -8317,23 +8316,27 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
         }
-        // 求值序：先右后左（v2.15 的差分口径，别改）
+        // 求值序：先右后左（v2.15 的差分口径，别改）。
+        //
+        // **vreg 分配顺序也别改**：`d` 必须在求值 r/l **之前**分配 ——
+        // v4.307 首版把它挪到求值之后，导致整程序的 vreg 编号整体位移，
+        // 触发了 f64 结构体字段相加的静默错值（s21_f64 的 4→3），
+        // 那是既有寄存器分配器在特定编号下的潜伏缺陷，不能靠改编号去碰它。
+        let d = _vnew(fc)
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
         // v4.307：**整数**除法/取模：常量零编译期拒绝 + 运行期守卫。
         // f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C/stage-0 同口径），
-        // **绝不能**套整数零守卫 —— 首版无条件加守卫导致 s21_f64 的
-        // `to_int(b / 3.0)` 出现 4→3 静默错值（f64 vreg 被整数比较破坏类型标记）。
+        // **绝不能**套整数零守卫。
         if nd.a == P_SLASH || nd.a == P_PERCENT {
             if fc.vty.get(l) != TY_F64 && fc.vty.get(r) != TY_F64 {
                 if _node_const_zero(fc.nodes, nd.c) == 1 {
                     eprint("qlmc: integer division by zero")
                     exit(2)
                 }
-                return _lower_divmod(fc, nd.a, l, r)
+                return _lower_divmod(fc, nd.a, d, l, r)
             }
         }
-        let d = _vnew(fc)
         let t = _emit_bin(fc, nd.a, d, l, r)
         fc.vty.set(d, t)
         return d
