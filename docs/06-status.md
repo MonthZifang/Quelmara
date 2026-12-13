@@ -9835,3 +9835,123 @@ SIGPIPE（PE rc=0 / ELF rc=141）｜`args()` 的 ANSI 差异。
 
 ### 能力缺口
 qlmc 没有 `now_cycle`（PE/ELF 都"未定义函数"）；stage-0 两侧 rdtsc、跨进程可比。
+
+---
+
+## v4.295 — `mem_free` 空闲链：**以"定契约"收掉**（方案 B，零编译器改动）
+
+`§7.62` 关掉，方式是**明确契约**而不是统一实现。
+
+**契约（两侧只保证这些）**：
+- `mem_free(p, n)` 两个实参；
+- 释放后**不得再读写** `p`；
+- **不保证**后续 `mem_alloc` 复用同一地址。
+
+⇒ `t40_mem` 的 `assert(b == a, "free list reuse")` 是**不可移植断言**，
+`t40_mem` **不进 `CASES`**；可移植写法 = 释放后不再读写，或只检查"非 0 且不与在用块重叠"。
+
+### 实现尝试停在半路 —— 两个架构级发现（比修 bug 值钱）
+
+**① 运行库在 lowering 之前发射（硬约束）**
+
+`main()` 的顺序是：先发「入口 + 运行库」，**再** spawn worker 做 lowering + 发函数体。
+所以**任何"按 lowering 期信息决定要不要发运行库"的设计都行不通** ——
+第一版从 `mem_free` 降级里置 `uses_free`，`_gen_alloc` 发射时读不到 →
+快路径与 `__free` 都没发，而 IR 里已有 `CALLRT RT_FREE`，
+修复表把 `rt_pos[RT_FREE]`（初值 **0**）填进 rel32 → **`call 0` = 跳回入口重入 main**
+→ **无限分配 → 栈溢出**（与 v4.254 同一失败形态）。
+
+**正解：发射运行库前扫 AST** 判定 `uses_free`（`E_CALL` 的 `nd.a` 是名字 id，与 `assert` 同口径）。
+
+**② 手写机器码的 REX 位已经踩了两次**
+
+| 版本 | 写的 | 实际编码 | 该用 |
+|---|---|---|---|
+| v4.291（P0） | `mov r8, 1` | `mov rax, 1` | **REX.B (0x49)**，不是 REX.R (0x4C) |
+| v4.295 | `lea rdx, [rip+bss]` | `lea r10, ...` | **REX.B (0x48)**，不是 REX.R (0x4C) |
+
+**规则（已写进 `04-compiler.md §10`）**：
+```
+REX = 0x40 | (W<<3) | (R<<2) | (X<<1) | B
+R 扩 ModRM.reg（opcode 扩展位不受它影响，此时 R 必须为 0）
+B 扩 ModRM.r/m / base / opcode 的 reg 低 3 位
+X 扩 SIB.index
+⇒ "r8–r15 作 r/m 或 base" 要的是 B(0x41)，不是 R(0x44)
+```
+**更好的做法：别手写 `lea`/`mov imm`** —— 用 `_mov_imm` / `_mov_rr` / `OP_BSSADDR` / `OP_LEA`
+等助手；必须手写时，先注释 ModRM 三段与 REX 位，改完**反汇编核对**。
+
+---
+
+## v4.299 — 独立审计报告（"统一核心"还剩什么）
+
+**核心结论：产品链路 PE 语义分叉 = 0。**
+119 个未覆盖夹具四格扫描 **PE 119/119 OK、DIFF 0**；118 条 CASES 独立复跑 stdout/rc 0 分叉。
+
+### `07-gaps` 剩余 9 个 section 级条目，按性质归类
+
+| 性质 | 条目 |
+|---|---|
+| **真分叉 4** | `§7.52` `args()` 类型/越界消息｜`§7.62` `mem_free`（已定契约收掉）｜`§4.12` `vec` 子切片（决定收紧 qlmc）｜map 遍历顺序（hash 序 vs 插入序，待决策） |
+| **能力缺口 2 大件** | `§4.11` `struct` 嵌套 `struct`（qlmc 响亮拒绝，第二阶段）｜`§4.8` chan/select 完全缺失 |
+| **平台差异 2** | `§4.3` `read_text` 上限（本阶段已修）｜`§7.60` `INT64_MIN`（两侧都拒、口径一致 = **不是分叉**） |
+| **未复现 1** | `§7.50` `now_ns` 活跃区间 |
+| **整节过时 1** | `§7.61`（表内 ①–⑭ 全已 ✅） |
+
+### 覆盖率与门禁盘点
+覆盖率 **70/70 PASS**；`std/park_linux` 平台排除仍合理。
+ci.yml 实际 **4 个 job**（linux / elfdiff / windows / perf）；
+`qlmc_test`/`bootstrap`/`coverage` 经 `run_win_tests` 嵌套接线；
+**唯一"文档说有但实际没接"是 `08-handoff §7.6` 说 `elf_diff` 没接 CI —— 实际 v4.271 起有专职 elfdiff job。**
+
+版本文档 **275 个 v4.x 目录零 CHANGELOG 缺失**；跳号 268/275/276/277/283/288，
+其中仅 283/288 有"让位"说明，275–277 有提交但无版本目录。
+
+---
+
+## v4.300 — `to_int` 的 PE 诊断静默 + **差分门禁补 stderr 判据**
+
+### A：`str.to_int()` 失败时 qlmc 的 PE 侧完全静默
+
+`_gen_str_to_int` 的 fail 块：**ELF 分支有 `RT_EPRINT`，PE 分支只有 `ExitProcess(1)`** ——
+rc=1 但 stderr 空，stage-0 打印 `quelmara: str.to_int() invalid decimal input (fail-fast)`。
+
+修法：PE 分支补 `RT_EPRINT`（+13 行，与 ELF 分支**逐句同构**，只把 `exit_group` 换成 `ExitProcess`）。
+
+### B：**差分门禁补 stderr 判据（本轮最重要的结构性修正）**
+
+> **所有差分门禁只比 stdout + rc、不比 stderr** → **5 条诊断分叉一直在门禁里但看不见。**
+
+这是本次会话的**第二个门禁盲区**（第一个是"CI 绿 ≠ 产物对"）。
+
+**三步比较 + 棘轮**：
+1. stdout + rc（原有）；
+2. **stderr 原始全等**；
+3. **归一化全等**（`tests/qlm_diag_norm.py` 集中一处：Windows/POSIX 路径 → `<path>`、
+   `0x…` → `<hex>`、十进制 → `<errno>`、wine 噪声行含线程号前缀）；
+4. **`KNOWN_DIAG_DIFF` 棘轮** —— 已登记的分叉必须在修好后删条目，否则门禁直接红。
+
+外加比较子进程带 **`WINEDEBUG=-all`**（与 `qlmc_coverage`/`elf_diff` 同口径）。
+`QLM_DIAG_STRICT=1` 可关归一化用于排查。
+
+### 结果：5 条诊断分叉 → **只剩 1 条**
+
+| 阶段 | 118 CASES 逐条比 stderr |
+|---|---|
+| v4.299 基线 | 113 SAME / **5 STDERR-DIFF** / 0 BEHAVIOR-DIFF |
+| v4.300 A 修后 | **117 SAME / 1 STDERR-DIFF** |
+
+剩的 1 条 = `rt_elf`（`index out of bounds` vs `vec index out of bounds`），
+根因 `§7.52`（`args()` 返回 `vec[str]` vs `[]str`），已进 `KNOWN_DIAG_DIFF` 棘轮。**没有其它隐藏诊断分叉**（118 条全扫）。
+
+### **反向验证（这次最有价值的动作）**
+
+> **旧编译器（无 A）+ 新门禁 = `PASS=260 FAIL=4`，4 条恰好是 `to_int` 四条。**
+
+**这是"新门禁真能抓旧 bug"的唯一硬证据** —— 没有这一步，"补了 stderr 判据"只是一句声明。
+
+### 验证
+
+冷编 RC=0 / 302.26 s / md5 `1ebfaf82…`；`qlmc_test` **PASS=264 FAIL=0**（含新判据）；
+覆盖率 **70/70**；selfhost **95/96**（唯一 `s50_syscall`）；`bootstrap --strict` **[2] 91/91 组** + 不动点；
+`parallel_j4_gate` **60/60**；文本门禁全 PASS。
