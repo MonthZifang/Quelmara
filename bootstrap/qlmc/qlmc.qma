@@ -1064,6 +1064,15 @@ fn lex(src: str, toks: vec[Tok]) -> int {
 struct P {
     toks: vec[Tok]
     nodes: vec[Node]
+    // v5.0：**节点 id → 语句行号**（与 `nodes` 平行、等长）。
+    //
+    // 为什么不放进 `Node`：`Node` 是全仓按值重建最多的结构（`_fold` /
+    // `_set_nx` / 各种 `p.nodes.set(Node{...})` 都整条重写），加字段要
+    // 逐处补齐、漏一处就是静默 0。`Node` 也没有行号语义 —— 行号是
+    // **语句**的属性（一个 `let` 的多行初始化表达式都算同一条语句）。
+    // 唯一写者是 `_node`（本仓所有节点的唯一 push 点），行号来自
+    // `_stmt` 在入口处写进 `SW_STMTLINE` 的当前 token 行号。
+    stmtline: vec[int]
     names: vec[str]
     strs: vec[str]
     fns: vec[Fn]
@@ -1157,6 +1166,18 @@ const SW_GT_BIND = 4
 const SW_GT_TNAME = 3
 // 1 = 正在展开（`_fn` 里遇到泛型语法时**不要**再登记模板，否则会无限增长）
 const SW_GT_EXPANDING = 63   // 必须在模板表区间之外（8 + 12*4 = 56）
+
+// v5.0：**当前正在解析的语句行号**（1 起；0 = 还没进过 `_stmt`）。
+//
+// 用途：`_node` 每造一个节点就把这个行号 push 进 `p.stmtline`（节点 id
+// 平行的表），lowering 期 `_node_line` 靠它报 `error: line N`。
+//
+// 为什么用 static_word 而不是 P 的字段：`P` 是按值传的热点结构，
+// 加一个字段 = 每个收 `P` 的函数帧 +1 槽（§4.7 的教训，`parse`/`_stmt`
+// 帧本来就紧）。parse 是**单线程**的（泛型展开也在 parse 期完成），
+// 所以这个"当前语句"状态天然是进程级单值。槽 60：58/59/62 已占，
+// 60/61 空（改槽位前先看 `SW_SLOTLIM` 注释里那张占用表）。
+const SW_STMTLINE = 60
 
 fn _gt_bind() -> int {
     return mem_load64(static_word(SW_GT_BIND), 0)
@@ -2308,6 +2329,10 @@ fn _parfor_check_captures(p: P, pos: vec[int], loopname: int, red: int, body: in
 
 fn _node(p: P, op: int, a: int, b: int, c: int) -> int {
     // n 默认 -1：S_IF 用它存 else 链头，0 会被当成"有 else"并去发节点 0
+    // v5.0：**行号平行表必须与 nodes 同长**。这里是全仓唯一的节点 push 点
+    // （`grep -n 'nodes.push'` 只有这一处），所以也是 stmtline 的唯一写者。
+    // 行号由 `_stmt` 入口写进 SW_STMTLINE；表达式节点继承其所在语句的行号。
+    p.stmtline.push(mem_load64(static_word(SW_STMTLINE), 0))
     p.nodes.push(Node { op: op, a: a, b: b, c: c, n: -1, slot: 0,
                        ty: TY_INT, nx: -1 })
     return len(p.nodes) - 1
@@ -3604,7 +3629,24 @@ fn _primary(p: P, pos: vec[int]) -> int {
     return -1
 }
 
+/// 语句的**唯一入口**（v5.0）：记下本语句起始 token 的行号再解析。
+///
+/// 拆成"薄壳 + `_stmt_body`"而不是在每个分支里写行号：
+///   * 行号只有一个写者（这里），`_node` 只有一个读者；
+///   * 递归调用（`else if` / `defer` 里的 `_stmt`）返回时**恢复外层行号** ——
+///     否则外层语句在嵌套语句之后再建的节点（例如 `defer { ... }` 包装节点）
+///     会拿到内层的行号；
+///   * 壳只占 `p` + 2 个局部（`old`/`id`），`_stmt_body` 的帧与原 `_stmt` 相同，
+///     不会把贴 416 上限的大帧再顶高。
 fn _stmt(p: P, pos: vec[int]) -> int {
+    let old = mem_load64(static_word(SW_STMTLINE), 0)
+    mem_store64(static_word(SW_STMTLINE), 0, _cur(p, pos).line)
+    let id = _stmt_body(p, pos)
+    mem_store64(static_word(SW_STMTLINE), 0, old)
+    return id
+}
+
+fn _stmt_body(p: P, pos: vec[int]) -> int {
     let t = _cur(p, pos)
     if t.k == T_KW && t.n == K_LET {
         _adv(pos)
@@ -4137,7 +4179,8 @@ fn _skip_brace(p: P, pos: vec[int]) {
 /// `parse` 把它解析成 `E_VAR`（普通变量引用），后面再怎么补 const 表
 /// 也没用（节点已经定型了）。
 fn _prescan_imports(toks: vec[Tok], imports: vec[str]) {
-    let p = P { toks: toks, nodes: vec[Node].new(1), names: vec[str].new(1),
+    let p = P { toks: toks, nodes: vec[Node].new(1),
+                stmtline: vec[int].new(1), names: vec[str].new(1),
                 strs: vec[str].new(1), fns: vec[Fn].new(1),
                 cname: vec[int].new(1), cval: vec[int].new(1),
                 stt: vec[int].new(1), fdll: vec[str].new(1),
@@ -4201,7 +4244,8 @@ fn _prescan_imports(toks: vec[Tok], imports: vec[str]) {
 fn _prescan_consts(toks: vec[Tok], nodes: vec[Node], names: vec[str],
                    strs: vec[str], cname: vec[int], cval: vec[int],
                    cisk: vec[int], cstr: vec[int]) {
-    let p = P { toks: toks, nodes: nodes, names: names, strs: strs,
+    let p = P { toks: toks, nodes: nodes,
+                stmtline: vec[int].new(1), names: names, strs: strs,
                 fns: vec[Fn].new(1), cname: cname, cval: cval,
                 stt: vec[int].new(1), fdll: vec[str].new(1),
                 fsym: vec[str].new(1), is_lib: 0, cisk: cisk, cstr: cstr }
@@ -4323,7 +4367,8 @@ fn _prescan_consts(toks: vec[Tok], nodes: vec[Node], names: vec[str],
 ///   * 只支持**单个**类型参数；
 ///   * 同一模板被多种类型调用时会展开多份（正确的单态化语义）；
 ///   * 推不出类型就**报错**，不静默跳过。
-fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
+fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
+               names: vec[str],
                strs: vec[str], fns: vec[Fn], cname: vec[int],
                cval: vec[int], stt: vec[int], imports: vec[str],
                fdll: vec[str], fsym: vec[str], cisk: vec[int],
@@ -4341,7 +4386,7 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
         rt_pos.push(0 - 1)
         r0 = r0 + 1
     }
-    let fc = _new_fc(nodes, names, fns, rt_pos, stt)
+    let fc = _new_fc(nodes, names, fns, rt_pos, stt, stmtline)
     let mut guard = 0
     while guard < 8 {
         guard = guard + 1
@@ -4371,7 +4416,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
                         k = k + 3
                     }
                     if have < 0 {
-                        have = _expand_generic(toks, nodes, names, strs, fns,
+                        have = _expand_generic(toks, nodes, stmtline, names,
+                                               strs, fns,
                                                cname, cval, stt, imports, fdll,
                                                fsym, cisk, cstr, gi, bt,
                                                _gt_tname_of(gi))
@@ -4410,7 +4456,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
         while gi2 < _gt_n() {
             let tname = _gt_tname_of(gi2)
             if tname >= 0 {
-                _expand_generic(toks, nodes, names, strs, fns, cname, cval,
+                _expand_generic(toks, nodes, stmtline, names, strs, fns,
+                                cname, cval,
                                 stt, imports, fdll, fsym, cisk, cstr,
                                 gi2, TY_INT, tname)
             }
@@ -4430,7 +4477,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], names: vec[str],
 ///
 /// 做法：临时把 `toks` 换成模板区间的**切片**，`T` 绑定设好，然后调
 /// `parse` —— 它会把区间里的 `fn` 正常解析成一个具体函数加进 `fns`。
-fn _expand_generic(toks: vec[Tok], nodes: vec[Node], names: vec[str],
+fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
+                   names: vec[str],
                    strs: vec[str], fns: vec[Fn], cname: vec[int],
                    cval: vec[int], stt: vec[int], imports: vec[str],
                    fdll: vec[str], fsym: vec[str], cisk: vec[int],
@@ -4496,8 +4544,8 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], names: vec[str],
     }
     _gt_set_bind(bind_ty, tname_nid)
     mem_store64(static_word(SW_GT_EXPANDING), 0, 1)
-    parse(sub, nodes, names, strs, fns, cname, cval, stt, imports, fdll,
-          fsym, cisk, cstr)
+    parse(sub, nodes, stmtline, names, strs, fns, cname, cval, stt, imports,
+          fdll, fsym, cisk, cstr)
     mem_store64(static_word(SW_GT_EXPANDING), 0, 0)
     // 复位绑定（避免影响后续正常 parse）
     _gt_reset()
@@ -4514,7 +4562,8 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], names: vec[str],
 }
 
 /// 顶层：`module x` 忽略；`import` 本版不支持；`fn` 逐个解析。
-fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
+fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
+         names: vec[str], strs: vec[str],
          fns: vec[Fn], cname: vec[int], cval: vec[int], stt: vec[int],
          imports: vec[str], fdll: vec[str], fsym: vec[str],
          cisk: vec[int], cstr: vec[int]) -> int {
@@ -4537,7 +4586,8 @@ fn parse(toks: vec[Tok], nodes: vec[Node], names: vec[str], strs: vec[str],
     // 一个都没占位：`SID_TRUE=0` 指向了用户的字符串，`SID_FALSE=1` 直接
     // 越界 —— 症状是 `const S = "hi"` 一写就让**编译器自己**崩在
     // "vec index out of bounds"。
-    let p = P { toks: toks, nodes: nodes, names: names, strs: strs, fns: fns,
+    let p = P { toks: toks, nodes: nodes, stmtline: stmtline, names: names,
+                strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
                 cisk: cisk, cstr: cstr }
     let pos = vec[int].new(1)
@@ -5829,6 +5879,12 @@ struct FnCtx {
     fixes: vec[Fix]
     ir: vec[Ir]
     nodes: vec[Node]
+    // v5.0：**节点 id → 语句行号**（parse 期由 `P.stmtline` 建好）。
+    //
+    // 与 `P.stmtline` 是同一个句柄：parse 结束后**只读**，所以可以安全地
+    // 被 `_compile_range` 的多个工作线程共享。`_fc_reset` **不清空它** ——
+    // 它不是 per-function 状态，清掉会让第二个函数起全部丢行号。
+    stmtline: vec[int]
     names: vec[str]
     fns: vec[Fn]
     vloc: vec[int]      // vreg → 位置：>0 = 寄存器+1，<0 = -(槽号+1)，0 = 未分配
@@ -6425,6 +6481,9 @@ fn _fc_reset(fc: FnCtx) {
     // 从未调 `_cell_set(C_FMOD)`，于是 `_ty_of_expr` -> `_fn_index` 崩在
     // 编译期，报的却是"vec 越界"，跟泛型毫无关系。
     _cell_ensure(fc, C_FMOD + 1)
+    // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
+    // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
+    // （`_node_line` 的自检会当场报"节点缺少行号"）。
     fc.code.clear()
     fc.labs.clear()
     fc.fixes.clear()
@@ -6478,7 +6537,7 @@ fn _fc_reset(fc: FnCtx) {
 
 /// 一个线程建一次，之后每个函数 `_fc_reset` 复用——并行时堆分配是争用点
 fn _new_fc(nodes: vec[Node], names: vec[str], fns: vec[Fn], rt: vec[int],
-           stt: vec[int]) -> FnCtx {
+           stt: vec[int], stmtline: vec[int]) -> FnCtx {
     // 10 个计数器/状态单元：C_ST..C_CFI（加新索引时这里和 C_* 常量要一起改）
     let cells = vec[int].new(10)
     let mut ci = 0
@@ -6488,7 +6547,7 @@ fn _new_fc(nodes: vec[Node], names: vec[str], fns: vec[Fn], rt: vec[int],
     }
     let fc = FnCtx { code: vec[int].new(256), labs: vec[int].new(16),
                      fixes: vec[Fix].new(16), ir: vec[Ir].new(64),
-                     nodes: nodes, names: names, fns: fns,
+                     nodes: nodes, stmtline: stmtline, names: names, fns: fns,
                      vloc: vec[int].new(32), vty: vec[int].new(32),
                      vdecl: vec[int].new(32),
                      vstart: vec[int].new(32), vend: vec[int].new(32),
@@ -6884,6 +6943,23 @@ fn _var_id(fc: FnCtx, nid: int) -> int {
     }
     exit(2)
     return -1
+}
+
+/// v5.0：取节点所在语句的行号（parse 期 `P.stmtline` 平行表）。
+///
+/// **debug 自检**：缺行号是**编译器内部错误**，绝不静默返回 0 ——
+/// 否则用户看到 `error: line 0` 会分不清是源码错还是编译器错（比不报更糟）。
+/// 独立成函数：`_lower_stmt` 的帧贴着 416 上限（§4.1），不能在里面展开放表逻辑。
+fn _node_line(fc: FnCtx, nid: int) -> int {
+    if nid >= 0 && nid < len(fc.stmtline) {
+        let ln = fc.stmtline.get(nid)
+        if ln > 0 {
+            return ln
+        }
+    }
+    eprint("qlmc: 内部错误：节点 " + nid.to_str() + " 缺少行号")
+    exit(2)
+    return 0
 }
 
 /// 查函数序号；**按模块作用域解析**（v3.62）。
@@ -17121,7 +17197,8 @@ fn _dump_fn_ir(fc: FnCtx, fname: str) {
 /// 会把 `main` 的帧从 1776B 顶到 2544B（v3.45 实测），而 stage-2 编自己时
 /// `main` 还会再涨 —— 超 4 KB 就是编译期 fail-fast 或运行期 AV。
 /// 与 `_reg_ws2`、`_bi_tcp_listen` 同一个处理方式。
-fn _cmd_irdump(nodes: vec[Node], names: vec[str], fns: vec[Fn],
+fn _cmd_irdump(nodes: vec[Node], stmtline: vec[int], names: vec[str],
+               fns: vec[Fn],
                stt: vec[int], a: vec[str]) {
     let rt_pos = vec[int].new(RT_COUNT)
     let mut si2 = 0
@@ -17130,7 +17207,7 @@ fn _cmd_irdump(nodes: vec[Node], names: vec[str], fns: vec[Fn],
         rt_pos.push(0 - 1)
         si2 = si2 + 1
     }
-    let fc = _new_fc(nodes, names, fns, rt_pos, stt)
+    let fc = _new_fc(nodes, names, fns, rt_pos, stt, stmtline)
     let ucnt = vec[int].new(512)
     let baked = vec[int].new(512)
     let csb = vec[int].new(16)
@@ -19239,7 +19316,8 @@ const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
 /// 一个只读的进程级标志用静态字最省。槽 62 在现有占用（0..11、58、63）之外。
 const SW_USESFREE = 62
 
-fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
+fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
+                  names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
     let lo = mem_load64(hdr, wid * 8)
     let hi = mem_load64(hdr, wid * 8 + 1)
@@ -19248,7 +19326,7 @@ fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
     _tri("compile_range wid", wid)
     _tri("  lo", lo)
     _tri("  hi", hi)
-    let fc = _new_fc(nodes, names, fns, rt, stt)
+    let fc = _new_fc(nodes, names, fns, rt, stt, stmtline)
     _tr("  new_fc ok")
     // 优化层的复用缓冲（每线程一份，跨函数复用）
     // 分配器 / 优化层的复用缓冲（每线程一份，跨函数复用）
@@ -28718,6 +28796,10 @@ fn main() {
         _prepend_args_prelude(toks)
     }
     let nodes = vec[Node].new(256)
+    // v5.0：节点 id → 语句行号（与 nodes 平行；parse 期 `_node` 写入，
+    // lowering 期 `_node_line` 只读）。放 main 里而不是 parse 里，是为了
+    // parse 返回后还能传给 `_compile_range` / `_cmd_irdump`。
+    let stmtline = vec[int].new(1024)
     let names = vec[str].new(32)
     let strs = vec[str].new(16)
     // v4.250：**保留串必须在这里占位**，不能等到 `parse`。
@@ -28832,21 +28914,21 @@ fn main() {
         // **必须用 `ord.get(mi)` 而不是 `mi`** —— 拓扑排序后 `mi` 是
         // 输出位置，`ord.get(mi)` 才是模块下标；两者不同。
         _set_mod(ord.get(mi) + 1)
-        parse(mtk2, nodes, names, strs, fns, cname, cval, stt, imports, fdll,
-              fsym, cisk, cstr)
+        parse(mtk2, nodes, stmtline, names, strs, fns, cname, cval, stt,
+              imports, fdll, fsym, cisk, cstr)
         mi = mi + 1
     }
     // 主文件最后 parse：它能看见全部模块的 struct/enum/函数
     _set_mod(0)
-    parse(toks, nodes, names, strs, fns, cname, cval, stt, imports, fdll, fsym,
-          cisk, cstr)
+    parse(toks, nodes, stmtline, names, strs, fns, cname, cval, stt, imports,
+          fdll, fsym, cisk, cstr)
     // 复位：lowering 期 `_cur_mod` 不该再被 parse 语义使用
     _set_mod(0)
 
     // v3.73：**泛型展开**（收 §7.44）——必须在所有 parse 之后、任何
     // lowering 之前。lowering 走到调用点时函数必须已经存在。
-    _expand_all(toks, nodes, names, strs, fns, cname, cval, stt, imports,
-                fdll, fsym, cisk, cstr)
+    _expand_all(toks, nodes, stmtline, names, strs, fns, cname, cval, stt,
+                imports, fdll, fsym, cisk, cstr)
 
     // v3.65：**lowering 前的最后一次补登记**（此时单线程，写 stt 安全）。
     //
@@ -28878,7 +28960,7 @@ fn main() {
     // 单线程跑，不复用 `_compile_range`（那边是并行 + 直接发射，没有
     // dump 的插入点，且改它的签名会影响 spawn）。
     if cmd == "irdump" {
-        _cmd_irdump(nodes, names, fns, stt, a)
+        _cmd_irdump(nodes, stmtline, names, fns, stt, a)
         return
     }
     if len(fns) < 1 {
@@ -29039,12 +29121,13 @@ _gen_memcmp(ctx)
         w = w + 1
     }
     if nt == 1 {
-        _compile_range(arb, 0, nodes, names, strs, fns, rt_pos, stt)
+        _compile_range(arb, 0, nodes, stmtline, names, strs, fns, rt_pos, stt)
     } else {
         let hs = vec[int].new(nt)
         w = 0
         while w < nt {
-            hs.push(spawn _compile_range(arb, w, nodes, names, strs, fns, rt_pos, stt))
+            hs.push(spawn _compile_range(arb, w, nodes, stmtline, names, strs,
+                                         fns, rt_pos, stt))
             w = w + 1
         }
         w = 0
