@@ -6244,6 +6244,1063 @@ fn _align_up(v: int, a: int) -> int {
 }
 
 // ---------------------------------------------------------------------------
+// AArch64 指令编码器（A64-1 第一步；**不含 IR→A64 发射**）
+//
+// 对应 `tools/stage0/qlm_arm64_enc.py` 的 23 个公开纯函数，并补齐
+// `tools/stage0/qlm_arm64.py` 里 `EncA64` 的纯指令方法（发射器要用的
+// 算术/访存/原子/屏障原语）。所有函数**无全局状态**：单字函数返回 32 位
+// 指令字；多字函数（`_a64_mov_imm` / `_a64_adrp_add`）把字写入调用方的
+// `code` vec；回填函数只改 `code` 的 4 个字节。
+//
+// 为什么独立成 `_a64_*` 函数族而不塞进 `_emit_ir`：
+//   `_emit_ir` 的帧贴着 416 槽上限（历史上 417 就编不过自己），而 A64
+//   发射器是另一套 ISA。A64-1 后半只会在 `_emit_fn` 的 arch 分派里调用
+//   这些函数，x86 一侧一行不用改。
+//
+// 字节序：AArch64 指令固定 4 字节、**小端**（与 `_w32` 一致）。
+// 位域记号：`31 | 30:29 | ... | 4:0`，sf=1 表示 64 位；立即数均注明范围。
+// ---------------------------------------------------------------------------
+
+/// 编码期的 fail-fast：范围/对齐错误一律编译期报错，绝不静默发错码。
+/// （`_die` 是 qlmc 自己的诊断函数；selftest 探针里用一个 exit 桩替代。）
+fn _a64_fail(msg: str) {
+    eprint("qlmc: A64 编码器: " + msg)
+    _die(2)
+}
+
+/// 校验 5 位寄存器编号 0..31（31 在多数指令里是 XZR，在访存里是 SP）。
+fn _a64_ck_reg(r: int) {
+    if r < 0 || r > 31 {
+        _a64_fail("寄存器编号 " + r.to_str() + " 超出 0..31")
+    }
+}
+
+/// 校验无符号立即数 v ∈ [0, 2**bits)。
+fn _a64_ck_uimm(v: int, bits: int) {
+    if v < 0 || v >= (1 << bits) {
+        _a64_fail("无符号立即数 " + v.to_str() + " 超出 [0, " +
+                  (1 << bits).to_str() + ")")
+    }
+}
+
+/// 校验有符号立即数 v ∈ [-2**(bits-1), 2**(bits-1))。
+fn _a64_ck_simm(v: int, bits: int) {
+    let lo = 0 - (1 << (bits - 1))
+    let hi = 1 << (bits - 1)
+    if v < lo || v >= hi {
+        _a64_fail("有符号立即数 " + v.to_str() + " 超出 [" + lo.to_str() +
+                  ", " + hi.to_str() + ")")
+    }
+}
+
+/// PC 相对、以 4 字节为单位的有符号字段（B/BL/B.cond/LDR literal）。
+/// `pc` / `target` 都是**绝对字节地址**，由调用方负责布局；这样编码函数
+/// 本身无状态，可以直接和 Python/GNU as 逐条对拍。
+fn _a64_pc_rel(pc: int, target: int, bits: int, what: str) -> int {
+    let delta = target - pc
+    if (delta & 3) != 0 {
+        _a64_fail(what + ": target-pc=" + delta.to_str() + " 不是 4 的倍数")
+    }
+    let w = delta >> 2
+    let lo = 0 - (1 << (bits - 1))
+    let hi = 1 << (bits - 1)
+    if w < lo || w >= hi {
+        _a64_fail(what + ": 位移 " + w.to_str() + " 超出 [" + lo.to_str() +
+                  ", " + hi.to_str() + ")")
+    }
+    return w
+}
+
+/// 写一条指令字到 code（4 字节小端，等价 `_w32`）。
+fn _a64_put(code: vec[int], w: int) {
+    _w32(code, w)
+}
+
+/// 覆写 code 里字节偏移 at 处的 4 字节（A64 的 fixup 全是整字回填）。
+fn _a64_patch_word(code: vec[int], at: int, w: int) {
+    code.set(at, w & 0xFF)
+    code.set(at + 1, (w >> 8) & 0xFF)
+    code.set(at + 2, (w >> 16) & 0xFF)
+    code.set(at + 3, (w >> 24) & 0xFF)
+}
+
+// ---------------------------------------------------------------------------
+// 立即数搬运
+// ---------------------------------------------------------------------------
+
+/// MOVZ Xd, #imm16, LSL #shift —— Move wide with zero。
+/// 31 | 30:29 | 28:23  | 22:21 | 20:5  | 4:0
+/// sf | opc=10| 100101 | hw    | imm16 | Rd
+/// sf=1；hw=shift/16 ∈ {0,1,2,3}，shift ∈ {0,16,32,48}；imm16 无符号 16 位。
+fn _a64_movz(rd: int, imm16: int, shift: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_uimm(imm16, 16)
+    if shift != 0 && shift != 16 && shift != 32 && shift != 48 {
+        _a64_fail("MOVZ shift=" + shift.to_str() + " 必须是 0/16/32/48")
+    }
+    return 0xD2800000 | ((shift >> 4) << 21) | (imm16 << 5) | rd
+}
+
+/// MOVK Xd, #imm16, LSL #shift —— Move wide with keep。
+/// 31 | 30:29 | 28:23  | 22:21 | 20:5  | 4:0
+/// sf | opc=11| 100101 | hw    | imm16 | Rd
+fn _a64_movk(rd: int, imm16: int, shift: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_uimm(imm16, 16)
+    if shift != 0 && shift != 16 && shift != 32 && shift != 48 {
+        _a64_fail("MOVK shift=" + shift.to_str() + " 必须是 0/16/32/48")
+    }
+    return 0xF2800000 | ((shift >> 4) << 21) | (imm16 << 5) | rd
+}
+
+/// MOV Xd, Xm —— 寄存器别名，编码为 ORR Xd, XZR, Xm。
+/// 31 | 30:29 | 28:24 | 23:22 | 21 | 20:16 | 15:10 | 9:5 | 4:0
+/// sf | opc=01| 01010 | 00    | 0  | Rm    | 000000| 11111 | Rd
+fn _a64_mov(rd: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rm)
+    return 0xAA0003E0 | (rm << 16) | rd
+}
+
+/// MOV Xd, #value —— 伪指令，展开成 1..4 条 MOVZ/MOVK（写入 code）。
+/// 与 Python 版同样的策略：最低非零 16 位半字用 MOVZ，其余非零半字用
+/// MOVK；value=0 时只发 MOVZ #0。**不是最短编码**（全 1 可以用 MOVN），
+/// 但语义精确且与 Python 逐字节一致。
+fn _a64_mov_imm(code: vec[int], rd: int, value: int) {
+    _a64_ck_reg(rd)
+    let cs: [4]int = [0, 0, 0, 0]
+    cs[0] = value & 0xFFFF
+    cs[1] = (value >> 16) & 0xFFFF
+    cs[2] = (value >> 32) & 0xFFFF
+    cs[3] = (value >> 48) & 0xFFFF
+    let mut start = 0 - 1
+    let mut i = 0
+    while i < 4 {
+        if cs[i] != 0 && start < 0 {
+            start = i
+        }
+        i = i + 1
+    }
+    if start < 0 {
+        _a64_put(code, _a64_movz(rd, 0, 0))
+        return
+    }
+    _a64_put(code, _a64_movz(rd, cs[start], start * 16))
+    let mut j = start + 1
+    while j < 4 {
+        if cs[j] != 0 {
+            _a64_put(code, _a64_movk(rd, cs[j], j * 16))
+        }
+        j = j + 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 加减 / 比较
+// ---------------------------------------------------------------------------
+
+/// ADD Xd, Xn, #imm12{, LSL #12}。
+/// 31 | 30 | 29 | 28:23  | 22 | 21:10 | 9:5 | 4:0
+/// sf | op | S  | 100010 | sh | imm12 | Rn  | Rd
+/// sf=1, op=0, S=0；sh=1 表示立即数实际是 imm12<<12；imm12 无符号 12 位。
+fn _a64_add_imm(rd: int, rn: int, imm12: int, lsl12: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(imm12, 12)
+    let mut sh = 0
+    if lsl12 != 0 {
+        sh = 1
+    }
+    return 0x91000000 | (sh << 22) | (imm12 << 10) | (rn << 5) | rd
+}
+
+/// ADD Xd, Xn, Xm{, LSL #shift} —— 寄存器形态（只支持 LSL，shift 0..63）。
+/// 31 | 30 | 29 | 28:24 | 23:22 | 21 | 20:16 | 15:10 | 9:5 | 4:0
+/// sf | op | S  | 01011 | 00    | 0  | Rm    | imm6  | Rn  | Rd
+fn _a64_add_reg(rd: int, rn: int, rm: int, shift: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    _a64_ck_uimm(shift, 6)
+    return 0x8B000000 | (rm << 16) | (shift << 10) | (rn << 5) | rd
+}
+
+/// SUB Xd, Xn, #imm12{, LSL #12} —— 位域同 ADD，op=1。
+fn _a64_sub_imm(rd: int, rn: int, imm12: int, lsl12: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(imm12, 12)
+    let mut sh = 0
+    if lsl12 != 0 {
+        sh = 1
+    }
+    return 0xD1000000 | (sh << 22) | (imm12 << 10) | (rn << 5) | rd
+}
+
+/// SUB Xd, Xn, Xm{, LSL #shift} —— 寄存器形态，op=1。
+fn _a64_sub_reg(rd: int, rn: int, rm: int, shift: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    _a64_ck_uimm(shift, 6)
+    return 0xCB000000 | (rm << 16) | (shift << 10) | (rn << 5) | rd
+}
+
+/// ADD 的别名（与 Python `add` 一致：寄存器形态）。
+fn _a64_add(rd: int, rn: int, rm: int, shift: int) -> int {
+    return _a64_add_reg(rd, rn, rm, shift)
+}
+
+/// SUB 的别名（与 Python `sub` 一致：寄存器形态）。
+fn _a64_sub(rd: int, rn: int, rm: int, shift: int) -> int {
+    return _a64_sub_reg(rd, rn, rm, shift)
+}
+
+/// CMP Xn, Xm{, LSL #shift} —— SUBS XZR, Xn, Xm 的别名，只置标志。
+/// 31 | 30 | 29 | 28:24 | 23:22 | 21 | 20:16 | 15:10 | 9:5 | 4:0
+/// sf | op | S  | 01011 | 00    | 0  | Rm    | imm6  | Rn  | 11111
+fn _a64_cmp(rn: int, rm: int, shift: int) -> int {
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    _a64_ck_uimm(shift, 6)
+    return 0xEB00001F | (rm << 16) | (shift << 10) | (rn << 5)
+}
+
+/// CMP Xn, #imm12{, LSL #12} —— SUBS XZR, Xn, #imm12 的别名。
+/// 31 | 30 | 29 | 28:23  | 22 | 21:10 | 9:5 | 4:0
+/// sf | op | S  | 100010 | sh | imm12 | Rn  | 11111
+fn _a64_cmp_imm(rn: int, imm12: int, lsl12: int) -> int {
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(imm12, 12)
+    let mut sh = 0
+    if lsl12 != 0 {
+        sh = 1
+    }
+    return 0xF100001F | (sh << 22) | (imm12 << 10) | (rn << 5)
+}
+
+// ---------------------------------------------------------------------------
+// 访存
+// ---------------------------------------------------------------------------
+
+/// LDR Xt, [Xn, #offset] —— 无符号按 8 缩放偏移。
+/// 31:30 | 29:27 | 26 | 25:24 | 23:22 | 21:10 | 9:5 | 4:0
+/// 11    | 111   | 0  | 01    | 01    | imm12 | Rn  | Rt
+/// size=11（64 位），opc=01（LDR）；imm12=offset/8，offset 必须 8 的倍数
+/// 且 ∈ [0, 32760]。负偏移要 LDUR。
+fn _a64_ldr(rt: int, rn: int, offset: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (offset % 8) != 0 {
+        _a64_fail("LDR 偏移 " + offset.to_str() + " 不是 8 的倍数")
+    }
+    if offset < 0 || offset > 32760 {
+        _a64_fail("LDR 偏移 " + offset.to_str() + " 超出 [0, 32760]（负偏移需 LDUR）")
+    }
+    return 0xF9400000 | ((offset >> 3) << 10) | (rn << 5) | rt
+}
+
+/// STR Xt, [Xn, #offset] —— 无符号按 8 缩放偏移；opc=00。
+fn _a64_str(rt: int, rn: int, offset: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (offset % 8) != 0 {
+        _a64_fail("STR 偏移 " + offset.to_str() + " 不是 8 的倍数")
+    }
+    if offset < 0 || offset > 32760 {
+        _a64_fail("STR 偏移 " + offset.to_str() + " 超出 [0, 32760]（负偏移需 STUR）")
+    }
+    return 0xF9000000 | ((offset >> 3) << 10) | (rn << 5) | rt
+}
+
+/// LDR Xt, label —— PC 相对字面量加载。
+/// 31:30 | 29:27 | 26 | 25:24 | 23:5  | 4:0
+/// 01    | 011   | 0  | 00    | imm19 | Rt
+/// imm19=(target-pc)/4，有符号 19 位，范围 ±1 MiB；pc 是 LDR 自身地址。
+fn _a64_ldr_literal(rt: int, pc: int, target: int) -> int {
+    _a64_ck_reg(rt)
+    let imm19 = _a64_pc_rel(pc, target, 19, "LDR literal")
+    return 0x58000000 | ((imm19 & 0x7FFFF) << 5) | rt
+}
+
+/// LDUR Xt, [Xn, #simm9] —— 非缩放偏移（支持负偏移，栈槽用）。
+/// 31:30 | 29:27 | 26 | 25:24 | 23:21 | 20:12 | 11:10 | 9:5 | 4:0
+/// 11    | 111   | 0  | 00    | 00    | imm9  | 00    | Rn  | Rt
+fn _a64_ldur(rt: int, rn: int, imm9: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_simm(imm9, 9)
+    return 0xF8400000 | ((imm9 & 0x1FF) << 12) | (rn << 5) | rt
+}
+
+/// STUR Xt, [Xn, #simm9] —— 非缩放存储。
+fn _a64_stur(rt: int, rn: int, imm9: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_simm(imm9, 9)
+    return 0xF8000000 | ((imm9 & 0x1FF) << 12) | (rn << 5) | rt
+}
+
+/// LDR Xt, [Xn, Xm, LSL #3] —— 寄存器索引，按 8 缩放。
+fn _a64_ldr_reg(rt: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xF8607800 | (rm << 16) | (rn << 5) | rt
+}
+
+/// STR Xt, [Xn, Xm, LSL #3] —— 寄存器索引，按 8 缩放。
+fn _a64_str_reg(rt: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xF8207800 | (rm << 16) | (rn << 5) | rt
+}
+
+/// LDRB Wt, [Xn, Xm] —— 字节加载（不缩放）。
+fn _a64_ldrb_reg(rt: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x38606800 | (rm << 16) | (rn << 5) | rt
+}
+
+/// STRB Wt, [Xn, Xm] —— 字节存储（不缩放）。
+fn _a64_strb_reg(rt: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x38206800 | (rm << 16) | (rn << 5) | rt
+}
+
+/// STP Xt, Xt2, [Xn, #imm] —— 成对存储（imm 是 8 的倍数，缩放 7 位）。
+fn _a64_stp(rt: int, rt2: int, rn: int, imm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rt2)
+    _a64_ck_reg(rn)
+    let mut off = imm
+    if (imm % 8) != 0 {
+        _a64_fail("STP 偏移 " + imm.to_str() + " 不是 8 的倍数")
+    }
+    let q = off >> 3
+    return 0xA9000000 | ((q & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
+}
+
+/// LDP Xt, Xt2, [Xn, #imm] —— 成对加载。
+fn _a64_ldp(rt: int, rt2: int, rn: int, imm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rt2)
+    _a64_ck_reg(rn)
+    if (imm % 8) != 0 {
+        _a64_fail("LDP 偏移 " + imm.to_str() + " 不是 8 的倍数")
+    }
+    let q = imm >> 3
+    return 0xA9400000 | ((q & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
+}
+
+// ---------------------------------------------------------------------------
+// PC 相对地址
+// ---------------------------------------------------------------------------
+
+/// ADR Xd, label —— 小范围 PC 相对地址（±1 MiB）。
+/// 31 | 30:29 | 28:24 | 23:5  | 4:0
+/// 0  | immlo | 10000 | immhi | Rd
+/// imm=target-pc，有符号 21 位；immlo=imm[1:0], immhi=imm[20:2]。
+fn _a64_adr(rd: int, pc: int, target: int) -> int {
+    _a64_ck_reg(rd)
+    let imm = target - pc
+    _a64_ck_simm(imm, 21)
+    let immlo = imm & 0x3
+    let immhi = (imm >> 2) & 0x7FFFF
+    return 0x10000000 | (immlo << 29) | (immhi << 5) | rd
+}
+
+/// ADRP Xd, label —— 页粒度 PC 相对地址（±4 GiB）。
+/// 31 | 30:29 | 28:24 | 23:5  | 4:0
+/// 1  | immlo | 10000 | immhi | Rd
+/// 取 (target & ~0xFFF) - (pc & ~0xFFF) 再 /4096 得 21 位页数。
+fn _a64_adrp(rd: int, pc: int, target: int) -> int {
+    _a64_ck_reg(rd)
+    let page_delta = (target & ~0xFFF) - (pc & ~0xFFF)
+    let pages = page_delta >> 12
+    _a64_ck_simm(pages, 21)
+    let immlo = pages & 0x3
+    let immhi = (pages >> 2) & 0x7FFFF
+    return 0x90000000 | (immlo << 29) | (immhi << 5) | rd
+}
+
+/// ADRP+ADD 两字窗口（镜像内偏移；与 Python `EncA64.adrp_add_words` 一致）。
+/// 第一字是 ADRP（页差），第二字是 ADD Xd, Xd, #lo12。写入 code（2 字）。
+/// 定长两字是刻意的：发射器可以先留空、布局完成后再整段回填。
+fn _a64_adrp_add(code: vec[int], rd: int, pc: int, target: int) {
+    _a64_ck_reg(rd)
+    let pages = ((target & ~0xFFF) - (pc & ~0xFFF)) >> 12
+    _a64_ck_simm(pages, 21)
+    _a64_put(code, 0x90000000 | ((pages & 0x3) << 29) |
+             (((pages >> 2) & 0x7FFFF) << 5) | rd)
+    _a64_put(code, 0x91000000 | ((target & 0xFFF) << 10) | (rd << 5) | rd)
+}
+
+// ---------------------------------------------------------------------------
+// 控制流
+// ---------------------------------------------------------------------------
+
+/// B label —— 无条件直接跳转（±128 MiB）。
+/// 31:26  | 25:0
+/// 00101  | imm26 ; imm26=(target-pc)/4，有符号 26 位。
+fn _a64_b(pc: int, target: int) -> int {
+    let imm26 = _a64_pc_rel(pc, target, 26, "B")
+    return 0x14000000 | (imm26 & 0x3FFFFFF)
+}
+
+/// BL label —— 带链接直接跳转（±128 MiB），返回地址写 X30。
+/// 31:26  | 25:0
+/// 100101 | imm26
+fn _a64_bl(pc: int, target: int) -> int {
+    let imm26 = _a64_pc_rel(pc, target, 26, "BL")
+    return 0x94000000 | (imm26 & 0x3FFFFFF)
+}
+
+/// B.cond label —— 条件直接跳转（±1 MiB）。
+/// 31:25   | 24 | 23:5  | 4 | 3:0
+/// 0101010 | 0  | imm19 | 0 | cond
+/// cond 是 0..15 的整数编码（Python 的字符串条件码在调用方映射）。
+fn _a64_b_cond(pc: int, target: int, cond: int) -> int {
+    _a64_ck_uimm(cond, 4)
+    let imm19 = _a64_pc_rel(pc, target, 19, "B.cond")
+    return 0x54000000 | ((imm19 & 0x7FFFF) << 5) | cond
+}
+
+/// B.cond 的占位字（发射器先发它、拿到标签位置后再回填；等价 `EncA64.bcond`）。
+fn _a64_bcond_ph(cond: int) -> int {
+    _a64_ck_uimm(cond, 4)
+    return 0x54000000 | cond
+}
+
+/// CBZ Xt, label 的占位字（imm19 由回填器写）。
+fn _a64_cbz(rt: int) -> int {
+    _a64_ck_reg(rt)
+    return 0xB4000000 | rt
+}
+
+/// CBNZ Xt, label 的占位字。
+fn _a64_cbnz(rt: int) -> int {
+    _a64_ck_reg(rt)
+    return 0xB5000000 | rt
+}
+
+/// RET {Xn} —— 从子程序返回，默认 X30。
+/// 31:25   | 24 | 23:21 | 20:16 | 15:10  | 9:5 | 4:0
+/// 1101011 | 0  | 010   | 11111 | 000000 | Rn  | 00000
+fn _a64_ret(rn: int) -> int {
+    _a64_ck_reg(rn)
+    return 0xD65F0000 | (rn << 5)
+}
+
+/// SVC #imm16 —— 系统调用陷入（Linux 用 svc #0）。
+/// x8=调用号, x0..x5=参数, 返回值 x0。
+fn _a64_svc(imm16: int) -> int {
+    _a64_ck_uimm(imm16, 16)
+    return 0xD4000001 | (imm16 << 5)
+}
+
+/// NOP —— HINT #0（0xD503201F），不改架构状态。
+fn _a64_nop() -> int {
+    return 0xD503201F
+}
+
+// ---------------------------------------------------------------------------
+// 逻辑 / 乘除 / 移位（`EncA64` 那 58 个方法里的纯指令部分）
+// ---------------------------------------------------------------------------
+
+/// AND Xd, Xn, Xm（shifted register 的 00 形态）。
+fn _a64_and_rr(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x8A000000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// ORR Xd, Xn, Xm。
+fn _a64_orr(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xAA000000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// EOR Xd, Xn, Xm。
+fn _a64_eor(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xCA000000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// ORN Xd, Xn, Xm（MVN Xd, Xm 的完整形态是 ORN Xd, XZR, Xm）。
+fn _a64_orn(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xAA200000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// MADD Xd, Xn, Xm, XZR —— MUL 的底层编码。
+fn _a64_mul(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9B007C00 | (rm << 16) | (rn << 5) | rd
+}
+
+/// UMULH Xd, Xn, Xm —— 无符号 64×64 取高 64 位（DIVC 的 magic 乘法要用）。
+fn _a64_umulh(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9BC07C00 | (rm << 16) | (rn << 5) | rd
+}
+
+/// SDIV Xd, Xn, Xm —— 有符号除法。
+fn _a64_sdiv(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9AC00C00 | (rm << 16) | (rn << 5) | rd
+}
+
+/// LSLV Xd, Xn, Xm —— 变量移位量。
+fn _a64_lslv(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9AC02000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// LSRV Xd, Xn, Xm —— 逻辑右移（变量移位量）。
+fn _a64_lsrv(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9AC02400 | (rm << 16) | (rn << 5) | rd
+}
+
+/// ASRV Xd, Xn, Xm —— 算术右移（变量移位量）。
+fn _a64_asrv(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x9AC02800 | (rm << 16) | (rn << 5) | rd
+}
+
+/// LSL Xd, Xn, #sh —— UBFM 立即数移位族（sh 0..63）。
+fn _a64_lsl_i(rd: int, rn: int, sh: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(sh, 6)
+    return 0xD3400000 | (((64 - sh) & 0x3F) << 16) | ((63 - sh) << 10) |
+           (rn << 5) | rd
+}
+
+/// LSR Xd, Xn, #sh —— UBFM 立即数右移（sh 0..63）。
+fn _a64_lsr_i(rd: int, rn: int, sh: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(sh, 6)
+    return 0xD3400000 | ((sh & 0x3F) << 16) | (63 << 10) | (rn << 5) | rd
+}
+
+/// ASR Xd, Xn, #sh —— SBFM 立即数算术右移（sh 0..63）。
+fn _a64_asr_i(rd: int, rn: int, sh: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(sh, 6)
+    return 0x93400000 | ((sh & 0x3F) << 16) | (63 << 10) | (rn << 5) | rd
+}
+
+/// CSET Xd, cond —— CSINC Xd, XZR, XZR, invert(cond) 的别名。
+/// A64 的条件码取反恰好是 `c ^ 1`（EQ↔NE、HS↔LO、MI↔PL、VS↔VC、
+/// HI↔LS、GE↔LT、GT↔LE、AL↔NV），所以不用查表。
+fn _a64_cset(rd: int, cond: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_uimm(cond, 4)
+    return 0x9A800400 | (31 << 16) | ((cond ^ 1) << 12) | (31 << 5) | rd
+}
+
+/// BLR Xn —— 间接调用（返回地址写 X30；与 BR 不同，BR 不链接）。
+fn _a64_blr(rn: int) -> int {
+    _a64_ck_reg(rn)
+    return 0xD63F0000 | (rn << 5)
+}
+
+/// CSEL Xd, Xn, Xm, cond —— 条件选择。
+fn _a64_csel(rd: int, rn: int, rm: int, cond: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    _a64_ck_uimm(cond, 4)
+    return 0x1A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd
+}
+
+/// SUBS Xd, Xn, Xm —— 置标志的减法（差与比较一步完成）。
+fn _a64_subs_rr(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0xEB000000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// SUBS Xd, Xn, #imm12 —— 置标志的减法（立即数）。
+fn _a64_subs_imm(rd: int, rn: int, imm12: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_uimm(imm12, 12)
+    return 0xF1000000 | (imm12 << 10) | (rn << 5) | rd
+}
+
+/// LDAXR Xt, [Xn] —— 独占加载（acquire），LL-SC 序列的读半。
+fn _a64_ldaxr(rt: int, rn: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    return 0xC85FFC00 | (rn << 5) | rt
+}
+
+/// STLXR Ws, Xt, [Xn] —— 独占存储（release）；Ws=0 表示成功。
+fn _a64_stlxr(rs: int, rt: int, rn: int) -> int {
+    _a64_ck_reg(rs)
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    return 0xC800FC00 | (rs << 16) | (rn << 5) | rt
+}
+
+/// LDAR Xt, [Xn] —— acquire 读。
+fn _a64_ldar(rt: int, rn: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    return 0xC8DFFC00 | (rn << 5) | rt
+}
+
+/// STLR Xt, [Xn] —— release 写。
+fn _a64_stlr(rt: int, rn: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    return 0xC89FFC00 | (rn << 5) | rt
+}
+
+/// CLREX —— 放弃独占监视器。
+fn _a64_clrex() -> int {
+    return 0xD5033F5F
+}
+
+/// DMB ISH —— 全内存屏障（等价 x86 mfence 的域内语义）。
+fn _a64_dmb_ish() -> int {
+    return 0xD5033BBF
+}
+
+/// YIELD —— 自旋提示（等价 x86 pause）。
+fn _a64_yield() -> int {
+    return 0xD503203F
+}
+
+/// MRS Xt, CNTVCT_EL0 —— 虚拟计数器（EL0 可读；now_cycle 的 A64 对应物）。
+fn _a64_mrs_cntvct(rt: int) -> int {
+    _a64_ck_reg(rt)
+    return 0xD53BE040 | rt
+}
+
+// ---------------------------------------------------------------------------
+// 状态机原语（labels / fixups）
+//
+// 本步只落"整字回填"这一层；A64-1 后半的发射器按 qlmc 现有 `Fix` 结构
+// 记录 (pos, label, kind)，布局完成后调用这些函数。不新增 static 槽。
+// ---------------------------------------------------------------------------
+
+/// 回填一条 B/BL（b26）。
+fn _a64_fix_b26(code: vec[int], at: int, pc: int, target: int) {
+    _a64_patch_word(code, at, _a64_b(pc, target))
+}
+
+/// 回填一条 B.cond（b19）。
+fn _a64_fix_b19(code: vec[int], at: int, pc: int, target: int, cond: int) {
+    _a64_patch_word(code, at, _a64_b_cond(pc, target, cond))
+}
+
+/// 回填一条 LDR literal（imm19）。
+fn _a64_fix_ldr19(code: vec[int], at: int, pc: int, target: int, rt: int) {
+    _a64_patch_word(code, at, _a64_ldr_literal(rt, pc, target))
+}
+
+/// 回填 ADRP+ADD 两字窗口（at 是第一字的字节偏移）。
+fn _a64_fix_adrp_add(code: vec[int], at: int, rd: int, pc: int, target: int) {
+    let pages = ((target & ~0xFFF) - (pc & ~0xFFF)) >> 12
+    _a64_ck_simm(pages, 21)
+    _a64_patch_word(code, at, 0x90000000 | ((pages & 0x3) << 29) |
+                    (((pages >> 2) & 0x7FFFF) << 5) | rd)
+    _a64_patch_word(code, at + 4, 0x91000000 | ((target & 0xFFF) << 10) |
+                    (rd << 5) | rd)
+}
+
+// ---------------------------------------------------------------------------
+// 编码器自检（`qlmc a64-enc-selftest`）用的打印辅助
+//
+// 输出格式刻意做成 `<case> <arg...> | <word...>`（十进制）：qlmc 没有
+// 十六进制格式化内建，十进制反而没有实现分歧；Python 侧按同一组参数重算。
+// ---------------------------------------------------------------------------
+
+fn _a64_case0(name: str, w: int) {
+    print(name + " | " + w.to_str())
+}
+
+fn _a64_case1(name: str, a: int, w: int) {
+    print(name + " " + a.to_str() + " | " + w.to_str())
+}
+
+fn _a64_case2(name: str, a: int, b: int, w: int) {
+    print(name + " " + a.to_str() + " " + b.to_str() + " | " + w.to_str())
+}
+
+fn _a64_case3(name: str, a: int, b: int, c: int, w: int) {
+    print(name + " " + a.to_str() + " " + b.to_str() + " " + c.to_str() +
+          " | " + w.to_str())
+}
+
+fn _a64_case4(name: str, a: int, b: int, c: int, d: int, w: int) {
+    print(name + " " + a.to_str() + " " + b.to_str() + " " + c.to_str() +
+          " " + d.to_str() + " | " + w.to_str())
+}
+
+fn _a64_case_words2(name: str, a: int, b: int, words: vec[int]) {
+    let mut s = name + " " + a.to_str() + " " + b.to_str() + " |"
+    let mut i = 0
+    while i < len(words) {
+        s = s + " " + words[i].to_str()
+        i = i + 1
+    }
+    print(s)
+}
+
+fn _a64_case_words3(name: str, a: int, b: int, c: int, words: vec[int]) {
+    let mut s = name + " " + a.to_str() + " " + b.to_str() + " " +
+                c.to_str() + " |"
+    let mut i = 0
+    while i < len(words) {
+        s = s + " " + words[i].to_str()
+        i = i + 1
+    }
+    print(s)
+}
+
+fn _a64_case_code_words2(name: str, a: int, b: int, code: vec[int]) {
+    let mut s = name + " " + a.to_str() + " " + b.to_str() + " |"
+    let mut i = 0
+    while i + 3 < len(code) {
+        let w = code[i] | (code[i + 1] << 8) | (code[i + 2] << 16) |
+                (code[i + 3] << 24)
+        s = s + " " + w.to_str()
+        i = i + 4
+    }
+    print(s)
+}
+
+fn _a64_case_code_words3(name: str, a: int, b: int, c: int, code: vec[int]) {
+    let mut s = name + " " + a.to_str() + " " + b.to_str() + " " +
+                c.to_str() + " |"
+    let mut i = 0
+    while i + 3 < len(code) {
+        let w = code[i] | (code[i + 1] << 8) | (code[i + 2] << 16) |
+                (code[i + 3] << 24)
+        s = s + " " + w.to_str()
+        i = i + 4
+    }
+    print(s)
+}
+
+fn _a64_print_mov_imm(cname: str, rd: int, value: int) {
+    let w = vec[int].new(8)
+    _a64_mov_imm(w, rd, value)
+    let mut i = 0
+    let mut s = cname + " " + rd.to_str() + " " + value.to_str() + " |"
+    while i < len(w) {
+        // w 里是字节；按 4 字节重新拼成指令字再打印。
+        let x = w[i] | (w[i + 1] << 8) | (w[i + 2] << 16) | (w[i + 3] << 24)
+        s = s + " " + x.to_str()
+        i = i + 4
+    }
+    print(s)
+}
+
+fn _a64_print_adrp_add(cname: str, rd: int, pc: int, target: int) {
+    let w = vec[int].new(8)
+    _a64_adrp_add(w, rd, pc, target)
+    let mut i = 0
+    let mut s = cname + " " + rd.to_str() + " " + pc.to_str() + " " +
+                target.to_str() + " |"
+    while i < len(w) {
+        let x = w[i] | (w[i + 1] << 8) | (w[i + 2] << 16) | (w[i + 3] << 24)
+        s = s + " " + x.to_str()
+        i = i + 4
+    }
+    print(s)
+}
+
+fn _a64_print_fix_b26(pc: int, target: int) {
+    let code = vec[int].new(16)
+    _a64_put(code, _a64_b(0, 0))
+    _a64_put(code, _a64_nop())
+    _a64_put(code, _a64_nop())
+    _a64_fix_b26(code, 0, pc, target)
+    _a64_case_code_words2("fix_b26", pc, target, code)
+}
+
+fn _a64_print_fix_b19(pc: int, target: int, cond: int) {
+    let code = vec[int].new(16)
+    _a64_put(code, _a64_bcond_ph(cond))
+    _a64_put(code, _a64_nop())
+    _a64_put(code, _a64_nop())
+    _a64_fix_b19(code, 0, pc, target, cond)
+    _a64_case_code_words3("fix_b19", pc, target, cond, code)
+}
+
+fn _a64_print_fix_ldr19(pc: int, target: int, rt: int) {
+    let code = vec[int].new(16)
+    _a64_put(code, 0x58000000 | rt)
+    _a64_put(code, _a64_nop())
+    _a64_fix_ldr19(code, 0, pc, target, rt)
+    _a64_case_code_words3("fix_ldr19", pc, target, rt, code)
+}
+
+fn _a64_print_fix_adrp_add(rd: int, pc: int, target: int) {
+    let code = vec[int].new(8)
+    _a64_put(code, 0x90000000 | rd)
+    _a64_put(code, 0x91000000 | (rd << 5) | rd)
+    _a64_fix_adrp_add(code, 0, rd, pc, target)
+    _a64_case_code_words3("fix_adrp_add", rd, pc, target, code)
+}
+
+fn _a64_selftest_g0() {
+    _a64_case3("movz_16", 0, 4660, 16, _a64_movz(0, 4660, 16))
+    _a64_case3("movz_0", 30, 0, 0, _a64_movz(30, 0, 0))
+    _a64_case3("movz_48", 31, 65535, 48, _a64_movz(31, 65535, 48))
+    _a64_case3("movz_32", 7, 32768, 32, _a64_movz(7, 32768, 32))
+    _a64_case3("movk_48", 1, 43981, 48, _a64_movk(1, 43981, 48))
+    _a64_case3("movk_0", 31, 0, 0, _a64_movk(31, 0, 0))
+    _a64_case3("movk_16", 9, 65535, 16, _a64_movk(9, 65535, 16))
+    _a64_case2("mov_23", 2, 3, _a64_mov(2, 3))
+    _a64_case2("mov_310", 31, 0, _a64_mov(31, 0))
+    _a64_case2("mov_031", 0, 31, _a64_mov(0, 31))
+    _a64_print_mov_imm("mov_imm_0", 0, 0)
+    _a64_print_mov_imm("mov_imm_big", 9, 1311768467463790320)
+    _a64_print_mov_imm("mov_imm_neg1", 10, -1)
+    _a64_print_mov_imm("mov_imm_32_33", 11, 4294967296)
+    _a64_print_mov_imm("mov_imm_16", 12, 65535)
+    _a64_print_mov_imm("mov_imm_33", 13, 4294967296)
+    _a64_print_mov_imm("mov_imm_int64min", 14, -9223372036854775808)
+    _a64_case4("add_imm_123", 4, 5, 291, 0, _a64_add_imm(4, 5, 291, 0))
+    _a64_case4("add_imm_lsl12", 9, 10, 1, 1, _a64_add_imm(9, 10, 1, 1))
+    _a64_case4("add_imm_f12", 0, 31, 4095, 0, _a64_add_imm(0, 31, 4095, 0))
+}
+
+fn _a64_selftest_g1() {
+    _a64_case4("add_imm_xzr", 31, 0, 0, 1, _a64_add_imm(31, 0, 0, 1))
+    _a64_case4("add_reg_5", 6, 7, 8, 5, _a64_add_reg(6, 7, 8, 5))
+    _a64_case4("add_reg_63", 0, 1, 2, 63, _a64_add_reg(0, 1, 2, 63))
+    _a64_case4("add_reg_0", 31, 31, 31, 0, _a64_add_reg(31, 31, 31, 0))
+    _a64_case4("sub_imm_321", 11, 12, 801, 0, _a64_sub_imm(11, 12, 801, 0))
+    _a64_case4("sub_imm_lsl12", 0, 1, 4095, 1, _a64_sub_imm(0, 1, 4095, 1))
+    _a64_case4("sub_imm_0", 31, 31, 0, 0, _a64_sub_imm(31, 31, 0, 0))
+    _a64_case4("sub_reg_7", 13, 14, 15, 7, _a64_sub_reg(13, 14, 15, 7))
+    _a64_case4("sub_reg_63", 0, 1, 2, 63, _a64_sub_reg(0, 1, 2, 63))
+    _a64_case4("add_alias_0", 6, 7, 8, 0, _a64_add(6, 7, 8, 0))
+    _a64_case4("add_alias_63", 31, 0, 1, 63, _a64_add(31, 0, 1, 63))
+    _a64_case4("sub_alias_0", 13, 14, 15, 0, _a64_sub(13, 14, 15, 0))
+    _a64_case4("sub_alias_1", 0, 31, 2, 1, _a64_sub(0, 31, 2, 1))
+    _a64_case3("cmp_reg_0", 17, 18, 0, _a64_cmp(17, 18, 0))
+    _a64_case3("cmp_reg_63", 31, 0, 63, _a64_cmp(31, 0, 63))
+    _a64_case3("cmp_reg_1", 0, 31, 1, _a64_cmp(0, 31, 1))
+    _a64_case3("cmp_imm_100", 16, 256, 0, _a64_cmp_imm(16, 256, 0))
+    _a64_case3("cmp_imm_lsl12", 0, 4095, 1, _a64_cmp_imm(0, 4095, 1))
+    _a64_case3("cmp_imm_0", 31, 0, 0, _a64_cmp_imm(31, 0, 0))
+    _a64_case3("ldr_24", 19, 20, 24, _a64_ldr(19, 20, 24))
+}
+
+fn _a64_selftest_g2() {
+    _a64_case3("ldr_0", 0, 31, 0, _a64_ldr(0, 31, 0))
+    _a64_case3("ldr_max", 31, 0, 32760, _a64_ldr(31, 0, 32760))
+    _a64_case3("str_32", 21, 22, 32, _a64_str(21, 22, 32))
+    _a64_case3("str_max", 31, 31, 32760, _a64_str(31, 31, 32760))
+    _a64_case3("str_8", 0, 1, 8, _a64_str(0, 1, 8))
+    _a64_case3("ldr_lit_8", 23, 0, 8, _a64_ldr_literal(23, 0, 8))
+    _a64_case3("ldr_lit_max", 0, 4096, 1052668, _a64_ldr_literal(0, 4096, 1052668))
+    _a64_case3("ldr_lit_min", 0, 4096, -1044480, _a64_ldr_literal(0, 4096, -1044480))
+    _a64_case3("adr_8", 24, 0, 8, _a64_adr(24, 0, 8))
+    _a64_case3("adr_max", 0, 4096, 1052671, _a64_adr(0, 4096, 1052671))
+    _a64_case3("adr_min", 0, 4096, -1044480, _a64_adr(0, 4096, -1044480))
+    _a64_case3("adrp_1page", 25, 0, 4096, _a64_adrp(25, 0, 4096))
+    _a64_case3("adrp_max", 0, 0, 4294963200, _a64_adrp(0, 0, 4294963200))
+    _a64_case3("adrp_min", 0, 4294967296, 0, _a64_adrp(0, 4294967296, 0))
+    _a64_case2("b_8", 0, 8, _a64_b(0, 8))
+    _a64_case2("b_min", 4096, -134213632, _a64_b(4096, -134213632))
+    _a64_case2("b_max", 0, 134217724, _a64_b(0, 134217724))
+    _a64_case2("bl_8", 0, 8, _a64_bl(0, 8))
+    _a64_case2("bl_max", 4096, 134221820, _a64_bl(4096, 134221820))
+    _a64_case3("b_cond_0", 0, 8, 0, _a64_b_cond(0, 8, 0))
+}
+
+fn _a64_selftest_g3() {
+    _a64_case3("b_cond_1", 0, 8, 1, _a64_b_cond(0, 8, 1))
+    _a64_case3("b_cond_2", 0, 8, 2, _a64_b_cond(0, 8, 2))
+    _a64_case3("b_cond_3", 0, 8, 3, _a64_b_cond(0, 8, 3))
+    _a64_case3("b_cond_4", 0, 8, 4, _a64_b_cond(0, 8, 4))
+    _a64_case3("b_cond_5", 0, 8, 5, _a64_b_cond(0, 8, 5))
+    _a64_case3("b_cond_6", 0, 8, 6, _a64_b_cond(0, 8, 6))
+    _a64_case3("b_cond_7", 0, 8, 7, _a64_b_cond(0, 8, 7))
+    _a64_case3("b_cond_8", 0, 8, 8, _a64_b_cond(0, 8, 8))
+    _a64_case3("b_cond_9", 0, 8, 9, _a64_b_cond(0, 8, 9))
+    _a64_case3("b_cond_10", 0, 8, 10, _a64_b_cond(0, 8, 10))
+    _a64_case3("b_cond_11", 0, 8, 11, _a64_b_cond(0, 8, 11))
+    _a64_case3("b_cond_12", 0, 8, 12, _a64_b_cond(0, 8, 12))
+    _a64_case3("b_cond_13", 0, 8, 13, _a64_b_cond(0, 8, 13))
+    _a64_case3("b_cond_14", 0, 8, 14, _a64_b_cond(0, 8, 14))
+    _a64_case3("b_cond_15", 0, 8, 15, _a64_b_cond(0, 8, 15))
+    _a64_case3("b_cond_min", 4096, -1044480, 3, _a64_b_cond(4096, -1044480, 3))
+    _a64_case3("b_cond_max", 0, 1048572, 14, _a64_b_cond(0, 1048572, 14))
+    _a64_case1("ret_30", 30, _a64_ret(30))
+    _a64_case1("ret_19", 19, _a64_ret(19))
+    _a64_case1("ret_0", 0, _a64_ret(0))
+}
+
+fn _a64_selftest_g4() {
+    _a64_case1("ret_31", 31, _a64_ret(31))
+    _a64_case1("svc_0", 0, _a64_svc(0))
+    _a64_case1("svc_65535", 65535, _a64_svc(65535))
+    _a64_case1("svc_1", 1, _a64_svc(1))
+    _a64_case0("nop", _a64_nop())
+    _a64_case2("enc_mov_rr", 2, 3, _a64_mov(2, 3))
+    _a64_case3("enc_and_rr_0", 6, 7, 8, _a64_and_rr(6, 7, 8))
+    _a64_case3("enc_and_rr_1", 31, 0, 31, _a64_and_rr(31, 0, 31))
+    _a64_case3("enc_orr_0", 1, 2, 3, _a64_orr(1, 2, 3))
+    _a64_case3("enc_orr_1", 31, 31, 31, _a64_orr(31, 31, 31))
+    _a64_case3("enc_eor_0", 4, 5, 6, _a64_eor(4, 5, 6))
+    _a64_case3("enc_eor_1", 0, 31, 1, _a64_eor(0, 31, 1))
+    _a64_case3("enc_orn_0", 7, 8, 9, _a64_orn(7, 8, 9))
+    _a64_case3("enc_orn_1", 31, 0, 31, _a64_orn(31, 0, 31))
+    _a64_case3("enc_mul_0", 10, 11, 12, _a64_mul(10, 11, 12))
+    _a64_case3("enc_mul_1", 31, 0, 1, _a64_mul(31, 0, 1))
+    _a64_case3("enc_umulh_0", 13, 14, 15, _a64_umulh(13, 14, 15))
+    _a64_case3("enc_umulh_1", 0, 1, 2, _a64_umulh(0, 1, 2))
+    _a64_case3("enc_sdiv_0", 16, 17, 18, _a64_sdiv(16, 17, 18))
+    _a64_case3("enc_sdiv_1", 31, 0, 1, _a64_sdiv(31, 0, 1))
+}
+
+fn _a64_selftest_g5() {
+    _a64_case3("enc_lslv_0", 19, 20, 21, _a64_lslv(19, 20, 21))
+    _a64_case3("enc_lslv_1", 31, 0, 1, _a64_lslv(31, 0, 1))
+    _a64_case3("enc_lsrv_0", 22, 23, 24, _a64_lsrv(22, 23, 24))
+    _a64_case3("enc_lsrv_1", 31, 0, 1, _a64_lsrv(31, 0, 1))
+    _a64_case3("enc_asrv_0", 25, 26, 27, _a64_asrv(25, 26, 27))
+    _a64_case3("enc_asrv_1", 31, 0, 1, _a64_asrv(31, 0, 1))
+    _a64_case3("enc_lsl_i_0", 0, 1, 0, _a64_lsl_i(0, 1, 0))
+    _a64_case3("enc_lsl_i_1", 2, 3, 63, _a64_lsl_i(2, 3, 63))
+    _a64_case3("enc_lsl_i_2", 4, 5, 31, _a64_lsl_i(4, 5, 31))
+    _a64_case3("enc_lsr_i_0", 6, 7, 0, _a64_lsr_i(6, 7, 0))
+    _a64_case3("enc_lsr_i_1", 8, 9, 63, _a64_lsr_i(8, 9, 63))
+    _a64_case3("enc_lsr_i_2", 10, 11, 1, _a64_lsr_i(10, 11, 1))
+    _a64_case3("enc_asr_i_0", 12, 13, 0, _a64_asr_i(12, 13, 0))
+    _a64_case3("enc_asr_i_1", 14, 15, 63, _a64_asr_i(14, 15, 63))
+    _a64_case3("enc_asr_i_2", 16, 17, 7, _a64_asr_i(16, 17, 7))
+    _a64_case1("enc_blr_0", 0, _a64_blr(0))
+    _a64_case1("enc_blr_1", 19, _a64_blr(19))
+    _a64_case1("enc_blr_2", 30, _a64_blr(30))
+    _a64_case4("enc_csel_0", 0, 1, 2, 0, _a64_csel(0, 1, 2, 0))
+    _a64_case4("enc_csel_1", 31, 0, 31, 15, _a64_csel(31, 0, 31, 15))
+}
+
+fn _a64_selftest_g6() {
+    _a64_case3("enc_subs_rr_0", 3, 4, 5, _a64_subs_rr(3, 4, 5))
+    _a64_case3("enc_subs_rr_1", 31, 0, 1, _a64_subs_rr(31, 0, 1))
+    _a64_case3("enc_subs_imm_0", 6, 7, 4095, _a64_subs_imm(6, 7, 4095))
+    _a64_case3("enc_subs_imm_1", 31, 0, 0, _a64_subs_imm(31, 0, 0))
+    _a64_case1("enc_cbz_0", 0, _a64_cbz(0))
+    _a64_case1("enc_cbz_1", 31, _a64_cbz(31))
+    _a64_case1("enc_cbz_2", 19, _a64_cbz(19))
+    _a64_case1("enc_cbnz_0", 0, _a64_cbnz(0))
+    _a64_case1("enc_cbnz_1", 31, _a64_cbnz(31))
+    _a64_case3("enc_ldur_0", 0, 1, -256, _a64_ldur(0, 1, -256))
+    _a64_case3("enc_ldur_1", 31, 31, 255, _a64_ldur(31, 31, 255))
+    _a64_case3("enc_ldur_2", 19, 20, -8, _a64_ldur(19, 20, -8))
+    _a64_case3("enc_stur_0", 0, 1, -256, _a64_stur(0, 1, -256))
+    _a64_case3("enc_stur_1", 31, 31, 255, _a64_stur(31, 31, 255))
+    _a64_case3("enc_ldr_reg_0", 0, 1, 2, _a64_ldr_reg(0, 1, 2))
+    _a64_case3("enc_ldr_reg_1", 31, 31, 31, _a64_ldr_reg(31, 31, 31))
+    _a64_case3("enc_str_reg_0", 3, 4, 5, _a64_str_reg(3, 4, 5))
+    _a64_case3("enc_str_reg_1", 31, 31, 31, _a64_str_reg(31, 31, 31))
+    _a64_case3("enc_ldrb_reg_0", 6, 7, 8, _a64_ldrb_reg(6, 7, 8))
+    _a64_case3("enc_ldrb_reg_1", 31, 31, 31, _a64_ldrb_reg(31, 31, 31))
+}
+
+fn _a64_selftest_g7() {
+    _a64_case3("enc_strb_reg_0", 9, 10, 11, _a64_strb_reg(9, 10, 11))
+    _a64_case3("enc_strb_reg_1", 31, 31, 31, _a64_strb_reg(31, 31, 31))
+    _a64_case4("enc_stp_0", 0, 1, 2, 0, _a64_stp(0, 1, 2, 0))
+    _a64_case4("enc_stp_1", 31, 30, 29, -256, _a64_stp(31, 30, 29, -256))
+    _a64_case4("enc_stp_2", 3, 4, 5, 504, _a64_stp(3, 4, 5, 504))
+    _a64_case4("enc_ldp_0", 0, 1, 2, 0, _a64_ldp(0, 1, 2, 0))
+    _a64_case4("enc_ldp_1", 31, 30, 29, -512, _a64_ldp(31, 30, 29, -512))
+    _a64_case4("enc_ldp_2", 3, 4, 5, 504, _a64_ldp(3, 4, 5, 504))
+    _a64_case2("enc_ldaxr_0", 0, 1, _a64_ldaxr(0, 1))
+    _a64_case2("enc_ldaxr_1", 31, 31, _a64_ldaxr(31, 31))
+    _a64_case3("enc_stlxr_0", 0, 1, 2, _a64_stlxr(0, 1, 2))
+    _a64_case3("enc_stlxr_1", 31, 31, 31, _a64_stlxr(31, 31, 31))
+    _a64_case2("enc_ldar_0", 0, 1, _a64_ldar(0, 1))
+    _a64_case2("enc_ldar_1", 31, 31, _a64_ldar(31, 31))
+    _a64_case2("enc_stlr_0", 0, 1, _a64_stlr(0, 1))
+    _a64_case2("enc_stlr_1", 31, 31, _a64_stlr(31, 31))
+    _a64_case1("enc_mrs_cntvct_0", 0, _a64_mrs_cntvct(0))
+    _a64_case1("enc_mrs_cntvct_1", 31, _a64_mrs_cntvct(31))
+    _a64_case2("enc_cset_0", 0, 0, _a64_cset(0, 0))
+    _a64_case2("enc_cset_1", 0, 1, _a64_cset(0, 1))
+}
+
+fn _a64_selftest_g8() {
+    _a64_case2("enc_cset_2", 0, 2, _a64_cset(0, 2))
+    _a64_case2("enc_cset_3", 0, 3, _a64_cset(0, 3))
+    _a64_case2("enc_cset_8", 0, 8, _a64_cset(0, 8))
+    _a64_case2("enc_cset_9", 0, 9, _a64_cset(0, 9))
+    _a64_case2("enc_cset_10", 0, 10, _a64_cset(0, 10))
+    _a64_case2("enc_cset_11", 0, 11, _a64_cset(0, 11))
+    _a64_case2("enc_cset_12", 0, 12, _a64_cset(0, 12))
+    _a64_case2("enc_cset_13", 0, 13, _a64_cset(0, 13))
+    _a64_case1("enc_bcond_ph_0", 0, _a64_bcond_ph(0))
+    _a64_case1("enc_bcond_ph_15", 15, _a64_bcond_ph(15))
+    _a64_case0("enc_clrex", _a64_clrex())
+    _a64_case0("enc_dmb_ish", _a64_dmb_ish())
+    _a64_case0("enc_yield", _a64_yield())
+    _a64_print_adrp_add("adrp_add_0", 25, 0, 4096)
+    _a64_print_adrp_add("adrp_add_1", 0, 4096, 4660)
+    _a64_print_adrp_add("adrp_add_2", 9, 4194304, 8388607)
+    _a64_print_fix_b26(4194304, 4194312)
+    _a64_print_fix_b19(4194304, 4194312, 1)
+    _a64_print_fix_ldr19(4194304, 4194320, 23)
+    _a64_print_fix_adrp_add(9, 4194304, 4198964)
+}
+
+// 用例表与判定在 tools/dev/a64_enc_diff.py。加/改用例后运行
+// `python3 tools/dev/a64_enc_diff.py --emit-body` 重新生成这组函数
+// （按 20 个一组切开，否则单函数会超 416 槽）。
+fn _a64_selftest() {
+    _a64_selftest_g0()
+    _a64_selftest_g1()
+    _a64_selftest_g2()
+    _a64_selftest_g3()
+    _a64_selftest_g4()
+    _a64_selftest_g5()
+    _a64_selftest_g6()
+    _a64_selftest_g7()
+    _a64_selftest_g8()
+}
+
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // 后端（v2.16 重写）
 //
@@ -31987,7 +33044,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -32787,6 +33844,13 @@ fn main() {
     }
     if a[0] == "version" {
         print("qlmc 0.5（Quelmara 写的 stage-1 编译器，子集 S20：int/bool/str/f64 + struct/数组/enum/vec（可扩容、元素可为聚合）/map/切片 + 位运算/移位 + 进制字面量 + const 常量表达式 + else if + spawn/join + 内存/串/诊断内建 + str 下标 + defer + import + @ffi + 闭包 + 聚合形参返回 + 形参实参不限个数 + for；IR + 线性扫描 + 并行）")
+        return
+    }
+    // A64-1：编码器自检（**不是** IR→A64 发射）。只把 `_a64_*` 编码函数
+    // 对同一组操作数算出的字打出来，由 tools/dev/a64_enc_diff.py 与
+    // stage-0 的 Python 编码器逐字节对拍。
+    if a[0] == "a64-enc-selftest" {
+        _a64_selftest()
         return
     }
     if len(a) < 2 {
