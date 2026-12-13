@@ -26404,10 +26404,19 @@ fn _gen_alloc(ctx: Ctx) {
     // `未定义变量 pos` / `不支持的表达式节点 60`（两种错随机出现 = 竞态指纹）。
     // xchg 带内存操作数时隐含 lock，够用。
     _setlab(labs, code, llock)
-    _b(code, 0x4C)                         // mov r8, 1
-    _b(code, 0xC7)
-    _b(code, 0xC0)
-    _w32(code, 1)
+    // v4.291（P0）：**这里以前是一个编码 bug**。
+    //
+    // 手写 `4C C7 C0 imm32` 想表达 `mov r8, 1`，实际编码成 **`mov rax, 1`**：
+    // `C7 /0` 的 ModRM.reg 是 **opcode 扩展**（必须 0），REX.R=1 不会扩展它；
+    // r8 作为 `r/m` 目标需要 **REX.B**（0x49），不是 REX.R（0x4C）。
+    // 后果：自旋锁的 r8 **从未被初始化** —— 拿锁时 `xchg [lock], r8` 把
+    // **调用方残留的 r8** 写进锁，再 `test r8,r8` 判是否抢到。
+    // 若残留值恰好为 0：锁等于"没加锁" → 两个 worker 同时进 bump 分配器
+    // 临界区 → 分配块重叠 → IR/arena 被写脏（编译器崩 / **静默错产物**）。
+    // 这个缺陷对**所有 qlmc 产物**成立；只是 stage-1 编译器自己的分配器
+    // 由 stage-0 发射（正确），所以 P0 只在 stage-2/3 上表现为并行编译崩塌。
+    _mov_imm(code, R8, 1)                  // mov r8, 1（用统一助手，别再手写 REX）
+
     _b(code, 0x4C)                         // xchg [rip+bss+8], r8
     _b(code, 0x87)
     _b(code, 0x05)
