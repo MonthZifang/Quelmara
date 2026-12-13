@@ -17932,7 +17932,7 @@ fn _gen_join_elf(ctx: Ctx) {
 }
 
 /// v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）。bp 在 rcx。
-/// 为子线程 mmap THREAD_STACK_BYTES（8 MB）栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
+/// 为子线程 mmap THREAD_STACK_BYTES（16 MB）栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
 /// 子线程 pop 出 bp 后 call RT_SPAWN（通用入口），由 RT_SPAWN 置 done+exit(0)。
 fn _gen_spawn_elf_caller(ctx: Ctx) {
     let code: vec[int] = ctx.code
@@ -20567,7 +20567,7 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         let zz = _vnew(fc)
         fc.vty.set(zz, TY_INT)
         _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
-        // v4.323：第 2 个实参是 dwStackSize，**显式给 8 MB**（不能传 0，
+        // v4.323：第 2 个实参是 dwStackSize，**显式给 16 MB**（不能传 0，
         // 见 THREAD_STACK_BYTES 的注释）。其余 4 个实参继续用 zz=0。
         let ss = _vnew(fc)
         fc.vty.set(ss, TY_INT)

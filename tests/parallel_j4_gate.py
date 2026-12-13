@@ -123,10 +123,10 @@ def main(argv=None):
                     help="并行编译次数（默认 60；按 21%% 坏率算，抓到的概率 ≈ 100%%）")
     ap.add_argument("--threads", "-j", type=int, default=4, help="并行编译线程数（默认 4）")
     ap.add_argument("--target", default=None,
-                    help="显式目标（win/elf/...）。**Linux + wine 上要传 win**："
-                         "qlmc 的默认目标看宿主（Linux 默认 elf），不传就是在测 ELF 后端，"
-                         "而 `-j>1` 的产物确定性问题在 ELF 侧是**另一个未修缺陷**"
-                         "（见 docs/07-gaps.md §7.67）。CI 在 Windows 上默认 PE，可不传。")
+                    help="显式目标（win/elf/...）。不传就沿用 qlmc 自己的默认目标"
+                         "（Windows/wine 上是 PE，Linux 原生 ELF 上是 elf）。"
+                         "**要复现 CI 口径就传 `--target win`** —— 两侧后端的运行库不同，"
+                         "比产物字节必须在同一个后端上比。")
     args = ap.parse_args(argv)
 
     stage2 = args.stage2 if os.path.isabs(args.stage2) else os.path.join(ROOT, args.stage2)
