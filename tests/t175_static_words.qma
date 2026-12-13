@@ -48,7 +48,7 @@ fn main() {
     }
 
     // 5. 越界必须**编译期**报错（运行期会静默踩内存）
-    //    这里不写 static_word(64)，因为那会让整个夹具编译失败；
+    //    这里不写 static_word(128)，因为那会让整个夹具编译失败；
     //    由 tools/dev/check_static_words.py 与编译器共同把关。
 
     // 6. 槽位边界内仍可正常读写
@@ -57,9 +57,9 @@ fn main() {
         print("FAIL: static_word(0) 读写失败")
         return
     }
-    mem_store64(static_word(63), 0, 99)
-    if mem_load64(static_word(63), 0) != 99 {
-        print("FAIL: static_word(63) 读写失败（最后一个槽位）")
+    mem_store64(static_word(127), 0, 99)
+    if mem_load64(static_word(127), 0) != 99 {
+        print("FAIL: static_word(127) 读写失败（最后一个槽位）")
         return
     }
 
