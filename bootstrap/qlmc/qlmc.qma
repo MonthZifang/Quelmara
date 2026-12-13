@@ -4959,11 +4959,11 @@ fn _rex(code: vec[int], w: int, r: int, b: int) {
 
 // REX.W + REX.R(reg) + REX.B(rm) 组合：reg/rm 是 0-15
 fn _rex2(code: vec[int], w: int, reg: int, rm: int) {
-    let r = 0
+    let mut r = 0
     if reg >= 8 {
         r = 1
     }
-    let b = 0
+    let mut b = 0
     if rm >= 8 {
         b = 1
     }
@@ -7862,7 +7862,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         // 先试变量：**局部变量遮蔽同名函数**（词法作用域优先），所以
         // 变量路径必须在前。
         let fni0 = _fn_index(fc, nd.a)
-        let vi0 = -1
+        let mut vi0 = -1
         if fni0 >= 0 {
             vi0 = _try_var(fc, nd.a)
         }
@@ -11282,7 +11282,7 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
                 // **键用值编号**（v4.108）：`vn[a]`/`vn[b]` 而不是 `a`/`b`。
                 // 这样"同一个表达式、操作数是不同 vreg"也能认出来。
                 let va = vn.get(ins.a)
-                let vb = 0
+                let mut vb = 0
                 if ins.b > 0 && ins.b < len(vn) {
                     vb = vn.get(ins.b)
                 }
@@ -15112,7 +15112,7 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
     // 之后又重算了一遍 sign（`mov rdx,rcx; sar rdx,63`）。现在如果 `R11` 在这一点
     // 没被占，就把 sign 存在 R11 里 —— 省两条指令（`%` 18 → 15、`/` 15 → 12）。
     _to_reg(fc, RCX, ins.a)                    // rcx = x（一直保留，取模要用）
-    let useR11 = 0
+    let mut useR11 = 0
     if _reg_busy_at(fc, R11, i) == 0 {
         useR11 = 1
     }
@@ -17039,7 +17039,7 @@ fn _cmd_irdump(nodes: vec[Node], names: vec[str], fns: vec[Fn],
     let out = vec[int].new(2)
     out.push(0)
     out.push(0)
-    let want_fn = ""
+    let mut want_fn = ""
     if len(a) >= 3 {
         want_fn = a[2]
     }
@@ -28688,7 +28688,7 @@ _gen_memcmp(ctx)
         rdata_rva = TEXT_RVA + _align_up(len(code), SECT_ALIGN)
     }
     build_rdata(ctx, rdata_rva, iat)
-    let real_bss = 0
+    let mut real_bss = 0
     if tgt == 1 {
         real_bss = rdata_rva + len(rdata)
     } else {
