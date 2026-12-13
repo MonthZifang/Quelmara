@@ -6455,6 +6455,14 @@ fn _fc_reset(fc: FnCtx) {
     fc.vstart.clear()
     fc.vend.clear()
     fc.vpin.clear()
+    // v4.323（§7.65）：**`vdecl` 是唯一一张以前漏 clear 的 vreg 平行表**。
+    // `_vnew` 只 push（追加到旧长度的**末尾**），下标 `v` 处的旧值由
+    // `_new_var` 的 `set(v, ty)` 覆盖 —— 于是"用到的下标"碰巧总是对的，
+    // 但表的长度随函数数单调增长，且临时值的 `vdecl` 是上一函数的残留。
+    // 今天没有可见错误（读 `vdecl` 的地方 dst 都是变量），但这是同一类
+    // "跨函数复用没清干净"的隐患，一并收掉：清完之后 `vdecl` 与 `vloc`
+    // 逐下标严格同长。
+    fc.vdecl.clear()
     fc.vmap.clear()
     fc.vval.clear()
     fc.loops.clear()
@@ -6468,6 +6476,45 @@ fn _fc_reset(fc: FnCtx) {
     fc.vend.push(0)
     fc.vpin.push(0)
     fc.vdecl.push(TY_INT)
+    // v4.323（§7.65）：**微量计数器必须逐函数归零** —— 否则同源码的产物
+    // 会依赖"这个 worker 之前编过哪些函数"，也就是依赖 `-j`。
+    //
+    // 这一组都是"按需写、从不主动清"的单值计数器：
+    //   `C_SRET`     聚合返回的隐藏指针 vreg（只在"本函数返回聚合"时写）
+    //   `C_NXF`      已用掉的 XMM 变量寄存器数（只在分配 f64 变量时写）
+    //   `C_DEF`      defer 栈深度（只在有 defer 的块里写）
+    //   `C_NSAVED`   本函数 push 了几个 callee-saved（发射期才写）
+    //
+    // ## 为什么 `C_SRET` 是 §7.65 的真凶
+    //
+    // `_lower_fn` 只在 `_ty_is_agg(f.ret_t)` 时写 `C_SRET`（隐藏 sret 指针
+    // 那个 vreg），**别的时候一次都不写、也从不归零**。而 FnCtx 是"一个
+    // worker 建一次、之后每个函数 `_fc_reset` 复用"，于是上一个聚合返回
+    // 函数留下的 `C_SRET` 会漏进后面每一个函数。
+    //
+    // 这条脏数据只有两个读者，其中 `_temp_touched` 会把 `C_SRET` 那个
+    // vreg 标成"被用到"（`sv > 0 && sv < len(touched) → touched[sv] = 1`），
+    // 目的是让 sret 指针跨 `RETAGG`/`RETSRET` 活下来。一旦读到**上**个函数
+    // 的 sret vreg，本函数里那个编号的 vreg 就被凭空标活：
+    //   · 它进入 `_temp_start_order` 的分配序；
+    //   · `_alloc` 给它一个临时寄存器并被 `rend[]` 记成"占用到 en"；
+    //   · 于是**下一个真临时值**在 `rend[0] < st` 判定下拿不到 R8，退到 R9。
+    //
+    // 产物上就是 `lea r8,[rip+bss]` ↔ `lea r9,[rip+bss]` 及其后续整体对调
+    // （5 字节，大小不变、语义等价）。`-j1` 时一个 worker 编全部函数、
+    // 见得到前面所有聚合返回函数；`-j>=2` 时最后一个 worker 的区间
+    // （本树里是 317/476/555..634）里一个聚合返回函数都没有 → `C_SRET`
+    // 一直是 0。所以 `-j2`/`-j4`/`-j8` 彼此相同、只和 `-j1` 差。
+    // 复现定位：`_uses_free_now`（唯一受影响的函数），其 vreg 1 是被
+    // `_opt_strength` 折进 `add reg, 496` 的常量 `SW_USESFREE=62`，
+    // 区间 [0,4] 是**空的**，正常不该占寄存器。
+    //
+    // 修法：所有"跨函数复用"的状态在 `_fc_reset` 里全部归零。**判据是
+    // "它的值是否可能依赖本函数之外的东西"**，不是"现在有没有症状"。
+    _cell_set(fc, C_SRET, 0)
+    _cell_set(fc, C_NXF, 0)
+    _cell_set(fc, C_DEF, 0)
+    _cell_set(fc, C_NSAVED, 0)
     fc.cells.set(C_ST, 0)
     _cell_set(fc, C_FNUM_NF, 0)
     _cell_set(fc, C_FNUM_NC, 0)
@@ -29214,6 +29261,12 @@ fn _mod_index_of(name: str, mname: vec[str]) -> int {
 /// 编译期内建）。用固定的 4 条上限，`-j N` 仍然能覆盖。差异只出现在
 /// "没显式给 -j 且配置里改了 io_threads" 这一种情况，而**线程数不影响产物字节**
 /// （`-j1 == -jN` 由 tests/qlmc_test.py 钉住），所以只影响构建耗时、不影响正确性。
+///
+/// **v4.323 更正**：上面这行"线程数不影响产物字节"在 v4.322 之前是**错的** ——
+/// 实测 `-j1` 与 `-j>=2` 差 5 字节（`r8`↔`r9`），根因是 `_fc_reset` 漏清
+/// `C_SRET`（见 docs/07-gaps.md §7.65 与那里的长注释）。现在这条不变量
+/// 才真的成立，由 `tests/bootstrap_test.py [3]`（stage-2/3 都用 `-j auto`）
+/// 与 `tests/parallel_j4_gate.py` 的 `--self-compile` 模式钉住。
 fn _pick_threads(nfunc: int, want: int) -> int {
     let mut cores = 4
     if cores < 1 {
@@ -29238,6 +29291,17 @@ fn _pick_threads(nfunc: int, want: int) -> int {
         if nt < 1 {
             nt = 1
         }
+    }
+    // v4.323（§7.65 同类）：**`want` 也必须夹到 `MAX_THREADS`**。
+    // 以前只有 `cores` 被夹；显式 `-j 16` 能开出 16 个 worker，而编译缓冲区
+    // 是按 nt 均分的（`per = (ARENA_CAP - hdrbytes) / nt`，ARENA_CAP 是
+    // 编译期常量 4 MiB + 每个函数还要留 code+8*labs+24*fixes），16 份里每份
+    // ~254 KB 装不下某些 worker 的区间 → `_compile_range` 报"编译缓冲不够"
+    // 并 exit(2)。症状就是 **`-j16` 什么都不产出**（v4.305 记录，v4.323 修）。
+    // 夹到 MAX_THREADS 之后 `-j >= 8` 都按 8 条线程跑（分区更碎只会让每条
+    // 线程的缓冲区更小，本来就没收益）。
+    if nt > MAX_THREADS {
+        nt = MAX_THREADS
     }
     if nt > nfunc {
         nt = nfunc
