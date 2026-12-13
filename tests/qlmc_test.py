@@ -530,6 +530,16 @@ CASES = [
     # v4.254 侦察时"四格过"而今天能复现的原因；它是**既有缺陷**，不是回归。
     # 判据：四格 stdout + rc 逐字节一致。
     ("nested_spawn", "tests/selfhost/s97_nested_spawn.qma"),
+    # v4.301：`now_ns()` 的**纪元**。qlmc ELF 以前用"进程内首次调用"当 0 点
+    # （≈2ms），其余三格都是开机起算（≈1e12 ns）—— `now_ns() > 1e9` 在
+    # q-ELF 上是 false。修法：校准点 t0_ns 存 bss，快路径加回来。
+    # **必须是差分用例**：不崩不报错，只有逐字节/布尔比对能抓。
+    ("now_epoch", "tests/selfhost/s99_now_epoch.qma"),
+    # v4.301：`read_text` / `write_text` 失败的退出码。修前 qlmc PE 是
+    # 自定义 9/10、qlmc ELF 是静默 exit(1)，而 stage-0 统一「消息 + exit(1)」。
+    # 两条各一个夹具：fail-fast 会退出进程，两个失败点不能放同一程序。
+    ("read_text_fail", "tests/selfhost/s100_read_text_fail.qma"),
+    ("write_text_fail", "tests/selfhost/s101_write_text_fail.qma"),
 ]
 
 

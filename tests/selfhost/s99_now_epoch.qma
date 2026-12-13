@@ -1,0 +1,22 @@
+// s99_now_epoch —— v4.301：`now_ns()` 的**纪元**（四格必须一致）
+//
+// 修前 qlmc → ELF 的 `now_ns` 用 `rdtsc + 校准`、base = **进程内首次调用**，
+// 返回值 ≈ 2 ms；而 stage-0 PE/ELF（QPC / clock_gettime）与 qlmc PE（QPC）
+// 都是"开机起算" ≈ 1e12 ns 量级。同一句 `now_ns() > 1e9`：
+//   stage-0 PE/ELF = true、qlmc PE = true、**qlmc ELF = false**。
+//
+// 修法（v4.301）：校准阶段把 t0_ns（绝对单调纳秒）存进 bss，快路径返回
+// `t0_ns + (tsc-base)*scale>>32` —— 保 rdtsc 速度且与 stage-0 ELF 同纪元。
+//
+// 判据用 `> 1e9`（1 秒）而不是固定数值：只要求"不是进程内相对值"；
+// 另外钉住单调性与 sleep 差的量纲。
+fn main() {
+    print(now_ns() > 1000000000)        // 修前 q-ELF 这里是 false
+    let a = now_ns()
+    sleep_ms(50)
+    let b = now_ns()
+    print(b > a)                        // 单调
+    print(b - a > 40000000)             // ≥ 40 ms（ns）
+    print(b - a < 5000000000)           // < 5 s（量纲：ns 不是 µs）
+    print("ok")
+}
