@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=33
+direct=268 prereq=136 done=34
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 14 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 15 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **33** |
+| **合计** | | **404** | **268** | **136** | **34** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -298,7 +298,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B129 | B-diff | `tests/t26_select.qma`（57 行） | `python3 tools/dev/diff_sweep.py tests/t26_select.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2256（case_selfcheck，仅 stage-0） 等 6 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
 | B130 | B-diff | `tests/t28_toint.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t28_toint.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1727（case_selfcheck，仅 stage-0） 等 7 处 | — | S | ⬜ |
 | B131 | B-diff | `tests/t29_args.qma`（18 行） | `python3 tools/dev/diff_sweep.py tests/t29_args.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1732（stage-0 build） 等 3 处 | — | S | ⬜ |
-| B132 | B-diff | `tests/t3.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/t3.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B132 | B-diff | `tests/t3.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/t3.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（test/t3），已进 CASES（37684f9） | — | S | ✅ 37684f9 |
 | B133 | B-diff | `tests/t30_io.qma`（28 行） | `python3 tools/dev/diff_sweep.py tests/t30_io.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1766（stage-0 build）；平台标记：文件 I/O | PRE-B | S | ⬜ |
 | B134 | B-diff | `tests/t31_logic.qma`（56 行） | `python3 tools/dev/diff_sweep.py tests/t31_logic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1785（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
 | B135 | B-diff | `tests/t32_bits.qma`（54 行） | `python3 tools/dev/diff_sweep.py tests/t32_bits.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1788（case_selfcheck，仅 stage-0） | — | S | ⬜ |
