@@ -738,6 +738,16 @@ CASES = [
     # 必然假红；v5.28 给 stdout 判据加了时间戳归一化（`qlm_stdout_norm.py`），
     # 抹掉时间戳后两编译器仍逐字节一致（含 stderr 的 err-line 分流）。
     ("log_streams", "tests/log_streams.qma"),
+    # B015/B042：顶层 `test "..." {}` 块（SPEC §8）。v5.28 前 qlmc 直接报
+    # "顶层期望 fn / const / struct"；现在 token 层改写成函数 + 合成 main，
+    # 语义与 stage-0 `with_test_runner` 一致（依次调用、打印 `ok <名字>`、
+    # assert 失败 rc=1）。四格 PE/ELF 全一致后注册。
+    ("selftest", "tests/selftest.qma"),
+    ("doc", "tests/t119_doc.qma"),
+    # B016：`slice_of(数组)`（stage-0 有、qlmc 没有）。实现为**零拷贝**
+    # 完整切片视图，长度取编译期数组长度（不可能越界）；越界用例
+    # slice_bounds 走视图的运行期检查，rc=1 + 两侧同文诊断。
+    ("slice_bounds", "tests/slice_bounds.qma"),
 ]
 
 
