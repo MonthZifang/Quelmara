@@ -41,7 +41,9 @@ PLATFORM_SPECIFIC 同一条纪律）。
     里**的二元组、
   * `for j in ("1", "4")` 这种普通代码
 都会被当成用例 —— 实测凭空多出 `a` / `1` 两个幽灵 SKIP。同时块内**不是**
-二元组写法的行会打 WARN（那类用例会被静默漏掉）。
+`(名字, 路径[, qlmc 期望输出])` 写法的行会打 WARN（那类用例会被静默漏掉）。
+v4.325 起的第三项只给 qlmc-only 夹具用；ELF 差分仍只取前两项，两条都编不出
+ELF 的（`@ffi`）自然记 SKIP。
 
 用法：
   python tests/elf_diff.py                      # 全部（已知红仍计失败）
@@ -95,7 +97,8 @@ CASE_ENTRY = re.compile(r'\("([^"]+)",\s*"([^"]+)"(?:,\s*b"[^"]*")?\)')
 def cases():
     """从 `CASES = [...]` 块里抽 (名字, 相对路径)。
 
-    返回 (list, warnings)。warnings 里是"块内像用例、但不是二元组写法"的行 ——
+    返回 (list, warnings)。warnings 里是"块内像用例、但不是
+    `(名字, 路径[, qlmc 期望输出])` 写法"的行 ——
     那类条目会被静默漏掉，所以显式提示。
     """
     with open(os.path.join(ROOT, "tests", "qlmc_test.py"), encoding="utf-8") as f:
