@@ -175,6 +175,24 @@ hello, pie-a64 / bss0=0 / val=5 / data=7 / blr=1 / ok      rc=0
    常数时不变。所以 A1/A2 的回填循环删掉 `BASE` 是对的；只有 A3 的 bias 计算需要 `BASE`。
 3. 初始化例程用 `X19–X21`，**不要用 X18**：Android 上 X18 是 ShadowCallStack 保留寄存器。
 
+### (e) 反证：同一个旧产物「只改 e_type」要修 13 个点
+
+`docs/handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md`（脚本 `tools/dev/pie_probe.py`）
+用**二进制逐点改写**回答「只翻 e_type、代码不动会坏多少」：
+
+- 镜像里**静态 48 个**绝对地址窗口（全部 `movz+3×movk`）；另有 370 个普通常量
+  窗口长得一样，**不能无脑改**（没有节头/符号/重定位，定位本身就是难点）。
+- **执行路径上必须修 13 个**才会与 ET_EXEC 逐字节一致；其中用户代码只产生 2 个，
+  另外 11 个来自内联的运行库（`__alloc` / `__str_concat` / `__print_cstr`）。
+- **修到 12 个时 rc=0、stdout 只少一个换行**，strace 里
+  `write(1,0x402c45,1) = -1 errno=14 (Bad address)` —— 部分迁移会**静默错输出**，不崩。
+- `setarch -R` 把 bias 固定成非零 `0x7ffff7b73000`，仍在同址 SIGSEGV →
+  失败来自 **load bias 本身**，关 ASLR 不会"偶然能跑"。
+- 全量修 48 个后，5 个不同 bias 下输出与 ET_EXEC 逐字节一致。
+
+这条给落地加了一条硬要求：**验收不能只看 rc，必须 stdout 逐字节比对**
+（`tools/dev/pie_sweep.py` 就是这么判的）。
+
 ---
 
 ## 3. 工作量判定：**中等偏小（2–3 版）**
