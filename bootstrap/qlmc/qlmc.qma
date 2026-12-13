@@ -6104,7 +6104,11 @@ const RT_STRCMP = 36
 /// 与 `RT_ALLOC` 共用 bss+8 的自旋锁；空闲链表头放 bss 末尾的
 /// `FREE_CLASSES` 个 8 字节槽（`FREE_HEADS_OFF`）。
 const RT_FREE = 37
-const RT_COUNT = 38      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v4.306：**堆上限耗尽诊断**（gated：只有用过 heap_* 内建或 mem_free 的程序才发）。
+/// 消息与退出码**与 stage-0 完全一致**（`quelmara: heap_limit_mb exceeded (fail-fast)\n`，
+/// exit 1），这样四格夹具能钉住两侧行为。
+const RT_OOM = 38
+const RT_COUNT = 39      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -19227,6 +19231,13 @@ const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
 /// 一个只读的进程级标志用静态字最省。槽 62 在现有占用（0..11、58、63）之外。
 const SW_USESFREE = 62
 
+/// v4.306：`heap_set_limit_mb(n)` 的**运行时请求**（MB，0 = 未设置）。
+/// 程序可能在第一次分配之前调用它，所以先记账、由 `__alloc` 初始化时应用。
+const SW_HEAPSET = 60
+/// v4.306：预留量（MB，首次初始化后写入）。`heap_reserved_mb()` 读它；
+/// 运行期只能把 limit 调到**不超过**它（要更大预留必须重编译 `--heap-mb`）。
+const SW_HEAPRES = 61
+
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
     let lo = mem_load64(hdr, wid * 8)
@@ -20757,11 +20768,14 @@ fn _builtin_arity(bn: str) -> int {
     // 0 参（stage-0 也拒绝多余实参）
     if bn == "now_ns" || bn == "thread_yield" || bn == "udp_open" || bn == "udp_open6" || bn == "wall_ms" || bn == "cpu_aes" { return 0 }
     if bn == "cpu_pclmul" || bn == "target_arch" || bn == "target_os" { return 0 }
+    // v4.306：堆上限观测（0 参）
+    if bn == "heap_used" || bn == "heap_used_mb" || bn == "heap_limit_mb" || bn == "heap_reserved_mb" { return 0 }
     // 1 参
     if bn == "chr" || bn == "cstr" || bn == "eprint" || bn == "file_exists" || bn == "file_size" || bn == "fs_mkdir" { return 1 }
     if bn == "fs_remove" || bn == "mem_alloc" || bn == "mem_load_acq" || bn == "net_config" || bn == "read_text" || bn == "sleep_ms" { return 1 }
     if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
     if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
+    if bn == "heap_set_limit_mb" { return 1 }
     // 2 参
     if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
     if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
@@ -21621,6 +21635,25 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // stage-0 侧 v3.19 就有了，qlmc 一直缺 —— 本版补齐，**两侧语义一致**。
     if bn == "target_os" {
         return _bi_target_os(fc)
+    }
+    // v4.306：可配置堆上限 + 水位观测（**与 stage-0 同语义**，两侧都实现了；
+    // 差异由四格差分夹具钉住）。全部 inline IR：不发运行库、不加 IAT、
+    // 不动 bss 布局，所以没调用它们的程序机器码逐字节不变。
+    if bn == "heap_used" {
+        return _bi_heap_used(fc)
+    }
+    if bn == "heap_used_mb" {
+        return _bi_heap_used_mb(fc)
+    }
+    if bn == "heap_limit_mb" {
+        return _bi_heap_limit_mb(fc)
+    }
+    if bn == "heap_reserved_mb" {
+        return _bi_heap_reserved_mb(fc)
+    }
+    if bn == "heap_set_limit_mb" {
+        let nv = _lower_expr(fc, nd.b)
+        return _bi_heap_set_limit_mb(fc, nv)
     }
     // v3.38：mem_diff(p1, p2, n) -> int（首个不同字节的下标，全等返回 n）
     if bn == "mem_diff" {
@@ -24524,6 +24557,156 @@ fn _bi_target_os(fc: FnCtx) -> int {
     return d
 }
 
+/// v4.306：`heap_*` 内建共用的 bss 读（`d = [bss+off]`）。
+fn _bi_bss_word(fc: FnCtx, off: int) -> int {
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, a, 0, 0, off)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, a, 0, 0)
+    return d
+}
+
+/// v4.306：`[bss+off] = v`。
+fn _bi_bss_word_store(fc: FnCtx, off: int, v: int) {
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, a, 0, 0, off)
+    _ir_emit(fc, OP_STORE, 0, a, v, 8)
+}
+
+/// v4.306：`heap_used()` —— 已用字节数 = bump 游标 − 堆基址（首次分配前 0）。
+fn _bi_heap_used(fc: FnCtx) -> int {
+    let cur = _bi_bss_word(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SUB, d, cur, base, 0)
+    return d
+}
+
+/// v4.306：`heap_used_mb()` —— 已用 MB（向下取整）。
+fn _bi_heap_used_mb(fc: FnCtx) -> int {
+    let used = _bi_heap_used(fc)
+    let c20 = _const_v(fc, 20)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SHR, d, used, c20, 0)
+    return d
+}
+
+/// v4.306：`heap_limit_mb()` —— **当前生效**的上限（MB）。
+///
+/// 首次分配前 bss 还没初始化 → 返回编译期默认（`--heap-mb` / HEAP_SIZE）。
+fn _bi_heap_limit_mb(fc: FnCtx) -> int {
+    let zero = _const_v(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let lim = _bi_bss_word(fc, 24)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let ldef = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, base, zero, ldef)   // je base,0 → 未初始化
+    let e = _vnew(fc)
+    fc.vty.set(e, TY_INT)
+    _ir_emit(fc, OP_SUB, e, lim, base, 0)
+    let c20 = _const_v(fc, 20)
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_SHR, m, e, c20, 0)
+    _ir_emit(fc, OP_MOV, d, m, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldef)
+    let defmb = _const_v(fc, _heap_bytes() / 1048576)
+    _ir_emit(fc, OP_MOV, d, defmb, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
+/// v4.306：`heap_reserved_mb()` —— 编译期预留的总量（MB）。
+///
+/// 运行期 `heap_set_limit_mb` 只能把上限压到它以下；要更大预留必须重编译
+/// `--heap-mb`（这是"运行时调上限"的边界，文档里写明）。
+fn _bi_heap_reserved_mb(fc: FnCtx) -> int {
+    let zero = _const_v(fc, 0)
+    let res = _bi_bss_word(fc, STATICW_BSS_OFF + SW_HEAPRES * 8)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let luse = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x85, res, zero, luse)   // jne res,0 → 已写入
+    let defmb = _const_v(fc, _heap_bytes() / 1048576)
+    _ir_emit(fc, OP_MOV, d, defmb, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, luse)
+    _ir_emit(fc, OP_MOV, d, res, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
+/// v4.306：`heap_set_limit_mb(n)` —— 运行期把生效上限改成 n MB（返回实际生效值）。
+///
+/// 语义：
+///   * 未初始化（首次分配前）→ 只记进静态字 `SW_HEAPSET`，由 `__alloc`
+///     初始化时应用；
+///   * 已初始化 → 立刻改 bss+24（分配器的越界判据）；`n <= 0` = 恢复到预留量；
+///   * **clamp 到 `heap_reserved_mb()`**：运行期只能收紧、不能超出编译期预留。
+fn _bi_heap_set_limit_mb(fc: FnCtx, nv: int) -> int {
+    let off_set = STATICW_BSS_OFF + SW_HEAPSET * 8
+    let off_res = STATICW_BSS_OFF + SW_HEAPRES * 8
+    _bi_bss_word_store(fc, off_set, nv)
+    let zero = _const_v(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let lret = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    let lhave = _newlab(fc.labs)
+    let lclamp = _newlab(fc.labs)
+    let lapp = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, base, zero, lret)    // 未初始化：只记账
+    // res = SW_HEAPRES；若为 0 → 用 (lim-base)>>20 并写回
+    let res = _bi_bss_word(fc, off_res)
+    _ir_emit(fc, OP_JCMP, 0x85, res, zero, lhave)
+    let lim = _bi_bss_word(fc, 24)
+    let e = _vnew(fc)
+    fc.vty.set(e, TY_INT)
+    _ir_emit(fc, OP_SUB, e, lim, base, 0)
+    let c20 = _const_v(fc, 20)
+    let r2 = _vnew(fc)
+    fc.vty.set(r2, TY_INT)
+    _ir_emit(fc, OP_SHR, r2, e, c20, 0)
+    _bi_bss_word_store(fc, off_res, r2)
+    _ir_emit(fc, OP_MOV, res, r2, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lhave)
+    // app = nv；若 nv<=0 或 nv>res → app = res
+    let app = _vnew(fc)
+    fc.vty.set(app, TY_INT)
+    _ir_emit(fc, OP_JCMP, 0x8E, nv, zero, lclamp)    // jle nv,0
+    _ir_emit(fc, OP_JCMP, 0x8F, nv, res, lclamp)     // jg nv,res
+    _ir_emit(fc, OP_MOV, app, nv, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lapp)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lclamp)
+    _ir_emit(fc, OP_MOV, app, res, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lapp)
+    // newlim = base + app*1MB
+    let mb = _const_v(fc, 1048576)
+    let bytes = _vnew(fc)
+    fc.vty.set(bytes, TY_INT)
+    _ir_emit(fc, OP_MUL, bytes, app, mb, 0)
+    let nl = _vnew(fc)
+    fc.vty.set(nl, TY_INT)
+    _ir_emit(fc, OP_ADD, nl, base, bytes, 0)
+    _bi_bss_word_store(fc, 24, nl)
+    _ir_emit(fc, OP_MOV, d, app, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lret)
+    _ir_emit(fc, OP_MOV, d, nv, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
 /// v4.233：文件系统四内建的分派入口（`fs_mkdir` / `fs_remove` /
 /// `write_text` / `read_text`）。
 ///
@@ -26901,12 +27084,47 @@ fn _ast_uses_free(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
     return 0
 }
 
+/// v4.306：程序是否用过 `heap_*` 观测/调参内建。
+///
+/// 用途只有两个：
+///   ① 决定要不要发射 `RT_OOM`（堆上限耗尽诊断）与 allocator 的 init 夹取；
+///   ② 保持"没碰内存管理的程序机器码逐字节不变"。
+/// 用户自己定义了同名函数时那个名字不算（内建不参与）。
+fn _fn_named(fns: vec[Fn], names: vec[str], nm: str) -> int {
+    let mut i = 0
+    while i < len(fns) {
+        if names.get(fns.get(i).name) == nm {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn _ast_uses_heapcfg(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
+    let mut i = 0
+    while i < len(nodes) {
+        let nd = nodes.get(i)
+        if nd.op == E_CALL && nd.a > 0 && nd.a < len(names) {
+            let nm = names.get(nd.a)
+            let hit = nm == "heap_used" || nm == "heap_used_mb" ||
+                      nm == "heap_limit_mb" || nm == "heap_reserved_mb" ||
+                      nm == "heap_set_limit_mb"
+            if hit == 1 && _fn_named(fns, names, nm) == 0 {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 /// v4.305：lowering 期读"程序用过 mem_free"（main 在发射运行库前写好的静态字）。
 fn _uses_free_now() -> int {
     return mem_load64(static_word(SW_USESFREE), 0)
 }
 
-fn _gen_alloc(ctx: Ctx, with_free: int) {
+fn _gen_alloc(ctx: Ctx, with_free: int, heapcfg: int, with_oom: int) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_ALLOC, len(code))
@@ -27027,6 +27245,17 @@ fn _gen_alloc(ctx: Ctx, with_free: int) {
     let p9 = _jcc(code, 0x86)              // jbe .ok
     _addfix(ctx.fixes, p9, lok, 1)
     _setlab(labs, code, loom)
+    if with_oom == 1 {
+        // v4.306：带诊断地失败（消息+exit1，与 stage-0 一致）。
+        //
+        // **栈对齐**：`__alloc` 在 OOM 点 rsp ≡ 8（入口 8，无 push），直接
+        // `call` 会让被调方入口 ≡ 0 —— 而 RT_OOM 内部的 WriteFile 调用要求
+        // "call 那一刻 rsp ≡ 0"，于是整条链错位 8（实测 unhandled exception）。
+        // 先 `sub rsp,8` 把调用点的 rsp 抬到 ≡ 0，被调方入口就回到常规的 ≡ 8。
+        _sub_rsp(code, 8)
+        _call_rt(ctx, RT_OOM)
+        // 理论上不可达；保留原来的裸 exit 作为兜底。
+    }
     if ctx.target == 1 {
         // ELF：直接 exit_group(3)，不经过 IAT
         _mov_imm(code, RAX, 3)
@@ -27176,6 +27405,36 @@ fn _gen_alloc(ctx: Ctx, with_free: int) {
     let f8 = len(code)
     _w32(code, 0)
     _addfix(ctx.fixes, f8, 24, 4)
+    if heapcfg == 1 {
+        // v4.306：记录**预留量**（MB）—— `heap_reserved_mb()` 的运行时来源。
+        //
+        // **这一块只能用 R10/R11，绝不能用 RAX/RCX**：`.have` 路径把
+        // RAX 当"bump 游标（初始 = 堆基址）"、RCX 当"请求字节数"。
+        // 第一版在这里写了 `mov rax, heap_mb`，于是初始化后第一次分配
+        // 的游标变成 256（MB 数字）→ 堆被写坏（实测 page fault）。
+        _mov_imm(code, R11, _heap_bytes() / 1048576)
+        _store_bss(ctx, R11, STATICW_BSS_OFF + SW_HEAPRES * 8)
+        // 若程序在首次分配前调过 `heap_set_limit_mb(n)` → 现在应用：
+        //   req = SW_HEAPSET(MB)，夹到预留量，再写回 bss+24 = base + req*1MB。
+        _load_bss(ctx, R10, STATICW_BSS_OFF + SW_HEAPSET * 8)
+        _test_rr(code, R10, R10)
+        let lnoset = _newlab(labs)
+        let pn = _jcc(code, 0x84)          // jz → 没有请求
+        _addfix(ctx.fixes, pn, lnoset, 1)
+        _mov_imm(code, R11, _heap_bytes() / 1048576)
+        // cmp r10, r11；jbe .okc（req <= 预留量，保留 req）
+        _alu_rr(code, 0x39, R10, R11)
+        let lokc = _newlab(labs)
+        let pj = _jcc(code, 0x86)
+        _addfix(ctx.fixes, pj, lokc, 1)
+        _mov_rr(code, R10, R11)            // req = 预留量（clamp）
+        _setlab(labs, code, lokc)
+        _shl_imm(code, R10, 20)            // MB → bytes
+        _load_bss(ctx, R11, 16)            // 堆基址
+        _alu_rr(code, 0x01, R10, R11)      // req_bytes += base
+        _store_bss(ctx, R10, 24)           // 生效上限
+        _setlab(labs, code, lnoset)
+    }
     let p7 = _jmp(code)                    // jmp .have
     _addfix(ctx.fixes, p7, lhave, 1)
 }
@@ -27243,6 +27502,77 @@ fn _gen_free(ctx: Ctx) {
     _setlab(labs, code, ldone)
     _mov_imm(code, RAX, 0)
     _ret(code)
+}
+
+/// v4.306：**堆上限耗尽诊断**（RT_OOM，gated）。
+///
+/// 消息与退出码跟 stage-0 **逐字节一致**：
+///   `quelmara: heap_limit_mb exceeded (fail-fast)\n`，exit **1**
+/// （stage-0 的 `gid_oom` 写 46 字节 + `emit_exit(imm 1)`；见
+/// `tools/stage0/qlm_native.py` 的 `__alloc` OOM 路径）。两侧一致才能用
+/// 四格夹具把"超限行为"钉住（以前 qlmc 是**静默** ExitProcess(3)）。
+///
+/// **消息字节直接内联在 .text 里**（不发字符串表、不依赖 `strs` 下标）：
+/// 第一版用 `FK_STR` 引用 intern 串，但 `strs`/`strpos` 的预分配时机
+/// （`strpos` 在 main 里按"当时的 len(strs)+1"预分配）让运行期再 push 的
+/// 串下标不可靠 —— 实测打印出了相邻的格式化串 `%I64d`。
+/// 内联 + 手工算 rip 位移（`_patch32`）最省事，且与 `__alloc` 的发射顺序无关。
+fn _gen_oom(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_OOM, len(code))
+    let msg = "quelmara: heap_limit_mb exceeded (fail-fast)\n"
+    let mut nbytes = 0
+    while nbytes < len(msg) {
+        nbytes = nbytes + 1
+    }
+    // stage-0 的 `emit_write(f, 2, oom0, imm 46)` 把串尾的 NUL 也写出去（45+1），
+    // 这里同样写 `nbytes + 1` 并在 msg 后补一个 0，保证 stderr **逐字节**一致。
+    let nwrite = nbytes + 1
+    let lea_at = len(code)
+    if ctx.target == 1 {
+        _b(code, 0x56)                     // push rsi
+        _b(code, 0x57)                     // push rdi
+        _sub_rsp(code, 0x28)
+        let lea_pos = len(code)
+        _lea_rip(code, RSI, 0)             // disp 在 lea_pos+3，指令长 7
+        let disp_at = lea_pos + 3
+        _mov_imm(code, RDX, nwrite)
+        _mov_imm(code, RDI, 2)             // fd = stderr
+        _mov_imm(code, RAX, SYS_WRITE)
+        _syscall(code)
+        _add_rsp(code, 0x28)
+        _b(code, 0x5F)                     // pop rdi
+        _b(code, 0x5E)                     // pop rsi
+        _mov_imm(code, RAX, SYS_EXIT_GROUP)
+        _mov_imm(code, RDI, 1)             // exit code = 1（与 stage-0 一致）
+        _syscall(code)
+        let msg_at = len(code)
+        _bytes(code, msg)
+        _b(code, 0)
+        _patch32(code, disp_at, msg_at - (lea_pos + 7))
+        return
+    }
+    _sub_rsp(code, 0x68)
+    _mov_imm(code, RCX, -12)               // GetStdHandle(STD_ERROR_HANDLE)
+    let c1 = _call_rip(code)
+    _addfix(ctx.fixes, c1, I_GETSTD, 3)
+    _mov_rr(code, RCX, RAX)
+    let lea_pos = len(code)
+    _lea_rip(code, RDX, 0)
+    let disp_at = lea_pos + 3
+    _mov_imm(code, R8, nwrite)
+    _lea_rsp(code, R9, 0x20)               // &written（在影子空间里）
+    _mov_rsp_imm32(code, 0x20, 0)
+    let c2 = _call_rip(code)
+    _addfix(ctx.fixes, c2, I_WRITE, 3)
+    _mov_imm(code, RCX, 1)                 // ExitProcess(1)
+    let c3 = _call_rip(code)
+    _addfix(ctx.fixes, c3, I_EXIT, 3)
+    _ret(code)
+    let msg_at2 = len(code)
+    _bytes(code, msg)
+    _b(code, 0)
+    _patch32(code, disp_at, msg_at2 - (lea_pos + 7))
 }
 
 /// 入口：sub rsp,0x28 -> call main -> ExitProcess(rax)
@@ -28926,6 +29256,14 @@ fn main() {
     // 静态字 SW_USESFREE 供 lowering 期（worker 线程里）读，避免给 FnCtx 加字段。
     let uses_free = _ast_uses_free(nodes, names, fns)
     mem_store64(static_word(SW_USESFREE), 0, uses_free)
+    // v4.306：堆上限观测/调参内建的使用情况（决定 OOM 诊断与 init 夹取是否发射）。
+    let uses_heapcfg = _ast_uses_heapcfg(nodes, names, fns)
+    // OOM 诊断：与 stage-0 的 `gid_oom` **逐字节一致**（46 B 消息 + exit 1）。
+    // 消息字节由 `_gen_oom` 直接内联进 .text（不占字符串表下标）。
+    let mut with_oom = 0
+    if uses_free == 1 || uses_heapcfg == 1 {
+        with_oom = 1
+    }
     let mut bss_sz = BSS_SIZE
     if uses_free == 1 {
         bss_sz = BSS_SIZE + FREE_HEADS_BYTES
@@ -28961,7 +29299,10 @@ fn main() {
     }
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)
-    _gen_alloc(ctx, uses_free)
+    _gen_alloc(ctx, uses_free, uses_heapcfg, with_oom)
+    if with_oom == 1 {
+        _gen_oom(ctx)                        // v4.306：堆上限耗尽诊断（gated）
+    }
     if uses_free == 1 {
         _gen_free(ctx)                       // v4.305：尺寸类空闲链回收
     }
