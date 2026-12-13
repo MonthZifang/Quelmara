@@ -40,6 +40,9 @@ PY = sys.executable
 # `tests/qlm_diag_norm.py`，门禁与审计脚本共用同一份实现。
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from qlm_diag_norm import compare_diag, normalize_diag  # noqa: E402
+# v5.28（BACKLOG B009）：stdout 的**带日期 ISO 时间戳**归一化。只抹墙钟，
+# 不抹普通数字/路径（见 `tests/qlm_stdout_norm.py` 头的边界说明）。
+from qlm_stdout_norm import compare_stdout  # noqa: E402
 
 # Linux 上跑 qlmc 产出的 PE **必须显式走 wine**：binfmt_misc 的 `MZ`
 # handler 会把 argv[0] 重复塞进去，qlmc 于是把 `build` 当成源文件名，
@@ -725,6 +728,10 @@ CASES = [
     # 两条 s_* 夹具也只有 stage-0 轨道在跑；四格实测全一致后注册。
     ("lcg_branch", "tests/s_lcg_branch_sound.qma"),
     ("tail_ret0", "tests/s_tail_ret0.qma"),       # 尾调用返回 0 的 IR 形态
+    # B009：std/log 的通道分流。stdout 里带**墙钟 ISO 时间戳**，逐字节判据
+    # 必然假红；v5.28 给 stdout 判据加了时间戳归一化（`qlm_stdout_norm.py`），
+    # 抹掉时间戳后两编译器仍逐字节一致（含 stderr 的 err-line 分流）。
+    ("log_streams", "tests/log_streams.qma"),
 ]
 
 
@@ -2234,7 +2241,11 @@ def main():
         # v4.300：**加入 stderr 诊断判据**（归一化后比较，规则见
         # `tests/qlm_diag_norm.py`）。平台差异不进这里；已知真分叉走
         # `KNOWN_DIAG_DIFF` 棘轮。
-        out_same = a.stdout == b.stdout and a.returncode == b.returncode
+        # v5.28（B009）：stdout 判据前先抹"带日期的 ISO 时间戳"。输出带墙钟
+        # 的夹具（log_streams）两次运行必然不同字节，逐字节判据是**结构性
+        # 假红**；只抹时间戳，正文/数字/顺序仍逐字节比。
+        out_cmp = compare_stdout(a.stdout, b.stdout)
+        out_same = out_cmp != "diff" and a.returncode == b.returncode
         diag = compare_diag(a.stderr, b.stderr)
         if not out_same:
             bad(f"{name}: 输出不同 rc {a.returncode} vs {b.returncode}\n"
@@ -2252,6 +2263,8 @@ def main():
             bad(f"{name}: 登记在 KNOWN_DIAG_DIFF 但诊断已一致 —— 请删除该条目")
         else:
             tag = "" if diag == "same" else "（stderr 归一化后一致）"
+            if out_cmp == "ts_same":
+                tag = "（stdout 仅 ISO 时间戳不同，归一化后一致）" + tag
             ok(f"{name}: 与 stage-0 输出逐字节相同（{len(a.stdout)} 字节, "
                f"rc={a.returncode}）{tag}")
         if show_time:
