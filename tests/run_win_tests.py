@@ -1637,11 +1637,50 @@ def test_assert_msg_len():
         ok("assert 失败路径：消息长度 8..20 两侧一致（stdout 空、stderr 带换行）")
 
 
+def test_stack_reserve():
+    """PE 产物的 SizeOfStackReserve 必须与 stage-0 一致（16 MB，v4.292）。
+
+    stage-0 写 16 MB 的理由在 `tools/stage0/qlm_pe.py:424` 的注释里：
+    参考实现的帧比 qlmc 大，编译器自身的递归 lowering 超过 Windows 默认
+    1 MB 栈会 STACK_OVERFLOW；只留虚拟地址空间，commit 按需 4 KB。
+    qlmc 以前写 1 MB → 深递归程序在 qlmc 产物上更早栈溢出。
+
+    **为什么比对头而不是跑深递归**：Wine 并不按 PE 的 reserve 限制栈增长
+    （实测 1 MB 与 16 MB 产物在同一深度一起崩），所以运行时看不出来 ——
+    产物头是唯一可靠判据。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.isfile(qlmc) or exe_runner(qlmc) is None:
+        skip("PE 栈预留：qlmc.exe / wine 不可用")
+        return
+    tmp = os.path.join(ROOT, "build", "stack_reserve")
+    os.makedirs(tmp, exist_ok=True)
+    src = os.path.join(tmp, "s.qma")
+    with open(src, "w", encoding="utf-8") as fh:
+        fh.write('fn main() {\n    print("x")\n}\n')
+    s0 = os.path.join(tmp, "s_s0.exe")
+    build(src, s0)
+    q = os.path.join(tmp, "s_q.exe")
+    if not _build_with_qlmc(src, q):
+        bad("PE 栈预留：qlmc 编译失败")
+        return
+    r0, c0 = _pe_reserve(s0)
+    r1, c1 = _pe_reserve(q)
+    if r0 != r1 or c0 != c1:
+        bad(f"PE 栈预留两侧不同：stage-0 reserve=0x{r0:x} commit=0x{c0:x} / "
+            f"qlmc reserve=0x{r1:x} commit=0x{c1:x}")
+    elif r0 != 0x1000000:
+        bad(f"PE 栈预留不是 16 MB：reserve=0x{r0:x}")
+    else:
+        ok("PE 栈预留：两侧都是 16 MB（commit 4 KB）")
+
+
 def main():
     print("== [1] PE/COFF 结构（自研写出器，无 CRT） ==")
     out = os.path.join(ROOT, "build", "win_hello.exe")
     build(os.path.join(ROOT, "examples/hello.qma"), out)
     test_pe_structure(out)
+    test_stack_reserve()
 
     print("== [2] 基础语义 ==")
     if IS_WIN:

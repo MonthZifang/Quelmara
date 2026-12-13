@@ -509,6 +509,11 @@ CASES = [
     # 清 2n、`mem_copy` 在 n>=8 时多搬 n 字节（37 → 69，越界踩坏堆块）。
     # 本夹具逐字节钉边界（第 n 字节必须原样保留）。
     ("zero_copy_len", "tests/selfhost/s94_zero_copy_len.qma"),
+    # v4.292：PE 的 `SizeOfStackReserve` 从 1 MB 改成 16 MB（与 stage-0 对齐）。
+    # stage-0 写 16 MB 的理由见 `tools/stage0/qlm_pe.py:424`：参考实现帧更大，
+    # 编译器自身递归 lowering 超 1 MB 会 STACK_OVERFLOW。qlmc 产物以前只有 1 MB，
+    # 深递归程序在它上面更早栈溢出。夹具递归 10000 层并钉住求和。
+    ("deep_recursion", "tests/selfhost/s95_deep_recursion.qma"),
 ]
 
 
