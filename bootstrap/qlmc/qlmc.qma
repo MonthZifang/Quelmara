@@ -19159,6 +19159,31 @@ fn _emit_ir_case_retagg(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_jcmplen(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    // v2.53：`cmp r64, [base±8]` —— 省掉"先把长度装进寄存器"那一条。
+    if ins.dst < 0x80 || ins.dst > 0x8F {
+        eprint("qlmc: 内部错误：OP_JCMPV/STR 的条件码必须是 jcc（0x80..0x8F）")
+        _die(2)
+    }
+    _to_reg(fc, RAX, ins.a)
+    _to_reg(fc, RCX, ins.b)
+    let mut disp = 8
+    if op == OP_JCMPSTR {
+        disp = -8
+    }
+    _rex2(code, 1, RAX, RCX)
+    // **opcode 是 0x3B**（`cmp r64, r/m64`，算 reg - rm），不是 0x39
+    // （`cmp r/m64, r64`，算 rm - reg）。写成 0x39 就是 `cmp [rcx+8], rax`
+    // = 长度 - 下标，条件整个反过来 —— v2.53 第一版就是这样，表现是
+    // **在界内反而走 die 路径**（进程 exit 1）。
+    _b(code, 0x3B)                         // cmp rax, [rcx+disp8]
+    _modrm(code, 1, RAX, RCX)
+    _b(code, disp & 0xFF)
+    let p = _jcc(code, ins.dst)
+    _addfix(fc.fixes, p, ins.imm, FK_LAB)
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -19377,28 +19402,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_JCMPVLEN || op == OP_JCMPSTR {
-        // v2.53：`cmp r64, [base±8]` —— 省掉"先把长度装进寄存器"那一条。
-        if ins.dst < 0x80 || ins.dst > 0x8F {
-            eprint("qlmc: 内部错误：OP_JCMPV/STR 的条件码必须是 jcc（0x80..0x8F）")
-            _die(2)
-        }
-        _to_reg(fc, RAX, ins.a)
-        _to_reg(fc, RCX, ins.b)
-        let mut disp = 8
-        if op == OP_JCMPSTR {
-            disp = -8
-        }
-        _rex2(code, 1, RAX, RCX)
-        // **opcode 是 0x3B**（`cmp r64, r/m64`，算 reg - rm），不是 0x39
-        // （`cmp r/m64, r64`，算 rm - reg）。写成 0x39 就是 `cmp [rcx+8], rax`
-        // = 长度 - 下标，条件整个反过来 —— v2.53 第一版就是这样，表现是
-        // **在界内反而走 die 路径**（进程 exit 1）。
-        _b(code, 0x3B)                         // cmp rax, [rcx+disp8]
-        _modrm(code, 1, RAX, RCX)
-        _b(code, disp & 0xFF)
-        let p = _jcc(code, ins.dst)
-        _addfix(fc.fixes, p, ins.imm, FK_LAB)
-        return
+        return _emit_ir_case_jcmplen(fc, ins, code, op)
     }
     if op == OP_JCMPI {
         // 抽成独立函数：`_emit_ir` 的帧贴着 `SLOT_TEMP`(416) 上限，
