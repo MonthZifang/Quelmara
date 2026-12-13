@@ -156,7 +156,16 @@ def const_mul_chain(c, max_steps=6, max_frontier=8000):
     return result
 
 
-STACK_SZ = 512 * 1024          # clone() 工作线程栈
+STACK_SZ = 16 * 1024 * 1024    # 子线程栈（v4.323：512 KB/1 MB → 16 MB）
+# 为什么必须这么大、而且**必须显式传**（v4.323，§7.67）：
+#   * PE 侧 `CreateThread` 的 `dwStackSize` 以前传 0。Windows 上 0 = 用 PE 头里的
+#     `SizeOfStackReserve`（qlm_pe.py 写的是 16 MB），但 **wine 给 0 就是 1 MB**；
+#   * Linux/ELF 侧以前是 512 KB。
+# 结果：同一份编译器在 Linux/wine 上编大函数时 worker 线程撞栈溢出
+# （`err:virtual:virtual_setup_exception stack overflow`），线程直接死掉，
+# `_compile_range` 那一段函数体全没写进 hdr → 产物少 3 KB、静默错编
+# （实测 `parallel_j4_gate` 100 次里坏 7~29 次，而 Windows CI 一直绿）。
+# 显式给 16 MB 与 PE 头的 reserve 对齐；栈是按需提交/分页的，只占地址空间。
 CLONE_FLAGS = 0x511            # CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD（parfor，靠 wait4 回收）
 # v4.317：parfor 的两条**编译期拒绝**消息。
 #
@@ -2875,7 +2884,7 @@ class Lower:
             self.out.append(wrap)
             tid = fn.new_v()
             fn.emit("winapi", tid, "CreateThread",
-                    [("imm", 0), ("imm", 0), ("fnaddr", wrap.name),
+                    [("imm", 0), ("imm", STACK_SZ), ("fnaddr", wrap.name),
                      blk, ("imm", 0), ("imm", 0)])
         else:
             st = fn.new_v()
@@ -4458,7 +4467,7 @@ class Lower:
                 self.out.append(wrap)
                 tid = fn.new_v()
                 fn.emit("winapi", tid, "CreateThread",
-                        [("imm", 0), ("imm", 0), ("fnaddr", wrap.name),
+                        [("imm", 0), ("imm", STACK_SZ), ("fnaddr", wrap.name),
                          blk, ("imm", 0), ("imm", 0)])
             else:
                 st = fn.new_v()
@@ -6858,7 +6867,7 @@ class Lower:
                     fn.emit("bin", "add", ap, ap, ("imm", 32 * t))
                 h = fn.new_v()
                 fn.emit("winapi", h, "CreateThread",
-                        [("imm", 0), ("imm", 0), ("fnaddr", wrap.name), ap,
+                        [("imm", 0), ("imm", STACK_SZ), ("fnaddr", wrap.name), ap,
                          ("imm", 0), ("imm", 0)])
                 fn.emit("store", ("ga", handle_gid), ("imm", t), h)
             for t in range(T):

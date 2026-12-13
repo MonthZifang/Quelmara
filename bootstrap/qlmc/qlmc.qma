@@ -17932,7 +17932,7 @@ fn _gen_join_elf(ctx: Ctx) {
 }
 
 /// v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）。bp 在 rcx。
-/// 为子线程 mmap 1MB 栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
+/// 为子线程 mmap THREAD_STACK_BYTES（8 MB）栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
 /// 子线程 pop 出 bp 后 call RT_SPAWN（通用入口），由 RT_SPAWN 置 done+exit(0)。
 fn _gen_spawn_elf_caller(ctx: Ctx) {
     let code: vec[int] = ctx.code
@@ -17945,11 +17945,11 @@ fn _gen_spawn_elf_caller(ctx: Ctx) {
     _b(code, 0x48)                              // mov rbx, rcx（rbx = bp）
     _b(code, 0x89)
     _b(code, 0xCB)
-    // mmap(0, 0x100000, PROT_RW=3, MAP_PRIV|MAP_ANON=0x22, -1, 0)
+    // mmap(0, THREAD_STACK_BYTES, PROT_RW=3, MAP_PRIV|MAP_ANON=0x22, -1, 0)
     _b(code, 0x31)                              // xor edi, edi（addr=0）
     _b(code, 0xFF)
-    _b(code, 0xBE)                              // mov esi, 0x100000
-    _w32(code, 0x100000)
+    _b(code, 0xBE)                              // mov esi, THREAD_STACK_BYTES
+    _w32(code, THREAD_STACK_BYTES)
     _b(code, 0xBA)                              // mov edx, 3（PROT_READ|PROT_WRITE）
     _w32(code, 3)
     _b(code, 0x41)                              // mov r10d, 0x22
@@ -17968,10 +17968,10 @@ fn _gen_spawn_elf_caller(ctx: Ctx) {
     _b(code, 0x48)                              // mov rsi, rax（栈基址）
     _b(code, 0x89)
     _b(code, 0xC6)
-    _b(code, 0x48)                              // add rsi, 0x100000
+    _b(code, 0x48)                              // add rsi, THREAD_STACK_BYTES
     _b(code, 0x81)
     _b(code, 0xC6)
-    _w32(code, 0x100000)
+    _w32(code, THREAD_STACK_BYTES)
     _b(code, 0x48)                              // sub rsi, 8（child_rsp）
     _b(code, 0x83)
     _b(code, 0xEE)
@@ -19380,6 +19380,25 @@ fn _gen_memcmp(ctx: Ctx) {
 const HDR_BASE = 64
 const FN_HDR = 7
 const MAX_THREADS = 8
+/// 子线程栈**保留量**（v4.323）。16 MB，**与 PE 头里 `SizeOfStackReserve`
+/// 完全一致**（stage0 的 qlm_pe.py 也写 16 MB）；提交仍是按需分页，
+/// 放大只增加地址空间。
+///
+/// ## 为什么必须显式给，不能传 0
+///
+/// `spawn` / `thread_start` 以前把 `CreateThread` 的 `dwStackSize` 传 0。
+/// Windows 上这表示"用 PE 头里的 `SizeOfStackReserve`"（qlmc 产物是 16 MB），
+/// 但 **wine 的实现给 0 就是 1 MB** —— 于是同一份编译器，在 Linux/wine 上
+/// 编大函数时 worker 线程撞栈溢出：
+///
+///     err:virtual:virtual_setup_exception stack overflow 768 bytes ...
+///
+/// 线程直接死掉，`_compile_range` 的那段函数体全部没写进 hdr → 产物比正常
+/// 小 3 KB、**静默错编**（`parallel_j4_gate` 在 wine 上 100 次里坏 7~29 次，
+/// 而 Windows CI 一直绿 —— 因为它用 16 MB）。见 docs/07-gaps.md §7.67。
+///
+/// 显式给 16 MB 之后两条平台一致，不再依赖"0 是什么意思"。
+const THREAD_STACK_BYTES = 0x1000000
 // 并行编译的工作区大小（每个线程 per = (ARENA_CAP - 头)/nt 字节）。
 // **别开太大**：它是从堆里 mem_alloc 的，而堆是 BSS_SIZE。v2.35 实测：
 // 16 MB 的 arena 让 stage-2 编自己时堆游标冲到 31.7 MB / 32 MB（耗尽 → AV）。
@@ -20548,6 +20567,11 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         let zz = _vnew(fc)
         fc.vty.set(zz, TY_INT)
         _ir_emit(fc, OP_CONST, zz, 0, 0, 0)
+        // v4.323：第 2 个实参是 dwStackSize，**显式给 8 MB**（不能传 0，
+        // 见 THREAD_STACK_BYTES 的注释）。其余 4 个实参继续用 zz=0。
+        let ss = _vnew(fc)
+        fc.vty.set(ss, TY_INT)
+        _ir_emit(fc, OP_CONST, ss, 0, 0, THREAD_STACK_BYTES)
         // v4.255 修：**必须走 `_emit_call_args` / `_emit_call_free`**。
         //
         // 这里原来直接把 6 个 `OP_ARG` 摊开发出去 —— 在 ELF 目标上永远
@@ -20569,7 +20593,7 @@ fn _emit_spawn_call(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         // 对的 —— 它们都用 `_emit_call_args`。这一个漏了。
         let cargs = vec[int].new(6)
         cargs.push(zz)
-        cargs.push(zz)
+        cargs.push(ss)
         cargs.push(entry)
         cargs.push(bp)
         cargs.push(zz)
@@ -20716,9 +20740,11 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
     let z1 = _vnew(fc)
     fc.vty.set(z1, TY_INT)
     _ir_emit(fc, OP_CONST, z1, 0, 0, 0)
+    // v4.323：**dwStackSize 必须显式给**，不能传 0（见 THREAD_STACK_BYTES 注释：
+    // Windows 上 0 = PE 头的 16 MB，wine 上 0 = 1 MB → worker 栈溢出、静默错编）。
     let z2 = _vnew(fc)
     fc.vty.set(z2, TY_INT)
-    _ir_emit(fc, OP_CONST, z2, 0, 0, 0)
+    _ir_emit(fc, OP_CONST, z2, 0, 0, THREAD_STACK_BYTES)
     let z3 = _vnew(fc)
     fc.vty.set(z3, TY_INT)
     _ir_emit(fc, OP_CONST, z3, 0, 0, 0)
@@ -23675,9 +23701,11 @@ fn _bi_thread_start(fc: FnCtx, fv: int, av: int) -> int {
     let z1 = _vnew(fc)
     fc.vty.set(z1, TY_INT)
     _ir_emit(fc, OP_CONST, z1, 0, 0, 0)
+    // v4.323：**dwStackSize 必须显式给**，不能传 0（见 THREAD_STACK_BYTES 注释：
+    // Windows 上 0 = PE 头的 16 MB，wine 上 0 = 1 MB → worker 栈溢出、静默错编）。
     let z2 = _vnew(fc)
     fc.vty.set(z2, TY_INT)
-    _ir_emit(fc, OP_CONST, z2, 0, 0, 0)
+    _ir_emit(fc, OP_CONST, z2, 0, 0, THREAD_STACK_BYTES)
     let z3 = _vnew(fc)
     fc.vty.set(z3, TY_INT)
     _ir_emit(fc, OP_CONST, z3, 0, 0, 0)
