@@ -357,7 +357,11 @@ def case_opt_check():
     * `tests/selfhost/s93_opt_copy_use.qma` —— 拷贝链 / 分支 / f64 双消费；
     * `tests/t44_str.qma` —— `_opt_copy` 命中密集的大函数（1103 次命中里的大头）。
 
-    自检模式会强制 `-j1`（并行 worker 下自检不稳定，见 v4.287 CHANGELOG）。
+    自检模式**不再强制 `-j1`**（v4.302）。v4.287 当初强制单线程是因为
+    `-j>1` 下自检偶发计数/内部状态异常；v4.302 复核确认真因是 v4.289 登记、
+    v4.291 修复的并行分配器 P0（`_gen_alloc` 把 `mov r8,1` 编成 `mov rax,1`）。
+    P0 修好后 `--check-opt -j4` 连跑 60 次稳定，所以自检也覆盖并行路径；
+    需要单线程时调用方自己传 `-j1`。
     """
     qlmc = os.path.join(ROOT, "build", "qlmc.exe")
     if not os.path.isfile(qlmc):

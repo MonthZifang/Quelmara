@@ -595,15 +595,11 @@ CASES = [
 #
 # 判据是棘轮：条目还在却已经不分叉 → 门禁直接红，强制删除过期条目。
 # **平台差异不要登记在这里**（那属于平台允许清单，不是"两个编译器分叉"）。
-# 当前唯一一条 = v4.299 审计的 §7.52：qlmc 的 args() 返回 vec[str]、
-# stage-0 返回 []str，越界消息因此不同。修完 §7.52 后请删除本条。
-KNOWN_DIAG_DIFF = {
-    "rt_elf": (
-        "§7.52：qlmc args() 返回 vec[str] / stage-0 返回 []str → 越界消息"
-        "（vec index out of bounds vs index out of bounds）。"
-        "属真分叉，待把 qlmc 的 args() 改成 slice 后删除本条目。"
-    ),
-}
+#
+# v4.302：**已清空** —— 最后一条 `rt_elf`（§7.52：qlmc 的 args() 返回
+# `vec[str]`、stage-0 返回 `[]str`，越界消息不同）已随 qlmc 的 args()
+# 改成 slice 而消失。机制保留给将来：新增条目必须写清原因，修好后必须删除。
+KNOWN_DIAG_DIFF = {}
 
 
 npass = 0
