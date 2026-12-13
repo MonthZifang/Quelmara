@@ -8,7 +8,7 @@ fn main() {
     let x = mem_load64(a, 1)
     let b = mem_alloc(64)
     mem_store64(b, 0, 999)
-    let bad = 0
+    let mut bad = 0
     if x != 222 { bad = bad + 1 }
     if mem_load64(a, 1) != 222 { bad = bad + 1 }
     if mem_load64(a, 0) != 111 { bad = bad + 1 }

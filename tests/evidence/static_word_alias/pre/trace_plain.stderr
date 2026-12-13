@@ -1,0 +1,38 @@
+[trace] compile_range wid=0
+[trace]   lo=0
+[trace]   hi=2
+[trace]   new_fc ok
+[trace]   fn idx=0
+[trace]     reset ok
+[trace]     lower ok, ir==13
+[trace]     opt: cse ir==13
+[trace]     opt: copy ir==13
+[trace]     opt: copyf64 ir==13
+[trace]     opt: fuse ir==13
+[trace]     opt: dce ir==13
+[trace]     opt: ej1 ir==13
+[trace]     opt: modind ir==13
+[trace]     opt: flagloop ir==13
+[trace]     opt: licm ir==13
+[trace]     opt: loadhoist ir==13
+[trace]     opt ok, ir==13
+[trace]     alloc ok
+[trace] emit_fn vregs=6
+[trace]     emit ok
+[trace]   fn idx=1
+[trace]     reset ok
+[trace]     lower ok, ir==9
+[trace]     opt: cse ir==9
+[trace]     opt: copy ir==9
+[trace]     opt: copyf64 ir==9
+[trace]     opt: fuse ir==9
+[trace]     opt: dce ir==9
+[trace]     opt: ej1 ir==9
+[trace]     opt: modind ir==9
+[trace]     opt: flagloop ir==9
+[trace]     opt: licm ir==9
+[trace]     opt: loadhoist ir==9
+[trace]     opt ok, ir==9
+[trace]     alloc ok
+[trace] emit_fn vregs=5
+[trace]     emit ok

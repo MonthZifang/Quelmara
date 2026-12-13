@@ -1,0 +1,14 @@
+// 症状 1（--trace 被吃掉）：**只要源码里有 1 个泛型模板**，`_gt_add` 在
+// parse 期写 static_word 槽 8..11，其中槽 10 = SW_TRACE 被写成模板的
+// tok_hi（远大于 1），于是 lowering 期 `_trace_on() == 1` 永远不成立，
+// `[trace]` 一行都不打。对照组 prog_plain_trace.qma 没有泛型，trace 正常。
+module sw_ev_trace
+
+fn pick[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    print(pick(3, 7))
+}

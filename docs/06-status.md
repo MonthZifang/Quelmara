@@ -10367,3 +10367,143 @@ error: line 3: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `
 > **凡是"整体判断"（"是零"、"都不是"、"全是 X"），都该拆成逐项实测。**
 > 这次拆开之后，问题从"要重写 ABI"缩到"补 f64 寄存器类 + 加契约"，
 > **工作量从"15–26 人日"降到"10–20 人日"，而且否决了一条会踩性能回归的路。**
+
+---
+
+## ⚠️ v5.0 的更正（v5.6 记）：**类型系统只在 qlmc 侧实现，stage-0 侧没做**
+
+**核实结果（v5.6 实测）**：
+
+| | `let x = 1  x = 2  print(x)` |
+|---|---|
+| **stage-0** | **编过，rc=0，打印 2** ❌ |
+| **qlmc** | `error: line 1: 不可变绑定 x 不能重新赋值（若需重绑定请写成 'let mut x'）` ✅ |
+
+### 原因
+
+v5.0 的计划是六步：`① qlmc 自身 8 处补 mut → ② vmut + _check_immutable → ③ std 22 处 →
+④ stage-0 同款 → ⑤ tests/bench → ⑥ 夹具`。
+
+**实际只做了 ①②③。④（stage-0 同款）和 ⑤ 从未执行**，而 v5.0 的 CHANGELOG 写法让人以为两侧都做了。
+
+### 为什么这是严重问题
+
+1. **它重新制造了一个分叉** —— 正是阶段一用 47 个版本消除的东西。
+   v5.0 之前的"分叉"是"两侧都不检查"（一致），v5.0 之后变成"一侧检查一侧不检查"（**不一致**）。
+2. **它违反了我自己立的规矩**："只改一侧 = 制造新分叉"。
+3. **它是合并时没有验证导致的** —— 我合 v5.0 时只看了 `qlmc_test` / `bootstrap` 全绿，
+   **没有单独验证"stage-0 是否也拒绝"**。而 `qlmc_test` 是**差分夹具**，
+   如果夹具里没有"`let` 重绑定必须被拒"这一条，它就不会红。
+
+### 教训
+
+**"两侧都得对"这个规矩，需要一条专门的门禁来强制** ——
+差分夹具只能发现"两侧行为不同"，发现不了"两侧都错"或"只有一侧被修"。
+
+> 应该在 `check_bad` 或 `qlmc_test` 里有一条**"两侧都必须拒绝"的负向断言**，
+> 对每一条新加的语言级检查都补一条。**没有这条，"两侧都做"只是口号。**
+
+**状态：v5.6 已实现**（原先写的是"已登记，待实现"）。落地位置与证据见下一节。
+
+---
+
+# v5.6 — `let` 不可变检查两侧收口（含"两侧都拒绝"门禁）
+
+## 1. 改前 vs 改后（同一份源码）
+
+```qma
+fn main() { let x = 1  x = 2  print(x) }
+```
+
+| | rc | 行为 |
+|---|---|---|
+| **stage-0 @ `180fb06`**（改前） | **0** | 编过，**运行打印 `2`**（repro 实测） |
+| **stage-0 @ v5.6**（改后） | **1** | `[qlm] 编译错误：line 5: 不可变绑定 x 不能重新赋值（若需重绑定请写成 \`let mut x\`）` |
+| **qlmc** | **2** | `error: line 5: 不可变绑定 x …`（去前缀后与上面**逐字相同**） |
+
+stage-0 侧的实现是解析期的独立类 `_ImmutCheck`（`tools/stage0/qlm.py`），
+不在 `parse_stmt` 里塞局部状态。**作用域语义照抄 qlmc 而不是"直觉的块作用域"**：
+qlmc 的 `vmap` 是**函数级**、不随块弹出，所以
+
+```qma
+let mut x = 1
+if true { let x = 5 }   // 覆盖函数级 x
+x = 7                   // qlmc 解析到内层不可变 x → 拒绝
+```
+
+按块作用域写会放行，与 qlmc 分叉（v5.6 实测过，`tests/bad/let_rebind_shadow.qma` 钉住）。
+
+## 2. 8 个文件 / 37 个赋值点 → 只有 10 个声明位
+
+37 是**赋值点**数，不是 `let` 个数：一个 `let mut` 覆盖它名下所有重绑定。
+`tests/t158_chunk.qma` 占了 24 个赋值点，但**这 24 处是同一形状**——
+同一个变量 `n`（chunk 长度）被反复"重新搬入一段新的分块流再重扫"：
+
+```qma
+let mut n = load(buf, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+...
+n = load(buf, "3;ext=1;x\r\nabc\r\n0\r\n\r\n")   // 同一个 n，24 次
+n = put(buf, n, "2\r\nhi\r\n0\r\n\r\n")
+```
+
+所以一个 `let mut` 就够了。**"24 处"不等于"24 个缺陷"**：真正要看的是
+"几个声明位"，逐个文件是 `t158 1 / t171 3 / two_allocs 1 / t126 1 / t79 1 /
+b73 1 / hello 1 / ws_core 1`。
+
+## 3. 产物 md5：`mut` 位不进代码生成
+
+同一份源码 `let` → `let mut` 各编一遍逐字节比（顺序敏感，8 个文件逐个比）：
+
+| 文件 | 类型 | 结果 |
+|---|---|---|
+| `bench/speed/quelmara/b73_graph_bfs.qma` | 可执行 | **md5 相同** `2baa1768…` |
+| `tests/rt/two_allocs_slot_clobber.qma` | 可执行 | **md5 相同** `62ff7ce9…` |
+| `tests/t126_closure.qma` | 可执行 | **md5 相同** `07d66563…` |
+| `tests/t158_chunk.qma` | 可执行 | **md5 相同** `8320c284…` |
+| `tests/t79_sse.qma` | 可执行 | **md5 相同** `80eb5665…` |
+| `tests/t171_syscall.qma` | 可执行（native） | **md5 相同** `4c670fbf…` |
+| `fixtures/qpm-demo/hello.qma` | **库** `--lib` | 仅 `meta` 段变；`globals` 段 sha 相同 |
+| `fixtures/srcproj/src/lib/ws/ws_core.qma` | **库** `--lib` | 同上 |
+
+关键细节：6 个**可执行**产物逐字节全同；两个**库**产物（`.qla`，`QLA1` + JSON 头）
+只有 `meta` 段不同，`globals` 段 sha 完全一致。`meta` 是**源码敏感**的元数据，
+不是代码——判据是：在源文件末尾**只加一行注释**，`meta` 段同样变
+（产物 32020 → 32036 字节）。所以库产物的差异来自"源码文本元数据"，
+**不是 `mut` 位进了 codegen**。
+
+## 4. 门禁：`NEGATIVE_BOTH_SIDES` + `check_bad` 三条不变量
+
+两道门，缺一不可：
+
+**(a) `tests/qlmc_test.py` 的 `NEGATIVE_BOTH_SIDES`** —— 表驱动，每条钉死
+`(夹具, stage-0 rc, qlmc rc, 期望正文)`。现状 4 条：
+`let_rebind` / `let_rebind_compound` / `let_rebind_defer` / `let_rebind_shadow`。
+另有正向对照 `ok_let_immutable_shapes.qma`，锁"不许误伤"合法写法
+（`let mut` / 形参 / 循环变量 / 字段写 / 下标写 / 闭包内局部 / 函数级遮蔽）。
+
+**(b) `tools/dev/check_bad.py` 升级成"两侧都拒绝"** —— 这是 v5.6 的重点。
+之前它**只调用 stage-0**，所以它证明的是"stage-0 拒绝"而不是"两侧都拒绝"；
+而 (a) 是手工名单，没人强制补行。现在对每个夹具跑两个编译器，按三条不变量判红：
+
+1. 两侧都拒绝且**正文逐字相同** → 必须登记进 `NEGATIVE_BOTH_SIDES`（不登记就红）。
+   这是"每加一条语言级检查都必须补一条"的**强制点**。
+2. 只有**一侧**拒绝 → 必须在 `SINGLE_SIDE_KNOWN` 里声明并注明原因。
+3. 棘轮：声明/登记失效即红（两侧都能编过、两侧都拒绝了、正文已分叉）。
+
+自测（构造用例）已确认该红必红：未登记→红 / 单侧未声明→红 / 两侧都编过→红 /
+正确登记→绿 / 登记后正文分叉→红 / 声明后两侧都拒绝→红。
+
+## 5. 副作用：查出 12 条**反向**分叉（不在本版修）
+
+跑两侧门禁时发现 82 个负向夹具里，**12 个只有 stage-0 拒绝、qlmc 接受**：
+
+`bound_body_exceed` `bound_enum_eq` `bound_struct_ord` `bound_unknown`
+`ffi_str_param` `ffi_struct_param` `modver_major` `modver_nodecl`
+`pub_hidden` `neg_str` `nonexhaustive` `wildfirst`
+
+判据是**源码级**而不是"二进制过期"：`bootstrap/qlmc/qlmc.qma` 里
+grep「不穷尽」「通配臂」「未知约束」「FFI 只接受」**全部 0 命中**。
+
+这是 v5.0 那个分叉的**镜像**（那次是 qlmc 有、stage-0 没有；这次是 stage-0 有、
+qlmc 没有），按规矩记进 `SINGLE_SIDE_KNOWN` 而不是静默通过。**修它们不属于本线**，
+但从此每次跑 `check_bad` 都会把它们摆出来。

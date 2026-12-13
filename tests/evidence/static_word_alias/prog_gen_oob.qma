@@ -1,0 +1,15 @@
+// 症状 3（最严重，安全性）：泛型模板第 0 项的 tok_lo 写进槽 9 =
+// SW_NOBOUNDS。`_no_bounds() == 0` 是"要发边界检查"的唯一条件，槽 9 变成
+// 非零 ⇒ str 下标的 fail-fast 整段被跳过 ⇒ s[9] 静默读越界字节，rc=0。
+module sw_ev_oob
+
+fn pick[T](a: T, b: T) -> T {
+    if a < b { return a }
+    return b
+}
+
+fn main() {
+    let s = "abc"
+    print(s[1])
+    print(s[9])
+}

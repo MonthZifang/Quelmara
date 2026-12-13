@@ -64,6 +64,27 @@ QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 SRC_QLMC = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
 BUILD = os.path.join(ROOT, "build")
 
+# v5.7：**回调夹具 stdout 的大整数门禁**。
+#
+# 回调夹具的判据只允许"语义值"（0/1/123/456/789 这种）。句柄号、指针、
+# 未初始化堆内存的特征都是**大整数**；真 Windows 上 `TimerOrWaitFired` 的
+# 高 56 位未定义，s113/s114 曾把整个 RDX 原样打印成 11696336896 /
+# 11701381633 —— wine 上高位数碰巧是 0，所以本机三次全绿、CI 才红。
+# 这条门禁不看"期望值写没写对"，只看 stdout 里有没有大整数：夹具一写错
+# （窄形参写错 / 漏初始化 / 读错槽）就立刻红，不再等某台机器的寄存器残值。
+CB_STDOUT_MAX_ABS = 1024
+_CB_STDOUT_INT_RE = re.compile(rb"-?\d+")
+
+
+def cb_stdout_big_ints(out):
+    """回调夹具 stdout 里绝对值 > CB_STDOUT_MAX_ABS 的整数。
+
+    用绝对值而不是只抓正数：未定义位若被符号扩展，会打印成同样大的负数。
+    """
+    vals = [int(m.group()) for m in _CB_STDOUT_INT_RE.finditer(out)]
+    return [v for v in vals if abs(v) > CB_STDOUT_MAX_ABS]
+
+
 # v4.123：这里曾经有一个 EXPECTED_OUTPUTS 逃生口，用来把 `unsigned_scope`
 # 的期望值钉成手写的 C 语义——因为 stage-0 当时在那种控制流形状上算错。
 # 那是**拿测试绕过被测 bug**：只要被测编译器一直错，测试就一直绿。
@@ -614,6 +635,13 @@ CASES = [
     #   109：1 参线程回调 → `1 / 0 / 123 / 1`
     #   110：2 参等待回调 → `1 / 1 / 1 / 789 / 0`（fired=0 表示等到对象）
     #   111：7 参出向 + 2 参定时器回调 → `1 / 1 / 456 / 1`（fired=1 表示定时器）
+    #
+    # v5.7：s113/s114 的 `fired` 形参声明成 **u8**（TimerOrWaitFired 是
+    # **1 字节 BOOLEAN**）：Win64 只保证实参寄存器低 8 位；真 Windows 上 RDX
+    # 高 56 位是堆指针（CI 实得 11696336896 / 11701381633），wine 上碰巧是 0。
+    # qlmc 的窄形参在入口 OP_TRUNC，把高位丢掉；另：p[8] 初值 -1 区分
+    # "回调没跑"，0/1 才是触发语义；下面的 `cb_stdout_big_ints` 门禁钉住
+    # "stdout 不许出现大整数"。
     ("cb_thread", "tests/selfhost/s112_cb_thread.qma", b"1\n0\n123\n1\n"),
     ("cb_wait", "tests/selfhost/s113_cb_wait.qma", b"1\n1\n1\n789\n0\n"),
     ("cb_timer", "tests/selfhost/s114_cb_timer.qma", b"1\n1\n456\n1\n"),
@@ -662,6 +690,16 @@ CASES = [
     # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
     # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
     ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
+    # v5.4（P0，**永久回归**）：**static_word 槽位别名** —— 源码里只要有
+    # 1 个泛型模板，qlmc 就静默关掉 str 下标的越界检查。根因见 s109 头部：
+    # 64 槽时代 `SW_GT_BASE = 8` 的模板表前 4 个槽正好是 `SW_HEAPMB=8` /
+    # `SW_NOBOUNDS=9` / `SW_TRACE=10` / `SW_LOOPALIGN=11`；`_gt_add` 在
+    # parse 期覆盖它们，lowering 期 `_no_bounds()` 读到的就不再是 0。
+    # v5.4 的 CHANGELOG 记了改前实测，但**没有夹具**钉住它 —— 本条补上。
+    # 改前：qlmc rc=0（静默打印越界字节），stage-0 rc=1 + 诊断。
+    # **必须是差分用例**：越界字节随串池布局变（实测 52），判据只能是
+    # rc=1 + `index out of bounds` 诊断。
+    ("gen_oob", "tests/selfhost/s109_gen_oob.qma"),
 ]
 
 
@@ -674,6 +712,32 @@ CASES = [
 # `vec[str]`、stage-0 返回 `[]str`，越界消息不同）已随 qlmc 的 args()
 # 改成 slice 而消失。机制保留给将来：新增条目必须写清原因，修好后必须删除。
 KNOWN_DIAG_DIFF = {}
+
+
+# v5.6：**每一条新增的语言级检查，都必须有一条“两侧都拒绝”的断言。**
+#
+# 为什么单独建表：差分夹具（CASES）只能发现“两侧行为不同”，发现不了
+# “两侧都错”或“只有一侧被修”。v5.0 的 `let` 不可变检查就是这么漏的——
+# qlmc 侧做了、stage-0 侧没做，而当时没有任何门禁要求“两侧都拒绝”，
+# 于是在 v5.0 之后重新制造了一个分叉。以后新增语言级拒绝，都在这里
+# 追加一行；判据固定为：
+#   * stage-0 rc=1（CLI 的 SyntaxError 惯例）
+#   * qlmc    rc=2（qlmc 编译期错误惯例）
+#   * 去掉 CLI 前缀后的消息体**逐字节相同**（含 `line N:`）
+# 最后一项是 (相对仓库根的源码, stage0_rc, qlmc_rc, 期望正文)。
+NEGATIVE_BOTH_SIDES = [
+    ("let_rebind", "tests/bad/let_rebind.qma", 1, 2,
+     "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    ("let_rebind_compound", "tests/bad/let_rebind_compound.qma", 1, 2,
+     "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    ("let_rebind_defer", "tests/bad/let_rebind_defer.qma", 1, 2,
+     "line 8: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    # 这条锁的是 qlmc 的**函数级绑定**语义（vmap 不随块弹出）：
+    # 内层 `let x` 在块结束后仍覆盖外层 `let mut x`，所以 `x = 7` 必须拒绝。
+    # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
+    ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
+     "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+]
 
 
 npass = 0
@@ -723,6 +787,16 @@ def parfor_msg_body(text):
         if i >= 0:
             return line[i:].rstrip()
     return ""
+
+
+def immut_msg_body(text):
+    """v5.6：截出 `line N: 不可变绑定 ...` 的消息体（去掉 CLI 前缀）。
+
+    两侧前缀不同（stage-0 `[qlm] 编译错误：` / qlmc `error: `），但
+    `line N:` 之后必须逐字节相同。返回空串表示没匹配到这条诊断。
+    """
+    m = re.search(r"line \d+: 不可变绑定 [^\n]*", text or "")
+    return m.group(0).rstrip() if m else ""
 
 
 def main():
@@ -905,6 +979,86 @@ def main():
     else:
         bad(f"parfor 嵌套单归约应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
+
+    # v5.6：`let` 不可变绑定 —— **两侧都必须拒绝**（语言级检查的通用机制）。
+    #
+    # 背景：v5.0 只在 qlmc 侧实现了这条检查，stage-0 侧漏做，于是
+    # `let x = 1; x = 2` 在 qlmc 上 rc=2、在 stage-0 上 rc=0 且打印 2。
+    # 差分夹具抓不到“只有一侧被修”这种分叉，所以这里用 NEGATIVE_BOTH_SIDES
+    # 表逐条钉：两侧 rc 各自符合惯例，且消息正文（含 line N）逐字相同。
+    print("== let 不可变绑定（两侧都拒绝、消息体逐字相同，v5.6） ==")
+    for name, rel, want0, want1, want_msg in NEGATIVE_BOTH_SIDES:
+        src = os.path.join(ROOT, rel)
+        r0 = subprocess.run(
+            [PY, CLI, "build", src, "--target", "win",
+             "-o", os.path.join(BUILD, f"neg_{name}_stage0.exe")],
+            capture_output=True, text=True)
+        r1 = subprocess.run(
+            _exe_runner(QLMC) + ["build", src, "-o",
+                                 os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
+            capture_output=True, text=True)
+        m0 = immut_msg_body((r0.stdout or "") + (r0.stderr or ""))
+        m1 = immut_msg_body((r1.stdout or "") + (r1.stderr or ""))
+        if r0.returncode == want0 and r1.returncode == want1 \
+                and m0 == want_msg and m1 == want_msg:
+            ok(f"{name}：两侧都拒绝（stage0 rc={want0} / qlmc rc={want1}），"
+               f"消息体逐字相同")
+        else:
+            bad(f"{name}：期望 stage0 rc={want0}、qlmc rc={want1}、正文={want_msg!r}\n"
+                f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+                f"      qlmc   rc={r1.returncode} msg={m1!r}")
+
+    # 正向对照：上面这些**不能误伤**合法写法（let mut / 形参 / 循环变量 /
+    # 字段写 / 下标写 / 闭包内自己的 let mut / 函数级可变量的块内遮蔽）。
+    print("== let 不可变检查：合法写法不误伤（v5.6） ==")
+    ok_let = os.path.join(BUILD, "ok_let_immutable_shapes.qma")
+    with open(ok_let, "w", encoding="utf-8") as f:
+        f.write("struct P { x: int }\n"
+                "fn bump(x: int) -> int {\n"
+                "    x = x + 1\n"
+                "    return x\n"
+                "}\n"
+                "fn main() {\n"
+                "    let mut a = 1\n"
+                "    a = 2\n"
+                "    let p = P { x: 1 }\n"
+                "    p.x = 3\n"
+                "    let arr = [1, 2, 3]\n"
+                "    arr[0] = 9\n"
+                "    for i in 0..2 {\n"
+                "        i = i + 1\n"
+                "    }\n"
+                "    let mut b = 1\n"
+                "    if true {\n"
+                "        let mut b = 5\n"
+                "        b = 6\n"
+                "    }\n"
+                "    b = 7\n"
+                "    let mut m = 1\n"
+                "    defer m = 9\n"
+                "    let c = fn() -> int {\n"
+                "        let mut y = 1\n"
+                "        y = y + 1\n"
+                "        return y\n"
+                "    }\n"
+                "    print(a + p.x + arr[0] + bump(1) + b + c() + m)\n"
+                "}\n")
+    r0 = subprocess.run(
+        [PY, CLI, "build", ok_let, "--target", "win",
+         "-o", os.path.join(BUILD, "ok_let_immutable_stage0.exe")],
+        capture_output=True, text=True)
+    r1 = subprocess.run(
+        _exe_runner(QLMC) + ["build", ok_let, "-o",
+                             os.path.join(BUILD, "ok_let_immutable_qlmc.exe")],
+        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("let mut / 形参 / 循环变量 / 字段写 / 下标写 / 闭包局部 / "
+           "函数级可变遮蔽：两个编译器都接受")
+    else:
+        bad("let 不可变检查误伤合法写法："
+            f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}\n"
+            f"      stage0={(r0.stdout or '')[-200:]!r} {(r0.stderr or '')[-200:]!r}\n"
+            f"      qlmc  ={(r1.stdout or '')[-200:]!r} {(r1.stderr or '')[-200:]!r}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
     #
@@ -1457,7 +1611,7 @@ def main():
     _CB_IR = [
         # tag, 夹具, main 里 @ffi 槽 → 实参个数, 回调名, 回调形参个数
         ("s109", "s112_cb_thread", {38: 6, 39: 2, 40: 1}, "worker", 1),
-        ("s110", "s113_cb_wait", {38: 4, 39: 6, 40: 1, 41: 2, 42: 1, 43: 1},
+        ("s110", "s113_cb_wait", {38: 4, 39: 6, 40: 1, 41: 1, 42: 2, 43: 1},
          "wait_cb", 2),
         ("s111", "s114_cb_timer", {38: 0, 39: 7, 40: 2}, "timer_cb", 2),
     ]
@@ -1556,6 +1710,19 @@ def main():
         else:
             ok("qlmc _emit_call_args: shadow / 栈实参 / 寄存器实参布局代码在位")
 
+    # v5.7：**回调 stdout 大整数门禁的自检**。两个坏值是 2026-12-13 windows
+    # CI 的实测输出（s113/s114 把 BOOLEAN 高 56 位的堆指针原样打印）；正常
+    # 值不能被误伤。门禁自己没在看时，这里必须红 —— 否则"门禁绿"是假绿。
+    _gate_probe = [
+        (b"1\n1\n1\n789\n11696336896\n", [11696336896]),
+        (b"1\n1\n456\n11701381633\n", [11701381633]),
+        (b"1\n1\n456\n1\n", []),
+    ]
+    if all(cb_stdout_big_ints(src) == want for src, want in _gate_probe):
+        ok("回调 stdout 大整数门禁自检：两个 CI 真实坏值被抓、正常值不误伤")
+    else:
+        bad("回调 stdout 大整数门禁自检失败 —— 门禁逻辑没在看或有误伤")
+
     for case in CASES:
         name, rel = case[0], case[1]
         # v4.325：三元组 = "stage-0 结构性不可执行"的 qlmc-only 夹具
@@ -1604,6 +1771,17 @@ def main():
                     f"rc={b.returncode}/{b2.returncode} "
                     f"stdout={b.stdout[:120]!r} / {b2.stdout[:120]!r} "
                     f"stderr={b.stderr[-120:]!r}")
+            # v5.7：回调夹具的 stdout 不许出现大整数。**即使期望值比对已经
+            # 通过**也要查 —— 期望值本身可能被误改成未定义内存的值；大整数
+            # 是句柄/指针/未初始化堆的特征，不是回调语义。
+            big = cb_stdout_big_ints(b.stdout) + cb_stdout_big_ints(b2.stdout)
+            if big:
+                bad(f"{name}: 回调夹具 stdout 出现绝对值 >{CB_STDOUT_MAX_ABS} 的整数 "
+                    f"{big[:4]}（共 {len(big)} 个）—— 句柄/指针/未初始化内存"
+                    f"不允许进入判据；BOOLEAN 形参要用 u8（或掩掉高位），并初始化被读槽")
+            else:
+                ok(f"{name}: 回调 stdout 无 >{CB_STDOUT_MAX_ABS} 的整数"
+                   f"（无句柄/指针/未初始化内存特征）")
             if show_time:
                 print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms")
             continue

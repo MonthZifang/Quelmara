@@ -37,11 +37,14 @@ fn one(v: int) -> int {
     return 0
 }
 
-// 轮询到回调写完为止（上限 3 s）。固定 Sleep 当同步会赌调度。
+// 轮询到**被断言的那个槽**被回调写过为止（上限 3 s）。
+// p[8] 的初值是 -1（回调没写），写成 0/1 才算"回调跑完两次 store"。
+// 只等 p[0] 会在"p[0] 已写、p[8] 还没写"的窗口里读到旧值 —— 固定 Sleep
+// 当同步则是赌调度。
 fn wait_ctx(p: int) -> int {
     let mut i = 0
     while i < 300 {
-        if mem_load64(p, 0) == 789 {
+        if mem_load64(p, 8) != -1 {
             return 1
         }
         Sleep(10)
@@ -51,7 +54,12 @@ fn wait_ctx(p: int) -> int {
 }
 
 // Windows 从 RCX 传 ctx、RDX 传 TimerOrWaitFired。qlmc 的形参读取同序。
-fn wait_cb(ctx: int, fired: int) -> int {
+// **TimerOrWaitFired 是 BOOLEAN（1 字节）**：Win64 ABI 只保证寄存器实参
+// 的低 8 位，高 56 位未定义（真 Windows 上 RDX 高位数是堆指针 0x2b9xxxxxx，
+// wine 上碰巧是 0）。所以第 2 个形参声明成 **u8**（不是 int）：qlmc 在
+// 函数入口按窄类型截断（OP_TRUNC），把高 56 位丢掉；声明成 int 会把整个
+// RDX 存进 p[8]，真 Windows 上打印 ~1.1e10 的未定义位。
+fn wait_cb(ctx: int, fired: u8) -> int {
     mem_store64(ctx, 0, 789)
     mem_store64(ctx, 8, fired)
     return 0
@@ -66,7 +74,10 @@ fn main() {
     print(one(ev))
 
     let ph = mem_alloc(8)
+    // 先写 0：注册失败时也**不会**拿未初始化堆内容当 wait handle 去反注册。
+    mem_store64(ph, 0, 0)
     let ok = RegisterWaitForSingleObject(ph, ev, wait_cb, p, 1000, 0)
+    assert(ok != 0, "RegisterWaitForSingleObject 失败")
     print(one(ok))
 
     Sleep(100)
@@ -75,7 +86,12 @@ fn main() {
     let fired_ok = wait_ctx(p)
     assert(fired_ok == 1, "RegisterWaitForSingleObject 的回调没有在 3 s 内跑")
     print(mem_load64(p, 0))                // 789：ctx（RCX）传对
-    print(mem_load64(p, 8))                // 0：fired（RDX）传对，且不是超时
+    // 先打印再断言：真 Windows 上若又存进 BOOLEAN 的未定义高位，这一行会
+    // 把大整数带进 stdout，qlmc_test 的 `cb_stdout_big_ints` 门禁直接点名。
+    // -1 = 回调根本没跑；0 = 等到对象；1 = 超时。三者必须能区分。
+    let fired = mem_load64(p, 8)
+    print(fired)                           // 0：fired（RDX 低 8 位）传对，且不是超时
+    assert(fired == 0, "TimerOrWaitFired 应为 0（等到对象），1=超时，-1=回调没跑")
 
     // 传句柄值（不是 mem_alloc 出来的槽地址）；-1 = INVALID_HANDLE_VALUE，
     // 阻塞到回调真正收尾，随后才能安全关事件。

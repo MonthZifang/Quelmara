@@ -35,7 +35,7 @@ fn main() {
     let buf = mem_alloc(4096)
 
     // ---- 1. 基本两块 ----
-    let n = load(buf, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+    let mut n = load(buf, "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
     assert(chunk_scan(buf, 0, n) == n, "s1 end")
     assert(chunk_pack(buf, 0, n) == 11, "s1 pack")
     check_bytes(buf, "hello world", 11, "s1 bytes")
