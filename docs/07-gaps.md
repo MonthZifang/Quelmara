@@ -1,37 +1,3 @@
-### 7.70 🟡 已知缺口（v5.8 登记，不修）：`_ty_of_expr` 的五类漏项
-
-v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
-`_check_type_annot` + stage-0 的 `Lower._check_type_annot`）。审计时确认：
-`_ty_of_expr` 是"布局用"的类型推断，不是完整类型系统。下面五类形态会被它
-报成 **`TY_INT`**（或硬编码元素类型），但运行期实际不是 int。**本版不修**，
-因为根因是类型推断本身，改它会波及每一个标量 `let` / 字段 / 下标（改动面与
-注解检查完全不同）；v5.8 的绕法是独立函数 `_ty_annot_actual` 显式分支 +
-放行表，**不裸比类型码**。
-
-| # | 形态 | `_ty_of_expr` 结果 | 实际 | 直接比类型码会误报的写法 |
-|---|---|---|---|---|
-| 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `bool` | `let ok: bool = a < b` |
-| 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `str` | `let s: str = "a" + b` |
-| 7.70.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（`_ty_of_expr` 没有 `E_NUM` 分支） | `bool` | `let b: bool = true` |
-| 7.70.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 元素实际类型 | `let a: [2]f64 = [1.0, 2.0]` |
-| 7.70.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | 接口类型 | `let i: Iface = make()`（stage-0 侧） |
-
-同一张审计表还记了一例（同属保守放行）：**`E_METHOD` 的 str 接收者**
-（`s.substr(...)` 等）只处理 `vec`/`map` 接收者，其余落 `TY_INT`；实际是方法
-返回类型。它不在这五类里，但未来修类型推断时一并处理。
-
-**复核判据**（v5.8 实测，`_ty_annot_actual` 已用显式分支绕开）：
-`let ok: bool = a < b`、`let s: str = "a" + "b"`、`let b: bool = true`、
-`let a: [2]f64 = [1.0, 2.0]` 全部**接受**；`let x: int = "hello"` 两侧**拒绝**。
-证据：`docs/versions/v5.8/CHANGELOG.md` §四/§七、`tests/qlmc_test.py` 的
-「let 类型注解」段。
-
-> **给下一个做类型系统的人**：如果打算让注解检查**直接**比较
-> `_ty_of_expr(nid) == 注解类型`，必须先修上面 1–5（以及 str 接收者方法），
-> 否则正确程序会被编不过。反过来说，修这五类时应把
-> `_ty_annot_actual` 的显式分支视为**临时绕行**，修完后可简化（但要保留
-> 放行表里的合法隐式转换）。
-
 # 能力缺口与路线
 
 > 本文只登记**做不到什么**和**先做什么**。实测数字见 [`06-status.md`](06-status.md)，
@@ -4958,52 +4924,36 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
-### 7.69 🟡 新发现（v5.3 epoll 验收登记，本版不修）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+### 7.70 🟡 已知缺口（v5.8 登记，不修）：`_ty_of_expr` 的五类漏项
 
-#### 现象
+v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
+`_check_type_annot` + stage-0 的 `Lower._check_type_annot`）。审计时确认：
+`_ty_of_expr` 是"布局用"的类型推断，不是完整类型系统。下面五类形态会被它
+报成 **`TY_INT`**（或硬编码元素类型），但运行期实际不是 int。**本版不修**，
+因为根因是类型推断本身，改它会波及每一个标量 `let` / 字段 / 下标（改动面与
+注解检查完全不同）；v5.8 的绕法是独立函数 `_ty_annot_actual` 显式分支 +
+放行表，**不裸比类型码**。
 
-`fn f() {}`（空体函数）的空块与 `@ffi` 声明在 AST 里共用
-`Fn.body < 0` 这一表示：`_block()` 对空 `{}` 返回 `head = -1`，
-`_fn()` 把它原样填进 `Fn.body`。于是：
+| # | 形态 | `_ty_of_expr` 结果 | 实际 | 直接比类型码会误报的写法 |
+|---|---|---|---|---|
+| 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `bool` | `let ok: bool = a < b` |
+| 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `str` | `let s: str = "a" + b` |
+| 7.70.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（`_ty_of_expr` 没有 `E_NUM` 分支） | `bool` | `let b: bool = true` |
+| 7.70.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 元素实际类型 | `let a: [2]f64 = [1.0, 2.0]` |
+| 7.70.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | 接口类型 | `let i: Iface = make()`（stage-0 侧） |
 
-- `_lower_fn` 看到 `body < 0` 直接 `return`，把空体函数当成 `@ffi` 声明，
-  **不生成任何函数体**；
-- 调用点 `_lower_call` 看到 `f.body < 0`，走 `@ffi` 的 `OP_CALLIAT`，
-  槽号 = `I_USER + f.nlocals`。普通函数的 `nlocals` 是 `ffi_idx = -1`，
-  所以槽号是 `I_USER - 1` —— **假槽**（不是用户 `@ffi` 的槽）。
+同一张审计表还记了一例（同属保守放行）：**`E_METHOD` 的 str 接收者**
+（`s.substr(...)` 等）只处理 `vec`/`map` 接收者，其余落 `TY_INT`；实际是方法
+返回类型。它不在这五类里，但未来修类型推断时一并处理。
 
-当前源码 `I_USER = 38`，所以槽号 = **37**（`select`）；更早的编译器
-`I_USER` 较小，同一路径落到 **35**（`DeleteFileA`）。两个名字都是假的：
-这个函数既不是 `@ffi`，也没有任何 IAT 槽。编译期**不报错**（PE），
-运行期会以不确定的实参调用一个 Win32 API；ELF 目标则撞 v4.236 的
-`CALLIAT` 门禁，被报成"槽 37 = select"。
+**复核判据**（v5.8 实测，`_ty_annot_actual` 已用显式分支绕开）：
+`let ok: bool = a < b`、`let s: str = "a" + "b"`、`let b: bool = true`、
+`let a: [2]f64 = [1.0, 2.0]` 全部**接受**；`let x: int = "hello"` 两侧**拒绝**。
+证据：`docs/versions/v5.8/CHANGELOG.md` §四/§七、`tests/qlmc_test.py` 的
+「let 类型注解」段。
 
-#### 复现（本树实测）
-
-```bash
-printf 'fn f() {}\nfn main() {\n    f()\n}\n' > /tmp/empty_body.qma
-wine build/qlmc.exe irdump /tmp/empty_body.qma main --target win
-#   旧编译器（I_USER 较小）：CALLIAT ... imm=35(DeleteFileA)
-#   合并后新编译器：       CALLIAT ... imm=37(select)
-wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.elf
-# qlmc: 内部错误：ELF 目标上出现了 IAT 调用（槽 37 = select）
-# （旧编译器同一条路径报 槽 35 = DeleteFileA）
-```
-
-#### 本版不修的理由与影响面
-
-这是**独立缺陷**，与 v5.3 epoll / reactor 无关；按验收约定不在本版修。
-`std/net/reactor_linux.qma` 的空回调只作为**函数值**传参（`net_serve` 里
-按 `on_data == 0` 判空），不会直接调用空体函数，所以本版交付不受影响。
-但用户代码直接调用 `fn f() {}` 会静默编出错误的 PE，属于应尽快单独
-修的高危语言层缺口。
-
-#### 修复方向（下一版单独做）
-
-1. 让空块在 AST 里有一个真实节点（例如 `S_BLOCK` 空链），而不是 `-1`；
-   或把 `@ffi` 声明与"空体"用**独立字段**区分，绝不共用 `body < 0`；
-2. 调用点对"有声明但无体且非 @ffi"的函数显式报错（`_die(2)`），
-   不要落到 `I_USER + nlocals`；
-3. 加一条门禁：`fn f() {}` 直接调用必须在 PE / ELF 两侧都编译期拒绝，
-   或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
-   看不到它（它不是内建）。
+> **给下一个做类型系统的人**：如果打算让注解检查**直接**比较
+> `_ty_of_expr(nid) == 注解类型`，必须先修上面 1–5（以及 str 接收者方法），
+> 否则正确程序会被编不过。反过来说，修这五类时应把
+> `_ty_annot_actual` 的显式分支视为**临时绕行**，修完后可简化（但要保留
+> 放行表里的合法隐式转换）。
