@@ -618,15 +618,11 @@ CASES = [
 #
 # 判据是棘轮：条目还在却已经不分叉 → 门禁直接红，强制删除过期条目。
 # **平台差异不要登记在这里**（那属于平台允许清单，不是"两个编译器分叉"）。
-# 当前唯一一条 = v4.299 审计的 §7.52：qlmc 的 args() 返回 vec[str]、
-# stage-0 返回 []str，越界消息因此不同。修完 §7.52 后请删除本条。
-KNOWN_DIAG_DIFF = {
-    "rt_elf": (
-        "§7.52：qlmc args() 返回 vec[str] / stage-0 返回 []str → 越界消息"
-        "（vec index out of bounds vs index out of bounds）。"
-        "属真分叉，待把 qlmc 的 args() 改成 slice 后删除本条目。"
-    ),
-}
+#
+# v4.302：**已清空** —— 最后一条 `rt_elf`（§7.52：qlmc 的 args() 返回
+# `vec[str]`、stage-0 返回 `[]str`，越界消息不同）已随 qlmc 的 args()
+# 改成 slice 而消失。机制保留给将来：新增条目必须写清原因，修好后必须删除。
+KNOWN_DIAG_DIFF = {}
 
 
 npass = 0
@@ -1044,6 +1040,97 @@ def main():
         bad("stage-0 Darwin --target native 被拒绝后仍留下了产物 —— 必须不产出")
     else:
         ok("stage-0 Darwin --target native：拒绝后无产物")
+    # ---- v4.307：运行时诊断的一致性（除零 / 用户函数实参个数）----
+    #
+    # 判据：两侧**都必须 fail-fast**，且消息体逐字节一致。
+    # CLI 前缀各自保留（stage-0 `[qlm] 编译错误：` / qlmc `qlmc: `）——
+    # 强行统一前缀会制造新分叉；比较的是**去掉前缀后的消息体**。
+    print("== 运行时诊断一致性（除零 / 用户函数 arity，v4.307） ==")
+
+    _DIAG_PREFIXES = ("[qlm] 编译错误：", "qlmc: ")
+
+    def _diag_body(err):
+        e = (err or "").strip()
+        for pref in _DIAG_PREFIXES:
+            if e.startswith(pref):
+                e = e[len(pref):]
+                break
+        return e.splitlines()[0].strip() if e else ""
+
+    def _try_build(side, src, out):
+        if side == "s0":
+            r = subprocess.run([PY, CLI, "build", src, "--target", "win",
+                                "-o", out], capture_output=True, text=True)
+        else:
+            r = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o", out],
+                               capture_output=True, text=True)
+        return r.returncode, r.stderr or "", os.path.exists(out)
+
+    def _write_snip(name, text):
+        path = os.path.join(BUILD, name + ".qma")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    # 1) 常量除零：两侧编译期拒绝，消息体一致
+    for opname, op in (("div", "/"), ("mod", "%")):
+        src = _write_snip("v4307_const_" + opname,
+                          "fn main() {\n    print(10 " + op + " 0)\n}\n")
+        rc0, se0, _ = _try_build("s0", src, os.path.join(BUILD, "v4307_c0.exe"))
+        rc1, se1, _ = _try_build("q", src, os.path.join(BUILD, "v4307_c1.exe"))
+        b0, b1 = _diag_body(se0), _diag_body(se1)
+        if rc0 != 0 and rc1 != 0 and b0 == b1 == "integer division by zero":
+            ok(f"常量除零 {op} 0：两侧编译期拒绝，消息体一致（{b0}）")
+        else:
+            bad(f"常量除零 {op} 0：期望两侧拒绝且消息体=integer division by zero，"
+                f"实际 s0 rc={rc0} {b0!r} / qlmc rc={rc1} {b1!r}")
+
+    # 2) 用户函数实参个数：两侧编译期拒绝，消息体逐字节一致（v4.267 / v4.307）
+    for tag, call, given in (("extra", "f(1, 2, 3)", 3), ("missing", "f(1)", 1)):
+        src = _write_snip("v4307_arity_" + tag,
+                          "fn f(a: int, b: int) -> int { return a + b }\n"
+                          "fn main() {\n    print(" + call + ")\n}\n")
+        rc0, se0, _ = _try_build("s0", src, os.path.join(BUILD, "v4307_a0.exe"))
+        rc1, se1, _ = _try_build("q", src, os.path.join(BUILD, "v4307_a1.exe"))
+        b0, b1 = _diag_body(se0), _diag_body(se1)
+        want = f"函数 f 需要 2 个实参，给了 {given} 个"
+        if rc0 != 0 and rc1 != 0 and b0 == b1 == want:
+            ok(f"用户函数 arity（{tag}）：两侧编译期拒绝，消息体一致（{b0}）")
+        else:
+            bad(f"用户函数 arity（{tag}）：期望 {want!r}，"
+                f"实际 s0 rc={rc0} {b0!r} / qlmc rc={rc1} {b1!r}")
+
+    # 3) 运行期除零：两侧 rc=1 + 同一条 stderr（与 stage-0 的 __div0_fail 对齐）
+    _EXPECT_DIV0 = b"quelmara: integer division by zero (fail-fast)\n"
+    for opname, op in (("div", "/"), ("mod", "%")):
+        # 除数必须是**运行期才知道**的值：`let z = 0` 这种会被 qlmc 的常量
+        # 传播在编译期折掉（v4.307 的 `_fold_bin` 会直接拒绝），走不到运行期守卫。
+        src = _write_snip("v4307_rt_" + opname,
+                          "fn dz(z: int) -> int {\n    return 10 " + op + " z\n}\n"
+                          "fn main() {\n    print(dz(len(args())))\n}\n")
+        o0 = os.path.join(BUILD, "v4307_rt0.exe")
+        o1 = os.path.join(BUILD, "v4307_rt1.exe")
+        rc0, se0, ok0 = _try_build("s0", src, o0)
+        rc1, se1, ok1 = _try_build("q", src, o1)
+        if not (ok0 and ok1):
+            bad(f"运行期除零 {op}：构建失败 s0={rc0} qlmc={rc1}")
+            continue
+        for _p in (o0, o1):
+            try:
+                os.chmod(_p, 0o755)
+            except OSError:
+                pass
+        r0 = subprocess.run(_exe_runner(o0), capture_output=True)
+        r1 = subprocess.run(_exe_runner(o1), capture_output=True)
+        same = (r0.returncode == 1 and r1.returncode == 1
+                and _EXPECT_DIV0 in r0.stderr and _EXPECT_DIV0 in r1.stderr
+                and compare_diag(r0.stderr, r1.stderr) != "diff")
+        if same:
+            ok(f"运行期除零 {op}：两侧 rc=1 + stderr 同一条（fail-fast）")
+        else:
+            bad(f"运行期除零 {op}：期望两侧 rc=1 且 stderr 一致；实得 "
+                f"s0 rc={r0.returncode} {r0.stderr[-120:]!r} / "
+                f"qlmc rc={r1.returncode} {r1.stderr[-120:]!r}")
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
