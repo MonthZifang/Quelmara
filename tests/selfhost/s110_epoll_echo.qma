@@ -1,0 +1,135 @@
+// s110_epoll_echo —— v5.3：Linux epoll reactor 的地基夹具
+//                 （epoll_create1/ctl/wait + eventfd + timerfd + TCP 回环）
+//
+// ## 钉住什么
+//
+// 1. **裸 syscall 真的发得出去**：`epoll_create1`=291 / `epoll_ctl`=233 /
+//    `epoll_wait`=232 / `eventfd2`=290 / `timerfd_create`=283 /
+//    `timerfd_settime`=286（`qlmc_test.py` 的 irdump 段断言 CALLIAT=0 且
+//    这些号都在）。
+// 2. **错误路径是"明确失败"而不是挂死/静默**（任务门禁）：
+//    * `epoll_ctl` 对无效 fd 返回 **-EBADF = -9**（不是 0、不是泛化 -1）；
+//    * `epoll_wait` 在没有事件时**超时返回 0**（不是 -1，也不是卡住）——
+//      用 `wall_ms()` 断言真的等了 ~120ms。
+// 3. **最小 echo**：accept（epoll 报 EPOLLIN）→ recv → 原样写回 → 对端收到
+//    → DEL + close。事件缓冲区按 **packed 12 字节**步长解（`epoll_ev_events`
+//    / `epoll_ev_data`）；data 标记用 fd 本身、监听 fd 用 0。
+// 4. **reactor_post / 定时器的地基**：eventfd 唤醒 → 读走 → 再等回到 0；
+//    timerfd 60ms 到点 → epoll 报可读 → 读走。
+//
+// ## 为什么只能在 **qlmc × ELF** 这一格跑（平台差异，已登记）
+//
+// | 格 | 结果 | 原因 |
+// |---|---|---|
+// | qlmc + `--target elf` | **PASS**（本文件） | v5.3 新内建 |
+// | stage-0 + `--target native` | 编译期拒绝 | stage-0 没有 epoll 内建（本版只补 qlmc） |
+// | qlmc + `--target win` | **明确的编译期诊断** | PE 没有 epoll，`_lower_epoll_elf` 发消息 + exit(2) |
+// | stage-0 + `--target win` | 编译期拒绝 | 同上（未定义函数） |
+//
+// 所以本夹具**不进** `CASES`（那是"stage-0 与 qlmc 都编 PE"的逐字节差分表，
+// 四格不成立）；它由 `tests/qlmc_test.py` 的 "ELF epoll" 段单独驱动：
+// ① qlmc `--target elf` 编过并**真跑**（Linux 上直接 execve，逐字节比对
+//    预期输出）；② qlmc `--target win` 必须**明确拒绝**（不是静默编过）；
+// ③ stage-0 `--target native` 必须拒绝（登记为平台缺口，不是假绿）。
+//
+// 同一段还会编译 `std/net/reactor_linux.qma`（`-lib --target elf`），并在
+// Linux 上跑一个"reactor 线程 + 客户端"的 echo 冒烟 —— 那是 reactor 本体
+// 的端到端证据（本夹具只钉 syscall 层）。
+//
+// 端口固定 46337：同一进程内自环，不依赖外部服务；关闭顺序先关客户端
+// （主动关方落 TIME_WAIT，监听端口不受影响，与 s108 同口径）。
+//
+// **注意**：`main` 拆成几个小函数不是为了整洁 —— qlmc 的帧槽上限默认
+// 416（`SLOT_TEMP`），一个函数里堆 30 个局部变量 + 临时值会直接报
+// "需要 417 个槽"。每个函数 ≤10 个局部变量，留足余量。
+
+fn _ep_bad(ep: int) {
+    // 错误路径 ①：无效 fd 的 epoll_ctl 必须明确失败。
+    // 返回 -EBADF（= -9）：负数就是 -errno，**不 fail-fast**（库层自己决定）
+    let bad = epoll_ctl(ep, 1, 999999, 1, 0)
+    print(bad < 0)                          // true
+    print(bad)                              // -9
+}
+
+fn _echo(ep: int, l: int, ev: int, port: int) {
+    // 会合：connect 之后内核把连接排进 listen 队列，accept 不会阻塞
+    let c = tcp_connect("127.0.0.1", port)
+    print(c >= 0)                           // true
+    let n1 = epoll_wait(ep, ev, 64, 2000)
+    print(n1)                               // 1
+    print(epoll_ev_events(ev, 0) & 1)       // 1（EPOLLIN）
+    print(epoll_ev_data(ev, 0))             // 0（监听 fd 的标记）
+    let s = tcp_accept(l)
+    print(s >= 0)                           // true
+    print(epoll_ctl(ep, 1, s, 1, s))        // 0：连接注册（data=fd）
+
+    // 最小 echo：客户端 → epoll 可读 → recv → 原样写回 → 客户端收到
+    print(tcp_send(c, "hello"))             // 5
+    let n2 = epoll_wait(ep, ev, 64, 2000)
+    print(n2)                               // 1
+    print(epoll_ev_events(ev, 0) & 1)       // 1
+    print(epoll_ev_data(ev, 0) == s)        // true：事件指向连接 fd
+    let got = tcp_recv_to(s, 4096, 1000)
+    print(got)                              // hello
+    print(len(got))                         // 5
+    print(tcp_send(s, got))                 // 5（回声）
+    print(tcp_recv_to(c, 4096, 1000))       // hello
+
+    // 关闭：先 DEL 再 close（fd 号会被复用，残留注册会静默错乱）
+    print(epoll_ctl(ep, 2, s, 0, 0))        // 0
+    print(tcp_close(c))                     // 0
+    print(tcp_close(s))                     // 0
+}
+
+fn _wake(ep: int, ev: int) {
+    // eventfd：reactor_post 的唤醒路径（水平触发，必须读走）
+    let efd = eventfd_new(0, 0)
+    print(efd >= 0)                         // true
+    print(epoll_ctl(ep, 1, efd, 1, 777))    // 0
+    print(eventfd_post(efd, 1))             // 8（写入 8 字节计数器）
+    let n3 = epoll_wait(ep, ev, 4, 1000)
+    print(n3)                               // 1
+    print(epoll_ev_data(ev, 0))             // 777（ctl 里给的标记）
+    print(eventfd_read(efd))                // 1（读走计数）
+    let n4 = epoll_wait(ep, ev, 4, 50)
+    print(n4)                               // 0（读走之后不再报 → 没有空转）
+}
+
+fn _timer(ep: int, ev: int) {
+    // timerfd：60ms 一次性定时，到点 epoll 报可读
+    let tfd = timerfd_new(1, 0)             // CLOCK_MONOTONIC
+    print(tfd >= 0)                         // true
+    print(timerfd_settime(tfd, 0, 0, 60))   // 0（interval=0 一次性 / value=60ms）
+    print(epoll_ctl(ep, 1, tfd, 1, 555))    // 0
+    let tw = wall_ms()
+    let n5 = epoll_wait(ep, ev, 4, 2000)
+    print(n5)                               // 1
+    print(epoll_ev_data(ev, 0))             // 555
+    print(wall_ms() - tw >= 40)             // true：不是立即假触发
+    print(eventfd_read(tfd))                // 1（读走过期计数）
+}
+
+fn main() {
+    let port = 46337
+    let ep = epoll_create1(0)
+    print(ep >= 0)                          // true：epoll 实例有效
+    _ep_bad(ep)
+
+    let l = tcp_listen(port)
+    print(epoll_ctl(ep, 1, l, 1, 0))        // 0：监听 fd 注册成功（data=0 标记）
+
+    // 错误路径 ②：没有事件时 epoll_wait 超时返回 0
+    let ev = mem_alloc(64 * 16)
+    let t0 = wall_ms()
+    let n0 = epoll_wait(ep, ev, 64, 120)
+    let d0 = wall_ms() - t0
+    print(n0)                               // 0（不是 -1、不是挂死）
+    print(d0 >= 100)                        // true：真的等了 ~120ms
+    print(d0 <= 3000)                       // true：没有异常拖长
+
+    _echo(ep, l, ev, port)
+    print(tcp_close(l))                     // 0
+    _wake(ep, ev)
+    _timer(ep, ev)
+    print("s110 ok")
+}
