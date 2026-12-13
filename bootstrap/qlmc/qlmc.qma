@@ -19082,6 +19082,108 @@ fn _emit_ir_case_bssaddr(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_leafn(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_FN)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_FN)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
+fn _emit_ir_case_const(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    // v2.55：f64 目的 —— imm 是整数值，要转成 double 位模式。
+    // 0 用 `xorps`（全零 = +0.0，3 字节），其余走 cvtsi2sd。
+    // **不要在这里开局部变量** —— `_emit_ir` 贴着 384 槽的帧上限，
+    // 多一个就编不过自己（v2.55 踩过两次）。表达式直接内联。
+    if dloc >= XLOC {
+        if ins.imm == 0 {
+            _sse_rr(code, 0, 0x57, dloc - XLOC, dloc - XLOC)   // xorps x, x
+        } else {
+            _mov_imm(code, RAX, ins.imm)
+            _b(code, 0xF2)                                     // cvtsi2sd x, rax
+            _rex2(code, 1, dloc - XLOC, RAX)
+            _b(code, 0x0F)
+            _b(code, 0x2A)
+            _modrm(code, 3, dloc - XLOC, RAX)
+        }
+        return
+    }
+    if dloc > 0 {
+        _mov_imm(code, dloc - 1, ins.imm)
+    } else {
+        // v2.44：直接写帧槽（8 字节），不再"先搬 rax 再存"（18 字节）
+        _mov_imm_mem(code, RBP, _slot_disp(-dloc - 1), ins.imm)
+    }
+    return
+}
+
+fn _emit_ir_case_rtaddr(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    // dst = &运行库例程（lea rip 相对 + FK_RT 回填）
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_RT)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_RT)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
+fn _emit_ir_case_retagg(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let sv = fc.cells.get(C_SRET)
+    // v2.51：运行库的指针实参改成 r8/r9（rsi/rdi 已是变量寄存器）。
+    // **必须先落到 RAX/RDX 再搬** —— 它们发射器保留、永不持有 vreg，
+    // 否则"某个操作数本来就在 r8/r9 里"会被提前踩掉。
+    _to_reg(fc, RAX, sv)
+    _to_reg(fc, RDX, ins.a)
+    _mov_rr(code, R8, RAX)
+    _mov_rr(code, R9, RDX)
+    _mov_imm(code, RCX, ins.imm)
+    let p = _call_rel(code)
+    _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
+    _to_reg(fc, RAX, sv)
+    let p2 = _jmp(code)
+    _addfix(fc.fixes, p2, fc.cells.get(C_EP), FK_LAB)
+    return
+}
+
+fn _emit_ir_case_jcmplen(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    // v2.53：`cmp r64, [base±8]` —— 省掉"先把长度装进寄存器"那一条。
+    if ins.dst < 0x80 || ins.dst > 0x8F {
+        eprint("qlmc: 内部错误：OP_JCMPV/STR 的条件码必须是 jcc（0x80..0x8F）")
+        _die(2)
+    }
+    _to_reg(fc, RAX, ins.a)
+    _to_reg(fc, RCX, ins.b)
+    let mut disp = 8
+    if op == OP_JCMPSTR {
+        disp = -8
+    }
+    _rex2(code, 1, RAX, RCX)
+    // **opcode 是 0x3B**（`cmp r64, r/m64`，算 reg - rm），不是 0x39
+    // （`cmp r/m64, r64`，算 rm - reg）。写成 0x39 就是 `cmp [rcx+8], rax`
+    // = 长度 - 下标，条件整个反过来 —— v2.53 第一版就是这样，表现是
+    // **在界内反而走 die 路径**（进程 exit 1）。
+    _b(code, 0x3B)                         // cmp rax, [rcx+disp8]
+    _modrm(code, 1, RAX, RCX)
+    _b(code, disp & 0xFF)
+    let p = _jcc(code, ins.dst)
+    _addfix(fc.fixes, p, ins.imm, FK_LAB)
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -19300,28 +19402,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_JCMPVLEN || op == OP_JCMPSTR {
-        // v2.53：`cmp r64, [base±8]` —— 省掉"先把长度装进寄存器"那一条。
-        if ins.dst < 0x80 || ins.dst > 0x8F {
-            eprint("qlmc: 内部错误：OP_JCMPV/STR 的条件码必须是 jcc（0x80..0x8F）")
-            _die(2)
-        }
-        _to_reg(fc, RAX, ins.a)
-        _to_reg(fc, RCX, ins.b)
-        let mut disp = 8
-        if op == OP_JCMPSTR {
-            disp = -8
-        }
-        _rex2(code, 1, RAX, RCX)
-        // **opcode 是 0x3B**（`cmp r64, r/m64`，算 reg - rm），不是 0x39
-        // （`cmp r/m64, r64`，算 rm - reg）。写成 0x39 就是 `cmp [rcx+8], rax`
-        // = 长度 - 下标，条件整个反过来 —— v2.53 第一版就是这样，表现是
-        // **在界内反而走 die 路径**（进程 exit 1）。
-        _b(code, 0x3B)                         // cmp rax, [rcx+disp8]
-        _modrm(code, 1, RAX, RCX)
-        _b(code, disp & 0xFF)
-        let p = _jcc(code, ins.dst)
-        _addfix(fc.fixes, p, ins.imm, FK_LAB)
-        return
+        return _emit_ir_case_jcmplen(fc, ins, code, op)
     }
     if op == OP_JCMPI {
         // 抽成独立函数：`_emit_ir` 的帧贴着 `SLOT_TEMP`(416) 上限，
@@ -19503,45 +19584,10 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LEAFN {
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_FN)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_FN)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_leafn(fc, ins, code, op)
     }
     if op == OP_CONST {
-        let dloc = fc.vloc.get(ins.dst)
-        // v2.55：f64 目的 —— imm 是整数值，要转成 double 位模式。
-        // 0 用 `xorps`（全零 = +0.0，3 字节），其余走 cvtsi2sd。
-        // **不要在这里开局部变量** —— `_emit_ir` 贴着 384 槽的帧上限，
-        // 多一个就编不过自己（v2.55 踩过两次）。表达式直接内联。
-        if dloc >= XLOC {
-            if ins.imm == 0 {
-                _sse_rr(code, 0, 0x57, dloc - XLOC, dloc - XLOC)   // xorps x, x
-            } else {
-                _mov_imm(code, RAX, ins.imm)
-                _b(code, 0xF2)                                     // cvtsi2sd x, rax
-                _rex2(code, 1, dloc - XLOC, RAX)
-                _b(code, 0x0F)
-                _b(code, 0x2A)
-                _modrm(code, 3, dloc - XLOC, RAX)
-            }
-            return
-        }
-        if dloc > 0 {
-            _mov_imm(code, dloc - 1, ins.imm)
-        } else {
-            // v2.44：直接写帧槽（8 字节），不再"先搬 rax 再存"（18 字节）
-            _mov_imm_mem(code, RBP, _slot_disp(-dloc - 1), ins.imm)
-        }
-        return
+        return _emit_ir_case_const(fc, ins, code, op)
     }
     if op == OP_MOV {
         let dloc = fc.vloc.get(ins.dst)
@@ -19654,19 +19700,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_RTADDR {
-        // dst = &运行库例程（lea rip 相对 + FK_RT 回填）
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_RT)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_RT)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_rtaddr(fc, ins, code, op)
     }
     if op == OP_CALLR {
         _to_reg(fc, RAX, ins.a)
@@ -19706,21 +19740,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_RETAGG {
-        let sv = fc.cells.get(C_SRET)
-        // v2.51：运行库的指针实参改成 r8/r9（rsi/rdi 已是变量寄存器）。
-        // **必须先落到 RAX/RDX 再搬** —— 它们发射器保留、永不持有 vreg，
-        // 否则"某个操作数本来就在 r8/r9 里"会被提前踩掉。
-        _to_reg(fc, RAX, sv)
-        _to_reg(fc, RDX, ins.a)
-        _mov_rr(code, R8, RAX)
-        _mov_rr(code, R9, RDX)
-        _mov_imm(code, RCX, ins.imm)
-        let p = _call_rel(code)
-        _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
-        _to_reg(fc, RAX, sv)
-        let p2 = _jmp(code)
-        _addfix(fc.fixes, p2, fc.cells.get(C_EP), FK_LAB)
-        return
+        return _emit_ir_case_retagg(fc, ins, code, op)
     }
     if op == OP_RETSRET {
         _to_reg(fc, RAX, fc.cells.get(C_SRET))
