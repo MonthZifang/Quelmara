@@ -1383,8 +1383,11 @@ def main():
             return -1
         return int(m.group(1))
 
-    def _win64_layout(tag, ir, expect):
-        """expect: {CALLIAT imm 槽: 实参个数}；逐调用核对 Win64 装载形态。"""
+    def _win64_layout(tag, ir, expect, report=True):
+        """expect: {CALLIAT imm 槽: 实参个数}；逐调用核对 Win64 装载形态。
+
+        report=False 只返回错误条数（门禁自检用，不计 FAIL）。
+        """
         ops = _ir_ops(ir)
         windows = {}
         for i, (op, imm) in enumerate(ops):
@@ -1397,7 +1400,8 @@ def main():
         nbad = 0
         for slot, nargs in sorted(expect.items()):
             if slot not in windows:
-                bad(f"{tag}: irdump 里缺少 CALLIAT imm={slot}（@ffi 槽位被挪动？）")
+                if report:
+                    bad(f"{tag}: irdump 里缺少 CALLIAT imm={slot}（@ffi 槽位被挪动？）")
                 nbad += 1
                 continue
             for win in windows[slot]:
@@ -1429,8 +1433,9 @@ def main():
                         max(k for k, _ in stks) > min(k for k, _ in args):
                     errs.append("栈实参没有先于寄存器实参（v2.33 的 R8/R9 覆盖坑）")
                 if errs:
-                    bad(f"{tag}: CALLIAT imm={slot}（{nargs} 参）不符合 Win64："
-                        + "；".join(errs))
+                    if report:
+                        bad(f"{tag}: CALLIAT imm={slot}（{nargs} 参）不符合 Win64："
+                            + "；".join(errs))
                     nbad += 1
         return nbad
 
@@ -1483,6 +1488,45 @@ def main():
             ok(f"{tag}/{cb_name}: PARAM {params}（回调形参读取在位）")
         else:
             bad(f"{tag}/{cb_name}: PARAM {params} != {want_p}")
+
+    # 门禁自检：**证明上面不是空转**。拿合成 IR 跑同一个判据，三种典型破坏
+    # 必须都判红；否则"夹具绿"可能只是因为检查逻辑根本没看这些字段。
+    def _fake_ir(rows):
+        return "\n".join(f"  {i}  {r}" for i, r in enumerate(rows)) + "\n"
+
+    _SELFTESTS = [
+        ("寄存器实参乱序（3,2,1,0）",
+         _fake_ir(["ARG  dst=0(  -  )  a=1  b=0  imm=3",
+                   "ARG  dst=0(  -  )  a=2  b=0  imm=2",
+                   "ARG  dst=0(  -  )  a=3  b=0  imm=1",
+                   "ARG  dst=0(  -  )  a=4  b=0  imm=0",
+                   "CALLIAT  dst=0(  -  )  a=0  b=0  imm=38(user@38)"]),
+         {38: 4}),
+        ("6 参只摆了一个栈实参",
+         _fake_ir(["STKALLOC  dst=0(  -  )  a=0  b=0  imm=48",
+                   "STKARG  dst=0(  -  )  a=1  b=0  imm=32",
+                   "ARG  dst=0(  -  )  a=2  b=0  imm=0",
+                   "ARG  dst=0(  -  )  a=3  b=0  imm=1",
+                   "ARG  dst=0(  -  )  a=4  b=0  imm=2",
+                   "ARG  dst=0(  -  )  a=5  b=0  imm=3",
+                   "CALLIAT  dst=0(  -  )  a=0  b=0  imm=39(user@39)"]),
+         {39: 6}),
+        ("shadow 开成 40（不是 32+8*2 补齐的 48）",
+         _fake_ir(["STKALLOC  dst=0(  -  )  a=0  b=0  imm=40",
+                   "STKARG  dst=0(  -  )  a=1  b=0  imm=32",
+                   "STKARG  dst=0(  -  )  a=2  b=0  imm=40",
+                   "ARG  dst=0(  -  )  a=3  b=0  imm=0",
+                   "ARG  dst=0(  -  )  a=4  b=0  imm=1",
+                   "ARG  dst=0(  -  )  a=5  b=0  imm=2",
+                   "ARG  dst=0(  -  )  a=6  b=0  imm=3",
+                   "CALLIAT  dst=0(  -  )  a=0  b=0  imm=39(user@39)"]),
+         {39: 6}),
+    ]
+    for _why, _fake, _exp in _SELFTESTS:
+        if _win64_layout("self-check", _fake, _exp, report=False) > 0:
+            ok(f"门禁自检：{_why} → 判红（检查器不是空转）")
+        else:
+            bad(f"门禁自检失败：{_why} 没被抓住 —— 这条门禁是空转")
 
     # 源码契约：IR 层只看得到 `ARG imm=N`，看不到 N→哪个寄存器；这一层直接
     # 钉映射函数。**故意不做模糊匹配**：改顺序/改名字都必须让门禁红，
@@ -1550,12 +1594,16 @@ def main():
             except OSError:
                 pass
             b = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
-            if b.returncode == 0 and b.stdout == expect_only:
-                ok(f"{name}: qlmc-only 回调夹具（stage-0 仅编译；回调真跑了）"
+            b2 = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            if (b.returncode == b2.returncode == 0
+                    and b.stdout == b2.stdout == expect_only):
+                ok(f"{name}: qlmc-only 回调夹具（stage-0 仅编译；两次运行逐字节一致）"
                    f" stdout={b.stdout!r}")
             else:
-                bad(f"{name}: qlmc-only 期望 {expect_only!r}，实得 rc={b.returncode} "
-                    f"stdout={b.stdout[:160]!r} stderr={b.stderr[-160:]!r}")
+                bad(f"{name}: qlmc-only 期望 {expect_only!r}，实得 "
+                    f"rc={b.returncode}/{b2.returncode} "
+                    f"stdout={b.stdout[:120]!r} / {b2.stdout[:120]!r} "
+                    f"stderr={b.stderr[-120:]!r}")
             if show_time:
                 print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms")
             continue
