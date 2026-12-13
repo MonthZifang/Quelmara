@@ -16,6 +16,7 @@
 | 知道现在到哪了、跑分多少、支持哪些平台 | [`06-status.md`](06-status.md) |
 | 知道什么还不能做、下一步做什么 | [`07-gaps.md`](07-gaps.md) |
 | 刚接手：现在在哪、下一步、有哪些坑 | [`08-handoff.md`](08-handoff.md) |
+| 搞清「统一核心」到底指什么、自动并行要满足什么契约、第一步做什么 | [`09-unified-core.md`](09-unified-core.md) |
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
@@ -37,6 +38,7 @@
 | `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
 | `08-handoff.md` | 交接：现状、下一步顺序、反复踩的坑、工作流 | 实测数字（引用 06） |
+| `09-unified-core.md` | 「统一核心」= 自动并行的**编程模型**：现状缺口（G1–G7）、契约（P1–P3）、第一步候选、判据、风险 | 实测数字（引用 06）、两侧语义对齐的历史细节（读 07） |
 | `versions/vX.Y.Z/CHANGELOG.md` | 该版本的任务、改动、验证 | 当前状态口径 |
 
 ## 三条硬规则
