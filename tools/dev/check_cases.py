@@ -606,6 +606,9 @@ def _report(rows, helpers, refs, strict, report, verbose, max_list):
     print("-" * 72)
     if report:
         print(f"REPORT：只报分布不判红（差分 {diff_n}/{exec_n}）")
+        if exec_n - diff_n:
+            print(f"注意：--strict 下这 {exec_n - diff_n} 个夹具会判红；"
+                  "--report 只暴露分布，不阻断 CI。")
         return 0
     blocking = bool(none_rows) or bool(strict and (stage0_rows or undiff_rows))
     if blocking:
