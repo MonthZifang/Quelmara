@@ -223,9 +223,12 @@ jobs:
         run: |
           if (Test-Path build/win_failures.log) {
             "### ❌ Windows PE 回归失败清单" | Add-Content $env:GITHUB_STEP_SUMMARY
-            ''```'' | Add-Content $env:GITHUB_STEP_SUMMARY
+            # PowerShell 里三反引号要包在**单引号**里：'```' 。
+            # 原来写成 ''```'' 是非法字面量（`The string is missing the terminator`），
+            # 于是失败清单这一步自己先炸，把真实失败的上下文掩盖了。
+            '```' | Add-Content $env:GITHUB_STEP_SUMMARY
             Get-Content build/win_failures.log | Add-Content $env:GITHUB_STEP_SUMMARY
-            ''```'' | Add-Content $env:GITHUB_STEP_SUMMARY
+            '```' | Add-Content $env:GITHUB_STEP_SUMMARY
           }
 
       - name: gzip 解码互操作（zlib 9 种编码组合 → Quelmara 解压）
