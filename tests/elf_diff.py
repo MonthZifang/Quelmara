@@ -87,7 +87,9 @@ def _qlmc_argv():
 
 
 CASES_BLOCK = re.compile(r"^CASES = \[(.*?)^\]", re.S | re.M)
-CASE_ENTRY = re.compile(r'\("([^"]+)",\s*"([^"]+)"\)')
+# v4.325：CASES 允许三元组，第三项是 qlmc-only 期望 stdout（bytes）。
+# ELF 差分只取前两项；这类夹具两侧都编不出 ELF（@ffi），自然走 SKIP。
+CASE_ENTRY = re.compile(r'\("([^"]+)",\s*"([^"]+)"(?:,\s*b"[^"]*")?\)')
 
 
 def cases():

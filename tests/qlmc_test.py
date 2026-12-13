@@ -26,6 +26,7 @@
 """
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -593,6 +594,29 @@ CASES = [
     # 往返、零拷贝收发（tcp_send_n / tcp_send_n_to）、接收超时返回空串，
     # PE/ELF 两侧 stdout 逐字节相同 —— 只有真发真收才能打出 ping/pong。
     ("tcp_loopback", "tests/selfhost/s108_tcp_loopback.qma"),
+    # v4.325：**C 回调（入向整数 ABI）**。v4.324 调研实测 qlmc 的整数调用约定
+    # 就是 Win64（RCX/RDX/R8/R9 + 32 B shadow + call 点 rsp≡0），所以
+    # `CreateThread` / `RegisterWaitForSingleObject` / `CreateTimerQueueTimer`
+    # 把 Windows 传进来的参数"零指令"读对。**本版之前没有任何门禁钉住它**
+    # （s12_ffi 只测出向 int，t120 只跑 stage-0）——改 `_emit_call_args` /
+    # `OP_ARG` / CALLIAT 发射就能静默打碎，而 CI 全绿。
+    #
+    # **为什么是三元组（第三项 = qlmc 期望 stdout）**：stage-0 的函数 ABI 是
+    # SysV 形状（形参从 RDI/RSI 读），Windows 回调实参在 RCX/RDX —— 同一份
+    # 夹具在 stage-0 上会写 0 页故障（P1 实测），**无法做 stage-0 vs qlmc
+    # 逐字节差分**。于是 stage-0 侧只做"能编译"检查（证明夹具仍在共同子集里），
+    # qlmc 侧按**确定性期望输出**判据（句柄归一化成 1，不用会随加载器变化的
+    # 原始句柄号）。这不是 v4.123 删掉的"手写期望值逃生口"：那条是拿手写值
+    # 绕过两个编译器本该一致的分叉；这里 stage-0 是**结构性不可执行**，
+    # 期望值直接来自 API 语义（WAIT_OBJECT_0=0 / 回调写入值 / BOOL=1）。
+    #
+    # 三条夹具各自自包含（自己建/等/清理），并断言回调**真的跑了**：
+    #   109：1 参线程回调 → `1 / 0 / 123 / 1`
+    #   110：2 参等待回调 → `1 / 1 / 1 / 789 / 0`（fired=0 表示等到对象）
+    #   111：7 参出向 + 2 参定时器回调 → `1 / 1 / 456 / 1`（fired=1 表示定时器）
+    ("cb_thread", "tests/selfhost/s109_cb_thread.qma", b"1\n0\n123\n1\n"),
+    ("cb_wait", "tests/selfhost/s110_cb_wait.qma", b"1\n1\n1\n789\n0\n"),
+    ("cb_timer", "tests/selfhost/s111_cb_timer.qma", b"1\n1\n456\n1\n"),
     # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
     # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
     # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
@@ -1309,7 +1333,190 @@ def main():
         "    print(len(raw))\n"
         "}\n"), {41, 42, 52})
 
-    for name, rel in CASES:
+    # ---- v4.325：C 回调的 Win64 整数 ABI 门禁（irdump 层 + 源码契约）----
+    #
+    # 背景：v4.324 调研发现 qlmc 的整数回调"今天就能用"（P1-P3 实测），但
+    # **没有任何门禁钉住它**。qlmc 的整数 ABI 是 Win64（实参 `RCX RDX R8 R9`
+    # + `[rsp+32+8k]` 栈实参 + 32 B shadow + call 点 `rsp≡0`）——这正是
+    # Windows 调回调时用的布局，所以是"零指令 identity"。任何人改
+    # `_emit_call_args` / `OP_ARG` / CALLIAT 发射都可能静默破坏它。
+    #
+    # 判据分两层：
+    #   ① **IR 层**：三条回调夹具里每个 `CALLIAT` 之前的 `ARG` 必须是
+    #      `imm=0..nreg-1` 升序（发射期映射到 RCX/RDX/R8/R9），第 5+ 个实参
+    #      必须是 `STKARG 32/40/48`，且 `STKALLOC` 正好 =
+    #      align16(32 + 8*nstk)（32 B shadow 恒在）；`main`/回调的
+    #      `frame>=32` 证明 shadow 没被优化掉；回调的 `PARAM 0..n-1` 证明
+    #      形参读取还在。
+    #   ② **源码契约**：`_arg_reg_of` / `_out_arg_reg` 的 return 序列必须
+    #      严格是 `RCX RDX R8 R9`，`_emit_call_args` 必须还含 shadow/栈实参/
+    #      `argbase + ai` 布局代码。IR 看不见寄存器名（`ARG imm` 只显示槽号），
+    #      所以这一层专门抓"寄存器顺序被换成 SysV/RDI 序"的红旗。
+    print("== C 回调：Win64 整数 ABI（irdump 布局 + 源码寄存器契约） ==")
+
+    _CALL_OPS = {"CALL", "CALLRT", "CALLIAT", "CALLR", "CALLV"}
+
+    def _ir_ops(ir):
+        """从 irdump 文本抽 (op, imm)：`  3  ARG ... imm=0` → ("ARG", 0)。"""
+        out = []
+        for ln in (ir or "").splitlines():
+            m = re.match(r"\s*\d+\s+([A-Z0-9]+)\b", ln)
+            if not m:
+                continue
+            mi = re.search(r"\bimm=(-?\d+)", ln)
+            out.append((m.group(1), int(mi.group(1)) if mi else 0))
+        return out
+
+    def _irdump_ir(tag, src, fn):
+        r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, fn],
+                           cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+        if r.returncode != 0:
+            bad(f"irdump {tag}/{fn} 失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            return None
+        return r.stdout or ""
+
+    def _ir_frame(tag, ir):
+        m = re.search(r"frame=(\d+)B", ir or "")
+        if not m:
+            bad(f"{tag}: irdump 头部没有 frame=NB")
+            return -1
+        return int(m.group(1))
+
+    def _win64_layout(tag, ir, expect):
+        """expect: {CALLIAT imm 槽: 实参个数}；逐调用核对 Win64 装载形态。"""
+        ops = _ir_ops(ir)
+        windows = {}
+        for i, (op, imm) in enumerate(ops):
+            if op != "CALLIAT":
+                continue
+            j = i - 1
+            while j >= 0 and ops[j][0] not in _CALL_OPS:
+                j -= 1
+            windows.setdefault(imm, []).append(ops[j + 1:i])
+        nbad = 0
+        for slot, nargs in sorted(expect.items()):
+            if slot not in windows:
+                bad(f"{tag}: irdump 里缺少 CALLIAT imm={slot}（@ffi 槽位被挪动？）")
+                nbad += 1
+                continue
+            for win in windows[slot]:
+                args = [(k, v) for k, (op, v) in enumerate(win) if op == "ARG"]
+                stks = [(k, v) for k, (op, v) in enumerate(win) if op == "STKARG"]
+                allocs = [(k, v) for k, (op, v) in enumerate(win) if op == "STKALLOC"]
+                nreg = min(nargs, 4)
+                nstk = max(0, nargs - 4)
+                want_args = list(range(nreg))
+                want_stk = [32 + 8 * k for k in range(nstk)]
+                want_alloc = 0 if nstk == 0 else ((32 + 8 * nstk + 15) // 16) * 16
+                arg_imms = [v for _, v in args]
+                stk_imms = [v for _, v in stks]
+                errs = []
+                if arg_imms != want_args:
+                    errs.append(f"寄存器实参序列 {arg_imms} != {want_args}"
+                                "（升序 = RCX→RDX→R8→R9）")
+                if stk_imms != want_stk:
+                    errs.append(f"栈实参 {stk_imms} != {want_stk}"
+                                "（Win64 从 [rsp+32] 起）")
+                if want_alloc:
+                    if len(allocs) != 1 or allocs[0][1] != want_alloc:
+                        errs.append(f"STKALLOC {[(k, v) for k, v in allocs]} "
+                                    f"!= [{want_alloc}]（32 shadow + 8*nstk，补齐 16）")
+                elif allocs:
+                    errs.append(f"≤4 参的调用不该开栈区："
+                                f"{[(k, v) for k, v in allocs]}")
+                if nstk and stks and args and \
+                        max(k for k, _ in stks) > min(k for k, _ in args):
+                    errs.append("栈实参没有先于寄存器实参（v2.33 的 R8/R9 覆盖坑）")
+                if errs:
+                    bad(f"{tag}: CALLIAT imm={slot}（{nargs} 参）不符合 Win64："
+                        + "；".join(errs))
+                    nbad += 1
+        return nbad
+
+    def _qlmc_fn_body(text, name):
+        at = text.find("fn " + name + "(")
+        if at < 0:
+            return ""
+        b = text.find("{", at)
+        depth = 0
+        for k in range(b, len(text)):
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[b:k + 1]
+        return ""
+
+    _CB_IR = [
+        # tag, 夹具, main 里 @ffi 槽 → 实参个数, 回调名, 回调形参个数
+        ("s109", "s109_cb_thread", {38: 6, 39: 2, 40: 1}, "worker", 1),
+        ("s110", "s110_cb_wait", {38: 4, 39: 6, 40: 1, 41: 2, 42: 1, 43: 1},
+         "wait_cb", 2),
+        ("s111", "s111_cb_timer", {38: 0, 39: 7, 40: 2}, "timer_cb", 2),
+    ]
+    for tag, stem, expect, cb_name, cb_np in _CB_IR:
+        src = os.path.join(ROOT, "tests", "selfhost", stem + ".qma")
+        ir = _irdump_ir(tag, src, "main")
+        if ir is None:
+            continue
+        fr = _ir_frame(tag + "/main", ir)
+        if fr >= 0:
+            if fr >= 32:
+                ok(f"{tag}/main: frame={fr}B（32 B shadow 在）")
+            else:
+                bad(f"{tag}/main: frame={fr}B < 32 —— Win64 shadow space 没了")
+        nbad = _win64_layout(tag + "/main", ir, expect)
+        if nbad == 0:
+            ok(f"{tag}/main: 出向 @ffi 实参装载是 Win64"
+               f"（{', '.join(f'imm={k}:{v}参' for k, v in sorted(expect.items()))}）")
+        cbir = _irdump_ir(tag, src, cb_name)
+        if cbir is None:
+            continue
+        cfr = _ir_frame(tag + "/" + cb_name, cbir)
+        if cfr >= 0 and cfr < 32:
+            bad(f"{tag}/{cb_name}: frame={cfr}B < 32 —— 回调帧没有 shadow 余量")
+        params = [v for op, v in _ir_ops(cbir) if op == "PARAM"]
+        want_p = list(range(cb_np))
+        if params == want_p:
+            ok(f"{tag}/{cb_name}: PARAM {params}（回调形参读取在位）")
+        else:
+            bad(f"{tag}/{cb_name}: PARAM {params} != {want_p}")
+
+    # 源码契约：IR 层只看得到 `ARG imm=N`，看不到 N→哪个寄存器；这一层直接
+    # 钉映射函数。**故意不做模糊匹配**：改顺序/改名字都必须让门禁红，
+    # 提醒作者同步更新这里与 07-gaps §7.68。
+    try:
+        with open(SRC_QLMC, encoding="utf-8") as f:
+            _qsrc = f.read()
+    except OSError as ex:
+        _qsrc = ""
+        bad(f"读不到 qlmc 源码（{SRC_QLMC}）：{ex}")
+    if _qsrc:
+        _MAP_WANT = ["RCX", "RDX", "R8", "R9"]
+        for fname in ("_arg_reg_of", "_out_arg_reg"):
+            body = _qlmc_fn_body(_qsrc, fname)
+            got = re.findall(r"return\s+(R[A-Z0-9]+)\b", body)
+            if got == _MAP_WANT:
+                ok(f"qlmc {fname}: RCX→RDX→R8→R9（Win64 整数寄存器）")
+            else:
+                bad(f"qlmc {fname} 的寄存器映射变了：{got}（期望 {_MAP_WANT}）"
+                    " —— C 回调 / 出向 @ffi 的 Win64 前提被破坏")
+        body = _qlmc_fn_body(_qsrc, "_emit_call_args")
+        need = ("OP_STKALLOC", "OP_STKARG", "32 + 8 * k",
+                "OP_ARG", "argbase + ai", "stk = 32 + 8 * nstk")
+        missing = [p for p in need if p not in body]
+        if missing:
+            bad(f"qlmc _emit_call_args 的 Win64 布局代码不见了：缺 {missing}")
+        else:
+            ok("qlmc _emit_call_args: shadow / 栈实参 / 寄存器实参布局代码在位")
+
+    for case in CASES:
+        name, rel = case[0], case[1]
+        # v4.325：三元组 = "stage-0 结构性不可执行"的 qlmc-only 夹具
+        # （当前只有 C 回调三条），第三项是 qlmc 的确定性期望 stdout。
+        expect_only = case[2] if len(case) > 2 else None
         src = os.path.join(ROOT, rel)
         out0 = os.path.join(BUILD, f"qlmc_{name}_stage0.exe")
         out1 = os.path.join(BUILD, f"qlmc_{name}_native.exe")
@@ -1333,6 +1540,25 @@ def main():
             bad(f"{name}: 机器码/可选头不对 machine={pi['machine']:#x} magic={pi['magic']:#x}")
             continue
         ok(f"{name}: qlmc 产物是 PE32+ AMD64（{pi['size']} 字节，{pi['nsec']} 节）")
+
+        if expect_only is not None:
+            # v4.325：stage-0 的**产物已经编出来了**（上面 build_with 成功），
+            # 但它的回调 ABI 是 SysV 形状 —— 跑起来会在回调里写 0 页故障。
+            # 这不是"本版回归"，是 v4.324 登记的**能力边界**；所以只跑 qlmc。
+            try:
+                os.chmod(out1, 0o755)
+            except OSError:
+                pass
+            b = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            if b.returncode == 0 and b.stdout == expect_only:
+                ok(f"{name}: qlmc-only 回调夹具（stage-0 仅编译；回调真跑了）"
+                   f" stdout={b.stdout!r}")
+            else:
+                bad(f"{name}: qlmc-only 期望 {expect_only!r}，实得 rc={b.returncode} "
+                    f"stdout={b.stdout[:160]!r} stderr={b.stderr[-160:]!r}")
+            if show_time:
+                print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms")
+            continue
 
         # 产物要在本机跑：Linux 上走 wine（binfmt 的 MZ handler 会重复
         # argv[0]），并且要补执行位 —— stage-0 写出来的文件默认没有 x 位。
