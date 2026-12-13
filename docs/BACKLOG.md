@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=24
+direct=268 prereq=136 done=25
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 5 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 6 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **24** |
+| **合计** | | **404** | **268** | **136** | **25** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -183,7 +183,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B014 | B-diff | `tests/s_tail_ret0.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/s_tail_ret0.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
 | B015 | B-diff | `tests/selftest.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/selftest.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
 | B016 | B-diff | `tests/slice_bounds.qma`（8 行） | `python3 tools/dev/diff_sweep.py tests/slice_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L223（sh） | — | S | ⬜ |
-| B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处 | — | S | ⬜ |
+| B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处；四格 stdout+rc 全一致（越界 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B018 | B-diff | `tests/t1.qma`（4 行） | `python3 tools/dev/diff_sweep.py tests/t1.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） 等 3 处 | — | S | ⬜ |
 | B019 | B-diff | `tests/t10.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t10.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2240（case_selfcheck，仅 stage-0） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
 | B020 | B-diff | `tests/t100_interp.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t100_interp.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2017（case_selfcheck，仅 stage-0） | — | S | ⬜ |
