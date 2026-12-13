@@ -4688,3 +4688,47 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
    / 每函数开始时的重置；或用"分批只影响调度、不影响分配决策"的隔离。
 
 **证据**：本例复验命令与数字见本条；v4.305 单方报告见 `docs/versions/v4.305/CHANGELOG.md §4.2`。
+
+---
+
+### 7.66 ✅ 已定档（v4.319）：**堆预留默认值两侧不同**——编译配置差异，**不是语义分叉**
+
+#### 现象
+
+`heap_reserved_mb()` / `heap_limit_mb()` 在"没有显式 `--heap-mb`"时的**绝对值**
+两侧不同：
+
+| 编译器 | 默认预留 |
+|---|---|
+| qlmc | `HEAP_SIZE = 256 MB`（`const HEAP_SIZE = 0x10000000`，烧进 `VirtualAlloc`/`mmap` 参数） |
+| stage-0 | `[memory] heap_limit_mb` 默认 **512 MB**（`tools/stage0/qlm_native.py`） |
+
+#### 定性
+
+**这是编译配置默认值差异，不是语义分叉。** 两个运行时的契约（v4.319 起两侧
+都实现，见 `docs/versions/v4.319/CHANGELOG.md`）：
+
+- `heap_reserved_mb()` = **当前编译配置的预留总量**（语义一致，数值由各自编译
+  配置决定）；
+- `heap_limit_mb()` = **当前生效上限**（初始 = 预留量；`heap_set_limit_mb(n)`
+  可运行期收紧，`n=0` 恢复到预留量；**运行期不能超过预留量**——要更大预留
+  必须重编译/改配置）；
+- `heap_used()` / `heap_used_mb()` = 已用字节/MB（首次分配前 0）。
+
+#### 本版**不统一**默认值的理由
+
+统一（例如 qlmc 改成 512 MB）会改变**所有 qlmc 产物**的字节（`HEAP_SIZE` 是
+`VirtualAlloc/mmap` 的 imm32，且虚拟地址布局随之变），那是一次全产物 A/B 重做；
+而 `heap_set_limit_mb` + `--heap-mb` 已经给了控制权。**留档不修。**
+
+#### 夹具口径（必须遵守）
+
+`tests/selfhost/s104_heapcfg.qma` **只断言关系、不打印绝对值**：
+
+- `heap_reserved_mb() >= heap_limit_mb()`；
+- `heap_set_limit_mb(32)` 返回 `>0 && <=32`，随后 `heap_limit_mb() <= 32`；
+- `heap_set_limit_mb(0)` 后 `heap_limit_mb() == heap_reserved_mb()`；
+- `heap_used()` 的增量关系（`used_mb` 与 `used>>20` 一致）。
+
+**任何"把默认预留量写成数字"的断言都是不可移植的**（与 §7.62.1 的 `mem_free`
+契约同一个道理：钉实现细节会把配置差异固化成伪契约）。
