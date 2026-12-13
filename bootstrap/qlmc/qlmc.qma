@@ -28277,6 +28277,25 @@ fn main() {
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
     _set_target(tgt)
+    // v4.306：**macho 目标明确拒绝**（静默成功比明确拒绝坏得多）。
+    //
+    // 现在 `--target macho` 只完成了「容器写入器」（`build_macho`），平台层
+    // 仍是 Win32：运行库/分配/打印全走 IAT，而 Mach-O 没有导入表 ——
+    // `call [rip+disp]` 会跳到 rdata 里存着的 hint/name 偏移（实测 hello 的
+    // 12 条 FF15 目标全是 8 字节常量，不是代码地址）；`build_macho` 还忽略
+    // `bss_size`、只写 __PAGEZERO+__TEXT 两个段（没有 __DATA/__BSS），
+    // 入口仍是 PE 入口桩。实测 **70/71 个 std 模块都能"静默编过"** ——
+    // 产出的二进制在 macOS 上必崩。
+    //
+    // 在 macOS 运行库落地前 fail-fast；容器写入器保留给运行时开发用
+    // （见 docs/versions/v4.306/CHANGELOG.md 的分层方案）。
+    if tgt == 2 {
+        eprint("qlmc: macho 后端尚未实现运行库（当前只有 Mach-O 容器写入器：")
+        eprint("       运行库仍发 Win32 IAT、没有 __DATA/__BSS 段、入口是 PE 桩）")
+        eprint("       —— 产出的二进制无法运行，明确拒绝而不是静默输出。")
+        eprint("       详见 docs/versions/v4.306/CHANGELOG.md")
+        exit(2)
+    }
     if !file_exists(src) {
         eprint("qlmc: 找不到 " + src)
         exit(2)
