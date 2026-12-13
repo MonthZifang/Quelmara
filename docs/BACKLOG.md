@@ -234,7 +234,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B056 | B-diff | `tests/t131_log.qma`（198 行） | `python3 tools/dev/diff_sweep.py tests/t131_log.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2123（case_selfcheck，仅 stage-0）；平台标记：文件 I/O | PRE-B | S | ⬜ |
 | B057 | B-diff | `tests/t132_timer.qma`（109 行） | `python3 tools/dev/diff_sweep.py tests/t132_timer.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1857（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B058 | B-diff | `tests/t13_spawn.qma`（56 行） | `python3 tools/dev/diff_sweep.py tests/t13_spawn.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1005（引用） 等 6 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
-| B059 | B-diff | `tests/t14.qma`（80 行） | `python3 tools/dev/diff_sweep.py tests/t14.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B059 | B-diff | `tests/t14.qma`（80 行） | `python3 tools/dev/diff_sweep.py tests/t14.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（test/t14），已进 CASES（465fe5e） | — | S | ✅ 465fe5e |
 | B060 | B-diff | `tests/t140_net6.qma`（123 行） | `python3 tools/dev/diff_sweep.py tests/t140_net6.qma --qlmc build/qlmc.exe --timeout 60` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
 | B061 | B-diff | `tests/t141_vecindex.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t141_vecindex.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1859（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B062 | B-diff | `tests/t142_exitcode.qma`（23 行） | `python3 tools/dev/diff_sweep.py tests/t142_exitcode.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1204（stage-0 build） | — | S | ⬜ |
