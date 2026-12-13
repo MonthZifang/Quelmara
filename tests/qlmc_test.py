@@ -588,6 +588,16 @@ CASES = [
     ("t27_str", "tests/t27_str.qma"),
     ("t34_vec", "tests/t34_vec.qma"),
     ("t75_utf8", "tests/t75_utf8.qma"),
+    # v4.317：**parfor 的归约写在 if-then / while 体里**。qlmc 的三个收集器
+    # （`_collect_stmt_names` / `_collect_pluseq` / `_collect_let_names`）从
+    # v4.244 起只递归 `nd.n`，而 `S_IF` 的 then 体在 `b`（`n` 只是 else 链头）、
+    # `S_WHILE` 的体也在 `b`（`n` 恒为 -1）—— 嵌套归约因此识别不到、退化成
+    # 串行 for，自由变量诊断也漏报。stage-0 的 walk_stmts 是完整递归的，两侧
+    # 在嵌套形状上必然分叉。**必须是差分用例**：退化成串行时输出仍对，只有
+    # "两侧都并行"这件事看不出来 —— 但它决定同一份源码在两侧是否走同一路径。
+    # 多归约 / 只读外部捕获的**负向**夹具在 tests/bad/parfor_*.qma，
+    # 由 `tools/dev/check_bad.py` 自动扫描 + 本文件 main 里的差分断言段覆盖。
+    ("parfor_nested", "tests/selfhost/s102_parfor_nested.qma"),
 ]
 
 
@@ -639,6 +649,20 @@ def pe_info(path):
     optsz = struct.unpack_from("<H", d, e + 20)[0]
     magic = struct.unpack_from("<H", d, e + 24)[0]
     return {"machine": machine, "nsec": nsec, "magic": magic, "size": len(d)}
+
+
+def parfor_msg_body(text):
+    """从编译诊断里截出 parfor 的**消息体**（去掉 CLI 前缀）。
+
+    v4.317：parfor 的两条拒绝消息要求两侧**正文逐字相同** —— 前缀是既有
+    CLI 风格差异（stage-0 是 `[qlm] 编译错误：`、qlmc 是 `qlmc: line N: `，
+    "CLI 前缀不统一是既有风格，别强改"），所以这里只比正文。
+    """
+    for line in (text or "").splitlines():
+        i = line.find("parfor ")
+        if i >= 0:
+            return line[i:].rstrip()
+    return ""
 
 
 def main():
@@ -756,6 +780,70 @@ def main():
         ok("map.new 合法容量（1/16/省略）：两个编译器都接受")
     else:
         bad(f"map.new 合法容量应该两边都接受：stage0 rc={r0.returncode} "
+            f"qlmc rc={r1.returncode}")
+
+    # v4.317：`parfor` 的两类**静默错值**形状必须两侧都在编译期拒绝，
+    # 且消息体逐字相同。
+    #
+    # 背景（stage-0 是差分门禁的 oracle，它静默错值 = 判据地基坏了）：
+    #   * **多归约**：共享 out 数组只有 T 个槽（每线程一个）、没有"归约变量"
+    #     这一维。worker 让所有归约变量挤同一个槽，`sorted(reds)` 里最后
+    #     一个活下来，父侧再把它加进每一个变量。实测
+    #     `parfor i in 0..100 { s += i  t += 1 }` 打出 100/100
+    #     （应为 4950/100），无诊断；变量名改 z/b 时赢家是 z（字典序最后），
+    #     证明是 sorted 序而不是语句序。
+    #   * **只读外部捕获**：worker 的 `env2 = dict(env)` 把父函数的 vreg 号
+    #     原样留给非归约名字，worker 帧上那些槽未初始化。实测
+    #     `let base = 7; parfor i in 0..10 { s += base }` 打出 55（应为 70）。
+    # qlmc 一直拒绝这两类（worker 是解析期合成的真函数，结构上看不到外层
+    # 局部变量），但多变量时它把第二个归约变量误报成"外部变量"，诊断误导。
+    # 本版两侧统一成两条同文消息（见 tools/stage0/qlm_native.py 的
+    # PARFOR_MULTI_RED_MSG / PARFOR_CAPTURE_MSG）。
+    #
+    # 负向夹具放 `tests/bad/`（`tools/dev/check_bad.py` 自动扫描；不注册就等于
+    # 没写的老教训在这里不适用 —— 那个门禁扫目录，不扫名单）。本段额外验证
+    # **qlmc 一侧**也拒绝、且两侧正文逐字相同。
+    print("== parfor 多归约 / 外部捕获（两侧都拒绝、消息体逐字相同） ==")
+    parfor_bad = [
+        ("parfor_multi_red.qma",
+         "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量"
+         "（多变量并行归约需要真正的并行归约语义支持）"),
+        ("parfor_capture.qma",
+         "parfor 的循环体不能引用外部变量 `base`：并行 worker 是独立函数，"
+         "看不到外层的局部变量。改写方式：把该值先拷进循环体能自己算出来的"
+         "形式（例如用 `for` 串行），或把整个计算包成一个顶层函数、用 "
+         "`parfor` 之外的 `spawn` 手动分块。"),
+    ]
+    for fname, want in parfor_bad:
+        fsrc = os.path.join(ROOT, "tests", "bad", fname)
+        r0 = subprocess.run([PY, CLI, "build", fsrc, "--target", "win",
+                             "-o", os.path.join(BUILD, "err_" + fname[:-4] + "_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", fsrc, "-o",
+                             os.path.join(BUILD, "err_" + fname[:-4] + "_q1.exe")],
+                            capture_output=True, text=True)
+        m0 = parfor_msg_body((r0.stdout or "") + (r0.stderr or ""))
+        m1 = parfor_msg_body((r1.stdout or "") + (r1.stderr or ""))
+        if r0.returncode != 0 and r1.returncode != 0 and m0 == want and m1 == want:
+            ok(f"parfor {fname}：两个编译器都拒绝，消息体逐字相同")
+        else:
+            bad(f"parfor {fname}：期望两侧都拒绝且消息体相同\n"
+                f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+                f"      qlmc   rc={r1.returncode} msg={m1!r}")
+    # 正向对照：**单一**归约 + 归约写在 if-then / while 体里，两侧必须都接受
+    # （v4.317 修了 qlmc 收集器只递归 `nd.n` 的缺口；这形状以前在 qlmc 上
+    # 退化成串行 for，现在应并行归约且输出逐字节一致）。
+    ok_nested = os.path.join(ROOT, "tests/selfhost/s102_parfor_nested.qma")
+    r0 = subprocess.run([PY, CLI, "build", ok_nested, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_parfor_nested_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ok_nested, "-o",
+                         os.path.join(BUILD, "ok_parfor_nested_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("parfor 嵌套单归约（if-then / while）：两个编译器都接受")
+    else:
+        bad(f"parfor 嵌套单归约应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
