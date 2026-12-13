@@ -287,6 +287,24 @@ closed by the remote host`（server 端提前关连接）。表现为
 所以在 `github.com:443` 被阻断时仍然可用**（v4.260 实测）——
 这也是那种情况下唯一能推进 CI 的手段。
 
+**v4.300 新增一条（本地 Linux/wine 专属，不要误判成分叉）**：
+`tests/qlmc_test.py` 加了 **stderr 诊断判据**之后，wine 自己的调试行会写进
+子进程 stderr，而且**两侧线程号不同**（例如 `02dc:err:winediag:nodrv_CreateWindow ...`
+的 `02dc:` 前缀）—— 表现为"stdout+rc 完全相同、只有 stderr 不同"的假红。
+v4.300 首跑就命中过（唯一 FAIL 是 `s12_ffi` 的 wine 行；计数见 `versions/v4.300/CHANGELOG.md`）。
+**两层处理**（缺一不可）：① 比较用的子进程加 `WINEDEBUG=-all`（与
+`qlmc_coverage.py` / `elf_diff.py` 同口径）；② `tests/qlm_diag_norm.py`
+归一化兜底（路径 / `0x` hex / 十进制数 / wine 噪声行，含线程号前缀）。
+**CI 在 Windows 原生跑，没有这一层**；本地遇到"仅 wine 行不同"先按这两层
+判断，不要当编译器分叉。真要逐字节排查时用 `QLM_DIAG_STRICT=1` 关掉归一化。
+
+**v4.307 新增一条（时间敏感断言，v4.297+ 主线上偶现）**：
+`tests/selfhost/s52_rtelf.qma` 的 `dt >= 10`（`sleep_ms(10)` 用 `now_ns`
+量是否 ≥10 ms）在机器负载高时可能测到 9.x ms → 输出 `true`/`false` 分叉，
+表现为 stderr 扫描/差分里"s52_rtelf 行为不同"。**连跑多次两边全同即判定 flake**
+（v4.302 合并验证时命中 1 次，重跑 5/5 一致）。不是编译器回归；要修应把夹具
+改成不依赖墙钟（例如只断言 `dt > 0`），但那是夹具口径改动，需单独评估。
+
 ## 6. 有用的脚本（`build/` 下，都是临时工具）
 
 | 脚本 | 用途 |

@@ -371,6 +371,16 @@ const SID_TCP_CONNECT_FAIL = 9
 /// v4.301 把这两条一起对齐（与 v4.262 的 `tcp_connect` 同一批）。
 const SID_READ_TEXT_FAIL = 10
 const SID_WRITE_TEXT_FAIL = 11
+/// **整数除零**的运行时诊断消息（v4.307）。
+///
+/// 第 **12** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__div0_fail`：`"quelmara: integer division by zero (fail-fast)\n"`，
+/// 去掉末尾换行（`RT_EPRINT` 会自己补）。
+///
+/// **为什么必须有**：`10 / 0` 以前直接落硬件 `idiv` → PE 上静默
+/// `0xC0000094`（div by zero 异常）、ELF 上 SIGFPE，**零输出**。
+/// 违反项目"fail-fast 要响亮"的原则（v4.262 起）。
+const SID_DIV_FAIL = 12
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1952,6 +1962,8 @@ fn _seed_reserved_strs(strs: vec[str]) {
     // `__read_fail` / `__write_fail`）。同样在末尾 push。
     strs.push("quelmara: read_text() failed (fail-fast)")
     strs.push("quelmara: write_text() failed (fail-fast)")
+    // v4.307：整数除零（对齐 stage-0 的 `__div0_fail`，末尾 push）。
+    strs.push("quelmara: integer division by zero (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -7831,6 +7843,52 @@ fn _arr_check(fc: FnCtx, i: int, n: int) {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
+/// 右操作数是否是**编译期常量 0**（含 `-0`）。v4.307。
+///
+/// 只用于"常量除零在编译期拒绝"。不追求识别所有常量表达式：
+/// 优化器折出来的 `x / 0`（两边都是常量）由 `_fold_bin` 报，其余运行期守卫兜。
+fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
+    if nid < 0 || nid >= len(nodes) {
+        return 0
+    }
+    let nd = nodes.get(nid)
+    if nd.op == E_NUM && nd.a == 0 {
+        return 1
+    }
+    if nd.op == E_UN && nd.a == P_MINUS {
+        let c = nodes.get(nd.b)
+        if c.op == E_NUM && c.a == 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+/// 除法/取模的**运行期零除数守卫**（v4.307）。
+///
+/// 在真正发 `OP_DIV/OP_MOD` 之前插一次 `cmp r, 0` + `je <fail>`；命中就走
+/// `_bounds_fail_ir(SID_DIV_FAIL)`（诊断 + exit(1)，与 stage-0 同消息）。
+///
+/// **为什么抽独立函数**：`_lower_expr` 是大函数，这里要 5 个局部量
+/// （d/z/lf/lok/t），就地写有 416 槽风险（v4.256 `_bi_substr` 的同一教训）。
+///
+/// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
+/// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
+/// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
+fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int) -> int {
+    let z = _map_const(fc, 0)
+    let lf = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, r, z, lf)      // je：除数为 0 → fail
+    let t = _emit_bin(fc, opnd, d, l, r)
+    fc.vty.set(d, t)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lf)
+    _bounds_fail_ir(fc, SID_DIV_FAIL)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return d
+}
+
 fn _lower_expr(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
@@ -8349,10 +8407,27 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
         }
-        // 求值序：先右后左（v2.15 的差分口径，别改）
+        // 求值序：先右后左（v2.15 的差分口径，别改）。
+        //
+        // **vreg 分配顺序也别改**：`d` 必须在求值 r/l **之前**分配 ——
+        // v4.307 首版把它挪到求值之后，导致整程序的 vreg 编号整体位移，
+        // 触发了 f64 结构体字段相加的静默错值（s21_f64 的 4→3），
+        // 那是既有寄存器分配器在特定编号下的潜伏缺陷，不能靠改编号去碰它。
         let d = _vnew(fc)
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
+        // v4.307：**整数**除法/取模：常量零编译期拒绝 + 运行期守卫。
+        // f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C/stage-0 同口径），
+        // **绝不能**套整数零守卫。
+        if nd.a == P_SLASH || nd.a == P_PERCENT {
+            if fc.vty.get(l) != TY_F64 && fc.vty.get(r) != TY_F64 {
+                if _node_const_zero(fc.nodes, nd.c) == 1 {
+                    eprint("qlmc: integer division by zero")
+                    exit(2)
+                }
+                return _lower_divmod(fc, nd.a, d, l, r)
+            }
+        }
         let t = _emit_bin(fc, nd.a, d, l, r)
         fc.vty.set(d, t)
         return d
@@ -8859,8 +8934,12 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         // `_qlm_args_impl`（预置注入的）。所以 `_fn_index(args)` 是 -1，
         // 类型推断会掉到"未知"分支 —— `len(args())` 因此报
         // "len() 只支持 str 与 vec"。这里特判一下。
+        //
+        // v4.302（§7.52）：**与 stage-0 同口径返回切片 `[]str`**（不是可增长的
+        // vec —— 命令行参数本来就不可增长）。元素类型直接编码在
+        // `TY_SLICE + TY_STR` 里，不需要 `_vtypes_str` 的 parse 期预登记。
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
-            return TY_VEC + _vtypes_str(fc.stt)
+            return TY_SLICE + TY_STR
         }
     }
     if nd.op == E_BIN {
@@ -10137,6 +10216,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
     if op == OP_DIV {
         // 除以 0 留着让运行期 idiv 抛（口径不变）；-1 也跳过：INT64_MIN/-1 会 #DE，
         // 编译器自己算也会溢出，两边都不该"折"。
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x / y)
             return 1
@@ -10144,6 +10229,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
         return 0
     }
     if op == OP_MOD {
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x % y)
             return 1
@@ -20837,6 +20928,48 @@ fn _lower_mem_free(fc: FnCtx, nd: Node) -> int {
     return d
 }
 
+/// `args()` 内建的降级（v4.302，收 §7.52）。
+///
+/// 与 stage-0 同口径返回**切片 `[]str`**（不是可增长的 `vec[str]` ——
+/// 命令行参数本来就不可增长；越界消息也随之走切片的 `index out of bounds`）。
+///
+/// 切片是 **2 字聚合**，所以调用必须走与普通「聚合返回调用」相同的
+/// **sret 路径**（照抄 `_lower_expr` 里 E_CALL 的通用做法）：
+///   ① 先给结果开一块 2 槽区域，地址 pin 住（实参求值里可能有调用会冲掉它）；
+///   ② 把它作为**隐藏第 0 个实参**（RCX）在最后发 `OP_ARG`；
+///   ③ `call` 完返回区域地址（Quelmara 的聚合值 = 区域地址）。
+///
+/// **为什么单独抽成函数**：`_lower_builtin` 贴着 `SLOT_TEMP(416)` 上限
+/// （`08-handoff.md` §4.1；v4.256 的 `_bi_substr` 就是为这个抽出去的）。
+/// 在它体内加 ~8 个局部变量会让自举 stage-2 编不过自己。
+fn _bi_args(fc: FnCtx, fi: int) -> int {
+    let fret = fc.fns.get(fi).ret_t
+    let mut argbase = 0
+    let mut sret = 0
+    if _ty_is_agg(fret) {
+        let tmp = _new_var(fc, -1, fret)
+        let sa = _vnew(fc)
+        fc.vty.set(sa, TY_INT)
+        _ir_emit(fc, OP_ADDRV, sa, 0, 0, -fc.vloc.get(tmp) - 1)
+        sret = _pin(fc, sa)
+        argbase = 1
+    }
+    let noargs = vec[int].new(2)
+    let stk = _emit_call_args(fc, noargs, argbase)
+    if sret != 0 {
+        _ir_emit(fc, OP_ARG, 0, sret, 0, 0)
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, fret)
+    _ir_emit(fc, OP_CALL, d, 0, 0, fi)
+    _emit_call_free(fc, stk)
+    if _ty_is_agg(fret) {
+        fc.vty.set(sret, fret)
+        return sret
+    }
+    return d
+}
+
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let bn = fc.names.get(nd.a)
     // v4.267：实参个数统一校验（一处收口；表在 `_builtin_arity` 里）。
@@ -20941,13 +21074,9 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
             eprint("qlmc: 内部错误：args 预置实现未注册为函数")
             exit(2)
         }
-        let d = _vnew(fc)
-        // v3.65：`args()` 返回 `vec[str]`。`TY_STR` 的元素下标由
-        // `_vtypes_str()` 在 parse 期预登记（见那里的说明）——
-        // lowering 期只读，不写 `stt`。
-        fc.vty.set(d, TY_VEC + _vtypes_str(fc.stt))
-        _ir_emit(fc, OP_CALL, d, 0, 0, fi)
-        return d
+        // v4.302（§7.52）：走 `_bi_args`（单独函数，理由见那里：
+        // `_lower_builtin` 贴着 416 槽上限，不能在这里加局部变量）。
+        return _bi_args(fc, fi)
     }
     // ---- 内存 ----
     if bn == "mem_alloc" {
@@ -28407,7 +28536,7 @@ fn _is_blank(c: int) -> bool {
 /// `args` 这个名字要留给"识别触发点"：用户写 `args()` 时，
 /// `_lower_builtin` 把它改写成对 `_qlm_args_impl()` 的调用。这样用户自己
 /// 定义 `fn args()` 也不撞（那时 `_fn_index` 能找到，走用户函数）。
-const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> vec[str] {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out\n}\n"
+const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> []str {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out[0..len(out)]\n}\n"
 
 /// ELF 侧的 `args()` 预置实现（v4.235）。
 ///
@@ -28425,7 +28554,7 @@ const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdli
 /// 直接读 bss：`.bss` 的地址只有 `OP_BSSADDR` 能算，而那是编译器内部
 /// opcode，用户源码写不出来。做成内建正好 —— 它们不是给用户用的，
 /// 名字带 `_qlm_` 前缀，也不在 `docs/02-language.md` 的内建表里。
-const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> vec[str] {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out\n}\n"
+const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> []str {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out[0..len(out)]\n}\n"
 
 /// 把预置源码 lex 出来的 token **前置**拼进目标流（v3.56）。
 ///
@@ -28661,14 +28790,14 @@ fn main() {
         }
         i = i + 1
     }
-    // v4.287：自检模式**强制单线程**（放在参数循环之后，避免 `-j N` 在
-    // `--check-opt` 之后再覆盖）。-j>1 下自检会与并行 worker 的执行交错
-    // （实测 sse_demo 20 次里 4 次出现计数/内部状态异常，-j1 下 40/40 稳定）；
-    // 自检是 debug 工具，确定性优先于速度。
-    if _optcheck_on() == 1 {
-        want = 1
-        eprint("qlmc: --check-opt 自检模式，强制 -j1")
-    }
+    // v4.287 曾在这里**强制单线程**（`want = 1`）：当时观测到 `-j>1` 下
+    // 自检会出现计数/内部状态异常（sse_demo 20 次里 4 次）。
+    //
+    // v4.302 复核：那个不稳定的真因是 v4.289 登记、**v4.291 修复的 P0** ——
+    // `_gen_alloc` 把 `mov r8,1` 编成 `mov rax,1`，并行 worker 的自旋锁
+    // 失效 → bump 分配器重叠 → IR/arena 被写脏。P0 修好后 `--check-opt -j4`
+    // 连跑 60 次稳定（v4.302 CHANGELOG 有压测数字），因此**不再强制 -j1**，
+    // 让自检也覆盖并行路径；确需单线程时调用方自己传 `-j1`。
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
     _set_target(tgt)
