@@ -149,7 +149,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 ## 4. B-diff（200 项：147 直接 + 53 前置）
 
-### 4.1 按覆盖状态重排（前两档由 `check_cases.py` 机械判）
+### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判；`check_cases` 目前只覆盖 selfhost）
 
 | 覆盖状态 | 数量 | 判定依据 | 处置 |
 |---|---:|---|---|

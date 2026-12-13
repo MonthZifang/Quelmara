@@ -809,7 +809,7 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         % (len(b), sum(1 for x in b if not x["platform"]),
            sum(1 for x in b if x["platform"])))
     add("")
-    add("### 4.1 按覆盖状态重排（前两档由 `check_cases.py` 机械判）")
+    add("### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判；`check_cases` 目前只覆盖 selfhost）")
     add("")
     add("| 覆盖状态 | 数量 | 判定依据 | 处置 |")
     add("|---|---:|---|---|")
