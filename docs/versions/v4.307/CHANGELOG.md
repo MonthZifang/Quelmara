@@ -78,7 +78,34 @@ qlmc 在 v4.267 有内建 arity 门禁 + 用户函数实参检查；stage-0 一�
 
 ## 三、验证
 
-TBD_VERIFY
+| 项 | 结果 |
+|---|---|
+| 冷编（`QLM_NO_CACHE=1`，最终版） | **RC=0 / 299.22 s / 536 MB / md5 `6e459b27f58394bdf46452f5e39b9446`** |
+| 冷编次数 | 本版共 **4 次**（首版含 f64 误伤回归 ×2 次定位修复，见 §三b；每次都在 pgrep 空窗口后启动） |
+| `qlmc_test --qlmc qlmc_v307d` | **PASS=288 FAIL=0**（282 基线 + 6 条 v4.307 新判据；77.37 s） |
+| 新判据明细 | 常量除零 `/`、`%` 两侧编译期拒绝且消息体一致；用户函数 arity extra/missing 两侧消息体一致；运行期除零 `/`、`%` 两侧 rc=1 + 同一条 stderr —— **6/6 PASS** |
+| stderr 扫描（127 CASES） | **127 SAME / 0 STDERR-DIFF / 0 BEHAVIOR-DIFF** |
+| `bootstrap --strict` | **PASS**：[0] 301.4 s 冷编、[1] 6.9 s（1,074,688 B）、**[2] 97/97 组逐字节一致**（1 组平台跳过）、[2.5] rc=2、**[3] 不动点 8.6 s PASS**（总 332.68 s） |
+| `qlmc_coverage` | **70/70 PASS**（304.88 s） |
+| `parallel_j4_gate --runs 60` | **PASS 60/60** |
+| selfhost 全编（102 个） | **101/102**；唯一失败 `s50_syscall`（PE 按设计拒绝 syscall） |
+| 快速文本门禁 | `check_cases --strict`、`check_names`、`check_origin`、`check_static_words`、`check_builtin_arity`、`check_op_names` **全 PASS**；`check_docs` 仅剩**预期的版本号同源红**（v4.307 目录 vs VERSION 4.301，合并时 bump 即绿） |
+| `tests/parsediff.py`（恢复 parser 缺失实参后） | **PASS=354 FAIL=0** |
+
+### bench（quelmara，min of 10，两轮交替，ms）
+
+| 基准 | 改动前（合并版 `1867cdc1…`） | 改动后（`6e459b27…`） | 结论 |
+|---|---|---|---|
+| b12_gcd（30M 次 `%` 变量除数） | 7040.6 / 7043.7 | 7037.3 / 7041.3 | **0%** |
+| b38_prime（`n % d` 变量除数） | 17.3 / 17.3 | 18.1 / 18.1 | **+4.6%（<5% 阈值）**，守卫 2 条指令/idiv 的真实开销 |
+| b39_hash_open（`% cap`） | 21.0 / 21.8 | 23.0 / 20.3 | **两轮方向不一致**（±6% 噪声），无稳定退化 |
+| b43_gcd_lcm | 217.7 / 218.0 | 217.7 / 218.1 | 0% |
+| b57_pow_mod | 166.2 / 166.3 | 166.1 / 166.2 | 0% |
+
+> **判定**：**没有稳定 >5% 的退化**（最大 b38 +4.6% 且低于阈值；b39 的 ±6% 是
+> 两轮方向相反的噪声，本机 VBS 噪声大、以同表横向比较为准）。
+> `/`/`%` 的运行期守卫是 `test`+`jz` 两条指令；34M 次变量取模的 b12_gcd
+>（idiv 主导）测不到差异，符合预期。
 
 ## 三b、开发过程中抓到并修掉的两个**自伤回归**（都记进方法教训）
 
