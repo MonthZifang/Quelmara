@@ -358,6 +358,19 @@ const SID_MAP_KEY_FAIL = 8
 /// `tcp_connect` 这一条对齐（其余网络内建留给后续版本）；没有这条消息，
 /// 两侧 rc 都是 1 时 stderr 仍然分叉（stage-0 有原因，qlmc 什么都没有）。
 const SID_TCP_CONNECT_FAIL = 9
+/// **`read_text` / `write_text` 失败**的消息（v4.301）。
+///
+/// 第 10 / 11 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__read_fail` / `__write_fail`（`qlm_native.py:8274/8350`）：
+/// `"quelmara: read_text() failed (fail-fast)\n"` /
+/// `"quelmara: write_text() failed (fail-fast)\n"` —— 去掉末尾换行
+/// （`RT_EPRINT` 会补）。
+///
+/// **为什么需要**：qlmc PE 以前是自定义退出码 9/10/11、qlmc ELF 是
+/// **静默** `exit(1)`，而 stage-0 两侧都是「一条 stderr 消息 + exit(1)」。
+/// v4.301 把这两条一起对齐（与 v4.262 的 `tcp_connect` 同一批）。
+const SID_READ_TEXT_FAIL = 10
+const SID_WRITE_TEXT_FAIL = 11
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1935,6 +1948,10 @@ fn _seed_reserved_strs(strs: vec[str]) {
     // v4.262：`tcp_connect` 失败（对齐 stage-0 的 `__net_fail_connect`）。
     // 在**末尾** push —— 前面的 SID 一个都不位移。
     strs.push("quelmara: tcp_connect() failed (fail-fast)")
+    // v4.301：`read_text` / `write_text` 失败（对齐 stage-0 的
+    // `__read_fail` / `__write_fail`）。同样在末尾 push。
+    strs.push("quelmara: read_text() failed (fail-fast)")
+    strs.push("quelmara: write_text() failed (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -19053,18 +19070,28 @@ const HEAP_SIZE = 0x10000000      // 256 MB，VirtualAlloc / mmap 按需分页
 // 多两条分支还多一次间接。bss 本来就是零初始化，正好。
 const STATIC_SLOTS = 64          // 与 stage-0 的 STATIC_SLOTS 一致
 const STATICW_BSS_OFF = 32       // 静态字区在 .bss 里的偏移
-// v4.224：时钟校准区（16 字节）跟在静态字区之后：
+// v4.224：时钟校准区（24 字节）跟在静态字区之后：
 //   [CLOCK_BSS_OFF + 0] = ns/tick 的 32.32 定点比例（0 = 还没校准）
 //   [CLOCK_BSS_OFF + 8] = 校准时刻的 rdtsc 值
+//   [CLOCK_BSS_OFF + 16] = 校准时刻的**绝对单调纳秒**（v4.301，见下）
+//
+// v4.301：`now_ns` 的**纪元**。v4.224 性能优化（rdtsc + 一次校准）把 base
+// 定成"进程内首次调用的 TSC"，于是返回值≈0 起算；而 stage-0 ELF 用
+// `clock_gettime(CLOCK_MONOTONIC)`（开机起算）、两侧 PE 用 QPC（开机起算）
+// —— 同一编译器的 PE/ELF 因此差 6 个数量级、且 qlmc ELF 跨进程不可比。
+// 修法：校准阶段本来就读了 `clock_gettime(t0)`，把 `t0_ns` 也存进来，
+// 快路径返回 `t0_ns + (tsc-base)*scale>>32` —— 既保 rdtsc 速度，
+// 又与 stage-0 ELF 同纪元（`CLOCK_MONOTONIC`）、恢复跨进程可比。
 const CLOCK_BSS_OFF = 32 + STATIC_SLOTS * 8
+const CLOCK_EPOCH_OFF = CLOCK_BSS_OFF + 16
 // v4.235：`args()` 的 ELF 侧要拿到内核在 `_start` 栈顶给的 (argc, argv)。
 // `_gen_entry_elf` 在**调 main 之前**先把这两个值存进这里，之后
 // `_qlm_args_elf()` 直接从 bss 读 —— 不需要 clog/单例，也不需要给入口
 // 加寄存器传递。两个 8 字节槽跟在时钟校准区之后。
-const ARGC_BSS_OFF = CLOCK_BSS_OFF + 16
+const ARGC_BSS_OFF = CLOCK_BSS_OFF + 24
 const ARGV_BSS_OFF = ARGC_BSS_OFF + 8
-// 游标/锁/基址/上限 + 静态字区 + 时钟校准区 + (argc, argv)
-const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 16 + 16
+// 游标/锁/基址/上限 + 静态字区 + 时钟校准区(24) + (argc, argv)
+const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 24 + 16
 
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
@@ -23889,7 +23916,8 @@ fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_JCMP, 0x8D, fdp, zc, lok)      // fd >= 0 → 正常
     _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
-    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    // v4.301：与 stage-0 同口径 —— 打消息 + exit(1)，不再静默退 1
+    _bounds_fail_ir(fc, SID_READ_TEXT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
     // size = lseek(fd, 0, SEEK_END)
     let two = _const_v(fc, 2)
@@ -23934,7 +23962,8 @@ fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     let lgot = _newlab(fc.labs)
     let z3 = _const_v(fc, 0)
     _ir_emit(fc, OP_JCMP, 0x8F, got, z3, lgot)      // got > 0 → 继续
-    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0) // got <= 0：短读/EOF/错 → fail-fast
+    // v4.297 循环读；v4.301：短读/EOF/错 走统一诊断（不再是裸 exit 1）
+    _bounds_fail_ir(fc, SID_READ_TEXT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lgot)
     _ir_emit(fc, OP_ADD, total, total, got, 0)
     _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
@@ -23988,7 +24017,7 @@ fn _bi_read_text(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATEFILE)
     _emit_call_free(fc, stk)
     let hp = _pin(fc, h)
-    _net_fail_if_neg1(fc, hp, 9)
+    _fail_msg_if_neg1(fc, hp, SID_READ_TEXT_FAIL)
     // GetFileSize(h, &high)
     let hsz = _vnew(fc)
     fc.vty.set(hsz, TY_INT)
@@ -24048,7 +24077,7 @@ fn _bi_read_text(fc: FnCtx, pv0: int) -> int {
     _ir_emit(fc, OP_CALLIAT, okv, 0, 0, I_READFILE)
     _emit_call_free(fc, stk2)
     let okp = _pin(fc, okv)
-    _net_fail_if_zero(fc, okp, 10)
+    _fail_msg_if_zero(fc, okp, SID_READ_TEXT_FAIL)
     // got = [gbp]；长度头 = got；末尾 NUL
     let got = _vnew(fc)
     fc.vty.set(got, TY_INT)
@@ -24278,7 +24307,7 @@ fn _bi_write_text(fc: FnCtx, pv0: int, cv0: int) -> int {
     _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATEFILE)
     _emit_call_free(fc, stk)
     let hp = _pin(fc, h)
-    _net_fail_if_neg1(fc, hp, 10)
+    _fail_msg_if_neg1(fc, hp, SID_WRITE_TEXT_FAIL)
     // WriteFile(h, buf, n, &written, NULL)
     let ln = _vnew(fc)
     fc.vty.set(ln, TY_INT)
@@ -24305,7 +24334,7 @@ fn _bi_write_text(fc: FnCtx, pv0: int, cv0: int) -> int {
     fc.vty.set(wr, TY_INT)
     _ir_emit(fc, OP_CALLIAT, wr, 0, 0, I_WRITEFILE)
     _emit_call_free(fc, stk2)
-    _net_fail_if_neg1(fc, wr, 11)
+    _fail_msg_if_neg1(fc, wr, SID_WRITE_TEXT_FAIL)
     // CloseHandle(h)
     _ir_emit(fc, OP_ARG, 0, hp, 0, 0)
     let ch = _vnew(fc)
@@ -24730,7 +24759,8 @@ fn _bi_write_text_elf(fc: FnCtx, pv0: int, cv0: int) -> int {
     let zfd = _const_v(fc, 0)
     let lok = _newlab(fc.labs)
     _ir_emit(fc, OP_JCMP, 0x8D, fd, zfd, lok)     // jge -> 正常
-    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    // v4.301：打消息 + exit(1)（与 stage-0 的 __write_fail 同口径）
+    _bounds_fail_ir(fc, SID_WRITE_TEXT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
     let ln = _vnew(fc)
     fc.vty.set(ln, TY_INT)
@@ -24745,8 +24775,8 @@ fn _bi_write_text_elf(fc: FnCtx, pv0: int, cv0: int) -> int {
     let zero = _const_v(fc, 0)
     let lok = _newlab(fc.labs)
     _ir_emit(fc, OP_JCMP, 0x8D, wr, zero, lok)     // jge -> 正常
-    // 出错：直接 die（与 read_text 的 fail-fast 同口径）
-    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    // 出错：打消息 + exit(1)（与 read_text / stage-0 同口径）
+    _bounds_fail_ir(fc, SID_WRITE_TEXT_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
     return out
 }
@@ -24919,6 +24949,49 @@ fn _net_fail_if_nonzero(fc: FnCtx, v: int, code: int) {
     fc.vty.set(cd, TY_INT)
     _ir_emit(fc, OP_CONST, cd, 0, 0, code)
     _ir_emit(fc, OP_EXIT, 0, cd, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// v4.301：**文件 IO 的失败出口**（`read_text` / `write_text`）——与 stage-0
+/// 同口径：**打一条 stderr 消息 + `exit(1)`**，不用 `_net_fail_if_*` 那套
+/// 自定义退出码（9/10/11）。
+///
+/// 为什么必须打印：stage-0 的 `__read_fail` / `__write_fail` 打的是
+/// `"quelmara: read_text() failed (fail-fast)\n"` 这类消息；qlmc 以前
+/// PE 侧只退码 9/10/11、ELF 侧**静默**退 1 —— 两侧 stderr 都分叉。
+///
+/// 复用 `_bounds_fail_ir`（名字带 bounds 是历史，v4.262 起 `tcp_connect`
+/// 也用它）：它发「`LEA 保留串` → `RT_EPRINT` → `OP_EXIT 1`」，消息文本由
+/// `sid` 决定，两个后端通用。
+///
+/// **`-1` 判断要先符号扩展**（与 `_net_fail_if_neg1` 同一段）：Win64 的
+/// `int` 返回值只写 `EAX`，`INVALID_HANDLE_VALUE` 落在 `RAX` 里是
+/// `0x00000000FFFFFFFF` —— 直接与 64 位 -1 比永远不等。
+fn _fail_msg_if_neg1(fc: FnCtx, v: int, sid: int) {
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let sh = _vnew(fc)
+    fc.vty.set(sh, TY_INT)
+    let n32 = _const_v(fc, 32)
+    _ir_emit(fc, OP_SHL, sh, v, n32, 0)
+    let se = _vnew(fc)
+    fc.vty.set(se, TY_INT)
+    _ir_emit(fc, OP_SAR, se, sh, n32, 0)
+    let m1 = _const_v(fc, 0 - 1)
+    _ir_emit(fc, OP_JCMP, 0x85, se, m1, lok)     // jne：不是 -1 → 跳过
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    _bounds_fail_ir(fc, sid)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// 为 0 即失败（`ReadFile` 返回 BOOL）——消息口径同 `_fail_msg_if_neg1`。
+fn _fail_msg_if_zero(fc: FnCtx, v: int, sid: int) {
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let z = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x85, v, z, lok)       // jne → 成功
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    _bounds_fail_ir(fc, sid)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
@@ -25602,7 +25675,18 @@ fn _shrd_imm(code: vec[int], dst: int, src: int, imm: int) {
 ///      必须在第二个 syscall 之后再读）；
 ///   4. scale = ((t1_ns - t0_ns) << 32) / (t1_tsc - t0_tsc)，
 ///      存进 .bss 的 CLOCK_BSS_OFF（32.32 定点：ns/tick）；
-///   5. 之后每次 `ns = ((tsc - base) * scale) >> 32`。
+///      **v4.301 起**同时把 t0_ns（绝对单调纳秒，`CLOCK_MONOTONIC` 纪元）
+///      存进 `CLOCK_BSS_OFF+16`；
+///   5. 之后每次 `ns = t0_ns + ((tsc - base) * scale >> 32)`。
+///
+/// **v4.301 修的是"纪元"**：修前第 5 步只有 `((tsc-base)*scale)>>32`，
+/// 即返回值以**进程内首次调用**为 0 点（≈2 ms 量级）；而 stage-0 ELF 用
+/// `clock_gettime(CLOCK_MONOTONIC)`（开机起算，≈1.88e12 ns）、两个 PE 用
+/// QPC（开机起算）。于是同一份 `print(now_ns() > 1000000000)`：
+/// stage-0 PE/ELF 与 qlmc PE 都是 `true`，**qlmc ELF 是 `false`** —— 静默
+/// 错值，且 qlmc ELF 跨进程不可比（每次启动归零）。加上 t0_ns 后既保持
+/// rdtsc 的快（1M 次 ~12 ms，`clock_gettime` 是 664 ms），又与 stage-0
+/// 同纪元、恢复跨进程可比。
 ///
 /// 校准发生在**第一次 now_ns 返回之前**，所以它不在任何"t1 - t0"计时区里
 /// （基准的 t0 就是第一次调用，工作负载在 t0 之后）。语义仍是单调递增的
@@ -25675,15 +25759,30 @@ fn _gen_now_elf(ctx: Ctx) {
     _mov_store(code, R8, 0, RAX)           // scale
     _mov_store(code, R8, 8, R10)           // base
     _mov_rr(code, R9, RAX)
+    // ---- v4.301：把校准起点的**绝对单调纳秒**存进 bss（now_ns 的纪元）----
+    //
+    // t0_ns = sec0*1e9 + nsec0，其中 ts0 就在 [rsp+0]/[rsp+8]（还没 add rsp,48）。
+    // 之后快路径返回 `t0_ns + (tsc-base)*scale>>32` —— 与 stage-0 ELF 的
+    // `clock_gettime(CLOCK_MONOTONIC)` 同纪元（开机起算），跨进程可比；
+    // 同时保留 rdtsc 的快路径（1M 次调用 ~12ms，vs clock_gettime 664ms）。
+    _mov_load(code, RAX, RSP, 0)           // sec0
+    _imul_rri(code, RAX, RAX, 1000000000)  // sec0 * 1e9
+    _mov_load(code, RDX, RSP, 8)           // nsec0
+    _alu_rr(code, 0x01, RAX, RDX)          // rax = t0_ns
+    _mov_store(code, R8, 16, RAX)          // [CLOCK_BSS_OFF+16] = 纪元
     _add_rsp(code, 48)
     _setlab(labs, code, lhave)
-    // ---------- 快路径：ns = ((tsc - base) * scale) >> 32 ----------
+    // ---------- 快路径：ns = 纪元 + ((tsc - base) * scale) >> 32 ----------
     _rdtsc(code)
     _shift_imm(code, 4, RDX, 32)
     _alu_rr(code, 0x09, RAX, RDX)
     _sub_rm(code, RAX, R8, 8)
     _mul_rr(code, R9)
     _shrd_imm(code, RAX, RDX, 32)
+    // v4.301：加上校准点的绝对单调纳秒（修前这里直接返回"进程内相对值"，
+    // 于是 qlmc ELF 的 now_ns ≈ 2ms，而其余三格 ≈ 1.88e12 ns）
+    _mov_load(code, RCX, R8, 16)
+    _alu_rr(code, 0x01, RAX, RCX)          // add rax, rcx（纪元）
     _b(code, 0x5E)                         // pop rsi
     _b(code, 0x5F)                         // pop rdi
     _ret(code)

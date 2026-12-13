@@ -1,0 +1,18 @@
+// s100_read_text_fail —— v4.301：`read_text` 失败的**退出码与 stderr 口径**
+//
+// 修前：qlmc PE 走 `_net_fail_if_neg1(..., 9)` → rc=9 且**无消息**；
+//       qlmc ELF 是手写 `OP_EXIT 1` → rc=1 但**无消息**；
+//       stage-0 两侧都是 `__read_fail` → 一条 stderr 消息 + rc=1。
+// 修后四格 rc=1、stderr 逐字节一致（消息：
+// `quelmara: read_text() failed (fail-fast)`）。
+//
+// **必须是差分用例**：CASES 只比 stdout+rc，但修前 PE 侧 rc 1 vs 9 就足以翻红；
+// stderr 一致性由 `build/scout-plat` 的手工格另外核对（门禁不读 stderr）。
+//
+// 路径的父目录**不存在**，四格都必然打开失败；程序在 read_text 处 fail-fast，
+// 所以只打一行 "before"。
+fn main() {
+    print("before")
+    let t = read_text("build/_s100_nodir/none.txt")
+    print(len(t))
+}

@@ -9955,3 +9955,58 @@ rc=1 但 stderr 空，stage-0 打印 `quelmara: str.to_int() invalid decimal inp
 冷编 RC=0 / 302.26 s / md5 `1ebfaf82…`；`qlmc_test` **PASS=264 FAIL=0**（含新判据）；
 覆盖率 **70/70**；selfhost **95/96**（唯一 `s50_syscall`）；`bootstrap --strict` **[2] 91/91 组** + 不动点；
 `parallel_j4_gate` **60/60**；文本门禁全 PASS。
+
+---
+
+## v4.301 — `now_ns()` 的 ELF 纪元 + `read_text`/`write_text` 的失败口径
+
+### ② `now_ns()` 在 qlmc ELF 上纪元差 6 个数量级（**静默**）
+
+| s0-PE | q-PE | s0-ELF | **q-ELF（改前）** |
+|---|---|---|---|
+| ~1.88e12 | ~1.88e12 | ~1.88e12 | **~2.1e6（≈2 ms，每次启动归零）** |
+
+根因：`_gen_now_elf`（v4.224 的 rdtsc+校准性能优化）把 `base` 定为**进程内首次调用的 TSC**。
+**同一编译器的 PE 与 ELF 自相矛盾**，跨进程不可比 —— 任何把 `now_ns` 当时间戳/跨进程比较/日志时间基的程序在 qlmc ELF 上**静默错 6 个数量级**。
+
+**修法**：校准阶段本来就有 `clock_gettime(t0)` → 把 **`t0_ns` 存进 bss**（时钟区 16→24 B，`ARGC/ARGV` 后移 8，`BSS_SIZE` 576→584）；
+快路径返回 **`t0_ns + (tsc-base)*scale>>32`**。
+
+> **不是"退回慢实现"** —— rdtsc 保留：**1M 次 now_ns = 13 ms**（热链 12 ms；stage-0 ELF 是 **668 ms**，慢 51×），
+> 同时与 stage-0 同纪元、恢复跨进程可比。**既保速度又要正确性，两个都要。**
+
+验证：四格 `print(now_ns() > 1000000000)` **全 true**；q-ELF 连跑两次 `3915538319784 → 3915538326692`（**+6.7 ms 递增**）；
+**真不动点 `stage-3 == stage-4` 逐字节相同**。
+> 注：用旧编译器编新源码的 hot 与新编译器编出的 stage-3 不必相同（保留串表多 2 条，预期）——
+> **真不动点看的是 stage3==stage4，不是 hot==stage3。** 这个区分很重要，否则会误判不动点破裂。
+
+### ③ `read_text`/`write_text` 失败退出码统一（与 v4.262 的 `tcp_connect` 同批）
+
+改前：`read_text(不存在)` 的 qlmc PE **rc=9**、`write_text(打开失败)` **rc=10**，其余三格都是 1。
+根因是 PE 侧走 `_net_fail_if_neg1(..., 9/10)`、自家 ELF 却是 `exit(1)` ——
+**v4.262 收 `tcp_connect` 的 11/12/13 时漏了这两处**。
+
+**修法**：新增保留串 `SID_READ_TEXT_FAIL=10` / `SID_WRITE_TEXT_FAIL=11`
+（与 stage-0 的 `__read_fail`/`__write_fail` **逐字节一致**）+ 两个失败出口 helper
+（`_fail_msg_if_neg1` / `_fail_msg_if_zero`，复用 `_bounds_fail_ir`）；
+PE 的 9/10/11 三处 + ELF 的 4 处 `OP_EXIT 1` **全部换掉**。
+
+验证：`read_text(不存在)` / `write_text(打开失败)` **四格 rc 全 1、stderr 逐字节一致**；
+另测 ELF 的 `EISDIR` 读失败路径同口径。
+
+**未夹带**：其它网络内建（`tcp_*`/`udp_*`）仍是 2/3/4… 自定义码，**留网络运行时那一批**统一收。
+
+### 夹具与验证
+
+`s99_now_epoch` / `s100_read_text_fail` / `s101_write_text_fail`（均注册 `CASES`）；
+**改前必红**已用 v4.294 基线实测（`s99` ELF DIFF 23 vs 24 字节、`s100` PE rc=1 vs 9、`s101` PE rc=1 vs 10）。
+
+`qlmc_test` **PASS=272 FAIL=0**；`std` 70/70；selfhost 95 PASS + 1 设计拒绝；
+`bootstrap --strict` 等价 **92/92** + 不动点；`elf_diff` CI 口径 **118 PASS / 3 KNOWN-RED / 0 FAIL**。
+
+### 合并说明（值得记一笔）
+
+本版与 v4.297 在 `_bi_read_text_elf` 上**冲突**：v4.297 把单次 4 MiB 读改成**循环读到 EOF**，
+而 v4.301 基于 v4.298（不含 v4.297）仍是旧单次读。
+**解法：保留 v4.297 的循环，把循环里的裸 `OP_EXIT 1` 换成 v4.301 的诊断**
+（`_bounds_fail_ir(fc, SID_READ_TEXT_FAIL)`）—— **两个改动互补，不是二选一。**
