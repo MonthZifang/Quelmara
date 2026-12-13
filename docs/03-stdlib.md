@@ -1105,13 +1105,21 @@ fn multipart_file(body: str, boundary: str, name: str) -> str
 fn listen(port: int) -> int
 /// 在 port 上建 **IPv6 双栈**监听（tcp_listen6 内建，AF_INET6 + IPV6_V6ONLY=0），
 /// 返回监听 fd；同一个 socket 同时接 IPv6 与 IPv4（映射成 ::ffff:a.b.c.d）连接。
-/// 失败直接 fail-fast（与 listen 同口径）。仅 Windows PE。
+/// 失败直接 fail-fast（与 listen 同口径）。
+/// v4.323 起 ELF 后端也有实现（Linux 裸 syscall `socket(AF_INET6)` +
+/// `IPV6_V6ONLY=0` + `bind(::)`）；Linux 的 family 字是 10，`tcp_peer_raw`
+/// 会把它归一化成 PE 视图约定的 23。
 fn listen6(port: int) -> int
 /// 阻塞接受一个连接，返回连接 fd。
 fn accept(fd: int) -> int
 /// 客户端连接（v1.25 / v2.07）：host 可以是域名、IPv4 字面量或 IPv6 字面量
 /// （"::1"，不带方括号）。Windows 走系统 DNS（getaddrinfo + hosts）并按返回的
-/// 地址家族逐个尝试；Linux 暂未实现（编译期报错）。失败 fail-fast。
+/// 地址家族逐个尝试。
+/// **ELF 目标（v4.323）只收 IPv4 点分十进制字面量**：静态 ELF 没有 libc /
+/// 动态链接器，`getaddrinfo` 要 dlopen nsswitch 插件，与"无 libc"定位冲突。
+/// 域名/IPv6 字面量会**明确报错 + exit(2)**（消息点名"只支持 IPv4 字面量"），
+/// 不会静默当成 127.0.0.1。服务端用 `listen6` 接 v6 连接、客户端连 v4 是
+/// 支持的（双栈映射），只有"主动连 v6 字面量"不在本版范围。
 fn connect(host: str, port: int) -> int
 /// 把 str 的全部字节写到连接上，返回写入字节数（短写要自己续写）。
 fn send(conn: int, data: str) -> int

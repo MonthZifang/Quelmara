@@ -25,12 +25,14 @@
 // 端口 1（tcpmux）在本机与 CI runner 上都没有监听者，`connect` 立即返回
 // `WSAECONNREFUSED`，不等超时，所以夹具是秒级且确定性的。
 //
-// ## 平台范围：**PE only**
+// ## 平台范围：**PE + ELF（v4.323 起）**
 //
-// qlmc 的 `--target elf` 目前**没有网络能力**：`tcp_connect` 在 ELF 上撞
-// v4.236 的 IAT 门禁、编译期拒绝（`07-gaps.md` §7.61 第 ⑤ 条同族）。
-// 所以本夹具只在 CASES 里走 PE 差分；`elf_diff.py` 上它会报"能力分叉"，
-// 那是**既有缺口**，不是本夹具引入的。stage-0 的 native 后端是有的。
+// v4.322 之前 qlmc 的 `--target elf` 没有网络能力：`tcp_connect` 撞 v4.236 的
+// IAT 门禁、编译期拒绝（`07-gaps.md` §7.61 同族）。v4.323 补上 ELF 的 TCP 裸
+// syscall 后，这条在 ELF 上也走**同一条出口**：close(fd) + stderr
+// `quelmara: tcp_connect() failed (fail-fast)` + `exit(1)` —— 与 stage-0 的
+// `__net_fail_connect` 逐字节同消息、同 rc。`elf_diff.py` 因此从 KNOWN_RED
+// 转绿并被删除（棘轮）。stage-0 的 native 后端本来就有 POSIX 分支。
 module s83_tcp_connect_fail
 
 fn main() {
