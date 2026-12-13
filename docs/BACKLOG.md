@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=36
+direct=268 prereq=136 done=37
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 17 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 18 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **36** |
+| **合计** | | **404** | **268** | **136** | **37** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -334,7 +334,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B165 | B-diff | `tests/t67_ecdsa.qma`（63 行） | `python3 tools/dev/diff_sweep.py tests/t67_ecdsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1836（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B166 | B-diff | `tests/t68_x509.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t68_x509.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1837（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B167 | B-diff | `tests/t69_tls_client.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t69_tls_client.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1838（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B168 | B-diff | `tests/t7.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/t7.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B168 | B-diff | `tests/t7.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/t7.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（test/t7），已进 CASES（37684f9） | — | S | ✅ 37684f9 |
 | B169 | B-diff | `tests/t70_times.qma`（19 行） | `python3 tools/dev/diff_sweep.py tests/t70_times.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1846（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B170 | B-diff | `tests/t71_rsa.qma`（38 行） | `python3 tools/dev/diff_sweep.py tests/t71_rsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1847（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B171 | B-diff | `tests/t72_rsa2048.qma`（12 行） | `python3 tools/dev/diff_sweep.py tests/t72_rsa2048.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1848（case_selfcheck，仅 stage-0） | — | S | ⬜ |
