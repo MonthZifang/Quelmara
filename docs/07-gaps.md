@@ -4478,7 +4478,7 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 - qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
   而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。
 
-### 7.62 🟡 待修（v4.290 登记）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
+### 7.62 🟡 设计差异（v4.290 登记 / v4.295 定契约）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
 
 `t40_mem` 有一条 `assert(b == a, "free list reuse")`：`mem_free(a, 256)` 之后
 再 `mem_alloc(256)`，期望**复用同一块**。stage-0 有真正的空闲链，能复用；
@@ -4501,7 +4501,42 @@ python3 tools/dev/diff_sweep.py --dir tests --only t40_mem --qlmc build/qlmc.exe
 # 期望：PE/ELF 都 DIFF，stderr 是 `assert failed: free list reuse`
 ```
 
-**要修的话**（下一版候选）：`RT_ALLOC` 加"按尺寸类回收"的空闲链，
-`mem_free(p, n)` 把块头插回对应尺寸类。风险：改的是**所有分配**的路径
-（编译器自身构建、`std` 全部容器），必须重跑 `bootstrap --strict` 不动点 +
-性能基准（REQ：`bench/speed/run.py --only b1_int b8_threads1`）。
+### 7.62.1 **契约（v4.295 明确，以此为准）**
+
+`qlmc` 与 stage-0 在 `mem_free` 上的**唯一保证**是**接口形状**：
+
+| 项 | 契约 |
+|---|---|
+| 签名 | `mem_free(p, n)`，**两个实参都必须给**（缺实参 = 编译期错误） |
+| 副作用 | **允许**空操作（qlmc）；stage-0 会真正回收。二者都**不**保证 `p` 之后不可读写 —— 调用方必须在 `mem_free` 之后不再碰 `p` |
+| 复用 | **不保证** `mem_alloc(同尺寸)` 返回同一块（qlmc 不保证、stage-0 保证） |
+| 程序可观察 | 只能通过"释放后**不再使用**该块"来保证两侧一致；**任何依赖复用地址的程序都是不可移植的** |
+
+⇒ 因此 `t40_mem` 的 `assert(b == a, "free list reuse")` 属于**不可移植断言**，
+它钉的是 stage-0 的实现细节。`t40_mem` **不进** `CASES`。跨编译器可移植的写法
+是把该断言改成"释放后不再读写 `b`"，或改成只检查 `mem_alloc` 返回**非 0 且不重叠**。
+
+### 7.62.2 v4.295 的实现尝试与两个硬发现（未实施，留档）
+
+v4.295 曾按 stage-0 口径实现过一版（32 字节取整 + 32 类空闲链 + 与 alloc 共用
+自旋锁 + 仅 `uses_free` 程序启用），**未合入**。两个发现必须记住：
+
+1. **运行库是在 lowering 之前发射的**（架构级约束）。
+   `main()` 的顺序是「先发入口 + 运行库，再 spawn worker 做 lowering + 发函数体」
+   （函数体必须接在运行库之后）。所以**任何"按 lowering 期信息决定要不要发运行库"
+   的设计都行不通** —— 第一版从 `mem_free` 降级里置 `uses_free` 标志，
+   `_gen_alloc` 发射时读不到 → 快路径与 `__free` 都没发射，而 IR 里已经有
+   `CALLRT RT_FREE`，修复表把 `rt_pos[RT_FREE]`（初值 **0**）填进 rel32 →
+   **`call 0` = 跳回入口点重入 main = 无限分配 → 栈溢出**（与 v4.254 同一失败形态）。
+   **正解**：发射运行库**之前扫 AST**（`E_CALL` 的 `nd.a` 是名字 id，与 `assert`
+   同口径）判定 `uses_free`。
+2. **手写机器码的 REX 位方向**（详见 `04-compiler.md` §10）：`lea rdx,[rip+bss]`
+   写成 `_b(0x4C)`（REX.R=1）会编成 **`lea r10`** —— 与 v4.291 P0（`mov r8,1`
+   误写 REX.R 变 `mov rax,1`）同一个根因。**别手写 `lea`/`mov reg,imm`，
+   用现成助手**（`_mov_imm` 等）。
+
+**要修的话**（下一版候选）：`RT_ALLOC` 加尺寸类空闲链、`mem_free(p,n)` 头插回收；
+风险：改的是**所有分配**的路径（编译器自身构建、`std` 全部容器），必须重跑
+`bootstrap --strict` 不动点 + `parallel_j4_gate` + 性能基准
+（`bench/speed/run.py --only b5_string b6_hash b31_memcpy b46_strcat b52_io_scan b61_cache_scan b79_binary_tree b87_memcopy_big`，
+同窗口改前/改后对比，>5% 报停）。
