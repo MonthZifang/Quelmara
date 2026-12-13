@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -85,6 +86,17 @@ class ProtocolTests(unittest.TestCase):
             self.assertNotIn("best_ns", cell)
 
 
+def _norm_path(p):
+    """路径比较前归一化。
+
+    Windows 上 `tempfile` 可能返回 **8.3 短名**（如 `C:\\Users\\RUNNER~1\\...`），
+    而 `Path.resolve()` 在不同 Python/环境下不一定把它展开成 long name
+    （`runneradmin`）。两者指向同一目录却字符串不等 —— GitHub runner 上
+    这就是一条**确定性红**。用 `realpath` + `normcase` 归一化再比。
+    """
+    return os.path.normcase(os.path.realpath(str(p)))
+
+
 class MainTests(unittest.TestCase):
     def invoke(self, languages, built, notes=None, outputs=None, markdown=False):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,9 +126,9 @@ class MainTests(unittest.TestCase):
                  mock.patch.object(run, "compiler_metadata", return_value={}), \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(run.main(), 1)
-                self.assertEqual(run.OUT, str(folder.resolve()))
+                self.assertEqual(_norm_path(run.OUT), _norm_path(folder))
             payload = json.loads((folder / "results.json").read_text())
-            self.assertEqual(payload["options"]["output_dir"], str(folder.resolve()))
+            self.assertEqual(_norm_path(payload["options"]["output_dir"]), _norm_path(folder))
 
     def test_single_language_not_cross_language_pass(self):
         code, payload, output = self.invoke(["python"], {("python", "b1_int"): ["fake"]},
