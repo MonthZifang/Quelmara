@@ -749,7 +749,14 @@ let x = 1              // 不可变绑定（重新赋值报错）
 let mut y = 2          // 可变
 let z: u8 = 300        // 类型标注 → 边界截断为 44
 y = y + 1
+```
+> **类型标注会检查初值类型**（v5.3 起）：`let x: int = "hello"` 是编译错误
+> （`error: line N: 类型不匹配：注解为 int，实际为 str`，末尾带
+> `` `let x: int = ...` `` 提示）。放行的隐式转换：整数宽度 ↔ int、int → f64
+> （§8.1）、int ↔ bool、具体类型 → 接口（隐式装箱）；容器只比类别。
+> 契约变更见 `docs/versions/v5.3/CHANGELOG.md`。
 
+```quelmara
 if cond { ... } else if cond2 { ... } else { ... }
 
 while i < n { i += 1 }
