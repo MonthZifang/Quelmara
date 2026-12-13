@@ -8,7 +8,7 @@
 2. 2026-10-22：同一指标在四份文档里分别是 96 / 113 / 116 / 124，而旧门禁只查短语
    不查数字，全部放行；`docs/STATUS.md` 整篇停在 v1.10。
 
-因此本脚本做六件事：
+因此本脚本做八件事：
 1. **过期断言黑名单**：已被证伪的说法不得出现（`docs/00-convention.md` 与
    `versions/archive/` 允许引用作反例/历史）。
 2. **索引完整性**：`docs/` 下每份 `.md` 都必须在 `docs/README.md` 里被列出。
@@ -17,6 +17,9 @@
 5. **标题存在**：每份文档以 `# ` 开头（避免空文件/半成品）。
 6. **版本号同源**：`qlm_cli.py` 的 `VERSION` 必须与最新 `docs/versions/vX.Y/` 一致
    （2026-10-22 事故：VERSION 停在 1.19.0，仓库已到 v1.22，门禁全绿）。
+7. **03-stdlib 与源码一致**（v3.76）：调用 `gen_stdlib_doc.py --check --require-doc`。
+8. **06-status 机器生成区块与结果 JSON 一致**（v4.313）：调用
+   `gen_status_doc.py --check`；**不跑测试**，只防手改/单边改动。
 
 用法：
     python tools/dev/check_docs.py
@@ -196,6 +199,23 @@ def main():
                         tail[-1] if tail else "与 std/ 源码不一致",
                         "运行 python tools/dev/gen_stdlib_doc.py 重新生成",
                         "docs/03-stdlib.md"))
+
+    # 8) `docs/06-status.md` 的机器生成区块 ↔ `docs/status-results.json`（v4.313）
+    #
+    # 与 7) 同一条纪律：`gen_stdlib_doc --check` 与 `check_status_doc` 都必须在
+    # 本地可复现，不能只存在于 CI。这一步**不跑测试**（< 0.1 s），只防
+    # "手改了文档表格却没改结果文件"或反过来；真正的数字漂移用
+    # `check_status_doc.py --run-fast`（可单独跑/由 CI 调）。
+    status_gen = os.path.join(ROOT, "tools", "dev", "gen_status_doc.py")
+    if os.path.isfile(status_gen):
+        r = subprocess.run([sys.executable, status_gen, "--check"],
+                           capture_output=True, text=True, cwd=ROOT)
+        if r.returncode != 0:
+            tail = (r.stdout + r.stderr).strip().splitlines()
+            bad.append(("docs/06-status.md", 0,
+                        tail[-1] if tail else "机器生成区块与结果 JSON 不一致",
+                        "运行 python tools/dev/gen_status_doc.py 重新生成",
+                        "docs/status-results.json"))
 
     # 4) 数字单一来源
     for rel in files:

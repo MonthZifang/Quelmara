@@ -1,0 +1,364 @@
+{
+  "schema": 1,
+  "tool": "tools/dev/gen_status_doc.py",
+  "updated_at": "2026-12-13T07:51:56Z",
+  "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+  "commit": "121f404",
+  "suites": {
+    "artifacts": {
+      "status": "PASS",
+      "exit_code": 0,
+      "elapsed_s": 0.39,
+      "command": "python tools/dev/gen_status_doc.py --run --suite artifacts",
+      "collected_at": "2026-12-13T07:26:43Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "hello_bytes": 12288,
+        "loop_bytes": 8192
+      },
+      "log_tail": ""
+    },
+    "lexdiff": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/lexdiff.py",
+      "collected_at": "2026-12-13T07:25:27Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 447,
+        "fail": 0,
+        "total": 453,
+        "skip": 6
+      },
+      "log_tail": ""
+    },
+    "parsediff": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/parsediff.py",
+      "collected_at": "2026-12-13T07:25:33Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 354,
+        "fail": 0,
+        "total": 354,
+        "skip": 17
+      },
+      "log_tail": ""
+    },
+    "emitdiff": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/emitdiff.py",
+      "collected_at": "2026-12-13T07:25:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 10,
+        "fail": 0
+      },
+      "log_tail": ""
+    },
+    "irdiff": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/irdiff.py",
+      "collected_at": "2026-12-13T07:26:32Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 132,
+        "fail": 0,
+        "skip": 115
+      },
+      "log_tail": ""
+    },
+    "qlmc_test": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/qlmc_test.py",
+      "collected_at": "2026-12-13T07:19:13Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 282,
+        "fail": 0
+      },
+      "log_tail": ""
+    },
+    "bootstrap_test": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/bootstrap_test.py --strict --keep",
+      "collected_at": "2026-12-13T07:20:36Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "equiv_num": 97,
+        "equiv_den": 97,
+        "fixed": "PASS"
+      },
+      "log_tail": ""
+    },
+    "qlmc_coverage": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tools/dev/qlmc_coverage.py",
+      "collected_at": "2026-12-13T07:25:15Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "cov_ok": 70,
+        "cov_total": 70
+      },
+      "log_tail": ""
+    },
+    "parallel_j4_gate": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/parallel_j4_gate.py --runs 60",
+      "collected_at": "2026-12-13T07:21:46Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "runs": 60,
+        "threads": 4
+      },
+      "log_tail": ""
+    },
+    "elf_diff": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/elf_diff.py --allow-known-red",
+      "collected_at": "2026-12-13T07:21:14Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 123,
+        "skip": 1,
+        "known": 3,
+        "fail": 0,
+        "total": 127
+      },
+      "log_tail": ""
+    },
+    "a64_iface": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tests/a64_iface_test.py",
+      "collected_at": "2026-12-13T07:18:32Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "pass": 7,
+        "fail": 0
+      },
+      "log_tail": ""
+    },
+    "selfhost_status": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tools/dev/selfhost_status.py",
+      "collected_at": "2026-12-13T07:21:04Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "stages_ok": 8,
+        "stages_total": 8,
+        "e2e": "✅ 成立",
+        "core_lines": 33544,
+        "stage0_lines": 38264,
+        "qlmc_lines": 28723,
+        "components": [
+          {
+            "name": "词法",
+            "status": "✅ 自举",
+            "line": 486,
+            "desc": "字符串 → 记号流"
+          },
+          {
+            "name": "语法",
+            "status": "✅ 自举",
+            "line": 2424,
+            "desc": "记号 → AST（Node 表）"
+          },
+          {
+            "name": "降级/IR",
+            "status": "✅ 自举",
+            "line": 6501,
+            "desc": "AST → 三地址 IR"
+          },
+          {
+            "name": "优化",
+            "status": "✅ 自举",
+            "line": 12391,
+            "desc": "常量折叠/强度削减/融合/DCE/LICM"
+          },
+          {
+            "name": "寄存器分配",
+            "status": "✅ 自举",
+            "line": 12957,
+            "desc": "线性扫描 + 循环深度加权"
+          },
+          {
+            "name": "x86-64 编码",
+            "status": "✅ 自举",
+            "line": 15816,
+            "desc": "IR → 机器码字节"
+          },
+          {
+            "name": "ELF64 写出",
+            "status": "✅ 自举",
+            "line": 27521,
+            "desc": "→ Linux 可执行文件"
+          },
+          {
+            "name": "PE32+ 写出",
+            "status": "✅ 自举",
+            "line": 27573,
+            "desc": "→ Windows 可执行文件"
+          }
+        ],
+        "python_only": [
+          {
+            "name": "AArch64 后端",
+            "lines": 805,
+            "desc": "qlmc 只能出 x86-64；A64 仍只有 stage-0 实现"
+          },
+          {
+            "name": "C99 交叉验证后端",
+            "lines": 8203,
+            "desc": "仅用于对拍，按设计不移植"
+          },
+          {
+            "name": "stage-0 参考编译器",
+            "lines": 14383,
+            "desc": "自举的对照基准，保留但不参与产品链路"
+          }
+        ]
+      },
+      "log_tail": ""
+    },
+    "gen_stdlib_doc": {
+      "status": "PASS",
+      "exit_code": null,
+      "elapsed_s": null,
+      "command": "python tools/dev/gen_stdlib_doc.py --check --require-doc",
+      "collected_at": "2026-12-13T07:25:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "modules": 71,
+        "functions": 657,
+        "internal": 548
+      },
+      "log_tail": ""
+    },
+    "bodydiff": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/bodydiff.py",
+      "collected_at": "2026-12-13T07:28:51Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3cf7658",
+      "metrics": {
+        "reason": "缺少前置产物 build/_qp.qex"
+      },
+      "log_tail": ""
+    },
+    "doc_std_missing": {
+      "status": "PASS",
+      "exit_code": 0,
+      "elapsed_s": 0.17,
+      "command": "python tools/stage0/qlm_cli.py doc std --missing",
+      "collected_at": "2026-12-13T07:50:11Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "3b2f47b",
+      "metrics": {
+        "modules": 71,
+        "decls": 660
+      },
+      "log_tail": ""
+    },
+    "run_win_tests": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/run_win_tests.py",
+      "collected_at": "2026-12-13T07:51:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "121f404",
+      "metrics": {
+        "reason": "Linux 上不适用；需要 Windows"
+      },
+      "log_tail": ""
+    },
+    "gzip_inflate": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/gzip_inflate_test.py",
+      "collected_at": "2026-12-13T07:51:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "121f404",
+      "metrics": {
+        "reason": "Linux 上不适用；需要 Windows"
+      },
+      "log_tail": ""
+    },
+    "ecdsa_p256": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/ecdsa_p256_test.py",
+      "collected_at": "2026-12-13T07:51:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "121f404",
+      "metrics": {
+        "reason": "Linux 上不适用；需要 Windows"
+      },
+      "log_tail": ""
+    },
+    "x509": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/x509_test.py",
+      "collected_at": "2026-12-13T07:51:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "121f404",
+      "metrics": {
+        "reason": "Linux 上不适用；需要 Windows"
+      },
+      "log_tail": ""
+    },
+    "x509_chain": {
+      "status": "SKIP",
+      "exit_code": null,
+      "elapsed_s": 0,
+      "command": "python tests/x509_chain_test.py",
+      "collected_at": "2026-12-13T07:51:56Z",
+      "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
+      "commit": "121f404",
+      "metrics": {
+        "reason": "Linux 上不适用；需要 Windows"
+      },
+      "log_tail": ""
+    }
+  }
+}
