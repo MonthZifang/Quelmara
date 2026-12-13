@@ -683,6 +683,26 @@ while i < refl_field_count[Point]() {
 所以另有 `@ffi`——**带 DLL 名**，编译器把它写进 PE 导入表，由加载器解析符号。
 没有动态链接器参与，也不需要 CRT。
 
+> **两个后端的 ABI 不一样（v4.324 调研 / v4.325 门禁）**：
+>
+> | 维度 | stage-0（`./quelmara`，Python 后端） | qlmc（`build/qlmc.exe`，自举后端） |
+> |---|---|---|
+> | 出向 `@ffi` | Win64 **标量完整**：整数 `RCX RDX R8 R9`、浮点 `XMM0-3`（**独立计数**）、第 5+ 个同类实参 `[rsp+32+8k]`、32 B shadow | Win64 **整数类**：寄存器/栈/shadow 同上；`f64` 却走 GPR 位模式（对 C 静默错值） |
+> | **本语言函数的 ABI**（C 调它时看到的） | **SysV 形状**：`RDI RSI RDX RCX R8 R9`，无 shadow | **Win64**：`RCX RDX R8 R9` + 32 B shadow + call 点 `rsp≡0` |
+> | C → Quelmara 整数回调 | ❌ 读错寄存器（Windows 给 `RCX`，它读 `RDI`）→ 崩溃 | ✅ **1–2 参实测可用**（`s109`–`s111`）；>4 参未单独验证 |
+> | `bool` 返回 | ✅ 按 32 位 BOOL 截断 | ❌ 不截断 |
+> | `cstr_read` | ✅ | ❌ 没有 |
+> | `.pdata` / unwind | ❌ | ❌ |
+>
+> 一句话：**qlmc 的 `@ffi` 是 Win64（整数）；stage-0 的 `@ffi` 出向也按 Win64
+> 编组，但 stage-0 自己的函数 ABI 是 SysV 形状**——所以"能不能被 C 回调"
+> 取决于**哪个编译器**编出的产物。qlmc 的整数回调不是碰巧能用：它的内部
+> ABI 与 Win64 同构，寄存器不需要重排（零指令 identity）。f64 回调、按值
+> struct、变参仍需 thunk 或补寄存器类，未做。
+
+下表是 **stage-0 的完整白名单**；qlmc 没有这道类型闸（接受任意类型，只在
+`int` / `bool` / 指针上正确），两者不要混读。
+
 ```quelmara
 // 符号名 = 函数名
 @ffi("kernel32.dll")
@@ -714,10 +734,10 @@ fn main() {
 | 声明形态 | 无函数体（符号在 DLL 里）；带函数体编译期报错 |
 | 形参类型 | `int` / `bool` / `f64` / `f32`（`str`、struct、enum、容器、切片一律编译期拒绝） |
 | 返回类型 | `int` / `bool` / `f64` / `f32` / `void` |
-| 调用约定 | Win64：整数实参 `RCX RDX R8 R9`、浮点实参 `XMM0-3`（**两类独立计数**），第 5+ 个同类实参落 `[rsp+32+8k]`，32 字节 shadow space 恒留 |
-| 返回值 | 整数 `RAX`、浮点 `XMM0`；`bool` 按 32 位 BOOL 零扩展 |
+| 调用约定 | 出向 Win64：整数实参 `RCX RDX R8 R9`、浮点实参 `XMM0-3`（**两类独立计数**），第 5+ 个同类实参落 `[rsp+32+8k]`，32 字节 shadow space 恒留（**本语言函数的 ABI 见上表**：stage-0 是 SysV 形状、qlmc 是 Win64） |
+| 返回值 | stage-0：整数 `RAX`、浮点 `XMM0`，`bool` 按 32 位 BOOL 零扩展；qlmc：一律读 `RAX`（f64 也按位模式），`bool` 不截断 |
 | 隐式转换 | 整数实参 → 浮点形参自动 `cvtsi2sd`（与 C 一致）；反向不隐式 |
-| 字符串 | 用 `cstr(s)` 得到 NUL 结尾指针、`cstr_read(p)` 读回；`str` 是长度前缀 ABI，直接当 `char*` 传会越界 |
+| 字符串 | 用 `cstr(s)` 得到 NUL 结尾指针；stage-0 用 `cstr_read(p)` 读回，**qlmc 没有 `cstr_read`**（只能 `mem_load8` 手工扫 NUL） |
 | 指针 | 一律 `int`；`mem_alloc` / `mem_ptr` / `mem_load*` / `mem_store*` 自己编组 |
 | 导入表 | 每个 DLL 一组 `{ILT, IAT}`；DLL 名不带扩展名时补 `.dll` |
 
@@ -730,14 +750,23 @@ fn main() {
   约定，调用会静默错，所以不做；需要格式化就在语言里拼串。
 - **无按值结构体**：Win64 的"≤8 字节按整数、>8 字节按隐式指针"两套规则未实现，
   形参只能是标量；传结构体请自己 `mem_alloc` + 逐字段写。
-- **无回调 thunk**：Quelmara 函数用的是自研 ABI（`RDI RSI RDX RCX R8 R9`），
-  与 Win64 不同；把函数地址传给 `EnumWindows` 这类 API 会被以错误的寄存器读参数。
-  回调需要编译器生成一层寄存器重排 thunk，未做。
+- **回调只有 qlmc 的整数标量可用，且没有 thunk**：qlmc 的函数 ABI 恰好是
+  Win64，所以 C 用 `RCX/RDX/R8/R9` 传进来的整数实参能被直接读到；v4.325
+  用 `s109`–`s111` 钉住 1–2 参的线程 / 等待 / 定时器回调。**stage-0 是
+  SysV 形状**（`RDI RSI...`），同一条回调会读 `RDI` → 崩溃，不能回调。
+  f64 回调（qlmc 的 f64 走 GPR 位模式，方向就是错的）、按值 struct、变参、
+  5+ 参回调**未验证或不支持**。两者都**没有 `.pdata`/unwind**：C++ 异常或
+  SEH 穿过 Quelmara 回调帧的行为未定义。通用回调 thunk（寄存器重排 +
+  栈搬运 + 异常目录）仍未做。
 - **符号必须存在**：DLL 或符号名写错不是编译错误，是**加载期**错误
   （`0xC0000135`/`0xC0000139`，进程直接起不来）。
 
 证据：`tests/t120_ffi.qma`（int/void/bool/f64/f32、栈传参 5 参与 7 参、
 三个 DLL、`cstr`/`cstr_read` 往返、自身 exe 的 `MZ` 魔数）；
+**qlmc 的 C 回调**：`tests/selfhost/s109_cb_thread.qma`（`CreateThread`）、
+`s110_cb_wait.qma`（`RegisterWaitForSingleObject`）、`s111_cb_timer.qma`
+（`CreateTimerQueueTimer` 的 7 参出向 + 2 参回调），门禁在
+`tests/qlmc_test.py` 的「C 回调：Win64 整数 ABI」段；
 `tests/bad/ffi_str_param.qma`、`ffi_struct_param.qma`、`ffi_body.qma`（负向）；
 开销与吞吐见 `bench/ffi_bench.qma`（数字见 `06-status.md`）。
 
