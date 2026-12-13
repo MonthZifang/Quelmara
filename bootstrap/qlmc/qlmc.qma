@@ -277,6 +277,9 @@ const S_ASG_FIELD = 21   // a = 基址，b = 字段名 id，c = 值
 const S_ASG_INDEX = 22   // a = 基址，b = 下标，c = 值
 const S_MATCH = 23
 const S_DEFER = 24        // a = 被延迟的语句节点（S_EXPR / S_ASSIGN）       // 同 E_MATCH，但按语句降级    // a = 值
+// v5.13（收 §7.69）：空体函数的体 = 一条 S_NOP。以前 `fn f() {}` 的
+// body 也是 -1，与 @ffi 声明不可区分，调用点会发 `CALLIAT` 假槽。
+const S_NOP = 27
 
 struct Node {
     op: int
@@ -4734,6 +4737,15 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int) {
     if ffi_idx < 0 {
         body = _block(p, pos)
         nbody = 0
+        // v5.13（收 §7.69）：空体函数**有体**，不是"无体声明"。
+        //
+        // `_block` 对 `{}` 返回 -1，与 @ffi 声明的"没有体"共用同一个哨兵；
+        // 调用点按 `body < 0` 判 @ffi 直接发 `CALLIAT`（槽号 = I_USER + -1
+        // 恰好落到 select），于是 `fn f() {}` + `f()` 编译出一次假 IAT 调用。
+        // 补一条 S_NOP 让 `body` 指向真实节点，两条路径彻底分开。
+        if body < 0 {
+            body = _node(p, S_NOP, -1, -1, -1)
+        }
     }
     // v3.62：登记该函数所属模块（与函数序号平行），供 `_fn_index` 过滤
     p.stt.set(FMOD_BASE + len(p.fns), _cur_mod())
@@ -11101,6 +11113,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     }
     if nd.op == S_EXPR {
         _lower_expr(fc, nd.a)
+        return
+    }
+    if nd.op == S_NOP {
+        // 空体函数的占位语句（§7.69）：不发任何指令。
         return
     }
     eprint("qlmc: 不支持的语句节点 " + nd.op.to_str())

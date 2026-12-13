@@ -1,0 +1,20 @@
+// s104_empty_body.qma —— 空体函数必须是"有体函数"（§7.69 / v5.13）
+//
+// `fn f() {}` 的体在 AST 里曾经也是 -1，与 @ffi 声明的"没有体"共用同一个
+// 哨兵；调用点按 `body < 0` 判 @ffi，直接发 `CALLIAT`（槽号 = I_USER + -1，
+// 实测 imm=37(select)），运行期在第一次调用就 page fault。
+//
+// 修法：`_fn` 里空块补一条 S_NOP，`body` 指向真实节点。
+//
+// 本夹具同时锁两件事：
+//   * CASES 四格：PE 上 stage-0 与 qlmc 各编一次、stdout/rc 逐字节一致；
+//   * `tests/qlmc_test.py` 的静态 IR 段：main 的 irdump 必须是 CALL、
+//     CALLIAT 计数为 0（假 IAT 槽在运行期才崩，只靠运行期是滞后判据）。
+fn noop() {}
+fn noop_multiline() {
+}
+fn main() {
+    noop()
+    noop_multiline()
+    print("empty body ok")
+}

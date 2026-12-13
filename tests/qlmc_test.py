@@ -690,6 +690,7 @@ CASES = [
     # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
     # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
     ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
+    ("empty_body", "tests/selfhost/s104_empty_body.qma"),
     # v5.4（P0，**永久回归**）：**static_word 槽位别名** —— 源码里只要有
     # 1 个泛型模板，qlmc 就静默关掉 str 下标的越界检查。根因见 s109 头部：
     # 64 槽时代 `SW_GT_BASE = 8` 的模板表前 4 个槽正好是 `SW_HEAPMB=8` /
@@ -2181,6 +2182,31 @@ def main():
         if show_time:
             print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms"
                   f"（含 {370} ms 量级的进程创建税，见 06-status §3.25）")
+
+    # ---- v5.13：空体函数不是"无体声明"（§7.69）----
+    #
+    # `fn noop() {}` 的体（`_block` 返回 -1）曾经与 @ffi 声明的"没有体"
+    # 共用同一个哨兵，调用点按 `body < 0` 直接发 `CALLIAT`（槽号
+    # I_USER + -1 恰好落到 select）—— 运行期 page fault。修法是空块补一条
+    # S_NOP 语句。这里同时钉 ① 夹具进 CASES（PE 四格运行期）② IR 层：
+    # main 里必须是 `CALL`，不得出现任何 `CALLIAT`。
+    print("== 空体函数：不得编译成 CALLIAT 假 IAT 槽（§7.69） ==")
+    eb_src = os.path.join(ROOT, "tests/selfhost/s104_empty_body.qma")
+    r = subprocess.run(_exe_runner(QLMC) + ["irdump", eb_src, "main",
+                                            "--target", "win"],
+                       capture_output=True, text=True)
+    body = (r.stdout or "") + (r.stderr or "")
+    n_iat = sum(1 for ln in body.splitlines() if "CALLIAT" in ln)
+    n_call = 0
+    for ln in body.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] == "CALL":
+            n_call += 1
+    if r.returncode == 0 and n_iat == 0 and n_call == 1:
+        ok("空体函数编译成 CALL（CALLIAT=0，1 次直接调用）")
+    else:
+        bad(f"空体函数 IR 不符：rc={r.returncode} CALL={n_call} "
+            f"CALLIAT={n_iat}\n      {body[:240]!r}")
 
     # ---- v5.13：args() / arg(i)（§7.52）----
     #

@@ -4961,7 +4961,26 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
-### 7.69 🟡 新发现（v5.3 epoll 验收登记，本版不修）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+### 7.69 ✅ 已修（v5.13）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+
+#### 收口（v5.13）
+
+- **根因**：`_block()` 对空 `{}` 返回 `head = -1`，`_fn()` 原样填进
+  `Fn.body`，与 `@ffi` 声明共用"没有体"的哨兵。
+- **修法**（按下面"修复方向"第 1 条）：`_fn()` 在非 @ffi 的函数上解析完
+  块后，若 `body < 0` 就补一条 `S_NOP` 节点（新增 `const S_NOP = 27`，
+  `_lower_stmt` 直接 `return`，不发指令）。`body` 从此永远指向真实节点，
+  与 `ffi_idx >= 0` 的声明彻底分开；调用点 `body < 0` 分支只剩真正的
+  @ffi。
+- **门禁**：
+  - 新夹具 `tests/selfhost/s104_empty_body.qma` 进 `tests/qlmc_test.py`
+    的 `CASES`（PE 四格 stdout/rc 逐字节，旧编译器在第一次调用即
+    page fault rc=5）；
+  - `tests/qlmc_test.py` 新增静态 IR 段：`irdump ... main --target win`
+    必须含 1 条 `CALL`、`CALLIAT` 计数为 0。
+- **复核**：`wine build/qlmc.exe irdump tests/selfhost/s104_empty_body.qma
+  main --target win` → `CALL dst=1 imm=0`（修前 `CALLIAT ... imm=37(select)`）；
+  自举不动点 md5 `d9436d89…`（stage2 == stage3）。
 
 #### 现象
 
@@ -4993,23 +5012,22 @@ wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.el
 # （旧编译器同一条路径报 槽 35 = DeleteFileA）
 ```
 
-#### 本版不修的理由与影响面
+#### v5.3 当时的处置（历史）
 
-这是**独立缺陷**，与 v5.3 epoll / reactor 无关；按验收约定不在本版修。
+这是**独立缺陷**，与 v5.3 epoll / reactor 无关；当时按验收约定不在本版修。
 `std/net/reactor_linux.qma` 的空回调只作为**函数值**传参（`net_serve` 里
 按 `on_data == 0` 判空），不会直接调用空体函数，所以本版交付不受影响。
 但用户代码直接调用 `fn f() {}` 会静默编出错误的 PE，属于应尽快单独
 修的高危语言层缺口。
 
-#### 修复方向（下一版单独做）
+#### 修复方向（v5.13 已按第 1 条实现）
 
-1. 让空块在 AST 里有一个真实节点（例如 `S_BLOCK` 空链），而不是 `-1`；
-   或把 `@ffi` 声明与"空体"用**独立字段**区分，绝不共用 `body < 0`；
-2. 调用点对"有声明但无体且非 @ffi"的函数显式报错（`_die(2)`），
-   不要落到 `I_USER + nlocals`；
-3. 加一条门禁：`fn f() {}` 直接调用必须在 PE / ELF 两侧都编译期拒绝，
-   或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
-   看不到它（它不是内建）。
+1. ~~让空块在 AST 里有一个真实节点~~ **已做**：空块补 `S_NOP`，`body`
+   不再是 `-1`；`@ffi` 声明仍用 `ffi_idx >= 0`，两条路径不共用哨兵。
+2. ~~调用点对"有声明但无体且非 @ffi"显式报错~~ **不需要**：修好后这种
+   状态在 AST 上不可表达，调用点 `body < 0` 只剩真 @ffi。
+3. ~~加门禁~~ **已做**：`s104_empty_body.qma` 进 CASES + qlmc_test 的
+   静态 IR 段断言 `CALL` 且 `CALLIAT`=0。
 
 ### 7.70 ✅ 已修（v5.9）：`_ty_of_expr` 的五类漏项
 
