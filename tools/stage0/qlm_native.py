@@ -4664,6 +4664,30 @@ class Lower:
             fn.emit("store8", buf, ("imm", 1), ("imm", 0))
             fn.emit("store", h, ("imm", 0), ("imm", 1))   # 长度前缀
             return self._mark_str(fn, buf)
+        if name == "_qlm_die" and name not in self.fns_ast:
+            # _qlm_die(code)：**内部内建**，只有 `bootstrap/qlmc/qlmc.qma` 的
+            # `_die` 会调用（用户碰不到；与 qlmc 的 `_qlm_argc` 同一层）。
+            #
+            # 为什么需要它：qlmc 的出错退出必须走 TerminateProcess 而不是
+            # ExitProcess（从 lowering 深处调 ExitProcess 会 AV / loader 自旋，
+            # 见 `qlmc.qma` 里 `_die` 的注释与 v2.85/v5.0 两次实测），
+            # 而 ELF 目标上 `@ffi` 根本不可用 —— 于是"按目标选退出方式"只能
+            # 放在编译期（内建），不能写成 Quelmara 源码里的 if。
+            #
+            # **stage-0 也必须认这个名字**：自举链的 stage-1 就是 stage-0 编
+            # 出来的，不认识的话第一步就停在"未定义函数 _qlm_die"。
+            if len(e[2]) != 1:
+                raise SyntaxError("_qlm_die(code) 需要一个实参")
+            c = self.eval(e[2][0], fn, env)
+            if self.platform == "windows":
+                h = fn.new_v()
+                fn.emit("winapi", h, "GetCurrentProcess", [])
+                fn.emit("winapi", None, "TerminateProcess", [h, c])
+                # 万一 TerminateProcess 失败（返回 0）—— 与源码里的 `exit` 兜底同义
+                fn.emit("winapi", None, "ExitProcess", [c])
+            else:
+                self.emit_exit(fn, c)
+            return ("imm", 0)
         if name == "args" and name not in self.fns_ast:
             # args() -> []str：程序参数（不含程序名）。Linux/AArch64 由入口直接
             # 保存 argc/argv；Windows 走 GetCommandLineA 惰性拆分。
