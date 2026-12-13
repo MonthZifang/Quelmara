@@ -92,3 +92,22 @@ qlmc sha256 = `22e6b671c7c8a0cfd5794e24ce25b547e85b3e297c6fc519f1aa1f4f8df5eb04`
 槽位本身的结构约束由 `tools/dev/check_static_words.py` 守：重复槽号、
 越界、编译器私有/目标 ABI 分区、以及**从 `SW_GT_BASE` 推导模板表区间**后
 与其它 `SW_*` 的不重叠断言（8..11 这条人工清单会漏，公式推导不会）。
+
+## 夹具 s109 的改前 / 改后对照（直接实测）
+
+命令（`tests/selfhost/s109_gen_oob.qma`，PE 目标，Linux 走 wine）：
+
+```bash
+qlmc build tests/selfhost/s109_gen_oob.qma -o /tmp/s109.exe && wine /tmp/s109.exe
+```
+
+| 编译器 | stdout | stderr | rc |
+|---|---|---|---|
+| stage-0（改前/改后都一样） | `3\n98\n` | `quelmara: index out of bounds (fail-fast)` | **1** |
+| qlmc 改前 `22e6b67…` | `3\n98\n52\n` | （空） | **0** |
+| qlmc 改后 `c5405ef…` | `3\n98\n` | `quelmara: index out of bounds (fail-fast)` | **1** |
+
+`52` 是 `s[9]` 越界读到的相邻字节（串池布局决定，**不是判据**）；
+`3` 是泛型调用 `pick(3, 7)` 的输出。改前唯一不同的是 **rc 与诊断**——
+这正是"静默关掉边界检查"的安全后果。
+
