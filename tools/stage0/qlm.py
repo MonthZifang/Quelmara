@@ -3070,16 +3070,11 @@ class Parser:
             self.eat("SYM", "=")
             node = ("let", mut, name, self.parse_expr())
             if anno is not None:
-                node = node + (("as", anno),)
-            # v5.6：`let` = 不可变绑定，`let mut` = 可变。登记发生在初值
-            # 解析完之后 —— `let x = x` 的右值引用的是外层 x。
-            self._immut.declare(name, mut)
                 # v5.8：注解元组带上**声明行号**（`t` 是 `let` 关键字）。
-                # 类型注解检查在 lowering 期才跑，而 stage-0 的语句元组
-                # 平时不带行号（只有 --dbg-info 会在末尾追加 `__line__`）。
-                # 把行号塞进已经存在的 `("as", anno)` 元组而不是新增第 6
-                # 个元素：所有既有消费点都只读 `s[4][0]`/`s[4][1]`，不受影响。
+                # 把行号塞进已经存在的 `("as", anno)` 元组而不是新增元素：
+                # 所有既有消费点都只读 `s[4][0]`/`s[4][1]`，不受影响。
                 node = node + (("as", anno, t.line),)
+            self._immut.declare(name, mut)
             return node
         if t.kind == "if":
             return self.parse_if()
