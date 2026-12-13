@@ -31,7 +31,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qlm import (tokenize, Parser, load_config, walk_stmts,  # noqa: E402
                     parse_source, with_test_runner, validate_match,
                     resolve_option_patterns, require_source, load_program,
-                    global_dce, SCALAR_ELEMS)
+                    global_dce, SCALAR_ELEMS, _ret_terminates)
+
+
+def _stmt_line(s):
+    """语句元组 -> 行号（v5.23 返回类型检查用）。
+
+    两个来源，优先 dbg-info 的尾部标记：
+      * `("__line__", n)`：`qlm_dbinfo.load_program_dbg` 的 parse_stmt 钩子；
+      * `s[2]`：parse 期给 `return` 语句附的行号（没有 dbg-info 时）。
+    都不是就返回 0（与历史诊断口径一致：拿不到行号不编造）。
+    """
+    if not (isinstance(s, tuple) and s):
+        return 0
+    m = s[-1]
+    if isinstance(m, tuple) and len(m) == 2 and m[0] == "__line__":
+        return m[1]
+    if len(s) > 2 and isinstance(s[2], int):
+        return s[2]
+    return 0
 
 # ---------------------------------------------------------------------------
 # x86-64 寄存器编号
@@ -3205,12 +3223,15 @@ class Lower:
             # 块尾表达式即返回值（ret 非 void 时）：`fn(x: int) -> int { x + 1 }`
             if lam["ret"] != ("named", "void") and body \
                     and isinstance(body[-1], tuple) and body[-1][0] == "expr":
-                body[-1] = ("return", body[-1][1])
+                # v5.23：合成的 return 也要带行号（诊断要与 qlmc 逐字一致）。
+                tl = _stmt_line(body[-1]) or lam["line"]
+                body[-1] = ("return", body[-1][1], tl)
             self.lower_fn({
                 "name": lam["name"],
                 "params": [("__env__", ("named", "int"))] + list(lam["params"]),
                 "ret": lam["ret"],
                 "body": body,
+                "body_line": _stmt_line(body[0]) if body else lam["line"],
                 "captures": lam["captures"],
                 "line": lam["line"],
             })
@@ -5754,6 +5775,13 @@ class Lower:
             return "f64", "f64", None
         if isinstance(spec, int) and spec in getattr(fn, "boolv", set()):
             return "bool", "bool", None
+        # v5.23：**rc 必须先于 struct 判**。`rc_new` / `rc_clone` 的句柄同时带
+        # rc 与 struct 两个标记（struct 标记给布局/字段访问用），但类型检查
+        # 的类别是 rc[T]，不是 payload 的 T —— 以前 struct 先命中，于是
+        # `fn make() -> rc[Point] { return rc_new(p) }` 被判成"实际返回 Point"。
+        # `rc_get` 另走新 vreg（只带 struct 标记），所以取回 payload 时仍判 agg。
+        if self._rc_of(fn, spec) is not None:
+            return "rc", "rc", None
         sn = self._struct_of(fn, spec)
         if sn is not None:
             return "agg", sn, sn
@@ -5834,6 +5862,54 @@ class Lower:
         raise SyntaxError(
             f"error: line {line}: 类型不匹配：注解为 {atext}，实际为 {vtext}"
             f"（`let {name}: {atext} = ...`）")
+
+    # ------------------------------------------------------------------
+    # v5.23：`return expr` / `return;` 的返回类型检查
+    #
+    # 判据与 `_check_type_annot` **同一张放行表**（`_annot_kind_of` /
+    # `_actual_annot_kind` / `_annot_compatible`）—— 不另写推断。collector
+    # （`tools/dev/check_return_ty.py`）已经用这套判据扫过全仓；编译器落地
+    # 时照抄同一口径，避免"门禁以为验 X 实际验 Y"（R4）。
+    #
+    # 消息正文与 qlmc 的 `_check_return_ty` **逐字一致**（含 `line N:`），
+    # 两侧只有 CLI 前缀不同：stage-0 是 `[qlm] 编译错误：`、qlmc 是 `error: `。
+    # ------------------------------------------------------------------
+    def _check_return_ty(self, ret_ty, expr, spec, fn, line):
+        """返回类型不匹配 / 非 void 的 `return;` -> SyntaxError（rc=1）。
+
+        `expr is None` 表示 `return;`：声明 void 放行，其余报错。
+        """
+        ak, atext, aex = self._annot_kind_of(ret_ty)
+        if ak is None or ak == "void":
+            return                       # void / 未知形状：不查（放行表原文）
+        if expr is None:
+            raise SyntaxError(
+                f"line {line}: 返回类型不匹配：函数 {fn.name} 声明返回 {atext}，"
+                f"但 return 没有返回值")
+        vk, vtext, vex = self._actual_annot_kind(expr, spec, fn)
+        if self._annot_compatible(ak, aex, vk, vex):
+            return
+        raise SyntaxError(
+            f"line {line}: 返回类型不匹配：函数 {fn.name} 声明返回 {atext}，"
+            f"实际返回 {vtext}")
+
+    def _check_missing_return(self, f):
+        """非 void 函数结尾可能掉出去 -> SyntaxError（v5.23）。
+
+        判据与 collector 的 `missing_returns` 同源：复用 `qlm._ret_terminates`
+        （if/else 两臂都 return、match 全臂 return、`while true` 且本层无
+        break 视为终止；其余保守判"会掉出去"）。
+        """
+        ret = f.get("ret") or ("named", "void")
+        if ret == ("named", "void"):
+            return
+        body = f.get("body")
+        if body is None or _ret_terminates(body):
+            return
+        line = f.get("body_line", f.get("line", 0))
+        raise SyntaxError(
+            f"line {line}: 返回类型不匹配：函数 {f['name']} 声明返回 "
+            f"{self._annot_type_text(ret)}，但函数结尾缺少 return")
 
     def box_iface(self, fn, spec, sname, iname):
         """把具体结构体装箱成接口值；spec 已经是接口值则只复制。
@@ -6044,8 +6120,14 @@ class Lower:
             raise SyntaxError(f"{name} 的实参不是 rc[T] 句柄")
         w = self.struct_size(sname)
         if name == "rc_get":
-            self._mark_struct(fn, h, sname)
-            return h
+            # v5.23：payload 指针走**新 vreg**，不要复用句柄 vreg。句柄 vreg
+            # 带着 rc 标记（类型检查按 rc[T] 归类用），若原样返回，取回 payload
+            # 后仍会被当成 rc 句柄（`let p: Point = rc_get(r)` 会误报）。
+            # 一条 mov 把"句柄 -> payload"两个语义分开，布局与所有权零改动。
+            pv = fn.new_v()
+            fn.emit("mov", pv, h)
+            self._mark_struct(fn, pv, sname)
+            return pv
         if name == "rc_count":
             c = fn.new_v()
             fn.emit("load", c, h, ("imm", -1))
@@ -6462,6 +6544,9 @@ class Lower:
             self.lower_for(s, fn, env, parallel=(k == "parfor"))
             return
         if k == "return":
+            # v5.23：返回类型检查需要的行号（解析期附在 s[2]，dbg-info 时
+            # 还有尾部 ("__line__", n)；两者取其中一个）。
+            rline = _stmt_line(s)
             if getattr(self, "fn_ret_arr", None):
                 if s[1] is None:
                     raise SyntaxError("返回定长数组的函数必须 return 一个数组")
@@ -6509,6 +6594,8 @@ class Lower:
                 fn.emit("ret", ("imm", 0))
                 return
             if s[1] is None:
+                # v5.23：`return;` 落在非 void 函数里是错误（void 放行）。
+                self._check_return_ty(self.fn_ret, None, None, fn, rline)
                 self._emit_defers(fn)
                 self._emit_drops(fn)
                 self._iface_exit(fn)
@@ -6520,6 +6607,9 @@ class Lower:
                     fn.emit("ret", None)
             else:
                 v = self.eval(s[1], fn, env)
+                # v5.23：比的是**降级后值的标签**（与 let 注解检查 / collector
+                # 同一口径），必须放在 conv_to / trunc 之前 —— 截断后信息就丢了。
+                self._check_return_ty(self.fn_ret, s[1], v, fn, rline)
                 v = self.conv_to(fn, v, self._float_of(fn, v),
                                  self._ty_float_w(self.fn_ret) if self.fn_ret[0] == "named" else None)
                 nb = self.narrow_of(self.fn_ret)
@@ -6799,7 +6889,10 @@ class Lower:
         - vec：按下标序
         顺序在 SPEC 里明确写为"实现定义"，测试只依赖集合内容不依赖顺序。
         """
-        _, var, coll_e, body = s
+        # v5.23：**索引访问，不按定长解包**。`--dbg-info` 会给每条语句
+        # 追加 `("__line__", n)` 尾部元素，定长解包 `_, var, coll_e, body = s`
+        # 会 ValueError: too many values to unpack（v5.23 前实测直接崩）。
+        var, coll_e, body = s[1], s[2], s[3]
         coll = self.eval(coll_e, fn, env)
         idx = fn.new_v()
         fn.emit("mov", idx, ("imm", 0))
@@ -6902,7 +6995,9 @@ class Lower:
           * 整数溢出按 64 位补码回绕（与标量版本一致）；
           * 点积要求两数组同长、且与累加器同类型（全 int 或全 f64）。
         """
-        _, var, lo_e, hi_e, body = s
+        # v5.23：索引访问（同 lower_foreach）—— `--dbg-info` 的尾部行号元素
+        # 会打破定长解包。
+        var, lo_e, hi_e, body = s[1], s[2], s[3], s[4]
         rhs = acc = None
         dot = False
         dot_f = False
@@ -6994,7 +7089,9 @@ class Lower:
         # 循环变量在 @simd 后不可见（与 for 的作用域一致：块内绑定）
 
     def lower_for(self, s, fn, env, parallel):
-        _, var, lo_e, hi_e, body = s
+        # v5.23：索引访问（同 lower_foreach）—— `--dbg-info` 的尾部行号元素
+        # 会打破定长解包。
+        var, lo_e, hi_e, body = s[1], s[2], s[3], s[4]
         lo = self.eval(lo_e, fn, env)
         hi = self.eval(hi_e, fn, env)
         if parallel:
@@ -7274,6 +7371,10 @@ class Lower:
         self.fn_simd = "simd" in anns
         if f.get("body"):
             self.check_ownership(f)
+        # v5.23：非 void 函数结尾可能掉出去 -> 编译期拒绝（与 collector 的
+        # `missing_returns` 同口径；`while true` / if-else 两臂 / match 全臂
+        # 都 return 的形状不误伤）。独立函数，lower_fn 里只有这一行。
+        self._check_missing_return(f)
         fn.strv = set()
         fn.boolv = set()
         self.fn_ret_agg = None

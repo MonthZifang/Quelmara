@@ -802,6 +802,13 @@ NEGATIVE_BOTH_SIDES = [
      "match 不穷尽：Color 缺少变体 Blue（或加 `_` 通配臂）"),
     ("wildfirst", "tests/bad/wildfirst.qma", 1, 2,
      "`_` 通配臂必须是 match 的最后一臂（否则后面的臂不可达）"),
+    # ---- v5.23：返回类型检查（两侧同文；stage-0 rc=1 / qlmc rc=2）----
+    ("return_type_mismatch", "tests/bad/return_type_mismatch.qma", 1, 2,
+     "line 7: 返回类型不匹配：函数 f 声明返回 int，实际返回 str"),
+    ("return_bare_nonvoid", "tests/bad/return_bare_nonvoid.qma", 1, 2,
+     "line 8: 返回类型不匹配：函数 f 声明返回 int，但 return 没有返回值"),
+    ("return_missing", "tests/bad/return_missing.qma", 1, 2,
+     "line 7: 返回类型不匹配：函数 f 声明返回 int，但函数结尾缺少 return"),
 ]
 
 
@@ -1100,6 +1107,54 @@ def main():
             bad(f"{name}：期望 stage0 rc={want0}、qlmc rc={want1}、正文={want_msg!r}\n"
                 f"      stage0 rc={r0.returncode} msg={m0!r}\n"
                 f"      qlmc   rc={r1.returncode} msg={m1!r}")
+
+    # v5.23：返回类型检查的**正向对照**。集合必须与语言放行表一致：
+    # 整数宽度 / int→f64 / int↔bool / str 拼接 / 定长数组 / void 裸返回。
+    # 这些形状两侧都必须接受，否则就是把正确程序编不过。
+    print("== 返回类型检查：合法返回不误伤（v5.23） ==")
+    ok_ret = os.path.join(BUILD, "ok_return_ty_shapes.qma")
+    with open(ok_ret, "w", encoding="utf-8") as f:
+        f.write("fn f_int() -> int { return 1 }\n"
+                "fn f_str() -> str { return \"a\" + \"b\" }\n"
+                "fn f_bool(a: int) -> bool { return a < 10 }\n"
+                "fn f_f64() -> f64 { return 1 }\n"
+                "fn f_arr() -> [2]f64 { return [1.0, 2.0] }\n"
+                "fn f_narrow() -> u8 { return 300 }\n"
+                "fn f_void() { return }\n"
+                "fn f_if(x: int) -> int {\n"
+                "    if x > 0 { return 1 }\n"
+                "    return 2\n"
+                "}\n"
+                "fn f_loop() -> int {\n"
+                "    while true { return 3 }\n"
+                "}\n"
+                "fn main() {\n"
+                "    let a = f_arr()\n"
+                "    print(f_int())\n"
+                "    print(f_str())\n"
+                "    print(f_bool(3))\n"
+                "    print(f_f64())\n"
+                "    print(a[0])\n"
+                "    print(f_narrow())\n"
+                "    f_void()\n"
+                "    print(f_if(1))\n"
+                "    print(f_loop())\n"
+                "}\n")
+    r0 = subprocess.run(
+        [PY, CLI, "build", ok_ret, "--target", "win",
+         "-o", os.path.join(BUILD, "ok_return_ty_stage0.exe")],
+        capture_output=True, text=True)
+    r1 = subprocess.run(
+        _exe_runner(QLMC) + ["build", ok_ret, "-o",
+                             os.path.join(BUILD, "ok_return_ty_qlmc.exe")],
+        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("返回类型检查：int/str/bool/f64/定长数组/u8/void/if/while 两侧都接受")
+    else:
+        bad("返回类型检查误伤合法写法："
+            f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}\n"
+            f"      stage0={(r0.stdout or '')[-200:]!r} {(r0.stderr or '')[-200:]!r}\n"
+            f"      qlmc  ={(r1.stdout or '')[-200:]!r} {(r1.stderr or '')[-200:]!r}")
 
     # 正向对照：上面这些**不能误伤**合法写法（let mut / 形参 / 循环变量 /
     # 字段写 / 下标写 / 闭包内自己的 let mut / 函数级可变量的块内遮蔽）。

@@ -1,0 +1,10 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// v5.23：非 void 函数结尾可能掉出去（保守判据与 collector 一致）。
+fn main() {
+    print(f())
+}
+fn f() -> int {
+    if true {
+        return 1
+    }
+}

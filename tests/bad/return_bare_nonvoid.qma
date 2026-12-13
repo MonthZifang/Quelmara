@@ -1,0 +1,11 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// v5.23：非 void 函数里的裸 `return;` 是错误（`-> void` 才放行）。
+fn main() {
+    print(f(3))
+}
+fn f(x: int) -> int {
+    if x > 0 {
+        return
+    }
+    return 1
+}
