@@ -539,6 +539,13 @@ CASES = [
     # 落盘 → read_text 读回 → 校验旧 4 MiB 墙两侧的字节 + 整体相等 → 清理），
     # 不提交大文件；**必须是差分用例**：截断是静默错值，PE 上还看不见。
     ("read_text_big", "tests/selfhost/s96_read_text_big.qma"),
+    # v4.298：**函数内含 spawn/thread_start 且被内联**时，stage-0 的 ELF
+    # 后端在编译期抛 `_map_ins 缺少指令形态：spawn_child`（内部断言，源码合法）。
+    # 触发条件是"单调用点"的包装函数：多调用点时内联器会因 big/counts 规则
+    # 拒绝内联，所以既有夹具（c8 形状 3 个调用点）一直没踩到 —— 这正是
+    # v4.254 侦察时"四格过"而今天能复现的原因；它是**既有缺陷**，不是回归。
+    # 判据：四格 stdout + rc 逐字节一致。
+    ("nested_spawn", "tests/selfhost/s97_nested_spawn.qma"),
 ]
 
 

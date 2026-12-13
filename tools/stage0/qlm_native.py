@@ -11754,6 +11754,26 @@ def _map_ins(ins, f):
         return ("cmpset", ins[1], V(ins[2]), S(ins[3]), S(ins[4]))
     if op in ("label", "jmp"):
         return ins
+    if op == "spawn_child":
+        # v4.298：`spawn` / `thread_start` 的子线程入口标记，操作数是**函数名
+        # （标签）**，不是 vreg —— 内联平移时原样穿过即可。
+        #
+        # 修前这里落到函数末尾的 `raise AssertionError("_map_ins 缺少指令形态")`：
+        # 只要一个**包含 `spawn`/`thread_start` 的函数**被内联（极常见：几十行
+        # 的 worker 包一层 `let h = spawn f(x); return join(h) + n`），
+        # stage-0 **ELF** 后端就抛内部断言、整个编译崩掉 —— 源码完全合法。
+        # 触发形状（最小复现）：
+        #
+        #     fn sq(n: int) -> int { return n * n }
+        #     fn outer(n: int) -> int {
+        #         let h = spawn sq(n)
+        #         return join(h) + 1
+        #     }
+        #     fn main() { print(outer(7)) }
+        #
+        # PE 目标不走这条路（无 spawn_child 指令），所以只在 `--target native`
+        # 上炸 —— 又一个"某后端独有的编译期崩溃"形状。
+        return ins
     if op in ("jz", "jnz"):
         return (op, S(ins[1]), ins[2])
     if op == "jcc":
