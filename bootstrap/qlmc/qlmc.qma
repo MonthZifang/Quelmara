@@ -20814,7 +20814,7 @@ fn _lower_mem_free(fc: FnCtx, nd: Node) -> int {
     // 返回值恒为 0（bump/回收都不改变"返回 0"的语义），且实参求值次序
     // 保持 (p, n) —— 两侧都有副作用时不能换序。
     let pv = _lower_expr(fc, nd.b)
-    let nv = 0
+    let mut nv = 0
     if nd.c >= 0 {
         nv = _lower_expr(fc, nd.c)
     } else {
