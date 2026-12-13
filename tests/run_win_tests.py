@@ -1565,6 +1565,78 @@ def test_lsp():
         bad(f"语言服务器：{tail[0]}  {r.stdout[-500:]}{r.stderr[-300:]}")
 
 
+def _pe_reserve(path):
+    """读 PE 可选头里的 SizeOfStackReserve（PE32+，offset 72）与 commit。"""
+    blob = open(path, "rb").read()
+    pe = struct.unpack_from("<I", blob, 0x3C)[0]
+    opt = pe + 24
+    reserve = struct.unpack_from("<Q", blob, opt + 72)[0]
+    commit = struct.unpack_from("<Q", blob, opt + 80)[0]
+    return reserve, commit
+
+
+def _build_with_qlmc(src, out):
+    """用 stage-1（qlmc）把 src 编成 PE；成功返回 True。"""
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.isfile(qlmc):
+        return False
+    runner = exe_runner(qlmc)
+    if runner is None:
+        return False
+    r = subprocess.run(runner + ["build", src, "-o", out], cwd=ROOT,
+                       capture_output=True, timeout=120)
+    return r.returncode == 0 and os.path.isfile(out)
+
+
+def test_assert_msg_len():
+    """assert 失败路径：stdout 必须**空**、stderr 必须恰好 `assert failed: <msg>`+换行。
+
+    v4.292 修的是 `__die` 的"补换行"：它把 stderr 句柄只放进 RCX 给第一次
+    WriteFile 用，补换行时却 `mov rcx,[rsp+0x30]` 读一个**从未写过的栈槽** ——
+    读到的是断言消息拼接（RT_CAT）路径留下的栈字，于是换行写到哪儿取决于
+    消息长度（未初始化读，UB）：
+      · 残留字等于 stdout 句柄 → **stdout 多一个换行**（本项抓的就是它）；
+      · 残留字是无效值 → 换行**静默丢失**（stderr 少一字节）；
+      · 残留字等于 stderr 句柄 → 看起来正常。
+    实测拼接长度 27..30（"assert failed: "(15) + 消息 12..15）会落在 stdout，
+    所以这里覆盖消息长度 **8..20**（两侧都比一遍，逐字节）。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.isfile(qlmc) or exe_runner(qlmc) is None:
+        skip("assert 消息长度：qlmc.exe / wine 不可用")
+        return
+    tmp = os.path.join(ROOT, "build", "assert_len")
+    os.makedirs(tmp, exist_ok=True)
+    fails = []
+    for n in range(8, 21):
+        msg = "m" * n
+        src = os.path.join(tmp, f"a{n}.qma")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write('fn main() {\n    assert(1 == 2, "%s")\n}\n' % msg)
+        s0 = os.path.join(tmp, f"a{n}_s0.exe")
+        build(src, s0)                       # stage-0：进程内 transpile
+        q = os.path.join(tmp, f"a{n}_q.exe")
+        if not _build_with_qlmc(src, q):
+            bad(f"assert 消息长度 {n}：qlmc 编译失败")
+            return
+        outs = []
+        for exe in (s0, q):
+            try:
+                p = subprocess.run(exe_runner(exe), capture_output=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                bad(f"assert 消息长度 {n}：运行超时")
+                return
+            outs.append((p.returncode, p.stdout, p.stderr.rstrip(b"\r\n")[-80:]))
+        if outs[0] != outs[1]:
+            fails.append(f"len={n}: stage-0={outs[0]!r} qlmc={outs[1]!r}")
+        elif outs[1][0] != 1 or outs[1][1] != b"":
+            fails.append(f"len={n}: qlmc stdout 非空 / rc!=1（{outs[1]!r}）")
+    if fails:
+        bad("assert 失败路径（消息长度 8..20）：" + "; ".join(fails[:4]))
+    else:
+        ok("assert 失败路径：消息长度 8..20 两侧一致（stdout 空、stderr 带换行）")
+
+
 def main():
     print("== [1] PE/COFF 结构（自研写出器，无 CRT） ==")
     out = os.path.join(ROOT, "build", "win_hello.exe")
@@ -2140,6 +2212,7 @@ def main():
     print("== [6] 失败路径（assert） ==")
     test_assert_fail()
     test_exitcode()
+    test_assert_msg_len()
 
     print("== [7] Windows PE × Linux ELF 交叉验证 ==")
     test_cross_verify()
