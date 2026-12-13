@@ -111,3 +111,28 @@ SAME fs_at_probe    06006235…
 
 `tcp_send_n_to` 的 gate 只挡住了那一个内建；`__tcp_send_n_to` 是 `uses_net` 时**无条件合成**的，
 所以真正的爆炸面是**所有 `tcp_*`**。**gate 的粒度必须覆盖"哪里真的会发这条 syscall"，而不是"哪个内建名字看起来相关"。**
+
+---
+
+## 门禁补丁（2026-12-13，`ce6129e` / `7fe3d23`）：`check_cases` 差分口径
+
+**P0：门禁以为在验 X，实际只验了 Y（第四个门禁盲区）。**
+
+- 缺陷：`tools/dev/check_cases.py` 把 `tests/run_win_tests.py` 列进
+  `DIFF_GATES`，但该文件的 `case_selfcheck` / `case_selfcheck_to` /
+  `case_output` 只走 `build()` → `qlm_pe.transpile_win`，**只编 stage-0，
+  从未调用 qlmc**；同时扫描范围只到 `tests/selfhost/`，根 `tests/*.qma`
+  的 231 个文件完全不可见。
+- 修复：差分档只认 `tests/qlmc_test.py` 的 `CASES` **二元组**（`elf_diff.py`
+  从它派生）；三元组是 qlmc-only。`run_win_tests.py` 的引用按函数体 AST
+  分 stage-0 / qlmc / both 轨。扫描覆盖 `tests/selfhost/` 114 + 根
+  `tests/*.qma` 231。
+- 真实分布（根 231）：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/
+  无夹具 0；可执行真差分 **134 / 339**（selfhost 103/110，根 31/229）。
+  严格缺口 205（已引用未差分 191 + 零引用 14）。
+- 自测：`--self-test` 51 条断言，含 "`case_selfcheck`-only 必须判红"、
+  `CASES` 二元组 vs 三元组、精确路径 `t2` ≠ `t27_str`、注释/docstring
+  不算引用、平台口径一致。
+- 用法：`--report` 只报不红；`--strict` 在真实缺口上红；CI 用
+  `--strict --max-gap 205` 棘轮（只拦新增缺口）。untouched：`VERSION`
+  与 `qlm_cli.py` 版本常量（本补丁不升版本）。
