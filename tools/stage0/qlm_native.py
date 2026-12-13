@@ -8318,26 +8318,62 @@ class Lower:
                 f.emit("winapi", None, "CloseHandle", [h])
                 f.emit("ret", rbuf)
             else:
+                # v4.297：**去掉固定 4 MiB 缓冲上限**（收 07-gaps §4.3）。
+                #
+                # 旧实现是 `alloc(4 MiB+9)` + **单次 read**：超过 4 MiB 的部分
+                # **静默截断**（rc=0、stderr 空）。4 MiB 不是 Linux 的上限 ——
+                # 是这里写死的缓冲。现在改成：先 `lseek(SEEK_END)` 量大小，
+                # 按大小分配，再**循环 read 到 EOF**（短读安全），与文件大小无关。
+                #
+                # 不可 seek 的输入（管道 / `/dev/stdin`）：`lseek` 返回负 errno
+                # → 走 l_fail 明确报错（"read_text() failed" + exit 1）。
+                # 以前那种输入最多能读前 4 MiB、超出静默截断 —— 现在宁可
+                # 明确失败，也不产出截断的数据。
                 fd = f.new_v()
                 f.emit("syscall", fd, self.sc["openat"],
                        [("imm", -100), p, ("imm", 0), ("imm", 0)])
                 f.emit("cmpset", "l", b, fd, ("imm", 0))
                 f.emit("jnz", b, l_fail)
-                # v4.242：1 MiB → 4 MiB（与 qlmc 侧同口径）。
-                # `bootstrap/qlmc/qlmc.qma` 已涨到 1048907 字节，超 1 MiB。
-                # 上限记在 docs/07-gaps.md §4.3。
-                cap = ("imm", 4 << 20)
+                # size = lseek(fd, 0, SEEK_END=2)
+                size = f.new_v()
+                f.emit("syscall", size, self.sc["lseek"],
+                       [fd, ("imm", 0), ("imm", 2), ("imm", 0), ("imm", 0),
+                        ("imm", 0)])
+                f.emit("cmpset", "l", b, size, ("imm", 0))
+                f.emit("jnz", b, l_fail)          # 不可 seek → 明确失败
+                # lseek(fd, 0, SEEK_SET=0) 回到文件头
+                f.emit("syscall", None, self.sc["lseek"],
+                       [fd, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0),
+                        ("imm", 0)])
+                # buf = alloc(size + 9)；rbuf = buf + 8
+                ntot = f.new_v()
+                f.emit("bin", "add", ntot, size, ("imm", 9))
                 buf = f.new_v()
-                f.emit("call", buf, "__alloc", [("imm", (4 << 20) + 9)])
+                f.emit("call", buf, "__alloc", [ntot])
                 rbuf = f.new_v()
                 f.emit("bin", "add", rbuf, buf, ("imm", 8))
+                # 循环 read 到 total == size（内核可能短读，必须循环）
+                total = f.new_v()
+                f.emit("mov", total, ("imm", 0))
+                l_rd = f.label("rt_rd")
+                l_rd_done = f.label("rt_rd_done")
+                f.emit("label", l_rd)
+                f.emit("cmpset", "ge", b, total, size)
+                f.emit("jnz", b, l_rd_done)
+                cur = f.new_v()
+                f.emit("bin", "add", cur, rbuf, total)          # 目标 = rbuf + total
+                rem = f.new_v()
+                f.emit("bin", "sub", rem, size, total)          # 剩余 = size - total
                 got = f.new_v()
-                f.emit("syscall", got, self.sc["read"], [fd, rbuf, cap])
-                f.emit("cmpset", "l", b, got, ("imm", 0))
-                f.emit("jnz", b, l_fail)
-                f.emit("store", buf, ("imm", 0), got)      # 长度前缀
+                f.emit("syscall", got, self.sc["read"], [fd, cur, rem])
+                f.emit("cmpset", "g", b, got, ("imm", 0))
+                f.emit("jz", b, l_fail)          # got <= 0（含意外 EOF）→ 失败
+                f.emit("bin", "add", total, total, got)
+                f.emit("jmp", l_rd)
+                f.emit("label", l_rd_done)
+                f.emit("store", buf, ("imm", 0), total)      # 长度前缀 = 实读字节数
                 z = f.new_v()
-                f.emit("bin", "add", z, rbuf, got)
+                f.emit("bin", "add", z, rbuf, total)
                 f.emit("store8", z, ("imm", 0), ("imm", 0))
                 f.emit("syscall", None, self.sc["close"], [fd])
                 f.emit("ret", rbuf)
@@ -11717,6 +11753,26 @@ def _map_ins(ins, f):
     if op == "cmpset":
         return ("cmpset", ins[1], V(ins[2]), S(ins[3]), S(ins[4]))
     if op in ("label", "jmp"):
+        return ins
+    if op == "spawn_child":
+        # v4.298：`spawn` / `thread_start` 的子线程入口标记，操作数是**函数名
+        # （标签）**，不是 vreg —— 内联平移时原样穿过即可。
+        #
+        # 修前这里落到函数末尾的 `raise AssertionError("_map_ins 缺少指令形态")`：
+        # 只要一个**包含 `spawn`/`thread_start` 的函数**被内联（极常见：几十行
+        # 的 worker 包一层 `let h = spawn f(x); return join(h) + n`），
+        # stage-0 **ELF** 后端就抛内部断言、整个编译崩掉 —— 源码完全合法。
+        # 触发形状（最小复现）：
+        #
+        #     fn sq(n: int) -> int { return n * n }
+        #     fn outer(n: int) -> int {
+        #         let h = spawn sq(n)
+        #         return join(h) + 1
+        #     }
+        #     fn main() { print(outer(7)) }
+        #
+        # PE 目标不走这条路（无 spawn_child 指令），所以只在 `--target native`
+        # 上炸 —— 又一个"某后端独有的编译期崩溃"形状。
         return ins
     if op in ("jz", "jnz"):
         return (op, S(ins[1]), ins[2])

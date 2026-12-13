@@ -1,0 +1,59 @@
+// s96_read_text_big —— `read_text` 的"整文件读入"语义（v4.297，收 07-gaps §4.3）
+//
+// 分叉：ELF 侧 `read_text` 曾经是**固定 4 MiB 缓冲 + 单次 read**，>4 MiB 的
+// 部分**静默截断**（rc=0、stderr 空、无诊断）；PE 侧按 `GetFileSize` 分配、
+// 无上限。于是同一平台两个编译器口径一致，但 **PE/ELF 两个后端行为分叉**：
+// 同一份源码在 Windows 上读得全、在 Linux 上被悄悄截短（v4.242 的 `lexdiff`
+// 就是被这条咬的：截断点落在 `exit(2)` 中间，`exit` 变成 `exi`）。
+//
+// v4.297 把 ELF 改成：`lseek(SEEK_END)` 量大小 → 按大小分配 → **循环 read 到
+// EOF**，与 PE 侧统一为"读整个文件、无固定上限（受堆）"。不可 seek 的输入
+// （管道 / `/dev/stdin`）改为**明确 fail-fast**，不再静默截断。
+//
+// 夹具**自包含**（不提交大文件）：程序内用字符串倍增造大内容 → `write_text`
+// 落盘 → `file_size` 校验 → `read_text` 读回 → 校验 len / 首尾 / **旧 4 MiB
+// 墙两侧**的字节 / 整体相等 → `fs_remove` 清理。两档尺寸：
+//   * 1 MiB + 10  —— 旧"1 MiB 上限"口径的边界（现在两侧都完整）
+//   * 5 MiB + 10  —— **越过旧 ELF 4 MiB 硬墙**，这是本夹具的核心档
+//
+// 判据：stdout + rc 与 stage-0 逐字节一致（PE 与 ELF 都跑）。
+const PATH = "build/_s96_read_text_big.tmp"
+const UNIT = "0123456789abcdef"
+
+/// 造一个长度恰为 `n` 的确定内容串（16 字节单元倍增后切到 n）
+fn make_big(n: int) -> str {
+    let mut s = UNIT
+    while len(s) < n {
+        s = s + s
+    }
+    return s[0..n]
+}
+
+/// 落盘 → 读回 → 逐项校验。返回 0 = 全部通过；负数 = 第几个断言失败。
+fn roundtrip(n: int) -> int {
+    let big = make_big(n)
+    if len(big) != n { return 0 - 1 }
+    let w = write_text(PATH, big)
+    if w != n { return 0 - 2 }
+    if file_size(PATH) != n { return 0 - 3 }
+    let back = read_text(PATH)
+    print(len(back))
+    if len(back) != n { return 0 - 4 }
+    if back[0] != big[0] { return 0 - 5 }
+    if back[n - 1] != big[n - 1] { return 0 - 6 }
+    if n > 4194304 {
+        // 旧 ELF 4 MiB 墙的两侧各取一个字节（截断时会差）
+        if back[4194303] != big[4194303] { return 0 - 7 }
+        if back[4194304] != big[4194304] { return 0 - 8 }
+        if back[n - 2] != big[n - 2] { return 0 - 9 }
+    }
+    if back == big { return 0 }
+    return 0 - 10
+}
+
+fn main() {
+    print(roundtrip(1048586))        // 1 MiB + 10
+    print(roundtrip(5242890))        // 5 MiB + 10（越过旧 4 MiB 墙）
+    print(fs_remove(PATH))           // 0 = 清理成功
+    print("s96 ok")
+}

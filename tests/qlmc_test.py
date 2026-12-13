@@ -523,6 +523,29 @@ CASES = [
     # **必须是差分用例**：单侧最多看出"没挂死"，只有逐字节比对才能钉住
     # "短写返回 0 + 耗时在 ms 附近（不是 0 毫秒假成功、也不是挂死）"的完整口径。
     ("sendtimeout", "tests/t167_sendtimeout.qma"),
+    # v4.297：**`read_text` 的"整文件读入"语义**（收 07-gaps §4.3）。
+    #
+    # 旧实现：ELF 侧固定 4 MiB 缓冲 + **单次 read** → >4 MiB **静默截断**
+    # （rc=0、stderr 空、无诊断）；PE 侧按 GetFileSize 分配、无上限。于是
+    # **PE/ELF 后端行为分叉**（同一平台上两侧编译器一致，所以以前的差分
+    # 门禁照不到 —— 夹具必须在 ELF 上跑才看得见）。v4.242 的 `lexdiff` 就是
+    # 被这条咬的：qlmc 源码涨到 1048907 字节，读回来只剩 4 MiB，截断点落在
+    # `exit(2)` 中间变成 `exi`。
+    #
+    # 修法：ELF 改成 `lseek(SEEK_END)` 量大小 → 按大小分配 → **循环 read 到
+    # EOF**；不可 seek 的输入（管道 / /dev/stdin）明确 fail-fast，不再静默截断。
+    #
+    # 夹具**自包含**（程序内倍增造 1 MiB+10 与 **5 MiB+10** 的串，write_text
+    # 落盘 → read_text 读回 → 校验旧 4 MiB 墙两侧的字节 + 整体相等 → 清理），
+    # 不提交大文件；**必须是差分用例**：截断是静默错值，PE 上还看不见。
+    ("read_text_big", "tests/selfhost/s96_read_text_big.qma"),
+    # v4.298：**函数内含 spawn/thread_start 且被内联**时，stage-0 的 ELF
+    # 后端在编译期抛 `_map_ins 缺少指令形态：spawn_child`（内部断言，源码合法）。
+    # 触发条件是"单调用点"的包装函数：多调用点时内联器会因 big/counts 规则
+    # 拒绝内联，所以既有夹具（c8 形状 3 个调用点）一直没踩到 —— 这正是
+    # v4.254 侦察时"四格过"而今天能复现的原因；它是**既有缺陷**，不是回归。
+    # 判据：四格 stdout + rc 逐字节一致。
+    ("nested_spawn", "tests/selfhost/s97_nested_spawn.qma"),
 ]
 
 

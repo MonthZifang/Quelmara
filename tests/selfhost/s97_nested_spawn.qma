@@ -1,0 +1,46 @@
+// s97_nested_spawn —— v4.298：函数内含 spawn/thread_start 且**被内联**时，
+// stage-0 的 **ELF** 后端编译期抛内部断言（源码完全合法）
+//
+// 根因：ELF 后端把 `spawn` / `thread_start` 的"子线程起始点"降级成一条
+// `spawn_child <trampoline>` 指令（操作数是函数名标签）。内联器的
+// `_map_ins` 没有这条指令形态 —— 于是一旦**含 spawn_child 的函数**成了
+// 内联候选，编译器就 `AssertionError: _map_ins 缺少指令形态：spawn_child`。
+//
+// 触发条件很窄但很常见：**单调用点**的包装函数。多调用点时内联器会因
+// "big and counts>1" 拒绝内联，所以此前的夹具（如 c8 形状，3 个调用点）
+// 一直没踩到；一个只调用一次的 `let h = spawn work(n); return join(h) + 1`
+// 就会踩。PE 后端不走 spawn_child（CreateThread），所以只在 `--target native` 上炸。
+//
+// 修法（v4.298）：`_map_ins` 补 `spawn_child` 形态 —— 操作数是函数名标签，
+// 内联平移时原样穿过。
+//
+// 判据：四格 stdout + rc 逐字节一致（PE/ELF × stage-0/qlmc）。
+fn sq(n: int) -> int { return n * n }
+
+// 单调用点：内联器会把这个包装函数内联进 main —— 修前 stage-0 ELF 在此崩
+fn spawn_once(n: int) -> int {
+    let h = spawn sq(n)
+    return join(h) + 1
+}
+
+fn worker(p: int) -> int {
+    mem_store64(p, 0, 1)
+    return 0
+}
+
+// 同样单调用点：内含 thread_start（ELF 上同样产出 spawn_child）
+fn start_once(p: int) -> int {
+    let h = thread_start(worker, p)
+    return h != 0
+}
+
+fn main() {
+    print(spawn_once(7))            // 49 + 1 = 50
+    let p = static_word(0)
+    mem_store64(p, 0, 0)
+    print(start_once(p))            // true
+    let mut sp = 0
+    while mem_load64(p, 0) == 0 && sp < 400000 { sp += 1  thread_yield() }
+    print(mem_load64(p, 0))         // 1
+    print("ok")
+}
