@@ -1,0 +1,8 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// v5.23：`return expr` 的类型必须与函数声明的返回类型相容（两侧逐字同文）。
+fn main() {
+    print(f())
+}
+fn f() -> int {
+    return "hello"
+}

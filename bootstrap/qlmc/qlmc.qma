@@ -6602,6 +6602,12 @@ struct FnCtx {
     // 解析 —— 同名函数（`_fail` 有两种签名）必须绑到本模块那个。
     // 放在 `cells` 里而不是新字段：`cells` 是普通 vec，且 `_lower_fn`
     // 已经在写 `C_CFI`（当前函数下标），加一格最省事，也不必再穿参数。
+    // v5.23：返回类型检查的**待定诊断**。裸 `return;` / 结尾缺 return 不能
+    // 在 S_RETURN 降级时立刻 `_die`：qlmc 的 RET0 自递归变换（04-compiler.md
+    // §6.6）会把它们合法地改写成"返回累加器"，判据要等 IR 出来跑
+    // `_tail_plan` 才知道。两格都是行号，空 = 没有待定诊断。
+    retbad: vec[int]    // 非 void 函数里的 `return;`
+    retfall: vec[int]   // 非 void 函数结尾可能掉出去
 }
 
 const C_ST = 0
@@ -7262,6 +7268,10 @@ fn _fc_reset(fc: FnCtx) {
     fc.cells.set(C_ADDRTY, 0)
     fc.df.clear()
     fc.bind.clear()
+    // v5.23：返回类型检查的待定诊断逐函数清零（同 §7.65 的判据：
+    // 跨函数复用的状态必须在这里归零，否则产物会依赖 -j 的分配）。
+    fc.retbad.clear()
+    fc.retfall.clear()
     fc.cells.set(C_BD, 0)
 }
 
@@ -7288,7 +7298,8 @@ fn _new_fc(nodes: vec[Node], names: vec[str], fns: vec[Fn], rt: vec[int],
                      df: vec[int].new(16),
                      bind: vec[int].new(16), loops: vec[int].new(16),
                      cp: vec[int].new(64), rend: vec[int].new(4),
-                     send: vec[int].new(64), target: _cur_target() }
+                     send: vec[int].new(64), target: _cur_target(),
+                     retbad: vec[int].new(4), retfall: vec[int].new(4) }
     _fc_reset(fc)
     return fc
 }
@@ -7729,6 +7740,19 @@ fn _node_line(fc: FnCtx, nid: int) -> int {
     return 0
 }
 
+/// 取行号，但**缺少行号时不中止**（v5.23）。
+///
+/// 给"缺返回"诊断用：空体函数（`fn f() -> int {}`）的占位 S_NOP 是在
+/// `_fn` 里、不在任何 `_stmt` 内创建的，`SW_STMTLINE` 可能还是 0 ——
+/// `_node_line` 会当成内部错误 `_die`，而这里应该是一条正常的语言诊断。
+fn _node_line_safe(fc: FnCtx, nid: int) -> int {
+    if nid >= 0 && nid < len(fc.stmtline) {
+        let ln = fc.stmtline.get(nid)
+        if ln > 0 { return ln }
+    }
+    return 1
+}
+
 /// v5.0：**赋值前的不可变性检查**（`let` 绑定不可重新赋值）。
 ///
 /// 独立成函数是硬要求：`_lower_stmt` 的帧贴着 416 上限（§4.1），
@@ -7817,6 +7841,11 @@ fn _annot_st_name(fc: FnCtx, ty: int) -> str {
     if ty >= TY_STRUCT && ty < TY_ENUM {
         let si = ty - TY_STRUCT
         return fc.names.get(fc.stt.get(1 + si * ST_STRIDE))
+    }
+    // v5.23：enum 也要有名字 —— `_annot_text` / `_annot_actual_text` 用它
+    // 拼诊断；以前 enum 落到 ""，返回类型失配的消息会少一段类型名。
+    if ty >= TY_ENUM && ty < TY_VEC {
+        return fc.names.get(fc.stt.get(_en_base(ty - TY_ENUM)))
     }
     return ""
 }
@@ -8049,6 +8078,145 @@ fn _check_type_annot(fc: FnCtx, sid: int, line: int) {
            + "，实际为 " + _annot_actual_text(fc, act) + "（`let "
            + fc.names.get(nd.a) + ": " + an + " = ...`）")
     // 与 `_check_immutable` 同因：编译期诊断只能走 `_die`（TerminateProcess）。
+    _die(2)
+}
+
+// ---------------------------------------------------------------------------
+// v5.23：`return expr` / `return;` 的返回类型检查
+//
+// 判据与 `_check_type_annot` **同一张放行表**（`_annot_kind` /
+// `_ty_annot_actual` / `_annot_compat`），与 stage-0 的 `_check_return_ty`
+// 同源 —— collector（tools/dev/check_return_ty.py）已用这套判据扫过全仓。
+//
+// 消息正文与 stage-0 **逐字一致**（含 `line N:`）；CLI 前缀各留：
+// stage-0 是 `[qlm] 编译错误：`，qlmc 是 `error: `。
+//
+// 为什么裸 `return;` / 缺返回不能在这里立刻报错：qlmc 的 RET0 自递归变换
+// （04-compiler.md §6.6）会把它们合法地改写成"返回累加器"。所以先记进
+// `fc.retbad` / `fc.retfall`，等 IR 出来、`_ret_diag` 里跑 `_tail_plan`
+// 确认**不是** RET0 候选后才 `_die`。
+// ---------------------------------------------------------------------------
+
+/// S_RETURN 的检查入口（类型失配立即 `_die`；裸返回记待定）。
+fn _check_return_ty(fc: FnCtx, sid: int, line: int) {
+    let nd = fc.nodes.get(sid)
+    let f = fc.fns.get(fc.cells.get(C_CFI))
+    let rt = f.ret_t
+    let ak = _annot_kind(rt)
+    if ak < 0 { return }                 // void / 未知形状：不查（放行表原文）
+    if nd.a < 0 {
+        fc.retbad.push(line)             // `return;` 落在非 void 函数里
+        return
+    }
+    let act = _ty_annot_actual(fc, nd.a)
+    if act < 0 { return }                // 推不出实际类型：放行（宁可漏报）
+    if _annot_compat(fc, rt, act) { return }
+    eprint("error: line " + line.to_str() + ": 返回类型不匹配：函数 "
+           + fc.names.get(f.name) + " 声明返回 " + _annot_text(fc, rt)
+           + "，实际返回 " + _annot_actual_text(fc, act))
+    _die(2)
+}
+
+/// `while true` 的字面 true 判定（与 stage-0 `_ret_is_true_lit` 同口径：
+/// `true` 与 `1` 都接受）。
+fn _ret_true(fc: FnCtx, nid: int) -> int {
+    if nid < 0 { return 0 }
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM && nd.a == 1 { return 1 }
+    return 0
+}
+
+/// 本层循环体内有没有 break（不进内层循环——那里的 break 属于内层）。
+/// 与 stage-0 `_ret_has_break` 同口径。
+fn _ret_has_break(fc: FnCtx, head: int) -> int {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = fc.nodes.get(cur)
+        if nd.op == S_BREAK { return 1 }
+        if nd.op == S_IF {
+            if _ret_has_break(fc, nd.b) == 1 { return 1 }
+            if _ret_has_break(fc, nd.n) == 1 { return 1 }
+        } else if nd.op == S_MATCH {
+            let mut arm = nd.b
+            while arm >= 0 {
+                let an = fc.nodes.get(arm)
+                if an.c >= S_LET && an.c <= S_NOP {
+                    if _ret_has_break(fc, an.c) == 1 { return 1 }
+                }
+                arm = an.nx
+            }
+        } else if nd.op == S_FOR || nd.op == S_FOREACH ||
+                  nd.op == S_PARFOR || nd.op == S_WHILE {
+            // 内层循环：本层的 break 归它
+        }
+        cur = nd.nx
+    }
+    return 0
+}
+
+/// 这段语句链是否**一定**不会落到末尾（保守：拿不准就说会掉）。
+/// 与 stage-0 `_ret_terminates` 同口径：last 是 return；if/else 两臂都终止；
+/// match 全臂（且非表达式臂）终止；`while true` 且本层无 break。
+fn _ret_terminates(fc: FnCtx, head: int) -> int {
+    if head < 0 { return 0 }
+    let mut last = head
+    while fc.nodes.get(last).nx >= 0 {
+        last = fc.nodes.get(last).nx
+    }
+    let nd = fc.nodes.get(last)
+    if nd.op == S_RETURN { return 1 }
+    if nd.op == S_IF {
+        if nd.n < 0 { return 0 }
+        if _ret_terminates(fc, nd.b) == 0 { return 0 }
+        return _ret_terminates(fc, nd.n)
+    }
+    if nd.op == S_MATCH {
+        let mut arm = nd.b
+        let mut any = 0
+        while arm >= 0 {
+            any = 1
+            let an = fc.nodes.get(arm)
+            // 空臂 / 表达式臂都不算"一定返回"
+            if an.c < S_LET || an.c > S_NOP { return 0 }
+            if _ret_terminates(fc, an.c) == 0 { return 0 }
+            arm = an.nx
+        }
+        if any == 0 { return 0 }
+        return 1
+    }
+    if nd.op == S_WHILE {
+        if _ret_true(fc, nd.a) == 1 && _ret_has_break(fc, nd.b) == 0 {
+            return 1
+        }
+        return 0
+    }
+    return 0
+}
+
+/// 待定的裸返回 / 缺返回诊断：RET0 自递归候选豁免，其余 `_die`。
+/// 判据用真正的 `_tail_plan`（不是 AST 近似），与 04-compiler.md §6.6 同口径。
+fn _ret_diag(fc: FnCtx, fi: int) {
+    if len(fc.retbad) == 0 && len(fc.retfall) == 0 { return }
+    let ends = vec[int].new(16)
+    let use = vec[int].new(16)
+    if _tail_plan(fc, fi, ends, use) > 0 {
+        // RET0 语义：裸/隐式零返回 = 返回累加器，合法
+        fc.retbad.clear()
+        fc.retfall.clear()
+        return
+    }
+    let f = fc.fns.get(fi)
+    let nm = fc.names.get(f.name)
+    let dt = _annot_text(fc, f.ret_t)
+    if len(fc.retbad) > 0 {
+        eprint("error: line " + fc.retbad.get(0).to_str()
+               + ": 返回类型不匹配：函数 " + nm + " 声明返回 " + dt
+               + "，但 return 没有返回值")
+        _die(2)
+    }
+    eprint("error: line " + fc.retfall.get(0).to_str()
+           + ": 返回类型不匹配：函数 " + nm + " 声明返回 " + dt
+           + "，但函数结尾缺少 return")
     _die(2)
 }
 
@@ -11076,6 +11244,9 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_RETURN {
+        // v5.23：返回类型检查（独立函数；`_lower_stmt` 里只有这一行）。
+        // 类型失配在这里直接 `_die`；裸 `return;` 的待定诊断见 `_ret_diag`。
+        _check_return_ty(fc, id, _node_line_safe(fc, id))
         // 口径：**先定下返回值，再跑 defer**（stage-0 就是这么做的）。
         // 所以先求值并钉进变量，再 _emit_defers，最后才 RET。
         let mut v = 0
@@ -11507,6 +11678,13 @@ fn _lower_fn(fc: FnCtx, fi: int) {
         _ir_emit(fc, OP_CONST, z, 0, 0, 0)
         _ir_emit(fc, OP_RET, 0, z, 0, 0)
     }
+    // v5.23：非 void 函数结尾可能掉出去 —— 先记待定（RET0 候选豁免）。
+    // 行号取**函数体第一条语句**，与 stage-0 的 body_line / collector 的
+    // `_line_of(f["body"][0])` 同口径。
+    if f.ret_t != TY_VOID && _ret_terminates(fc, f.body) == 0 {
+        fc.retfall.push(_node_line_safe(fc, f.body))
+    }
+    _ret_diag(fc, fi)
     _ir_emit(fc, OP_LAB, 0, 0, 0, ep)
     _tail_self(fc, fi)
 }

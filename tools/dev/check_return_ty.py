@@ -566,6 +566,19 @@ def self_test():
     expect("std 分桶", bucket_of("std/vec.qma") == "std/", bucket_of("std/vec.qma"))
     expect("顶层文件归其他", bucket_of("foo.qma") == "其他", bucket_of("foo.qma"))
 
+    # v5.23：collector 的判据必须与**编译器**里那份同源（不是"看起来一样"）。
+    # 编译器现在直接 import `qlm._ret_terminates`；这里逐形状比一遍，
+    # 将来只改一侧会当场红。
+    qn = _W["qn"]
+    shapes = [("单 return", [ret]), ("if 无 else", [if_only]),
+              ("if/else", [if_else]), ("match 全臂", [mstmt]),
+              ("match 空臂", [mstmt2]), ("while true", [wt]),
+              ("while true + break", [wb]), ("空体", [])]
+    drift = [nm for nm, sh in shapes
+             if bool(_terminates(sh)) != bool(qn._ret_terminates(sh))]
+    expect("collector 与编译器缺返回判据逐形状一致",
+           not drift, f"drift={drift}")
+
     cases = [
         # (标签, 源码, 期望 mismatch 数, 期望 bare 数, 期望 fallthrough 数)
         ("int <- str", 'fn main() {\n}\nfn f() -> int {\n    return "s"\n}\n', 1, 0, 0),
