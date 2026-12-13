@@ -116,8 +116,8 @@ $ qemu-aarch64 -strace build/pie_vtable_dyn
 ```
 `0x40025c` 正是链接期的函数地址——槽里烤死的值没有跟着 bias 走。
 
-启动期加 5 条指令（`adr x28, .` 取自身运行期地址 → 减去自身链接地址 = load_bias
-→ 加到槽值上）：
+启动期加几条指令（`ADR` 取自身运行期地址 → 减去自身链接地址 = load_bias
+→ 逐个槽值加上；实测每槽 3 条、每张表 2 条）：
 
 ```
 $ qemu-aarch64 build/pie_vtable-fix_dyn
