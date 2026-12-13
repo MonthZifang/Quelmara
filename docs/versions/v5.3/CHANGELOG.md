@@ -323,7 +323,40 @@ reactor_post` 在 IOCP 版**并不存在**（那是任务书的假想形状）�
 
 ### 7.4 门禁断言（实测）
 
-（见下节表格 —— 本文件在门禁跑完后回填）
+全部在本树（`v5.3-epoll`，基线 `cc73c31`）跑过；`build/qlmc.exe` 是
+**stage-0 冷编**的 stage-1（`QLM_NO_CACHE=1`，371 s，8,297,984 字节）。
+
+| 门禁 | 结果 | 关键数字 |
+|---|---|---|
+| `qlmc_test.py`（全量，PE 差分 + ELF 专项） | **PASS=326 FAIL=0** | 新增 6 条断言；s110 的 40 行 stdout 逐字节一致 |
+| `std -lib`（`qlmc_coverage.py`） | **72 / 72 PASS** | 分母 74 − 2 个平台专用（`reactor_linux` / `park_linux`） |
+| `bootstrap_test.py --strict` | **PASS** | `[2]` **103/103**（2 组按平台跳过：s110_epoll_echo / s50_syscall）、`[3]` 不动点 PASS、`[3.5]` -j 一致 PASS |
+| `parallel_j4_gate.py --self-compile --runs 100` | **PASS** | 100/100 次 `-j4` 产物 md5 == `-j1` 参考，0 失败 |
+| `elf_diff.py --allow-known-red` | **FAIL=0** | PASS=132 SKIP=1 **KNOWN-RED=1（未新增）**；s110 不在 CASES 里 |
+| `check_builtin_arity.py` | PASS | 分派 106 个内建 / 表 83 项 / 豁免 23 项 |
+| `check_cases.py --strict` | PASS | 109 个 selfhost 夹具，差分档覆盖 105/105 |
+| `check_docs` / `check_names` / `check_origin` / `check_static_words` / `check_op_names` | PASS | — |
+
+**IR 层（irdump --target elf）**：`CALLIAT=0`，SYSCALL 号集合含
+`{0, 232, 233, 283, 286, 290, 291}`（read / epoll_wait / epoll_ctl /
+timerfd_create / timerfd_settime / eventfd2 / epoll_create1）—— 探针要扫
+`main`+`_echo`+`_wake`+`_timer` 四个函数（s110 为压 416 帧槽拆过，
+只看 main 会漏掉 eventfd/timerfd）。
+
+**PE 侧零改动（三重证据）**：
+
+1. `git diff --numstat cc73c31..v5.3-epoll -- bootstrap/qlmc/qlmc.qma`
+   = **396 插入 / 0 删除**（纯插入）；
+2. 用**同一个 stage-1** 编译"加内建前/后"两版编译器，再让这两版编译器编
+   同一批 PE 夹具：`fib` / `s85_cores` / `s99_now_epoch` / `s12_ffi` /
+   `s108_tcp_loopback` / `http_demo` 的产物 **md5 全部相同**
+   （`844b70a4…`、`b9baa7d8…`、`7c7cea75…`、`305b1fb7…`、`13a7c5b7…`、
+   `142da644…`）；
+3. `_lower_epoll_elf` 在 `fc.target != 1` 时对 10 个名字只发诊断 +
+   `_die(2)`，其余一律 `return -2` → 原有路径一条语句没变。
+
+**帧槽**：`irdump … _lower_builtin --target win` 由 **3296B（412 槽）**
+变成 **3312B（414 槽）**，离 `SLOT_TEMP = 416` 还有 2 格。
 
 ### 7.5 错误路径实跑（s110，不是"编过就算"）
 
