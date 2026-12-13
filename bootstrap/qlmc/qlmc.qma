@@ -478,7 +478,9 @@ const VTYPES_MAX = 2048
 // v4.120：引用类型表紧跟 vec 类型表之后（同样 +1 存条数）。
 const RTYPES_BASE = VTYPES_BASE + 1 + VTYPES_MAX
 const RTYPES_MAX = 2048
-const TBL_SIZE = RTYPES_BASE + 1 + RTYPES_MAX
+// v5.9：每模块一个 label 名字 id（pub 诊断用）。128 个模块够任何单次编译。
+const MLBL_BASE = RTYPES_BASE + 1 + RTYPES_MAX
+const TBL_SIZE = MLBL_BASE + 128
 
 // v3.73：泛型模板数上限（std/gen 有 9 个；SW_GT_BASE + 12*4 = 122 ≤ 128）
 const GT_MAX = 12
@@ -1347,6 +1349,334 @@ fn _gt_tname_nid(gi: int, toks: vec[Tok], names: vec[str]) -> int {
     return 0 - 1
 }
 
+// ---------------------------------------------------------------------------
+// v5.9：泛型能力约束（与 stage-0 的 _BOUND_CAPS/_BOUND_OPS 同口径）
+//
+// stage-0 在三个位置检查（tools/stage0/qlm.py）：
+//   * 声明期：约束名必须是 Ord/Eq/Num/Bit/Show 或本文件 interface；
+//   * 声明期：模板体里对 T 用到的运算符必须被声明的约束覆盖；
+//   * 实例化期：类型实参必须满足声明的约束。
+// qlmc 之前只登记 `[T]` 语法、完全跳过约束（"留给专门版本"），于是这 4 条
+// 负向夹具全部 rc=0。这里按 stage-0 的同一张能力表补齐，消息逐字对齐。
+// ---------------------------------------------------------------------------
+fn _is_bound_cap(s: str) -> bool {
+    if s == "Ord" { return true }
+    if s == "Eq" { return true }
+    if s == "Num" { return true }
+    if s == "Bit" { return true }
+    if s == "Show" { return true }
+    return false
+}
+
+fn _bound_cap_bit(s: str) -> int {
+    if s == "Ord" { return 1 }
+    if s == "Eq" { return 2 }
+    if s == "Num" { return 4 }
+    if s == "Bit" { return 8 }
+    if s == "Show" { return 16 }
+    return 0
+}
+
+fn _cap_name(cap: int) -> str {
+    if cap == 1 { return "Ord" }
+    if cap == 2 { return "Eq" }
+    if cap == 4 { return "Num" }
+    if cap == 8 { return "Bit" }
+    return "Show"
+}
+
+/// stage-0 `_cap_desc` 的逐字文案（嵌在诊断的括号里）。
+fn _cap_desc_str(cap: int) -> str {
+    if cap == 1 { return "整数/浮点/str（可比较大小）" }
+    if cap == 2 { return "整数/浮点/bool/str（可判等）" }
+    if cap == 4 { return "整数/浮点（可四则运算）" }
+    if cap == 8 { return "整数（可位运算）" }
+    return "整数/浮点/bool/str（可 to_str）"
+}
+
+fn _ty_is_int(ty: int) -> bool {
+    if ty == TY_INT || ty == TY_BYTE { return true }
+    if ty >= TY_U8 && ty <= TY_U32 { return true }
+    if ty >= TY_I8 && ty <= TY_I32 { return true }
+    return false
+}
+
+/// 具体类型码是否满足能力约束（stage-0 `_cap_supports` 的整数码版本）。
+fn _cap_supports_ty(ty: int, cap: int) -> bool {
+    if ty == TY_F64 { return cap == 1 || cap == 2 || cap == 4 || cap == 16 }
+    if ty == TY_STR { return cap == 1 || cap == 2 || cap == 16 }
+    if ty == TY_BOOL { return cap == 2 || cap == 16 }
+    if _ty_is_int(ty) { return true }
+    return false                       // struct / enum / 容器一律不满足
+}
+
+/// 类型码 -> 源码可读名（诊断用；struct/enum 走名字表）。
+fn _ty_name(stt: vec[int], names: vec[str], ty: int) -> str {
+    if ty == TY_INT { return "int" }
+    if ty == TY_BOOL { return "bool" }
+    if ty == TY_STR { return "str" }
+    if ty == TY_F64 { return "f64" }
+    if ty == TY_VOID { return "void" }
+    if ty == TY_BYTE { return "byte" }
+    if ty == TY_U8 { return "u8" }
+    if ty == TY_U16 { return "u16" }
+    if ty == TY_U32 { return "u32" }
+    if ty == TY_I8 { return "i8" }
+    if ty == TY_I16 { return "i16" }
+    if ty == TY_I32 { return "i32" }
+    if ty >= TY_STRUCT && ty < TY_ENUM {
+        return names.get(stt.get(_st_base(ty - TY_STRUCT)))
+    }
+    if ty >= TY_ENUM && ty < TY_VEC {
+        return names.get(stt.get(_en_base(ty - TY_ENUM)))
+    }
+    if ty >= TY_VEC && ty < TY_MAP { return "vec" }
+    if ty >= TY_MAP && ty < TY_SLICE { return "map" }
+    if ty >= TY_SLICE && ty < TY_FN { return "slice" }
+    if ty >= TY_FN && ty < TY_REF { return "closure" }
+    if ty >= TY_REF && ty < TY_ARRAY { return "ref" }
+    return "array"
+}
+
+/// stage-0 `_bind_ffi` 的形参白名单：只允许 int/bool/f64/f32。
+/// qlmc 的 f32 与 f64 同码（没有独立 ABI），所以白名单是
+/// TY_INT / TY_BOOL / TY_F64。
+fn _chk_ffi_param(stt: vec[int], names: vec[str], fname: str, pname: str,
+                  ty: int, line: int) {
+    if ty == TY_INT || ty == TY_BOOL || ty == TY_F64 {
+        return
+    }
+    _err_line(line, "@ffi 函数 '" + fname + "' 的形参 '" + pname +
+              "' 类型是 " + _ty_name(stt, names, ty) +
+              "——FFI 只接受 int/bool/f64/f32。str 请改声明为 int 并传 " +
+              "cstr(s)；缓冲区请用 mem_alloc 并传指针")
+}
+
+/// 令牌流里的一个名字是否在 `gps`（泛型形参名 id 表）里。
+fn _tok_is_gp(p: P, i: int, gps: vec[int]) -> int {
+    if i < 0 || i >= len(p.toks) { return 0 }
+    let t = p.toks.get(i)
+    if t.k != T_NAME { return 0 }
+    let nid = _name_id_ro2(p.names, t.s)
+    return _vec_has_i(gps, nid)
+}
+
+/// 声明期：模板体内对 T 用的运算符必须被声明的约束覆盖。
+///
+/// 只认"运算符相邻记号就是 T 形参"的形状（`a < b` / `a - b` / `-a` /
+/// `a.to_str()`）。这与 stage-0 的类型推断口径一致到能覆盖真实模板
+/// （std/gen 的 9 个模板全部通过），但不会把 `i < len(xs)` 这类
+/// 非 T 运算误报。
+fn _chk_bound_body(p: P, sig_lo: int, hi: int, fname: str, tnid: int,
+                   mask: int, bstr: str, line: int) {
+    let tname = p.names.get(tnid)
+    let mut body = sig_lo
+    while body < hi && !(p.toks.get(body).k == T_PUNCT &&
+                         p.toks.get(body).n == P_LBRACE) {
+        body = body + 1
+    }
+    // 签名里声明为 T 的形参**名字串**（不用名字 id：本函数内层循环
+    // 不做任何函数调用，见 07-gaps §4.1 的帧/调用边界纪律）。
+    let gps = vec[str].new(4)
+    let mut i = sig_lo
+    let mut depth = 0
+    while i < body {
+        let t = p.toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LPAREN {
+            depth = depth + 1
+        }
+        if t.k == T_PUNCT && t.n == P_RPAREN {
+            depth = depth - 1
+        }
+        if depth == 1 && t.k == T_PUNCT && t.n == P_COLON {
+            let ty = p.toks.get(i + 1)
+            if ty.k == T_NAME && ty.s == tname {
+                let pv = p.toks.get(i - 1)
+                if pv.k == T_NAME {
+                    gps.push(pv.s)
+                }
+            }
+        }
+        i = i + 1
+    }
+    i = body
+    while i < hi {
+        let t = p.toks.get(i)
+        let mut cap = 0
+        let mut op = ""
+        if t.k == T_PUNCT {
+            if t.n == P_LT {
+                cap = 1
+                op = "<"
+            }
+            else if t.n == P_LE {
+                cap = 1
+                op = "<="
+            }
+            else if t.n == P_GT {
+                cap = 1
+                op = ">"
+            }
+            else if t.n == P_GE {
+                cap = 1
+                op = ">="
+            }
+            else if t.n == P_EQ {
+                cap = 2
+                op = "=="
+            }
+            else if t.n == P_NE {
+                cap = 2
+                op = "!="
+            }
+            else if t.n == P_PLUS {
+                cap = 4
+                op = "+"
+            }
+            else if t.n == P_MINUS {
+                cap = 4
+                op = "-"
+            }
+            else if t.n == P_STAR {
+                cap = 4
+                op = "*"
+            }
+            else if t.n == P_SLASH {
+                cap = 4
+                op = "/"
+            }
+            else if t.n == P_PERCENT {
+                cap = 4
+                op = "%"
+            }
+            else if t.n == P_AMP {
+                cap = 8
+                op = "&"
+            }
+            else if t.n == P_PIPE {
+                cap = 8
+                op = "|"
+            }
+            else if t.n == P_CARET {
+                cap = 8
+                op = "^"
+            }
+            else if t.n == P_SHL {
+                cap = 8
+                op = "<<"
+            }
+            else if t.n == P_SHR {
+                cap = 8
+                op = ">>"
+            }
+            else if t.n == P_USHR {
+                cap = 8
+                op = ">>>"
+            }
+            else if t.n == P_TILDE {
+                cap = 8
+                op = "~"
+            }
+        }
+        if cap != 0 && (mask & cap) == 0 {
+            let mut hit = 0
+            if i > 0 {
+                let pv = p.toks.get(i - 1)
+                if pv.k == T_NAME {
+                    let mut q = 0
+                    while q < len(gps) {
+                        if gps.get(q) == pv.s {
+                            hit = 1
+                        }
+                        q = q + 1
+                    }
+                }
+            }
+            if hit == 0 && i + 1 < hi {
+                let nx = p.toks.get(i + 1)
+                if nx.k == T_NAME {
+                    let mut q = 0
+                    while q < len(gps) {
+                        if gps.get(q) == nx.s {
+                            hit = 1
+                        }
+                        q = q + 1
+                    }
+                }
+            }
+            if hit == 1 {
+                let mut capname = "Ord"
+                let mut capdesc = "整数/浮点/str（可比较大小）"
+                if cap == 2 {
+                    capname = "Eq"
+                    capdesc = "整数/浮点/bool/str（可判等）"
+                } else if cap == 4 {
+                    capname = "Num"
+                    capdesc = "整数/浮点（可四则运算）"
+                } else if cap == 8 {
+                    capname = "Bit"
+                    capdesc = "整数（可位运算）"
+                }
+                _err_line(line, "泛型 " + fname + " 的模板体对 " + tname +
+                          " 使用了 " + op + "，但约束只声明了 " + bstr +
+                          "——请写成 [" + tname + ": " + bstr + " + " +
+                          capname + "]（" + capname + " = " + capdesc + "）")
+            }
+        }
+        if t.k == T_PUNCT && t.n == P_DOT && (mask & 16) == 0 && i > 0 {
+            let nx = p.toks.get(i + 1)
+            if nx.k == T_NAME && nx.s == "to_str" {
+                let pv = p.toks.get(i - 1)
+                if pv.k == T_NAME {
+                    let mut q = 0
+                    let mut hit2 = 0
+                    while q < len(gps) {
+                        if gps.get(q) == pv.s {
+                            hit2 = 1
+                        }
+                        q = q + 1
+                    }
+                    if hit2 == 1 {
+                        _err_line(line, "泛型 " + fname + " 的模板体对 " +
+                                  tname + " 使用了 to_str，但约束只声明了 " +
+                                  bstr + "——请写成 [" + tname + ": " + bstr +
+                                  " + Show]（Show = 整数/浮点/bool/str（可 to_str））")
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// 实例化期：类型实参必须满足模板声明的约束。
+fn _chk_bounds_call(toks: vec[Tok], names: vec[str], stt: vec[int],
+                    gi: int, bt: int, line: int) {
+    let lo = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 1), 0)
+    let hi = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 2), 0)
+    let orig = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE), 0)
+    let tn = _gt_tname_of(gi)
+    let mut i = lo
+    let mut inb = 0
+    while i < hi && i < len(toks) {
+        let t = toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACK && inb == 0 {
+            inb = 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACK && inb == 1 {
+            return
+        } else if inb == 1 && t.k == T_NAME && _is_bound_cap(t.s) {
+            let cap = _bound_cap_bit(t.s)
+            if !_cap_supports_ty(bt, cap) {
+                _err_line(line, "泛型 " + names.get(orig) + " 的类型参数 " +
+                          names.get(tn) + " 声明了约束 " + t.s + "（" +
+                          _cap_desc_str(cap) + "），实参 " +
+                          _ty_name(stt, names, bt) + " 不满足")
+            }
+        }
+        i = i + 1
+    }
+}
+
 /// 从一个实参的类型推出泛型 `T` 的绑定（收 §7.44）。
 ///
 /// 规则（覆盖 `std/gen` 的全部三种形态）：
@@ -1899,6 +2229,25 @@ fn _fail(p: P, pos: vec[int], msg: str) {
     _die(2)
 }
 
+// ---------------------------------------------------------------------------
+// v5.9：负向检查的诊断出口（与 stage-0 逐字对齐）。
+//
+// stage-0 的 CLI 前缀是 `[qlm] 编译错误：`，qlmc 是 `error: `；去掉前缀后
+// 正文必须**逐字节相同**（tests/qlmc_test.py 的 NEGATIVE_BOTH_SIDES 判据）。
+// 这两个函数只负责拼正文，不额外加 `qlmc:` —— 否则 check_bad 的 norm()
+// 拿到的最后一行不以 `error: ` 开头，会被当成两个不同的诊断。
+// ---------------------------------------------------------------------------
+fn _err(msg: str) {
+    eprint("error: " + msg)
+    _die(2)
+}
+
+fn _err_line(line: int, msg: str) {
+    eprint("error: line " + line.to_str() + ": " + msg)
+    _die(2)
+}
+
+
 fn _is_p(p: P, pos: vec[int], pid: int) -> bool {
     let t = _cur(p, pos)
     return t.k == T_PUNCT && t.n == pid
@@ -1921,6 +2270,19 @@ fn _name_id(p: P, s: str) -> int {
     }
     p.names.push(s)
     return len(p.names) - 1
+}
+
+/// 同 `_name_id`，但直接吃 `vec[str]`（main 里没有 P 时给模块 label 建 id）。
+fn _name_id_v(names: vec[str], s: str) -> int {
+    let mut i = 0
+    while i < len(names) {
+        if names.get(i) == s {
+            return i
+        }
+        i = i + 1
+    }
+    names.push(s)
+    return len(names) - 1
 }
 
 /// 查 const 表；没有返回 -1
@@ -2641,12 +3003,18 @@ fn _match(p: P, pos: vec[int], block_mode: int) -> int {
     _eat_p(p, pos, P_LBRACE)
     let mut first = -1
     let mut last = -1
+    let mut wild = 0
     while !_is_p(p, pos, P_RBRACE) {
+        // v5.9：`_` 通配臂必须是最后一臂（stage-0 validate_match 同一条）。
+        if wild == 1 {
+            _err("`_` 通配臂必须是 match 的最后一臂（否则后面的臂不可达）")
+        }
         // 模式
         let mut vi = -1
         let mut bind = -1
         let t = _cur(p, pos)
         if t.k == T_NAME && t.s == "_" {
+            wild = 1
             _adv(pos)
         } else {
             let en = _cur(p, pos)
@@ -4230,7 +4598,11 @@ fn _block(p: P, pos: vec[int]) -> int {
     return head
 }
 
-fn _fn(p: P, pos: vec[int], ffi_idx: int) {
+fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int) {
+    let mut ispub = pubb
+    if mem_load64(static_word(SW_GT_EXPANDING), 0) == 1 {
+        ispub = 1          // 泛型特化副本沿用模板的跨模块可见性
+    }
     _adv(pos)                                // fn
     let nm = _cur(p, pos)
     if nm.k != T_NAME {
@@ -4267,15 +4639,35 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int) {
         // `nid == _gt_tname()` 永远不成立，`T` 解析不出来。
         let _tnid = _name_id(p, gp.s)
         _adv(pos)
+        let mut bmask = 0
+        let mut bmask_str = ""
         if _is_p(p, pos, P_COLON) {
-            // 约束（Ord / Eq / Num / Bit / interface 名）——本版**跳过不校验**
-            // 只记录语法；约束违反留给专门版本（见 07-gaps §7.44）
+            // v5.9：约束不再是"跳过不校验"—— 未知约束名在声明期拒绝，
+            // 已声明约束还要在下面拿模板体逐条核对（stage-0 三层检查的
+            // 前两层；第三层在调用点由 `_chk_bounds_call` 做）。
             _adv(pos)
             while !_is_p(p, pos, P_RBRACK) && _cur(p, pos).k != T_EOF {
+                let ct = _cur(p, pos)
+                if ct.k == T_NAME {
+                    if !_is_bound_cap(ct.s) {
+                        _err_line(nm.line, "泛型函数 " + nm.s + " 的类型参数 " +
+                                  gp.s + " 用了未知约束 " + ct.s +
+                                  "——可用：Ord / Eq / Num / Bit / Show，或本文件" +
+                                  "声明的 interface（interface 与 impl 必须同源文件）")
+                    }
+                    if len(bmask_str) > 0 {
+                        bmask_str = bmask_str + " + "
+                    }
+                    bmask_str = bmask_str + ct.s
+                    bmask = bmask | _bound_cap_bit(ct.s)
+                }
                 _adv(pos)
             }
         }
         _eat_p(p, pos, P_RBRACK)
+        // 签名/体的 token 区间：签名里的 `T` 形参名由 `_chk_bound_body`
+        // 自己扫（只认 `name: T` 的直接形态）。
+        let sig_lo = pos[0]
         // 跳过整个签名与函数体（与 `_prescan_imports` 里跳 fn 的做法一致）
         while _cur(p, pos).k != T_EOF && !_is_p(p, pos, P_LBRACE) {
             _adv(pos)
@@ -4307,6 +4699,11 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int) {
             pt = _type(p, pos)          // 支持 int/bool/str/struct/enum/[N]T
         }
         _node(p, E_FPARAM, _name_id(p, pn.s), pt, -1)
+        // v5.9：@ffi 形参类型限制（stage-0 `_bind_ffi` 的 FFI_SCALARS）。
+        // 报的是**注解行**（@ffi 那一行），不是 fn 行 —— 与 stage-0 同源。
+        if ffi_idx >= 0 {
+            _chk_ffi_param(p.stt, p.names, nm.s, pn.s, pt, aline)
+        }
         np = np + 1
         if _is_p(p, pos, P_COMMA) {
             _adv(pos)
@@ -4338,7 +4735,7 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int) {
     // v3.62：登记该函数所属模块（与函数序号平行），供 `_fn_index` 过滤
     p.stt.set(FMOD_BASE + len(p.fns), _cur_mod())
     p.fns.push(Fn { name: nid, np: np, pbase: pbase, ret_t: rt,
-                    body: body, nbody: 0, nlocals: ffi_idx })
+                    body: body, nbody: ispub, nlocals: ffi_idx })
 }
 
 /// 跳到匹配的 `}`（`pos` 指向 `{`；返回时指向配对的 `}` 之后）。
@@ -4596,6 +4993,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                                names.get(nd.a) + "）")
                         _die(2)
                     }
+                    // v5.9：实例化期的能力约束核对（stage-0 check_declared）。
+                    _chk_bounds_call(toks, names, stt, gi, bt, _node_line(fc, i))
                     // 这个 (模板, 类型) 组合展开过没有？
                     // `done` 是三元组 (gi, bt, 特化名 id)：展开过的组合要
                     // **复用**已产出的特化名，把调用点改写成它。
@@ -4648,6 +5047,7 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
         while gi2 < _gt_n() {
             let tname = _gt_tname_of(gi2)
             if tname >= 0 {
+                _chk_bounds_call(toks, names, stt, gi2, TY_INT, 0)
                 _expand_generic(toks, nodes, stmtline, names, strs, fns,
                                 cname, cval,
                                 stt, imports, fdll, fsym, cisk, cstr,
@@ -4784,10 +5184,12 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                 cisk: cisk, cstr: cstr }
     let pos = vec[int].new(1)
     pos.push(0)
+    let mut pending_pub = 0
     while _cur(p, pos).k != T_EOF {
         let t = _cur(p, pos)
         if t.k == T_NAME && t.s == "pub" {
-            _adv(pos)          // 本版不做可见性检查，pub 当无操作
+            pending_pub = 1
+            _adv(pos)
             continue
         }
         if t.k == T_KW && t.n == K_MODULE {
@@ -4962,7 +5364,8 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
             continue
         }
         if t.k == T_KW && t.n == K_FN {
-            _fn(p, pos, -1)
+            _fn(p, pos, -1, t.line, pending_pub)
+            pending_pub = 0
             continue
         }
         if t.k == T_PUNCT && t.n == P_AT {
@@ -4991,7 +5394,8 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
             let idx = len(p.fdll)
             p.fdll.push(ds.s)
             p.fsym.push(ss.s)
-            _fn(p, pos, idx)
+            _fn(p, pos, idx, t.line, pending_pub)
+            pending_pub = 0
             continue
         }
         if t.k == T_KW && t.n == K_CONST {
@@ -7599,6 +8003,19 @@ fn _fn_index(fc: FnCtx, nid: int) -> int {
         i = i + 1
     }
     if cnt == 1 {
+        // v5.9：跨模块引用非 pub 函数 -> 编译期拒绝（stage-0 v1.43）。
+        // 这是 parse 后 AST 扫描的**精确替代**：`_fn_index` 是唯一真正
+        // 解析跨模块函数引用的地方，能排除同名局部/字段/变量误报。
+        let fmod = fc.cells.get(C_FMOD)
+        let om = fc.stt.get(FMOD_BASE + hit)
+        if om != fmod && fmod >= 0 && fmod < 128 &&
+           om >= 0 && om < 128 && fc.fns.get(hit).nbody == 0 {
+            let who = fc.names.get(fc.stt.get(MLBL_BASE + fmod))
+            let what = fc.names.get(fc.stt.get(MLBL_BASE + om))
+            _err(who + ": 引用了非 pub 声明（1 处）：'" +
+                 fc.names.get(nid) + "' <- " + what +
+                 "。请在对方声明前加 pub 导出，或改在本模块内使用")
+        }
         return hit
     }
     return -1
@@ -8587,6 +9004,14 @@ fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int) -> int {
     return d
 }
 
+/// v5.9：一元 `-` 不能用于 str（stage-0 `qlm_native.py` 的 unop 分支）。
+/// 单独成函数：`_lower_expr` 的帧贴着 416，调用点只加一行、不占新局部。
+fn _chk_neg_str(op: int, ty: int) {
+    if op == P_MINUS && ty == TY_STR {
+        _err("一元 - 不能用于 str（需先 to_int 或加括号）")
+    }
+}
+
 fn _lower_expr(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
@@ -8746,6 +9171,8 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
     }
     if nd.op == E_UN {
         let a = _lower_expr(fc, nd.b)
+        // v5.9：str 取负是野指针来源，编译期拒绝（stage-0 同一条消息）。
+        _chk_neg_str(nd.a, fc.vty.get(a))
         if fc.vty.get(a) == TY_F64 {
             // f64 的一元 `-`：翻符号位（不能走 OP_NEG —— 那是对地址取负）
             if nd.a != P_MINUS {
@@ -9270,6 +9697,49 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
 
 /// match 降级：读 tag → 逐臂比较 → 命中就执行体。
 /// `dst > 0` 是表达式模式（体写进 dst），否则是语句模式（体是块）。
+/// v5.9：match 穷尽性（stage-0 `validate_match` 同一条消息）。
+/// 只在有静态 enum 类型、且没有通配臂时判；缺的变体名按声明序拼接。
+fn _chk_match_exh(fc: FnCtx, arms: int, ei: int) {
+    let nv = fc.stt.get(_en_base(ei) + 1)
+    let cov = vec[int].new(8)
+    let mut i = 0
+    while i < nv {
+        cov.push(0)
+        i = i + 1
+    }
+    let mut arm = arms
+    let mut wild = 0
+    while arm >= 0 {
+        let a = fc.nodes.get(arm)
+        if a.a < 0 {
+            wild = 1
+        } else if a.a < nv {
+            cov.set(a.a, 1)
+        }
+        arm = a.nx
+    }
+    if wild == 1 {
+        return
+    }
+    let mut miss = ""
+    let mut nmiss = 0
+    i = 0
+    while i < nv {
+        if cov.get(i) == 0 {
+            if nmiss > 0 {
+                miss = miss + ", "
+            }
+            miss = miss + fc.names.get(fc.stt.get(_en_base(ei) + 2 + i * 3))
+            nmiss = nmiss + 1
+        }
+        i = i + 1
+    }
+    if nmiss > 0 {
+        _err("match 不穷尽：" + fc.names.get(fc.stt.get(_en_base(ei))) +
+             " 缺少变体 " + miss + "（或加 `_` 通配臂）")
+    }
+}
+
 fn _lower_match(fc: FnCtx, nid: int, dst: int, ep: int) {
     let nd = fc.nodes.get(nid)
     let scrut = _lower_expr(fc, nd.a)
@@ -9279,6 +9749,8 @@ fn _lower_match(fc: FnCtx, nid: int, dst: int, ep: int) {
         _die(2)
     }
     let ei = sty - TY_ENUM
+    // v5.9：缺变体在 lowering 期拒绝（此时才有 scrutinee 的静态类型）。
+    _chk_match_exh(fc, nd.b, ei)
     let lend = _newlab(fc.labs)
     let mut arm = nd.b
     while arm >= 0 {
@@ -31586,6 +32058,489 @@ fn _args() -> vec[str] {
     return out
 }
 
+// ---------------------------------------------------------------------------
+// v5.9：模块系统检查（版本声明 / import 版本要求 / pub 可见性）
+//
+// qlmc 的 parse 把多文件**合并成一个平坦命名空间**，module 行与 import 的
+// 版本串都只是"跳过"。stage-0 的这两族检查因此全部缺失。这里不改 parse
+// 的既有语义（合并/模块号/同模块去重都不动），只在 main 的两个位置补检查：
+//   * 装载完成后、parse 前：模块版本（只需要 token 流与源码文本）；
+//   * parse 完成后、泛型展开前：pub 可见性（需要 FMOD_BASE 的模块归属）。
+// 两个检查都重新 lex 一遍模块源码 —— 代价是一次线性扫描，换来零字段侵入。
+// ---------------------------------------------------------------------------
+fn _base_name(path: str) -> str {
+    let mut i = len(path) - 1
+    while i >= 0 {
+        let c = path[i]
+        if c == 47 || c == 92 {
+            return substr(path, i + 1, len(path) - i - 1)
+        }
+        i = i - 1
+    }
+    return path
+}
+
+/// `module x "1.2.3"` 的版本串；没有声明返回 ""。
+fn _file_version(tk: vec[Tok]) -> str {
+    let mut i = 0
+    let mut depth = 0
+    while i < len(tk) {
+        let t = tk.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACE {
+            depth = depth - 1
+        } else if depth == 0 && t.k == T_KW && t.n == K_MODULE {
+            let mut j = i + 1
+            while j < len(tk) && tk.get(j).line == t.line &&
+                  tk.get(j).k != T_STR && tk.get(j).k != T_EOF {
+                j = j + 1
+            }
+            if j < len(tk) && tk.get(j).k == T_STR &&
+               tk.get(j).line == t.line {
+                return tk.get(j).s
+            }
+            return ""
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+/// 顶层 `import` 的 (路径, 版本要求串)；版本要求为空表示没写。
+fn _file_imports(tk: vec[Tok], paths: vec[str], reqs: vec[str]) {
+    let mut i = 0
+    let mut depth = 0
+    while i < len(tk) {
+        let t = tk.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+            i = i + 1
+            continue
+        }
+        if t.k == T_PUNCT && t.n == P_RBRACE {
+            depth = depth - 1
+            i = i + 1
+            continue
+        }
+        if depth == 0 && t.k == T_KW && t.n == K_IMPORT {
+            i = i + 1
+            if i < len(tk) && tk.get(i).k == T_NAME {
+                let mut path = tk.get(i).s
+                i = i + 1
+                while i < len(tk) && tk.get(i).k == T_PUNCT &&
+                      tk.get(i).n == P_DOT {
+                    i = i + 1
+                    if i < len(tk) && tk.get(i).k == T_NAME {
+                        path = path + "/" + tk.get(i).s
+                        i = i + 1
+                    }
+                }
+                let mut req = ""
+                if i < len(tk) && tk.get(i).k == T_STR {
+                    req = tk.get(i).s
+                    i = i + 1
+                }
+                paths.push(path)
+                reqs.push(req)
+                continue
+            }
+            continue
+        }
+        i = i + 1
+    }
+}
+
+fn _find_loaded(loaded: vec[str], p: str) -> int {
+    let mut i = 0
+    while i < len(loaded) {
+        if loaded.get(i) == p {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+/// "2.0" / ">=2.0" / "^1.2.3" -> [2,0,0]（非数字字符一律跳过）。
+fn _ver_triple(s: str) -> vec[int] {
+    let out = vec[int].new(3)
+    let mut a = 0
+    let mut b = 0
+    let mut c = 0
+    let mut part = 0
+    let mut i = 0
+    while i < len(s) {
+        let ch = s[i]
+        if ch == 46 {
+            part = part + 1
+        } else if ch >= 48 && ch <= 57 {
+            let d = ch - 48
+            if part == 0 {
+                a = a * 10 + d
+            } else if part == 1 {
+                b = b * 10 + d
+            } else {
+                c = c * 10 + d
+            }
+        }
+        i = i + 1
+    }
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    return out
+}
+
+fn _ver_text(v: vec[int]) -> str {
+    return v.get(0).to_str() + "." + v.get(1).to_str() + "." +
+           v.get(2).to_str()
+}
+
+/// 一个文件里的 import 版本要求逐条核对（stage-0 的 imp_of 循环）。
+fn _chk_modver_one(who: str, tk: vec[Tok], loaded: vec[str],
+                   vers: vec[str]) {
+    let paths = vec[str].new(4)
+    let reqs = vec[str].new(4)
+    _file_imports(tk, paths, reqs)
+    let mut i = 0
+    while i < len(paths) {
+        let req = reqs.get(i)
+        if len(req) > 0 {
+            let j = _find_loaded(loaded, paths.get(i))
+            if j >= 0 {
+                let ver = vers.get(j + 1)
+                let rq = _ver_triple(req)
+                let rs = _ver_text(rq)
+                let what = _base_name(loaded.get(j)) + ".qma"
+                if len(ver) == 0 {
+                    _err(who + ": import " + paths.get(i) +
+                         " 要求版本 >= " + rs + "，但 " + what +
+                         " 没有声明版本——请在它开头写 module <名字> " +
+                         "\"x.y.z\"")
+                }
+                let vv = _ver_triple(ver)
+                let mut bad = 0
+                if vv.get(0) != rq.get(0) {
+                    bad = 1
+                } else if vv.get(1) < rq.get(1) {
+                    bad = 1
+                } else if vv.get(1) == rq.get(1) && vv.get(2) < rq.get(2) {
+                    bad = 1
+                }
+                if bad == 1 {
+                    _err(who + ": import " + paths.get(i) +
+                         " 要求版本 >= " + rs + "（同 major " +
+                         rq.get(0).to_str() + "），实际是 " + _ver_text(vv) +
+                         "（" + what + "）——版本不兼容")
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn _chk_modver(src: str, toks: vec[Tok], loaded: vec[str],
+               msrc: vec[str]) {
+    let vers = vec[str].new(len(loaded) + 2)
+    vers.push(_file_version(toks))
+    let mut i = 0
+    while i < len(loaded) {
+        let tk = vec[Tok].new(256)
+        lex(msrc.get(i), tk)
+        vers.push(_file_version(tk))
+        i = i + 1
+    }
+    // 主文件先查（stage-0 的 imp_of 顺序：主文件优先），再逐个模块。
+    _chk_modver_one(_base_name(src), toks, loaded, vers)
+    i = 0
+    while i < len(loaded) {
+        let tk2 = vec[Tok].new(256)
+        lex(msrc.get(i), tk2)
+        _chk_modver_one(_base_name(loaded.get(i)) + ".qma", tk2, loaded, vers)
+        i = i + 1
+    }
+}
+
+/// 每个名字的 (所属模块, 是否 pub)；-1 = 没定义，-2 = 跨模块重名。
+fn _scan_pub(tk: vec[Tok], modid: int, names: vec[str],
+             pmod: vec[int], ppub: vec[int]) {
+    let mut i = 0
+    let mut depth = 0
+    let mut ispub = 0
+    while i < len(tk) {
+        let t = tk.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACE {
+            depth = depth - 1
+        } else if depth == 0 && t.k == T_NAME && t.s == "pub" {
+            ispub = 1
+        } else if depth == 0 && t.k == T_KW &&
+                  (t.n == K_FN || t.n == K_STRUCT || t.n == K_ENUM ||
+                   t.n == K_INTERFACE) {
+            let mut j = i + 1
+            while j < len(tk) && tk.get(j).line == t.line &&
+                  tk.get(j).k != T_NAME && tk.get(j).k != T_EOF {
+                j = j + 1
+            }
+            if j < len(tk) && tk.get(j).k == T_NAME &&
+               tk.get(j).line == t.line {
+                let nid = _name_id_ro2(names, tk.get(j).s)
+                if nid >= 0 {
+                    if pmod.get(nid) == 0 - 1 {
+                        pmod.set(nid, modid)
+                        ppub.set(nid, ispub)
+                    } else if pmod.get(nid) != modid {
+                        pmod.set(nid, 0 - 2)
+                    }
+                }
+            }
+            ispub = 0
+        }
+        i = i + 1
+    }
+}
+
+/// 收集表达式里的**函数调用**名字 id（pub 检查只关心跨模块函数引用）。
+fn _walk_call_expr(nodes: vec[Node], e: int, out: vec[int]) {
+    if e < 0 {
+        return
+    }
+    let nd = nodes.get(e)
+    if nd.op == E_CALL || nd.op == E_SPAWN {
+        if _vec_has_i(out, nd.a) == 0 {
+            out.push(nd.a)
+        }
+        _walk_call_expr(nodes, nd.b, out)
+        _walk_call_expr(nodes, nd.c, out)
+        _walk_call_expr(nodes, nd.n, out)
+        _walk_call_expr(nodes, nd.slot, out)
+        let mut x = nd.nx
+        while x >= 0 {
+            _walk_call_expr(nodes, x, out)
+            x = nodes.get(x).nx
+        }
+        return
+    }
+    if nd.op == E_BIN {
+        _walk_call_expr(nodes, nd.b, out)
+        _walk_call_expr(nodes, nd.c, out)
+        return
+    }
+    if nd.op == E_UN {
+        _walk_call_expr(nodes, nd.b, out)
+        return
+    }
+    if nd.op == E_FIELD || nd.op == E_INDEX || nd.op == E_SLICE ||
+       nd.op == E_METHOD {
+        _walk_call_expr(nodes, nd.a, out)
+        _walk_call_expr(nodes, nd.b, out)
+        _walk_call_expr(nodes, nd.c, out)
+        return
+    }
+    if nd.op == E_VECNEW || nd.op == E_MAPNEW {
+        _walk_call_expr(nodes, nd.b, out)
+        _walk_call_expr(nodes, nd.c, out)
+        return
+    }
+    if nd.op == E_ENUMCTOR {
+        _walk_call_expr(nodes, nd.c, out)
+        return
+    }
+    if nd.op == E_MATCH {
+        _walk_call_expr(nodes, nd.a, out)
+        let mut arm = nd.b
+        while arm >= 0 {
+            _walk_call_expr(nodes, nodes.get(arm).c, out)
+            arm = nodes.get(arm).nx
+        }
+        return
+    }
+    if nd.op == E_STRUCTLIT {
+        let mut f = nd.b
+        while f >= 0 {
+            _walk_call_expr(nodes, nodes.get(f).b, out)
+            f = nodes.get(f).nx
+        }
+        return
+    }
+    if nd.op == E_ARRLIT {
+        let mut a = nd.a
+        while a >= 0 {
+            _walk_call_expr(nodes, nodes.get(a).a, out)
+            a = nodes.get(a).nx
+        }
+        return
+    }
+}
+
+fn _walk_stmt_calls(nodes: vec[Node], head: int, out: vec[int]) {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = nodes.get(cur)
+        if nd.op == S_LET || nd.op == S_ASSIGN {
+            _walk_call_expr(nodes, nd.b, out)
+        } else if nd.op == S_EXPR || nd.op == S_RETURN ||
+                  nd.op == S_PRINT || nd.op == S_EXIT || nd.op == S_DEFER {
+            _walk_call_expr(nodes, nd.a, out)
+        } else if nd.op == S_IF {
+            _walk_call_expr(nodes, nd.a, out)
+            _walk_stmt_calls(nodes, nd.b, out)
+            _walk_stmt_calls(nodes, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _walk_call_expr(nodes, nd.a, out)
+            _walk_stmt_calls(nodes, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH ||
+                  nd.op == S_PARFOR {
+            _walk_call_expr(nodes, nd.b, out)
+            _walk_call_expr(nodes, nd.c, out)
+            _walk_stmt_calls(nodes, nd.n, out)
+        } else if nd.op == S_MATCH {
+            _walk_call_expr(nodes, nd.a, out)
+            let mut arm = nd.b
+            while arm >= 0 {
+                _walk_call_expr(nodes, nodes.get(arm).c, out)
+                arm = nodes.get(arm).nx
+            }
+        } else if nd.op == S_ASG_FIELD || nd.op == S_ASG_INDEX {
+            _walk_call_expr(nodes, nd.a, out)
+            _walk_call_expr(nodes, nd.b, out)
+            _walk_call_expr(nodes, nd.c, out)
+        }
+        cur = nd.nx
+    }
+}
+
+/// pub 可见性（stage-0 5122 起的同名规则）：
+/// 文件 X 引用了名字 r、r 定义在另一个文件 Y、且 Y 里 r 不是 pub -> 报错。
+/// 按文件顺序报第一个有违例的文件；同文件内的违例去重后一起列出。
+fn _chk_pub(src: str, toks: vec[Tok], loaded: vec[str], msrc: vec[str],
+            nodes: vec[Node], names: vec[str], fns: vec[Fn],
+            stt: vec[int]) {
+    let nn = len(names)
+    let pmod = vec[int].new(nn + 1)
+    let ppub = vec[int].new(nn + 1)
+    let mut i = 0
+    while i < nn {
+        pmod.push(0 - 1)
+        ppub.push(0)
+        i = i + 1
+    }
+    _scan_pub(toks, 0, names, pmod, ppub)
+    i = 0
+    while i < len(loaded) {
+        let tk = vec[Tok].new(256)
+        lex(msrc.get(i), tk)
+        _scan_pub(tk, i + 1, names, pmod, ppub)
+        i = i + 1
+    }
+    let labels = vec[str].new(len(loaded) + 2)
+    labels.push(_base_name(src))
+    i = 0
+    while i < len(loaded) {
+        labels.push(_base_name(loaded.get(i)) + ".qma")
+        i = i + 1
+    }
+    let mut mi = 0
+    while mi <= len(loaded) {
+        let viols = vec[int].new(4)
+        let mut fi = 0
+        while fi < len(fns) {
+            if stt.get(FMOD_BASE + fi) == mi {
+                let calls = vec[int].new(8)
+                _walk_stmt_calls(nodes, fns.get(fi).body, calls)
+                let mut ci = 0
+                while ci < len(calls) {
+                    let nid = calls.get(ci)
+                    if nid >= 0 && nid < len(pmod) {
+                        let dm = pmod.get(nid)
+                        if dm >= 0 && dm != mi && ppub.get(nid) == 0 {
+                            if _vec_has_i(viols, nid) == 0 {
+                                viols.push(nid)
+                            }
+                        }
+                    }
+                    ci = ci + 1
+                }
+            }
+            fi = fi + 1
+        }
+        if len(viols) > 0 {
+            let mut msg = labels.get(mi) + ": 引用了非 pub 声明（" +
+                          len(viols).to_str() + " 处）："
+            let mut vi = 0
+            while vi < len(viols) {
+                if vi > 0 {
+                    msg = msg + "、"
+                }
+                let nid = viols.get(vi)
+                msg = msg + "'" + names.get(nid) + "' <- " +
+                      labels.get(pmod.get(nid)) + " [caller " +
+                      names.get(fns.get(fi).name) + "]"
+                vi = vi + 1
+            }
+            msg = msg + "。请在对方声明前加 pub 导出，或改在本模块内使用"
+            _err(msg)
+        }
+        mi = mi + 1
+    }
+}
+
+/// v5.9：声明期模板体检查的**driver**。放在 main（parse 完成后）而不是
+/// `_fn` 里：模板表登记的是完整 token 区间，driver 只按表扫一遍；
+/// 从 `_fn` 里做这件事会在深层 parse 帧上触发 416 槽的边界。
+fn _chk_all_bound_bodies(toks: vec[Tok], names: vec[str]) {
+    let p = P { toks: toks, nodes: vec[Node].new(1),
+                stmtline: vec[int].new(1), names: names,
+                strs: vec[str].new(1), fns: vec[Fn].new(1),
+                cname: vec[int].new(1), cval: vec[int].new(1),
+                stt: vec[int].new(1), fdll: vec[str].new(1),
+                fsym: vec[str].new(1), is_lib: 0,
+                cisk: vec[int].new(1), cstr: vec[int].new(1) }
+    let mut gi = 0
+    while gi < _gt_n() {
+        let lo = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 1), 0)
+        let hi = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 2), 0)
+        let tnid = _gt_tname_of(gi)
+        let mut i = lo
+        let mut fname = ""
+        let mut fnline = 0
+        if i < hi && toks.get(i).k == T_KW && toks.get(i).n == K_FN {
+            fnline = toks.get(i).line
+            i = i + 1
+            if i < hi && toks.get(i).k == T_NAME {
+                fname = toks.get(i).s
+                i = i + 1
+            }
+        }
+        let mut mask = 0
+        let mut bstr = ""
+        if i < hi && toks.get(i).k == T_PUNCT && toks.get(i).n == P_LBRACK {
+            i = i + 1
+            while i < hi && !(toks.get(i).k == T_PUNCT &&
+                              toks.get(i).n == P_RBRACK) {
+                let ct = toks.get(i)
+                if ct.k == T_NAME && _is_bound_cap(ct.s) {
+                    mask = mask | _bound_cap_bit(ct.s)
+                    if len(bstr) > 0 {
+                        bstr = bstr + " + "
+                    }
+                    bstr = bstr + ct.s
+                }
+                i = i + 1
+            }
+            if i < hi {
+                i = i + 1
+            }
+        }
+        if mask != 0 && fname != "" {
+            _chk_bound_body(p, i, hi, fname, tnid, mask, bstr, fnline)
+        }
+        gi = gi + 1
+    }
+}
+
 fn main() {
     let t0 = now_ns()
     let a = _args()
@@ -31828,8 +32783,21 @@ fn main() {
         ii = ii + 1
     }
 
+    // v5.9：模块 label（pub 诊断用）——主文件模块 0，import 模块 i+1。
+    stt.set(MLBL_BASE, _name_id_v(names, _base_name(src)))
+    let mut li = 0
+    while li < len(loaded) {
+        stt.set(MLBL_BASE + li + 1,
+                _name_id_v(names, _base_name(loaded.get(li)) + ".qma"))
+        li = li + 1
+    }
+
     // 主文件的 const 最后收 —— 它可能引用任意模块的 const
     _prescan_consts(toks, nodes, names, strs, cname, cval, cisk, cstr)
+
+    // v5.9：模块版本检查（stage-0 v1.99）。必须在 parse 之前：
+    // 版本不兼容的程序不该先花时间 parse/展开。
+    _chk_modver(src, toks, loaded, msrc)
 
     // 第 3 步：统一 parse（此时 const 表已完整）
     //
@@ -31866,6 +32834,8 @@ fn main() {
     _set_mod(0)
     parse(toks, nodes, stmtline, names, strs, fns, cname, cval, stt, imports,
           fdll, fsym, cisk, cstr)
+    // v5.9：模板体能力检查（stage-0 的声明期检查）。
+    _chk_all_bound_bodies(toks, names)
     // 复位：lowering 期 `_cur_mod` 不该再被 parse 语义使用
     _set_mod(0)
 
