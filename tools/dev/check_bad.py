@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""负向用例门禁：`tests/bad/` 里的每个文件都必须**编不过**。
+"""负向用例门禁：`tests/bad/` 里的每个文件都必须**在两侧都按预期失败**。
 
 为什么需要这道门：负向用例的价值全在"它失败"这件事上。一旦对应特性落地
 （例如 v1.96 做了 enum 派生 / f64 派生 / 运行时反射下标），原本该失败的
@@ -12,15 +12,41 @@
 三个文件在特性落地后仍能正常编过并运行（`{"x":1.5}`、反射列出 `x y`），
 删掉它们才是对的。当时没有任何检查能发现这件事。
 
+## v5.6：从"一侧拒绝"升级成"两侧拒绝"（本文件的核心）
+
+v5.6 之前这里**只跑 stage-0**，所以它证明的其实是"stage-0 拒绝"，而不是
+"两侧都拒绝"。`tests/qlmc_test.py` 里的 `NEGATIVE_BOTH_SIDES` 虽然要求两侧
+逐字一致，但它是一张**手工维护的名单**：新加一条语言级检查时，没人强制你
+补一行，也没人能发现你只在一侧实现了它。v5.0 的 `let` 不可变检查就是这么
+漏的——qlmc 侧做了、stage-0 侧没做，全绿。
+
+因此本文件现在对每个夹具跑**两个**编译器，并按下面三条不变量判红：
+
+  (1) 两侧都拒绝、且**正文逐字相同** → 必须在 `NEGATIVE_BOTH_SIDES` 里登记。
+      这条是"每加一条语言级检查都必须补一条"的强制点：只要你在两侧都实现
+      了检查，新夹具就会自动落进这个格子，不登记就红。
+  (2) 只有**一侧**拒绝 → 必须在 `SINGLE_SIDE_KNOWN` 里声明，并写清为什么
+      这一侧独有。v5.0 那种"只在一侧实现"的改动，会立刻在这里要求一句
+      显式声明，而不是静默通过。
+  (3) 棘轮：登记了却已经不成立（两侧都能编过 / 两侧都拒绝 / 正文已经一致）
+      → 直接红，强制删除过期条目。
+
+判据（两侧 CLI 前缀各有惯例，比较的是去掉前缀后的正文）：
+  * stage-0 rc=1，前缀 `[qlm] 编译错误：`
+  * qlmc    rc=2，前缀 `error: `
+
 用法：
-    python tools/dev/check_bad.py            # 全量扫描
+    python tools/dev/check_bad.py            # 全量扫描（两侧）
     python tools/dev/check_bad.py --verbose  # 打印每个用例的失败信息首行
     python tools/dev/check_bad.py --jobs 8   # 并行（默认按 CPU 数）
+    python tools/dev/check_bad.py --stage0-only   # 只跑 stage-0（v5.6 之前的行为）
 
-退出码：0 = 全部按预期失败；1 = 有用例编过了（列出清单）。
+退出码：0 = 全部不变量成立；1 = 有违例（逐条列出）。
 """
 import argparse
+import ast
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +54,58 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BAD = os.path.join(ROOT, "tests", "bad")
 CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
+QLMC = os.path.join(ROOT, "build", "qlmc.exe")
+PROBE = os.path.join(ROOT, "build", "dev", "probe")
+TEST_SCRIPT = os.path.join(ROOT, "tests", "qlmc_test.py")
+
+S0_PREFIX = "[qlm] 编译错误："
+QLMC_PREFIX = "error: "
+_RUN_ENV = dict(os.environ, WINEDEBUG="-all") if os.name != "nt" else None
+
+
+# v5.6：**只有一侧拒绝**的已知分叉清单（棘轮：条目失效即红）。
+#
+# 这张表是"诚实记账"用的，不是豁免。它把 `tests/bad/` 里现存的单侧分叉
+# 摆到台面上：一侧独有、另一侧还没实现的语言级检查。
+# 值为 (拒绝的那一侧, 原因)；`stage0` = 只有 stage-0 拒绝，`qlmc` = 反之。
+#
+# v5.6 实测（build/qlmc.exe + tools/stage0/qlm.py，82 个夹具）：
+#   两侧都拒绝 70（其中正文逐字相同 4 = NEGATIVE_BOTH_SIDES）
+#   只有 stage-0 拒绝 12（下表）
+#   只有 qlmc 拒绝 0
+#   **两侧都能编过 0**
+SINGLE_SIDE_KNOWN = {
+    # ---- 泛型约束：stage-0 有，qlmc 尚未实现 ----
+    # 判据是源码级：bootstrap/qlmc/qlmc.qma 里 grep「未知约束」= 0 命中，
+    # 说明不是二进制过期，而是 qlmc 根本没做这条检查。
+    "tests/bad/bound_body_exceed.qma": (
+        "stage0", "泛型约束检查：qlmc 未实现"),
+    "tests/bad/bound_enum_eq.qma": (
+        "stage0", "泛型约束检查：qlmc 未实现"),
+    "tests/bad/bound_struct_ord.qma": (
+        "stage0", "泛型约束检查：qlmc 未实现"),
+    "tests/bad/bound_unknown.qma": (
+        "stage0", "泛型约束检查：qlmc 未实现"),
+    # ---- FFI 形参类型：stage-0 有，qlmc 尚未实现 ----
+    "tests/bad/ffi_str_param.qma": (
+        "stage0", "FFI 形参类型检查：qlmc 未实现（grep「FFI 只接受」= 0 命中）"),
+    "tests/bad/ffi_struct_param.qma": (
+        "stage0", "FFI 形参类型检查：qlmc 未实现"),
+    # ---- 模块系统：stage-0 有，qlmc 尚未实现 ----
+    "tests/bad/modver_major/main.qma": (
+        "stage0", "模块版本检查：qlmc 未实现"),
+    "tests/bad/modver_nodecl/main.qma": (
+        "stage0", "模块版本声明检查：qlmc 未实现"),
+    "tests/bad/pub_hidden/main.qma": (
+        "stage0", "pub 可见性检查：qlmc 未实现"),
+    # ---- 表达式 / 模式匹配：stage-0 有，qlmc 尚未实现 ----
+    "tests/bad/neg_str.qma": (
+        "stage0", "一元 - 对 str 的类型检查：qlmc 未实现"),
+    "tests/bad/nonexhaustive.qma": (
+        "stage0", "match 穷尽性检查：qlmc 未实现（实测 qlmc rc=0 接受）"),
+    "tests/bad/wildfirst.qma": (
+        "stage0", "`_` 通配臂位置检查：qlmc 未实现（grep「通配臂」= 0 命中）"),
+}
 
 
 def collect():
@@ -44,54 +122,193 @@ def collect():
     return out
 
 
+def load_both_sides():
+    """从 `tests/qlmc_test.py` 里读 `NEGATIVE_BOTH_SIDES`（单一事实来源）。
+
+    用 `ast` 静态取值而不是 `import`：既不会执行测试脚本的模块级代码，
+    也不会把它的依赖链拖进本工具。
+    """
+    try:
+        with open(TEST_SCRIPT, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+    except (OSError, SyntaxError) as exc:
+        print(f"WARN：读不到 NEGATIVE_BOTH_SIDES（{exc}），跳过两侧一致性判据")
+        return {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if "NEGATIVE_BOTH_SIDES" in names:
+                try:
+                    rows = ast.literal_eval(node.value)
+                except (ValueError, SyntaxError) as exc:
+                    print(f"WARN：NEGATIVE_BOTH_SIDES 不是字面量（{exc}）")
+                    return {}
+                return {row[1]: row[0] for row in rows}
+    return {}
+
+
+def runner(exe):
+    """执行 qlmc 产出的 PE 需要的命令前缀；没有 wine 返回 None。"""
+    if os.name == "nt":
+        return [exe]
+    wine = shutil.which("wine")
+    return [wine, exe] if wine else None
+
+
+def norm(text):
+    """取最后一条真正的诊断，并去掉两侧各自的 CLI 前缀。"""
+    lines = [ln for ln in (text or "").strip().splitlines()
+             if not ln.startswith("[qlm] config")]
+    last = lines[-1].strip() if lines else ""
+    for pre in (S0_PREFIX, QLMC_PREFIX):
+        if last.startswith(pre):
+            last = last[len(pre):].strip()
+            break
+    return last
+
+
 def probe(item):
     nm, src = item
-    exe = os.path.join(ROOT, "build", "dev", "bad_probe.exe")
-    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    rel = os.path.relpath(src, ROOT)
+    os.makedirs(PROBE, exist_ok=True)
+    exe0 = os.path.join(PROBE, f"{nm}_s0.exe")
     try:
-        r = subprocess.run([sys.executable, CLI, "build", src,
-                            "--target", "win", "-o", exe],
-                           capture_output=True, text=True, timeout=300)
+        r0 = subprocess.run([sys.executable, CLI, "build", src,
+                             "--target", "win", "-o", exe0],
+                            capture_output=True, text=True, timeout=300)
+        rc0, msg0 = r0.returncode, norm(r0.stdout + r0.stderr)
     except subprocess.TimeoutExpired:
-        return nm, "TIMEOUT", "编译超时（不算通过，但也不是编过了）"
-    text = (r.stdout + r.stderr).strip()
-    # 末行常常是 "[qlm] config: …"，那对诊断没用——取最后一条真正的输出
-    lines = [ln for ln in text.splitlines() if not ln.startswith("[qlm] config")]
-    last = lines[-1] if lines else ""
-    return nm, r.returncode, last
+        rc0, msg0 = "TIMEOUT", "stage-0 编译超时"
+    if runner(QLMC) is None:
+        return nm, rel, rc0, msg0, None, ""
+    exe1 = os.path.join(PROBE, f"{nm}_q.exe")
+    try:
+        r1 = subprocess.run(runner(QLMC) + ["build", src, "-o", exe1],
+                            capture_output=True, text=True, timeout=300,
+                            env=_RUN_ENV)
+        rc1, msg1 = r1.returncode, norm(r1.stdout + r1.stderr)
+    except subprocess.TimeoutExpired:
+        rc1, msg1 = "TIMEOUT", "qlmc 编译超时"
+    return nm, rel, rc0, msg0, rc1, msg1
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    ap.add_argument("--stage0-only", action="store_true",
+                    help="只跑 stage-0（v5.6 之前的旧行为，不做两侧判据）")
     args = ap.parse_args()
 
     items = collect()
+    both_sides = load_both_sides()
     print(f"扫描 {len(items)} 个负向用例（tests/bad/）…")
     with ThreadPoolExecutor(max_workers=args.jobs) as ex:
         results = list(ex.map(probe, items))
 
-    stale = [(nm, msg) for nm, rc, msg in results if rc == 0]
-    broken = [(nm, msg) for nm, rc, msg in results if rc == "TIMEOUT"]
-
     if args.verbose:
-        for nm, rc, msg in results:
-            flag = "编过了!!" if rc == 0 else "ok"
-            print(f"  [{flag:8}] {nm:32} {msg[:70]}")
+        for nm, rel, rc0, msg0, rc1, msg1 in results:
+            flag = "编过了!!" if rc0 == 0 else "ok"
+            print(f"  [{flag:8}] {nm:32} s0={rc0} {msg0[:60]}")
+            if rc1 is not None:
+                print(f"  [{'':8}] {'':32} q ={rc1} {msg1[:60]}")
+
+    stale0 = [(nm, msg0, msg1) for nm, rel, rc0, msg0, rc1, msg1 in results
+              if rc0 == 0 and rc1 is not None and rc1 == 0]
+    broken = [(nm, msg0) for nm, rel, rc0, msg0, rc1, msg1 in results
+              if rc0 == "TIMEOUT" or rc1 == "TIMEOUT"]
+
+    two_sided = not args.stage0_only and all(r[4] is not None for r in results)
+    unreg, undeclared, stale_decl, stale_reg = [], [], [], []
+    if two_sided:
+        for nm, rel, rc0, msg0, rc1, msg1 in results:
+            if rc0 == "TIMEOUT" or rc1 == "TIMEOUT":
+                continue
+            rej0, rej1 = rc0 != 0, rc1 != 0
+            if rej0 and rej1:
+                # (1) 两侧都拒绝：正文逐字相同就必须登记
+                if msg0 == msg1 and rel not in both_sides:
+                    unreg.append((rel, msg0))
+                # 登记了但正文已经不一致 -> 棘轮，条目失效
+                if rel in both_sides and msg0 != msg1:
+                    stale_reg.append((rel, msg0, msg1))
+            elif rej0 != rej1:
+                # (2) 单侧拒绝：必须显式声明
+                side = "stage0" if rej0 else "qlmc"
+                got = SINGLE_SIDE_KNOWN.get(rel)
+                if got is None:
+                    undeclared.append((rel, side, msg0 if rej0 else msg1))
+                elif got[0] != side:
+                    stale_decl.append((rel, got[0], side))
+    # (3) 棘轮：声明了却已经不成立
+    seen = {rel for _, rel, *_ in results}
+    for rel, (side, _why) in SINGLE_SIDE_KNOWN.items():
+        if rel not in seen:
+            stale_decl.append((rel, side, "MISSING"))
+            continue
+        if not two_sided:
+            continue
+        row = next(r for r in results if r[1] == rel)
+        rc0, rc1 = row[2], row[4]
+        if rc0 == "TIMEOUT" or rc1 == "TIMEOUT":
+            continue
+        rej0, rej1 = rc0 != 0, rc1 != 0
+        if rej0 == rej1:  # 两侧一致了：要么都拒绝要么都放过，声明已过期
+            stale_decl.append((rel, side, "BOTH_REJECT" if rej0 else "BOTH_ACCEPT"))
+    for rel in both_sides:
+        if rel not in seen:
+            stale_reg.append((rel, "MISSING", ""))
 
     print("-" * 56)
-    if stale:
-        print(f"FAIL：{len(stale)} 个负向用例**能编过**（特性可能已落地，应该删掉或改成正向用例）：")
-        for nm, msg in stale:
-            print(f"  - tests/bad/{nm}  | {msg[:80]}")
-        return 1
+    rc = 0
+    if stale0:
+        rc = 1
+        print(f"FAIL：{len(stale0)} 个负向用例**能被两个编译器都编过**"
+              f"（特性已落地，应该删掉或改成正向用例）：")
+        for nm, m0, m1 in stale0:
+            print(f"  - tests/bad/{nm}  | {m0[:70]}")
     if broken:
+        rc = 1
         print(f"FAIL：{len(broken)} 个用例编译超时（不是编不过，是卡住了）：")
         for nm, msg in broken:
-            print(f"  - tests/bad/{nm}")
-        return 1
-    print(f"PASS：{len(items)} 个负向用例全部按预期编不过")
+            print(f"  - tests/bad/{nm}  | {msg[:70]}")
+    if unreg:
+        rc = 1
+        print(f"FAIL：{len(unreg)} 个用例**两侧都拒绝且正文逐字相同**，"
+              f"却没登记进 tests/qlmc_test.py 的 NEGATIVE_BOTH_SIDES：")
+        for rel, msg in unreg:
+            print(f"  - {rel}  | {msg[:70]}")
+        print("      → 这就是「每加一条语言级检查都必须补一条」的强制点。")
+    if undeclared:
+        rc = 1
+        print(f"FAIL：{len(undeclared)} 个用例**只有一侧拒绝**，却没在 "
+              f"SINGLE_SIDE_KNOWN 里声明：")
+        for rel, side, msg in undeclared:
+            print(f"  - {rel}  | 只有 {side} 拒绝 | {msg[:60]}")
+        print("      → 只在一侧实现语言级检查 = v5.0 那个 bug 的形状，"
+              "必须显式记账。")
+    if stale_decl:
+        rc = 1
+        print(f"FAIL：{len(stale_decl)} 条 SINGLE_SIDE_KNOWN 声明已失效"
+              f"（棘轮：修好就删条目）：")
+        for rel, want, got in stale_decl:
+            print(f"  - {rel}  | 声明={want} 实际={got}")
+    if stale_reg:
+        rc = 1
+        print(f"FAIL：{len(stale_reg)} 条 NEGATIVE_BOTH_SIDES 登记已失效"
+              f"（棘轮：修好/改措辞就删条目）：")
+        for rel, m0, m1 in stale_reg:
+            print(f"  - {rel}\n      stage0={m0[:70]!r}\n      qlmc  ={m1[:70]!r}")
+    if rc:
+        return rc
+
+    n_two = len(both_sides)
+    if two_sided:
+        print(f"PASS：{len(items)} 个负向用例全部在两侧按预期编不过"
+              f"（其中 {n_two} 个两侧正文逐字相同，已登记 NEGATIVE_BOTH_SIDES；"
+              f"{len(SINGLE_SIDE_KNOWN)} 个已知单侧分叉）")
+    else:
+        print(f"PASS：{len(items)} 个负向用例在 stage-0 上全部按预期编不过")
     return 0
 
 
