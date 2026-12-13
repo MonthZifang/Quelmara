@@ -6,7 +6,8 @@
 - 日期：2026-12-13
 - 影响面：`tools/stage0/qlm.py`、`tools/stage0/qlm_native.py`、
   `bootstrap/qlmc/qlmc.qma`、`tests/bad/type_annot_mismatch.qma`（新）、
-  `tests/qlmc_test.py`、`tools/dev/check_type_annot.py`（新，collector）
+  `tests/qlmc_test.py`、`tools/dev/check_type_annot.py`（新，collector）、
+  `docs/07-gaps.md`（§7.69 登记漏项）、`docs/README.md`（补 BACKLOG 索引）
 - 合并：源分支 `v4328`（`ef41df0`，基于 v5.2）。合入时主线已占用
   v5.3–v5.7，本版改号为 **v5.8**，`VERSION` / `tools/stage0/qlm_cli.py`
   同步升到 **5.8.0**（源分支未动版本号，按它的约定在合并步骤统一升级）。
@@ -89,18 +90,25 @@ stage-0 的检查**只打印不失败**（一个文件吐出全部违例，不�
 不需要修任何存量代码。`bootstrap/qlmc/qlmc.qma` 自举源也是 0
 （只有 `let code/labs/rd: vec[int] = ctx.x` 这类字段装载）。
 
-## 七、验收（实测）
+## 七、验收（合并后实测）
 
-冷编（`QLM_NO_CACHE=1`，391.8 s）：`build/impl/qlmc.exe` **8 131 072 B**，
-md5 **`72989b0ce7c5434d71791c00b00c4993`**。
+冷编（`QLM_NO_CACHE=1`，**374.5 s**）：`build/impl/qlmc.exe` **8 147 456 B**，
+md5 **`b81ec40f3b1c240a2c177ce3815cb497`**。可复现：`bootstrap_test.py --strict`
+独立再冷编出的 stage-1 md5 **完全相同**。
 
 | 判据 | 结果 |
 |---|---|
-| `qlmc_test.py --qlmc build/impl/qlmc.exe` | **PASS=322 FAIL=0**（基线 317；新增 2 条断言：两侧都拒绝且消息体逐字相同 / 合法注解两侧都接受） |
-| `std -lib` | **72/72**（73 模块，`park_linux` 平台排除） |
-| `bootstrap_test.py --strict` | **[2] 103/103**（1 组 `s50_syscall` 平台跳过）+ **[3] 不动点 PASS 9.2 s** |
-| `tests/bad` 门禁（`check_bad.py`） | **79/79** 全部按预期编不过（+`type_annot_mismatch`） |
-| collector（`check_type_annot.py`） | 586 个 `.qma` **会红 0 处** |
+| **定向：`let x: int = "hello"`** | 两侧都拒绝：stage-0 rc=1、qlmc rc=2，消息体逐字相同 `error: line 2: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）` |
+| **定向：不得误判（6 条接受）** | `let ok: bool = a < b` ✅ / `let s: str = "a" + "b"` ✅ / `let f: f64 = 1` ✅ / `let b: bool = true` ✅ / `let a: [2]f64 = [1.0, 2.0]` ✅ / `let v: vec[int] = vec[int].new(4)` ✅ —— 两侧都编过，且运行输出逐字节相同 |
+| **定向：`let n: int = 1.5`** | 两侧都拒绝：`注解为 int，实际为 f64` |
+| `tests/bad/type_annot_mismatch.qma` | 两侧都拒绝（stage-0 rc=1 / qlmc rc=2），消息体逐字相同；`check_bad` 79/79 |
+| `qlmc_test.py --qlmc build/impl/qlmc.exe` | **PASS=345 FAIL=0**（含本版 2 条注解断言；比源分支的 322 多，是主线 v5.4/v5.5 新增用例与断言带来的） |
+| `std -lib`（qlmc） | **72/72**（73 模块，`park_linux` 平台排除；它被两侧都拒绝） |
+| `std -lib`（stage-0） | **72/72** |
+| `bootstrap_test.py --strict` | **[2] 107/107**（1 组 `s50_syscall` 平台跳过）+ **[2.5] PASS** + **[3] 不动点 PASS 4.7 s**（stage2==stage3 md5 `fcf83a4e…`）+ **[3.5] `-j auto` == `-j1` PASS 9.6 s** |
+| `parallel_j4_gate --self-compile --runs 100` | **100/100 PASS**（每次 `-j4` 都成功且产物 == `-j1` 参考；`-j auto` 也 == `-j1`） |
+| collector（`check_type_annot.py`） | 595 个 `.qma`（主线比源分支时多 9 个）**会红 0 处 / 0 文件** |
+| 文本门禁 | `check_docs` / `check_names` / `check_origin` / `check_cases --strict` / `check_op_names` / `check_builtin_arity` / `check_static_words` / `check_status_doc` / `doc std --missing` / `gen_stdlib_doc --check --require-doc` 全 **PASS** |
 | **改前必红** | 旧 qlmc（v5.2 产物）编 `tests/bad/type_annot_mismatch.qma` → **rc=0，运行打印 `hello`**；新 stage-0 → rc=1、新 qlmc → rc=2，消息逐字相同 |
 
 **改前必红存档**：
