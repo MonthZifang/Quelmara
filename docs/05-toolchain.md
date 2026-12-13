@@ -1620,6 +1620,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/fault_probe.py` | **v2.19**：让 exe 在调试器下跑，捕获访问违例并打印 RIP/RSP/RBP、AV 地址、rbp 链（支持 `PROBE_TRIES=n` 重试，因为这类崩溃常常是间歇的） |
 | `tools/dev/frame_scan.py` | **v2.19**：扫 PE 里所有函数的帧大小（`push rbp; mov rbp,rsp; sub rsp,N`），报出 ≥ 阈值的——帧 > 4 KB 必须做栈探测，见 §7.17 |
 | `tools/dev/check_frame_slots.py` | **帧槽预算**：解析 `qlmc irdump` 清单，按 `slots=(frame-32)/8` 查 `_lower_builtin` / `_emit_ir` / `lex` / `parse` 的 `SLOT_TEMP=416` 余量；`WARN >= 410`、`FAIL > 416`（416 是 `_st_units` 的合法上限）。需 `build/qlmc.exe`（非 Windows 走 wine），挂在 `run_win_tests` 的 `case_frame_slots` |
+| `tools/dev/check_cases.py` | **v5.14**：扫 `tests/selfhost/*.qma` 与根 `tests/*.qma`。差分档只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py` 从同一张表派生）；`run_win_tests.py` **只按调用点解析** —— `case_selfcheck*` / `case_output` / `build` 只编 stage-0，`case_qlmc_*` / `_build_with_qlmc` 只编 qlmc，都不是差分。根目录历史 B-diff 大量未注册，`--strict` 会如实判红；CI 用 `--report` 每轮暴露真实分布（只报不红），本地注册棘轮用 `--strict` |
 | `quelmara doc std --missing` + `gen_stdlib_doc.py --check --require-doc` | 公开 API 面缺 `///` 文档、doc 块脱离、`03-stdlib.md` 与源码漂移 |
 
 ```bash
@@ -1627,6 +1628,9 @@ python tools/dev/check_names.py
 python tools/dev/check_origin.py
 python tools/dev/check_docs.py
 python tools/dev/check_bad.py      # 负向用例必须仍然编不过（约 36 s，不放进主回归）
+python tools/dev/check_cases.py --self-test  # 夹具注册门禁自己的伪造回归
+python tools/dev/check_cases.py --report     # 真实分布（根 tests 未注册项多，只报不红）
+python tools/dev/check_cases.py --strict     # 本地注册棘轮（已知缺口未清零时会红）
 python tools/stage0/qlm_cli.py doc std --missing          # 公开 API 面缺 /// 就失败
 python tools/dev/gen_stdlib_doc.py --check --require-doc  # 03-stdlib 与源码一致 + 覆盖
 python tools/dev/check_status_doc.py        # 06-status 机器生成区块与结果 JSON 一致（<0.1s）
