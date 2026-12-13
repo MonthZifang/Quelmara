@@ -59,6 +59,7 @@ v3.23 复查时发现**四处真实抢槽**，其中一处会让 `std/log` + `st
 
 用法：
     python tools/dev/check_static_words.py          # 判定
+    python tools/dev/check_static_words.py --self-test  # 伪造回归，验证门禁会红
     python tools/dev/check_static_words.py -v       # 打印完整槽位表
     python tools/dev/check_static_words.py --table  # 只打印 std 源码实际占用
     python tools/dev/check_static_words.py --qlmc-table  # 只打印 qlmc 槽号定义表
@@ -326,15 +327,12 @@ def scan():
     return used, unresolved
 
 
-def scan_qlmc():
-    """返回 ([(常量名, 槽号, 行号)], {常量名: 值}, [非字面量定义])。
+def scan_qlmc_text(raw):
+    """从 qlmc 源码文本解析槽号定义表（`--self-test` 也走这条纯函数）。
 
-    只认 `const SW_* = <整数>`（允许行尾 `//` 注释），与 qlmc 源码里的
-    槽号定义表一一对应。`GT_MAX` / `GT_STRIDE` 也一并解析，用于模板表区间。
-    槽号定义必须是整数字面量 —— 写成表达式会让门禁无法静态判重。
+    返回 ([(常量名, 槽号, 行号)], {常量名: 值}, [非字面量定义])。
     """
-    with open(QLMC, encoding="utf-8") as f:
-        text = strip_comments(f.read())
+    text = strip_comments(raw)
     defs = []
     for m in QLMC_CONST.finditer(text):
         line = text[:m.start()].count("\n") + 1
@@ -348,10 +346,23 @@ def scan_qlmc():
     return defs, module_consts(text), bad_expr
 
 
-def check_qlmc():
-    """qlmc 槽号定义表的全部判据。返回 (fail 列表, defs)。"""
+def scan_qlmc():
+    """返回 ([(常量名, 槽号, 行号)], {常量名: 值}, [非字面量定义])。
+
+    只认 `const SW_* = <整数>`（允许行尾 `//` 注释），与 qlmc 源码里的
+    槽号定义表一一对应。`GT_MAX` / `GT_STRIDE` 也一并解析，用于模板表区间。
+    槽号定义必须是整数字面量 —— 写成表达式会让门禁无法静态判重。
+    """
+    with open(QLMC, encoding="utf-8") as f:
+        return scan_qlmc_text(f.read())
+
+
+def judge_qlmc(defs, consts, bad_expr=(), slot_names=None, slots=SLOTS,
+               internal_base=QLMC_INTERNAL_BASE):
+    """qlmc 槽号表的全部判据（纯函数；`--self-test` 直接喂伪造定义）。"""
+    if slot_names is None:
+        slot_names = QLMC_SLOT_NAMES
     fails = []
-    defs, consts, bad_expr = scan_qlmc()
     by_slot = {}
     for name, slot, line in defs:
         by_slot.setdefault(slot, []).append((name, line))
@@ -368,26 +379,26 @@ def check_qlmc():
 
     # ---- 2. 越界 + 编译器私有/目标 ABI 分段 ----
     for name, slot, line in defs:
-        if slot < 0 or slot >= SLOTS:
-            fails.append(f"越界：qlmc {name}(L{line}) = {slot} 超出 0..{SLOTS - 1}")
+        if slot < 0 or slot >= slots:
+            fails.append(f"越界：qlmc {name}(L{line}) = {slot} 超出 0..{slots - 1}")
         elif name in ("SW_HEAPSET", "SW_HEAPRES"):
-            if slot >= QLMC_INTERNAL_BASE:
+            if slot >= internal_base:
                 fails.append(f"跨段：目标 ABI 槽 {name}(L{line}) = {slot} "
-                             f"落进编译器私有段 64..127")
-        elif slot < QLMC_INTERNAL_BASE:
+                             f"落进编译器私有段 {internal_base}..{slots - 1}")
+        elif slot < internal_base:
             fails.append(f"跨段：编译器私有槽 {name}(L{line}) = {slot} "
-                         f"落在目标 ABI 段 0..63；必须 >= 64")
+                         f"落在目标 ABI 段 0..{internal_base - 1}；必须 >= {internal_base}")
 
     # ---- 3. QLMC_SLOT_NAMES 与源码双向一致 ----
     for name, slot, line in defs:
-        reg = QLMC_SLOT_NAMES.get(slot)
+        reg = slot_names.get(slot)
         if reg is None:
             fails.append(f"未登记：qlmc {name}(L{line}) = {slot}，"
                          f"QLMC_SLOT_NAMES 里没有这个槽")
         elif reg != name:
             fails.append(f"归属不符：qlmc 槽 {slot} 源码是 {name}(L{line})，"
                          f"QLMC_SLOT_NAMES 记的是 {reg}")
-    for slot, name in sorted(QLMC_SLOT_NAMES.items()):
+    for slot, name in sorted(slot_names.items()):
         if slot not in by_slot:
             fails.append(f"登记过期：QLMC_SLOT_NAMES 说槽 {slot} 是 {name}，"
                          f"但源码里找不到这个 const")
@@ -401,9 +412,9 @@ def check_qlmc():
                      "才能校验泛型模板表区间")
     else:
         end = base + nmax * stride
-        if base < QLMC_INTERNAL_BASE or end > SLOTS:
+        if base < internal_base or end > slots:
             fails.append(f"模板表越界：{base}..{end - 1} 必须落在 "
-                         f"64..{SLOTS - 1}")
+                         f"{internal_base}..{slots - 1}")
         for name, slot, line in defs:
             if name == "SW_GT_BASE":
                 continue
@@ -414,13 +425,95 @@ def check_qlmc():
                 and base <= consts["SW_GT_EXPANDING"] < end:
             fails.append("模板表冲突：SW_GT_EXPANDING 落在泛型模板表区间内")
 
+    return fails
+
+
+def judge_std(used, registry=None, shared_layout=None, slots=SLOTS,
+              reserved=None, text_of=None):
+    """std 静态字占用表的全部判据（纯函数；`--self-test` 直接喂伪造占用）。"""
+    if registry is None:
+        registry = REGISTRY
+    if shared_layout is None:
+        shared_layout = SHARED_LAYOUT
+    if reserved is None:
+        reserved = TARGET_ABI_RESERVED
+    if text_of is None:
+        text_of = _module_text
+    fails = []
+
+    # ---- 1. 越界 ----
+    for idx in sorted(used):
+        if idx < 0 or idx >= slots:
+            fails.append(f"越界：static_word({idx}) 超出 0..{slots - 1}"
+                         f"（{', '.join(sorted(used[idx]))}）")
+        if idx in reserved:
+            fails.append(f"目标 ABI 保留槽：std 模块 "
+                         f"{', '.join(sorted(used[idx]))} 用了 "
+                         f"static_word({idx})，但它是 {reserved[idx]}")
+
+    # ---- 2. 抢槽：同一槽位被多个模块用 ----
+    # 例外：REGISTRY 里明确登记为**共享**的槽位（模块列表长度 > 1）。
+    # 目前只有 static_word(0) —— http/ws/sse 三个服务端框架的回调通道。
+    for idx in sorted(used):
+        if len(used[idx]) > 1:
+            declared = registry.get(idx, (None, None))[0]
+            if isinstance(declared, list) and len(declared) > 1 \
+                    and set(declared) == used[idx]:
+                # 登记为共享且占用者一致 —— 还要验证**布局一致**，
+                # 否则就是"按 A 的布局读 B 的块"，那其实是抢槽
+                ctor = shared_layout.get(idx)
+                if ctor is None:
+                    fails.append(
+                        f"共享未声明布局：static_word({idx}) 登记为共享"
+                        f"（{', '.join(sorted(used[idx]))}），但 SHARED_LAYOUT "
+                        f"里没有说明它们用哪个构造函数 —— 补上才能证明布局一致")
+                else:
+                    bad_mods = [m for m in sorted(used[idx])
+                                if ctor not in text_of(m)]
+                    if bad_mods:
+                        fails.append(
+                            f"共享布局不一致：static_word({idx}) 声明共享者是 "
+                            f"{ctor} 的调用方，但 {', '.join(bad_mods)} 里找不到它"
+                            f"（布局不同就是抢槽，不是共享）")
+                continue  # 登记为共享，且占用者与登记一致
+            mods = ", ".join(sorted(used[idx]))
+            fails.append(f"抢槽：static_word({idx}) 被多个模块占用 —— {mods}")
+
+    # ---- 3. 登记表与源码不一致（双向）----
+    for idx in sorted(used):
+        if idx not in registry:
+            mods = ", ".join(sorted(used[idx]))
+            fails.append(f"未登记：static_word({idx}) 被 {mods} 使用，"
+                         f"但 REGISTRY 里没有这一项")
+    for idx in sorted(registry):
+        if idx not in used:
+            mods, what = registry[idx]
+            fails.append(f"登记过期：REGISTRY 说 static_word({idx}) 属于 "
+                         f"{', '.join(mods)}（{what}），但源码里找不到")
+
+    # ---- 4. 登记表里的模块名与占用者不符 ----
+    for idx in sorted(used):
+        if idx in registry:
+            declared = set(registry[idx][0])
+            actual = used[idx]
+            if declared != actual:
+                fails.append(
+                    f"归属不符：static_word({idx}) 源码里是 "
+                    f"{', '.join(sorted(actual))}，REGISTRY 记的是 "
+                    f"{', '.join(sorted(declared))}")
+    return fails
+
+
+def check_qlmc():
+    """qlmc 槽号定义表的全部判据。返回 (fail 列表, defs)。"""
+    defs, consts, bad_expr = scan_qlmc()
+    fails = judge_qlmc(defs, consts, bad_expr)
     # ---- 5. STATIC_SLOTS 三处一致 ----
     fails.extend(check_slots_sync(consts))
-
     return fails, defs
 
 
-def check_slots_sync(consts):
+def check_slots_sync(consts, slots=SLOTS, qlmc_text=None, stage0_text=None):
     """`STATIC_SLOTS` 三处必须一致：本文件 `SLOTS` / `qlmc.qma` / stage-0。
 
     为什么必须门禁：这个数**存在三份**（Python 后端的常量、qlmc 源码里的
@@ -428,24 +521,158 @@ def check_slots_sync(consts):
     两边"的人工约定；只要有一处漏改，静态区尺寸（bss）与编译期越界判据
     就会分叉 —— 那是"编译时接受、运行时踩到静态区外"的静默内存错误，
     比槽号别名更难查（后者至少只是丢状态）。所以让门禁直接盯住这个数。
+
+    `qlmc_text` / `stage0_text` 可注入（`--self-test` 用），默认读真实文件。
     """
     fails = []
     q = consts.get("STATIC_SLOTS")
-    if q != SLOTS:
-        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
+    if qlmc_text is not None:
+        m = re.search(r"^const\s+STATIC_SLOTS\s*=\s*(\d+)",
+                      strip_comments(qlmc_text), re.M)
+        q = int(m.group(1)) if m else None
+    if q != slots:
+        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={slots}，"
                      f"qlmc.qma STATIC_SLOTS={q}")
     s0 = None
-    try:
-        with open(STAGE0_NATIVE, encoding="utf-8") as f:
-            m = re.search(r"^STATIC_SLOTS\s*=\s*(\d+)", f.read(), re.M)
-        s0 = int(m.group(1)) if m else None
-    except OSError:
-        fails.append(f"找不到 stage-0 后端 {STAGE0_NATIVE}"
-                     f"（无法校验 STATIC_SLOTS 三处一致）")
-    if s0 != SLOTS:
-        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
+    if stage0_text is None:
+        try:
+            with open(STAGE0_NATIVE, encoding="utf-8") as f:
+                stage0_text = f.read()
+        except OSError:
+            fails.append(f"找不到 stage-0 后端 {STAGE0_NATIVE}"
+                         f"（无法校验 STATIC_SLOTS 三处一致）")
+            return fails
+    m = re.search(r"^STATIC_SLOTS\s*=\s*(\d+)", stage0_text, re.M)
+    s0 = int(m.group(1)) if m else None
+    if s0 != slots:
+        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={slots}，"
                      f"stage-0 qlm_native.py STATIC_SLOTS={s0}")
     return fails
+
+
+def self_test():
+    """门禁自己也要被门禁：伪造 std 占用与 qlmc 槽号表的各类回归。
+
+    为什么自测必须喂纯函数：真仓库只能证明"当前源码绿"，不能证明"判据本身
+    会红"。这道门禁的价值全在"抢槽/越界/登记过期必须被抓到"—— 任何一条判据
+    写空或写反，全仓会永远绿，与"真的没有冲突"看起来一模一样。
+    """
+    print("=== check_static_words 自测（伪造槽位回归）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：{detail}")
+
+    def has(fails, keyword):
+        return any(keyword in f for f in fails)
+
+    # ---- 解析层：常量 / 辅助函数调用点 / 运行期变量 ----
+    src = ("const _SINK_W = 13\n"
+           "fn _get(w: int) -> int {\n"
+           "    return static_word(w)\n"
+           "}\n"
+           "fn main() { _get(_SINK_W) }\n")
+    slots, unresolved = scan_module(src)
+    expect("跨辅助函数解析出槽位 13", slots == {13}, (slots, unresolved))
+    expect("辅助函数形参不算动态用法", not unresolved, unresolved)
+    slots, unresolved = scan_module("// static_word(13)\nfn main() { static_word(7) }\n")
+    expect("注释里的 static_word 不算占用", slots == {7}, slots)
+    slots, unresolved = scan_module("fn main() {\n    let i = 3\n    static_word(i)\n}\n")
+    expect("运行期变量进 unresolved", len(unresolved) == 1, unresolved)
+
+    # ---- std 判据层 ----
+    reg = {0: (["std/http", "std/ws"], "共享回调通道")}
+    lay = {0: "conn_state_new"}
+    text_of = lambda _m: "conn_state_new()"
+    fails = judge_std({}, registry=reg, shared_layout=lay, text_of=text_of)
+    expect("登记过期被抓到", has(fails, "登记过期"), fails)
+    fails = judge_std({0: {"std/http"}}, registry={}, text_of=text_of)
+    expect("未登记被抓到", has(fails, "未登记"), fails)
+    fails = judge_std({0: {"std/http"}}, registry=reg, shared_layout=lay,
+                      text_of=text_of)
+    expect("归属不符被抓到", has(fails, "归属不符"), fails)
+    fails = judge_std({130: {"std/x"}}, registry={130: (["std/x"], "x")},
+                      text_of=text_of)
+    expect("越界被抓到", has(fails, "越界"), fails)
+    fails = judge_std({60: {"std/x"}}, registry={60: (["std/x"], "x")},
+                      text_of=text_of)
+    expect("目标 ABI 保留槽被抓到", has(fails, "目标 ABI 保留槽"), fails)
+    fails = judge_std({7: {"std/a", "std/b"}},
+                      registry={}, text_of=text_of, shared_layout={})
+    expect("抢槽（未登记）被抓到", has(fails, "抢槽"), fails)
+    fails = judge_std({7: {"std/a", "std/b"}},
+                      registry={7: (["std/a", "std/b"], "共享")},
+                      shared_layout={}, text_of=text_of)
+    expect("共享但未声明布局被抓到", has(fails, "共享未声明布局"), fails)
+    fails = judge_std({7: {"std/a", "std/b"}},
+                      registry={7: (["std/a", "std/b"], "共享")},
+                      shared_layout={7: "conn_state_new"},
+                      text_of=lambda m: "conn_state_new()" if m == "std/a" else "x")
+    expect("共享布局不一致被抓到", has(fails, "共享布局不一致"), fails)
+    fails = judge_std({0: {"std/http", "std/ws"}}, registry=reg,
+                      shared_layout=lay, text_of=text_of)
+    expect("干净共享槽不红", not fails, fails)
+
+    # ---- qlmc 槽号表判据层 ----
+    clean_defs = [("SW_HEAPSET", 60, 1), ("SW_HEAPRES", 61, 1),
+                  ("SW_GT_BASE", 74, 1)]
+    clean_consts = {"SW_GT_BASE": 74, "GT_STRIDE": 4, "GT_MAX": 12,
+                    "STATIC_SLOTS": 128, "SW_GT_EXPANDING": 127}
+    clean_names = {60: "SW_HEAPSET", 61: "SW_HEAPRES", 74: "SW_GT_BASE"}
+    fails = judge_qlmc(clean_defs, clean_consts, slot_names=clean_names)
+    expect("干净 qlmc 槽号表不红", not fails, fails)
+
+    fails = judge_qlmc([("SW_A", 100, 1), ("SW_B", 100, 2)],
+                       {"SW_A": 100, "SW_B": 100}, slot_names={},
+                       internal_base=64)
+    expect("别名槽被抓到", has(fails, "别名槽"), fails)
+    fails = judge_qlmc([("SW_X", 128, 1)], {}, slot_names={100: "SW_X"})
+    expect("越界被抓到", has(fails, "越界"), fails)
+    fails = judge_qlmc([("SW_X", 63, 1)], {}, slot_names={63: "SW_X"})
+    expect("私有槽落 ABI 段被抓到", has(fails, "跨段"), fails)
+    fails = judge_qlmc([("SW_HEAPSET", 100, 1)], {}, slot_names={100: "SW_HEAPSET"})
+    expect("ABI 槽落私有段被抓到", has(fails, "跨段"), fails)
+    fails = judge_qlmc([("SW_X", 100, 1)], {}, slot_names={})
+    expect("qlmc 未登记被抓到", has(fails, "未登记"), fails)
+    fails = judge_qlmc([], {}, slot_names={100: "SW_X"})
+    expect("qlmc 登记过期被抓到", has(fails, "登记过期"), fails)
+    fails = judge_qlmc([("SW_A", 100, 1)], {}, slot_names={100: "SW_B"})
+    expect("qlmc 归属不符被抓到", has(fails, "归属不符"), fails)
+    fails = judge_qlmc([("SW_E", 100, 1)], {}, bad_expr=[("SW_E", "64 + 1", 1)],
+                       slot_names={100: "SW_E"})
+    expect("非字面量槽号被抓到", has(fails, "必须是整数字面量"), fails)
+    fails = judge_qlmc([("SW_GT_BASE", 74, 1), ("SW_GT_EXPANDING", 80, 2)],
+                       {"SW_GT_BASE": 74, "GT_STRIDE": 4, "GT_MAX": 12,
+                        "SW_GT_EXPANDING": 80},
+                       slot_names={74: "SW_GT_BASE", 80: "SW_GT_EXPANDING"})
+    expect("模板表冲突被抓到", has(fails, "模板表冲突"), fails)
+    fails = judge_qlmc([], {}, slot_names={})
+    expect("模板表常量缺失被抓到", has(fails, "槽号表缺常量"), fails)
+
+    # ---- STATIC_SLOTS 三处一致（注入文本，不读真实文件）----
+    fails = check_slots_sync({}, slots=128,
+                             qlmc_text="const STATIC_SLOTS = 64",
+                             stage0_text="STATIC_SLOTS = 128")
+    expect("qlmc 侧 STATIC_SLOTS 不一致被抓到",
+           has(fails, "qlmc.qma STATIC_SLOTS=64"), fails)
+    fails = check_slots_sync({}, slots=128,
+                             qlmc_text="const STATIC_SLOTS = 128",
+                             stage0_text="STATIC_SLOTS = 64")
+    expect("stage-0 侧 STATIC_SLOTS 不一致被抓到",
+           has(fails, "qlm_native.py STATIC_SLOTS=64"), fails)
+    fails = check_slots_sync({}, slots=128,
+                             qlmc_text="const STATIC_SLOTS = 128",
+                             stage0_text="STATIC_SLOTS = 128")
+    expect("三处一致不红", not fails, fails)
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
 
 
 def main():
@@ -455,7 +682,12 @@ def main():
                     help="只打印 std 源码实际占用（用于重建 REGISTRY）")
     ap.add_argument("--qlmc-table", action="store_true",
                     help="只打印 qlmc 的 SW_* 槽号定义表")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造槽位回归，验证判定规则本身会红")
     args = ap.parse_args()
+
+    if args.self_test:
+        return self_test()
 
     used, unresolved = scan()
     qlmc_defs, _qlmc_consts, _bad_expr = scan_qlmc()
@@ -474,70 +706,9 @@ def main():
                 print(f"{slot:>3}  {seg:<8} {name:<18} L{line}")
         return 0
 
-    fails = []
     qlmc_fails, qlmc_defs = check_qlmc()
-    fails.extend(qlmc_fails)
-
-    # ---- 1. 越界 ----
-    for idx in sorted(used):
-        if idx < 0 or idx >= SLOTS:
-            fails.append(f"越界：static_word({idx}) 超出 0..{SLOTS - 1}"
-                         f"（{', '.join(sorted(used[idx]))}）")
-        if idx in TARGET_ABI_RESERVED:
-            fails.append(f"目标 ABI 保留槽：std 模块 "
-                         f"{', '.join(sorted(used[idx]))} 用了 "
-                         f"static_word({idx})，但它是 {TARGET_ABI_RESERVED[idx]}")
-
-    # ---- 2. 抢槽：同一槽位被多个模块用 ----
-    # 例外：REGISTRY 里明确登记为**共享**的槽位（模块列表长度 > 1）。
-    # 目前只有 static_word(0) —— http/ws/sse 三个服务端框架的回调通道。
-    for idx in sorted(used):
-        if len(used[idx]) > 1:
-            declared = REGISTRY.get(idx, (None, None))[0]
-            if isinstance(declared, list) and len(declared) > 1 \
-                    and set(declared) == used[idx]:
-                # 登记为共享且占用者一致 —— 还要验证**布局一致**，
-                # 否则就是"按 A 的布局读 B 的块"，那其实是抢槽
-                ctor = SHARED_LAYOUT.get(idx)
-                if ctor is None:
-                    fails.append(
-                        f"共享未声明布局：static_word({idx}) 登记为共享"
-                        f"（{', '.join(sorted(used[idx]))}），但 SHARED_LAYOUT "
-                        f"里没有说明它们用哪个构造函数 —— 补上才能证明布局一致")
-                else:
-                    bad_mods = [m for m in sorted(used[idx])
-                                if ctor not in _module_text(m)]
-                    if bad_mods:
-                        fails.append(
-                            f"共享布局不一致：static_word({idx}) 声明共享者是 "
-                            f"{ctor} 的调用方，但 {', '.join(bad_mods)} 里找不到它"
-                            f"（布局不同就是抢槽，不是共享）")
-                continue  # 登记为共享，且占用者与登记一致
-            mods = ", ".join(sorted(used[idx]))
-            fails.append(f"抢槽：static_word({idx}) 被多个模块占用 —— {mods}")
-
-    # ---- 3. 登记表与源码不一致（双向）----
-    for idx in sorted(used):
-        if idx not in REGISTRY:
-            mods = ", ".join(sorted(used[idx]))
-            fails.append(f"未登记：static_word({idx}) 被 {mods} 使用，"
-                         f"但 REGISTRY 里没有这一项")
-    for idx in sorted(REGISTRY):
-        if idx not in used:
-            mods, what = REGISTRY[idx]
-            fails.append(f"登记过期：REGISTRY 说 static_word({idx}) 属于 "
-                         f"{', '.join(mods)}（{what}），但源码里找不到")
-
-    # ---- 4. 登记表里的模块名与占用者不符 ----
-    for idx in sorted(used):
-        if idx in REGISTRY:
-            declared = set(REGISTRY[idx][0])
-            actual = used[idx]
-            if declared != actual:
-                fails.append(
-                    f"归属不符：static_word({idx}) 源码里是 "
-                    f"{', '.join(sorted(actual))}，REGISTRY 记的是 "
-                    f"{', '.join(sorted(declared))}")
+    fails = list(qlmc_fails)
+    fails.extend(judge_std(used))
 
     # ---- 5. 无法解析的调用（警告，不判失败）----
     if unresolved:

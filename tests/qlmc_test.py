@@ -690,6 +690,7 @@ CASES = [
     # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
     # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
     ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
+    ("empty_body", "tests/selfhost/s104_empty_body.qma"),
     # v5.4（P0，**永久回归**）：**static_word 槽位别名** —— 源码里只要有
     # 1 个泛型模板，qlmc 就静默关掉 str 下标的越界检查。根因见 s109 头部：
     # 64 槽时代 `SW_GT_BASE = 8` 的模板表前 4 个槽正好是 `SW_HEAPMB=8` /
@@ -741,6 +742,9 @@ NEGATIVE_BOTH_SIDES = [
     # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
     ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
      "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    # v5.13（收 §7.63）：顶层函数重复定义。stage-0 原本静默接受、qlmc 拒绝；
+    # 现在两侧都拒绝，且行号与正文逐字相同。
+    ("dup_fn", "tests/bad/dup_fn.qma", 1, 2, "line 8: 函数重复定义 f"),
     # ---- v5.9：12 条反向分叉的镜像收口（stage-0 有、qlmc 原本没有）----
     # 判据与上面相同：两侧 rc 按各自惯例失败，且去掉 CLI 前缀后的正文逐字相同。
     ("bound_body_exceed", "tests/bad/bound_body_exceed.qma", 1, 2,
@@ -2178,6 +2182,107 @@ def main():
         if show_time:
             print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms"
                   f"（含 {370} ms 量级的进程创建税，见 06-status §3.25）")
+
+    # ---- v5.13：空体函数不是"无体声明"（§7.69）----
+    #
+    # `fn noop() {}` 的体（`_block` 返回 -1）曾经与 @ffi 声明的"没有体"
+    # 共用同一个哨兵，调用点按 `body < 0` 直接发 `CALLIAT`（槽号
+    # I_USER + -1 恰好落到 select）—— 运行期 page fault。修法是空块补一条
+    # S_NOP 语句。这里同时钉 ① 夹具进 CASES（PE 四格运行期）② IR 层：
+    # main 里必须是 `CALL`，不得出现任何 `CALLIAT`。
+    print("== 空体函数：不得编译成 CALLIAT 假 IAT 槽（§7.69） ==")
+    eb_src = os.path.join(ROOT, "tests/selfhost/s104_empty_body.qma")
+    r = subprocess.run(_exe_runner(QLMC) + ["irdump", eb_src, "main",
+                                            "--target", "win"],
+                       capture_output=True, text=True)
+    body = (r.stdout or "") + (r.stderr or "")
+    n_iat = sum(1 for ln in body.splitlines() if "CALLIAT" in ln)
+    n_call = 0
+    for ln in body.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[1] == "CALL":
+            n_call += 1
+    if r.returncode == 0 and n_iat == 0 and n_call == 2:
+        ok("空体函数编译成 CALL（CALLIAT=0，2 次直接调用）")
+    else:
+        bad(f"空体函数 IR 不符：rc={r.returncode} CALL={n_call} "
+            f"CALLIAT={n_iat}\n      {body[:240]!r}")
+
+    # ---- v5.13：args() / arg(i)（§7.52）----
+    #
+    # 7.52 的返回类型部分 v4.302 已收口（两侧都 `[]str`）；剩下的分叉是
+    # qlmc **没有 `arg(i)` 内建**（t29 在 qlmc 侧编译期就挂）。v5.13 加了
+    # 预置 `_qlm_arg_impl(i)` = `args()[i]`，越界交给切片的运行期检查。
+    # 这里钉成功路径：两侧都编得过、带同一组参数跑出同一份 stdout。
+    print("== args() / arg(i)：带命令行参数两侧逐字节（§7.52） ==")
+    args_src = os.path.join(BUILD, "args_gate.qma")
+    with open(args_src, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                "    print(len(args()).to_str())\n"
+                "    print(arg(0))\n"
+                "    print(arg(1))\n"
+                "}\n")
+    a0 = os.path.join(BUILD, "args_gate_s0.exe")
+    a1 = os.path.join(BUILD, "args_gate_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", args_src, "--target", "win",
+                         "-o", a0], capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", args_src, "-o", a1],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        p0 = subprocess.run(_exe_runner(a0) + ["alpha", "beta"],
+                            capture_output=True)
+        p1 = subprocess.run(_exe_runner(a1) + ["alpha", "beta"],
+                            capture_output=True)
+        want = b"2\nalpha\nbeta\n"
+        if p0.stdout == want and p1.stdout == want and p0.returncode == 0 \
+                and p1.returncode == 0:
+            ok("args()/arg(i) 两侧一致：len=2 / alpha / beta")
+        else:
+            bad(f"args()/arg(i) 输出不符：期望 {want!r}，"
+                f"stage0={p0.stdout!r}(rc={p0.returncode}) "
+                f"qlmc={p1.stdout!r}(rc={p1.returncode})")
+    else:
+        bad(f"args()/arg(i) 编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
+            f"stderr={r1.stderr[-160:]!r}")
+
+    # ---- v5.13：to_int 边界契约（§7.60）----
+    #
+    # 契约（v5.13 定档）：`to_int` 接受 [-2^63+1, 2^63-1]；
+    # "-9223372036854775808"（INT64_MIN 的**合法**十进制写法）两侧都
+    # 显式拒绝，且诊断正文逐字相同。正确接受它需要把累加改无符号幅度 +
+    # 按负号取 2^63 上限（qlmc 侧是手写机器码），单独一版做；在那之前
+    # 这里是**显式契约**，不是"漏改" —— 门禁钉住它，任何单侧修复都会红。
+    print("== to_int 边界契约：INT64_MIN 显式拒绝、两侧同文（§7.60） ==")
+    ti_src = os.path.join(BUILD, "to_int_edge.qma")
+    with open(ti_src, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n"
+                '    print(to_int("-9223372036854775807"))\n'
+                '    print(to_int("-9223372036854775808"))\n'
+                "}\n")
+    t0 = os.path.join(BUILD, "to_int_edge_s0.exe")
+    t1 = os.path.join(BUILD, "to_int_edge_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", ti_src, "--target", "win",
+                         "-o", t0], capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ti_src, "-o", t1],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        p0 = subprocess.run(_exe_runner(t0), capture_output=True)
+        p1 = subprocess.run(_exe_runner(t1), capture_output=True)
+        want_out = b"-9223372036854775807\n"
+        want_err = b"quelmara: str.to_int() invalid decimal input (fail-fast)\n"
+        if p0.stdout == want_out and p1.stdout == want_out \
+                and p0.returncode == 1 and p1.returncode == 1 \
+                and p0.stderr == want_err and p1.stderr == want_err:
+            ok("INT64_MIN 两侧同文拒绝；INT64_MIN+1 正常解析")
+        else:
+            bad(f"to_int 边界不符：stage0 out={p0.stdout!r} rc={p0.returncode} "
+                f"err={p0.stderr!r} / qlmc out={p1.stdout!r} rc={p1.returncode} "
+                f"err={p1.stderr!r}")
+    else:
+        bad(f"to_int 边界夹具编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
+            f"stderr={r1.stderr[-160:]!r}")
 
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
