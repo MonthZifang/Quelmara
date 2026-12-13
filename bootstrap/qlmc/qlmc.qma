@@ -6839,7 +6839,7 @@ fn _a64_csel(rd: int, rn: int, rm: int, cond: int) -> int {
     _a64_ck_reg(rn)
     _a64_ck_reg(rm)
     _a64_ck_uimm(cond, 4)
-    return 0x1A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd
+    return 0x9A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd
 }
 
 /// SUBS Xd, Xn, Xm —— 置标志的减法（差与比较一步完成）。
