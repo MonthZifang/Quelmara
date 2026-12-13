@@ -75,36 +75,9 @@ _RUN_ENV = dict(os.environ, WINEDEBUG="-all") if os.name != "nt" else None
 #   只有 qlmc 拒绝 0
 #   **两侧都能编过 0**
 SINGLE_SIDE_KNOWN = {
-    # ---- 泛型约束：stage-0 有，qlmc 尚未实现 ----
-    # 判据是源码级：bootstrap/qlmc/qlmc.qma 里 grep「未知约束」= 0 命中，
-    # 说明不是二进制过期，而是 qlmc 根本没做这条检查。
-    "tests/bad/bound_body_exceed.qma": (
-        "stage0", "泛型约束检查：qlmc 未实现"),
-    "tests/bad/bound_enum_eq.qma": (
-        "stage0", "泛型约束检查：qlmc 未实现"),
-    "tests/bad/bound_struct_ord.qma": (
-        "stage0", "泛型约束检查：qlmc 未实现"),
-    "tests/bad/bound_unknown.qma": (
-        "stage0", "泛型约束检查：qlmc 未实现"),
-    # ---- FFI 形参类型：stage-0 有，qlmc 尚未实现 ----
-    "tests/bad/ffi_str_param.qma": (
-        "stage0", "FFI 形参类型检查：qlmc 未实现（grep「FFI 只接受」= 0 命中）"),
-    "tests/bad/ffi_struct_param.qma": (
-        "stage0", "FFI 形参类型检查：qlmc 未实现"),
-    # ---- 模块系统：stage-0 有，qlmc 尚未实现 ----
-    "tests/bad/modver_major/main.qma": (
-        "stage0", "模块版本检查：qlmc 未实现"),
-    "tests/bad/modver_nodecl/main.qma": (
-        "stage0", "模块版本声明检查：qlmc 未实现"),
-    "tests/bad/pub_hidden/main.qma": (
-        "stage0", "pub 可见性检查：qlmc 未实现"),
-    # ---- 表达式 / 模式匹配：stage-0 有，qlmc 尚未实现 ----
-    "tests/bad/neg_str.qma": (
-        "stage0", "一元 - 对 str 的类型检查：qlmc 未实现"),
-    "tests/bad/nonexhaustive.qma": (
-        "stage0", "match 穷尽性检查：qlmc 未实现（实测 qlmc rc=0 接受）"),
-    "tests/bad/wildfirst.qma": (
-        "stage0", "`_` 通配臂位置检查：qlmc 未实现（grep「通配臂」= 0 命中）"),
+    # v5.9：v5.6 登记在这里的 12 条**反向分叉**（只有 stage-0 拒绝、qlmc
+    # 接受）已全部在 qlmc 侧实现并移入 tests/qlmc_test.py 的
+    # NEGATIVE_BOTH_SIDES。判据从"已知单侧"变成"两侧逐字同文"。
 }
 
 
