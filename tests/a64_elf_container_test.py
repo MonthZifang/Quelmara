@@ -9,8 +9,9 @@ A64-1 只落地了编码器，`_emit_fn_a64` 仍是 rc=2 的 stub。所以 `--ta
 写 AArch64 头。两者不矛盾：
 
 * **有函数的源**：拦在 `_emit_fn_a64`（第一道闸）。
-* **一个函数都没有的源**（`-lib` 纯常量模块）：拦在 build 路径进入
-  `build_elf` 之前（第二道闸，本次从 `build_elf` 里挪出来的）。
+* **没有函数可发射的源**（`-lib` 纯常量模块）：现有的 `len(fns) < 1`
+  校验先拒；容器层另有一道兜底闸，保证将来新增"不经过 `_emit_fn` 的
+  发射路径"也不会漏出文件。
 * **容器本身**：由 `qlmc a64-elf-selftest` 直接调 `build_elf` 生成
   「只有 ELF header + phdr、没有代码」的空容器 —— 这是本门禁的主体。
 
@@ -22,7 +23,7 @@ A64-1 只落地了编码器，`_emit_fn_a64` 仍是 rc=2 的 stub。所以 `--ta
 | 2 | `e_machine = 183`（AArch64）、`e_type = 3`（ET_DYN） | Android 5.0+ 强制 PIE |
 | 3 | `p_align = 0x4000`（16 KB 页） | Android 15+ 的 16 KB 页要求 |
 | 4 | `readelf -h` 认成 `Machine: AArch64` / `Type: DYN` | 用第三方解析器，不信自写解析 |
-| 5 | `--target arm64 -lib`（无函数源）仍 rc=2 + 无产物 | 第二道闸不能随容器一起消失 |
+| 5 | `--target arm64 -lib`（无函数源）仍 rc=2 + 无产物 | 不许因为容器实现而漏出一个空容器 |
 | 6 | `--target elf` 仍是 `e_type=2 / e_machine=62 / p_align=0x1000` | x86-64 容器一个字段都不许动 |
 
 判据 6 只验头字段；x86 产物**逐字节**不变由 `tools/dev/product_ab.py`
@@ -161,7 +162,7 @@ PROBE_NOFN = "pub const A64C_X = 1\n"
 
 
 def probe_no_product(exe):
-    """判据 5：无函数源的 arm64 构建仍 rc=2 + 无产物（第二道闸）。"""
+    """判据 5：无函数源的 arm64 构建仍 rc=2 + 无产物（不许漏出空容器）。"""
     os.makedirs(BUILD, exist_ok=True)
     src = os.path.join(BUILD, "nofn.qma")
     with open(src, "w", encoding="utf-8") as f:
@@ -254,7 +255,7 @@ def run_checks(exe, name):
                    and etype is not None and etype.startswith("DYN"),
                    f"Type: {etype}; Machine: {machine}")
 
-    # 5) 第二道闸
+    # 5) 无函数源也不许漏出容器
     led.record("5  --target arm64 -lib 无函数源仍 rc=2 + 无产物",
                *probe_no_product(exe))
 
