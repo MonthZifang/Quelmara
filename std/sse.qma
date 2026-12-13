@@ -52,7 +52,7 @@ pub fn sse_serve_max(port: int, backlog: int, on_sub: int,
 }
 
 fn _sse_st() -> int {
-    let st = mem_load64(static_word(0), 0)
+    let mut st = mem_load64(static_word(0), 0)
     if st == 0 {
         // v3.26：同 std/ws —— 起服务前查统计不该解引用空指针。
         st = conn_state_new(1, 80)

@@ -54,7 +54,7 @@ fn _set(w: int, v: int) {
 }
 
 fn _lock() -> int {
-    let m = _get(_LK_W)
+    let mut m = _get(_LK_W)
     if m == 0 {
         m = mutex_new()
         _set(_LK_W, m)

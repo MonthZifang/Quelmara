@@ -19,7 +19,7 @@ const RAND_MUL = 2685821657736338717
 
 /// rand_seed(s)：显式播种。s 经混合避免弱种子（如全 0）。
 pub fn rand_seed(s: int) {
-    let x = s ^ (s >> 30)
+    let mut x = s ^ (s >> 30)
     x = x * 0xBF58476D1CE4E5B9
     x = x ^ (x >> 27)
     x = x * 0x94D049BB133111EB

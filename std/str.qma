@@ -317,7 +317,7 @@ pub fn str_join(parts: vec[str], sep: str) -> str {
     // 1MiB 的 join 从 ~100 万次 push call 变成 n 次 memcpy）。
     // 游标用 mem_ptr 取纯 int（str 值的 + 是拼接，不能做指针算术）。
     let out = str_alloc(total)
-    let w = mem_ptr(out, 0)
+    let mut w = mem_ptr(out, 0)
     let mut j = 0
     while j < n {
         let p = parts.get(j)

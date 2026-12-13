@@ -162,7 +162,7 @@ pub fn arena_bytes_used(a: int) -> int {
 /// 与最初设计的"全局 `arena_debug(on)`"不同：服务器通常有多个 arena
 /// （每 worker 一个），全局开关会把无关 arena 也拖慢 —— 所以改成按句柄。
 pub fn arena_debug(a: int, on: int) -> int {
-    let v = 0
+    let mut v = 0
     if on != 0 {
         v = 1
     }

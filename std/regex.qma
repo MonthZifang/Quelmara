@@ -277,9 +277,9 @@ fn _re_repeat(pat: str, pos: int, prog: vec[int], emit: int) -> int {
             _re_atom(pat, pos, prog, emit)
             return end
         }
-        let lo = 0
-        let open_ended = 0
-        let hi = 0
+        let mut lo = 0
+        let mut open_ended = 0
+        let mut hi = 0
         if parsed < 0 {
             // 开区间 {n,}：编码 = -2-lo
             open_ended = 1
@@ -313,7 +313,7 @@ fn _re_repeat(pat: str, pos: int, prog: vec[int], emit: int) -> int {
             }
         }
         // 跳过 '}'（_re_parse_braces 已验证存在）
-        let close = end + 1
+        let mut close = end + 1
         while close < len(pat) && pat[close] != 125 {
             close = close + 1
         }

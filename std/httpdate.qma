@@ -49,7 +49,7 @@ fn hd_pad2(n: int) -> str {
 }
 
 fn hd_pad4(n: int) -> str {
-    let s = n.to_str()
+    let mut s = n.to_str()
     while len(s) < 4 {
         s = "0" + s
     }

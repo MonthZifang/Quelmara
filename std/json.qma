@@ -696,7 +696,7 @@ pub fn json_parse(s: str) -> int {
     mem_store64(d, JDOM_ERR, 0)
     mem_store64(d, JDOM_SRC, s)
     mem_store64(d, JDOM_N, len(s))
-    let root = _parse_value(d, 0)
+    let mut root = _parse_value(d, 0)
     if root >= 0 {
         _skip_ws(d)
         if _cur(d) != _slen(d) {
