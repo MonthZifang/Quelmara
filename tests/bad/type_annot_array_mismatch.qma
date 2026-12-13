@@ -1,0 +1,6 @@
+// type_annot_array_mismatch（v5.9，收 §7.70.4）：定长数组注解比**元素类别**。
+// v5.8 只比"是数组"；修好 `_ty_of_expr` 的 E_ARRLIT 后，[2]f64 = [1, 2] 必须拒绝。
+fn main() {
+    let a: [2]f64 = [1, 2]
+    print(a[0])
+}

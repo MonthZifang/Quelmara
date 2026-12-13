@@ -700,6 +700,10 @@ CASES = [
     # **必须是差分用例**：越界字节随串池布局变（实测 52），判据只能是
     # rc=1 + `index out of bounds` 诊断。
     ("gen_oob", "tests/selfhost/s109_gen_oob.qma"),
+    # v5.9：`_ty_of_expr` 的五类漏项（07-gaps §7.70）。这条夹具同时钉
+    # 带注解与不带注解两条路，重点是不带注解的那几条 —— 旧 qlmc 会静默
+    # 打印 1 / 指针 / f64 位模式，只有两侧逐字节差分能抓。
+    ("tyinfer_gaps", "tests/selfhost/s115_tyinfer_gaps.qma"),
 ]
 
 
@@ -1110,6 +1114,86 @@ def main():
         ok("合法注解（s59_f64coerce）：两个编译器都接受")
     else:
         bad(f"合法注解被误报：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+
+    # v5.9（收 §7.70.4）：定长数组注解的元素类别。v5.8 只比"是数组"，
+    # 于是 `[2]f64 = [1, 2]` 会被接受（元素实际是 int，读成 f64 位模式）。
+    # 修 `_ty_of_expr` 的 E_ARRLIT 后两侧都收窄成"元素类别必须一致"；
+    # 负向夹具同时由 `tools/dev/check_bad.py` 扫到。
+    print("== 定长数组注解：元素类别必须一致（v5.9 收窄） ==")
+    arr_bad = os.path.join(ROOT, "tests", "bad",
+                           "type_annot_array_mismatch.qma")
+    r0 = subprocess.run([PY, CLI, "build", arr_bad, "--target", "win",
+                         "-o", os.path.join(BUILD, "err_arr_annot_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", arr_bad, "-o",
+                         os.path.join(BUILD, "err_arr_annot_q1.exe")],
+                        capture_output=True, text=True)
+    want_arr = ("error: line 4: 类型不匹配：注解为 [2]f64，实际为 array"
+                "（`let a: [2]f64 = ...`）")
+    m0 = type_annot_msg_body((r0.stdout or "") + (r0.stderr or ""))
+    m1 = type_annot_msg_body((r1.stdout or "") + (r1.stderr or ""))
+    if (r0.returncode == 1 and r1.returncode == 2
+            and m0 == want_arr and m1 == want_arr):
+        ok("type_annot_array_mismatch：两侧都拒绝，消息体逐字相同")
+    else:
+        bad(f"type_annot_array_mismatch：期望两侧都拒绝且消息体相同\n"
+            f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+            f"      qlmc   rc={r1.returncode} msg={m1!r}")
+    # 正向对照：元素类别匹配的 `[2]f64 = [1.0, 2.0]`（含窄整数 `[3]u8`）
+    # 必须继续接受。s115 已在 CASES 里跑产物比对，这里只钉"能编过"。
+    for rel in ("tests/selfhost/s115_tyinfer_gaps.qma",):
+        src = os.path.join(ROOT, rel)
+        r0 = subprocess.run([PY, CLI, "build", src, "--target", "win",
+                             "-o", os.path.join(BUILD, "ok_arr_annot_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o",
+                             os.path.join(BUILD, "ok_arr_annot_q1.exe")],
+                            capture_output=True, text=True)
+        if r0.returncode == 0 and r1.returncode == 0:
+            ok(f"元素类别匹配的数组注解不误伤（{os.path.basename(rel)}）")
+        else:
+            bad(f"元素类别匹配的数组注解被误报：{rel} "
+                f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
+
+    # v5.9（收 §7.70.5）：**接口隐式装箱只在 stage-0 侧有意义** ——
+    # qlmc 不支持 interface（parse 期就拒），所以这里只跑 stage-0。
+    # 修复前 `E_STRUCTLIT` 对接口注解报具体 struct（`_ty_of_expr` 的形态），
+    # 实际 `_actual_annot_kind` 走 `_is_iface` 放行 + let 降级装箱。
+    # 这条断言钉住"具体 struct 赋给接口注解必须接受且能跑对"。
+    print("== 接口隐式装箱（stage-0 侧，§7.70.5） ==")
+    iface_src = os.path.join(BUILD, "ok_iface_box.qma")
+    with open(iface_src, "w", encoding="utf-8") as f:
+        f.write(
+            "interface Iface {\n"
+            "    fn get(self) -> int\n"
+            "}\n"
+            "struct S { x: int }\n"
+            "impl S : Iface {\n"
+            "    fn get(s: S) -> int { return s.x }\n"
+            "}\n"
+            "fn make() -> S { return S { x: 42 } }\n"
+            "fn main() {\n"
+            "    let i: Iface = make()\n"
+            "    print(i.get())\n"
+            "}\n")
+    iface_exe = os.path.join(BUILD, "ok_iface_box.exe")
+    r0 = subprocess.run([PY, CLI, "build", iface_src, "--target", "win",
+                         "-o", iface_exe], capture_output=True, text=True)
+    if r0.returncode == 0:
+        try:
+            os.chmod(iface_exe, 0o755)
+        except OSError:
+            pass
+        b = subprocess.run(_exe_runner(iface_exe), capture_output=True,
+                           env=_RUN_ENV)
+        if b.returncode == 0 and b.stdout == b"42\n":
+            ok("let i: Iface = make()：stage-0 接受、装箱后调用输出 42")
+        else:
+            bad(f"接口装箱运行输出不对：rc={b.returncode} "
+                f"stdout={b.stdout!r}")
+    else:
+        bad(f"接口隐式装箱被误报：stage0 rc={r0.returncode} "
+            f"{(r0.stdout or '')[-200:]}{(r0.stderr or '')[-200:]}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
     #

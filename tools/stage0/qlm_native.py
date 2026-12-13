@@ -1293,6 +1293,23 @@ class Lower:
     def _arr_of(fn, v):
         return getattr(fn, "arrv", {}).get(v) if isinstance(v, int) else None
 
+    # v5.9（收 §7.70.4）：数组字面量的**元素类别**（int/f64/bool/str），
+    # 只给注解检查用。不要并进 `arr_elem`：那个表的 "f64"/窄类型名有
+    # codegen 消费方（make_slice / 下标读 / simd），塞 "int" 进去会改变
+    # 切片的元素标签。未知返回 None（注解检查放行）。
+    @staticmethod
+    def _mark_arr_elem_kind(fn, v, kind):
+        if isinstance(v, int):
+            if not hasattr(fn, "arr_elem_kind"):
+                fn.arr_elem_kind = {}
+            fn.arr_elem_kind[v] = kind
+        return v
+
+    def _arr_elem_kind(self, fn, v):
+        if not isinstance(v, int):
+            return None
+        return getattr(fn, "arr_elem_kind", {}).get(v)
+
     def alloc_array(self, fn, n):
         base = fn.new_struct_slot(n)
         addr = fn.new_v()
@@ -1726,8 +1743,10 @@ class Lower:
         if k == "arraylit":
             n = len(e[1])
             addr = self.alloc_array(fn, n)
+            vals = []
             for i, el in enumerate(e[1]):
                 v = self.eval(el, fn, env)
+                vals.append(v)
                 if self._struct_of(fn, v) is not None or self._is_str(fn, v):
                     raise SyntaxError("数组元素暂只支持数值（v0.6 边界）")
                 if self._float_of(fn, v):
@@ -1736,9 +1755,27 @@ class Lower:
                     if self._float_of(fn, v) != "f64":
                         raise SyntaxError("数组元素暂不支持 f32（槽宽边界）")
                 fn.emit("store", addr, ("imm", i), v)
+            # **保留第二次 eval**：它虽产生无用指令，却是 v1.16 以来的
+            # 既有发射形状；删掉会改变 stage-0 产物字节（与 qlmc 的差分
+            # 门禁比的是最终产物）。元素类别另走一份元数据，见下。
             if all(self._float_of(fn, self.eval(el, fn, env)) == "f64"
                    for el in e[1]) and e[1]:
                 self.arr_elem[addr] = "f64"
+            if e[1]:
+                # 注解检查的元素类别与 qlmc `_arrlit_elem_ty` **同口径**：
+                # 只看**第一个**元素（混合字面量本来不合法，但两侧必须给
+                # 同一个答案，否则 qlmc 接受 / stage-0 拒绝就成新分叉）。
+                # bool 字面量 eval 后是 ("imm", 1)（与 int 1 无法区分），
+                # 所以必须看 AST；变量/比较结果则看 boolv 标记。
+                el0, v0 = e[1][0], vals[0]
+                if self._float_of(fn, v0):
+                    self._mark_arr_elem_kind(fn, addr, "f64")
+                elif ((isinstance(el0, tuple) and el0 and el0[0] == "bool")
+                      or (isinstance(v0, int)
+                          and v0 in getattr(fn, "boolv", set()))):
+                    self._mark_arr_elem_kind(fn, addr, "bool")
+                else:
+                    self._mark_arr_elem_kind(fn, addr, "int")
             return addr
         if k == "index":
             obj = self.eval(e[1], fn, env)
@@ -1748,8 +1785,13 @@ class Lower:
                 self.emit_bounds(fn, idx, n)
                 d = fn.new_v()
                 fn.emit("load", d, obj, idx)
-                if self.arr_elem.get(obj) == "f64":
+                # 元素值的类型标签：f64 位模式 / bool 打印（v5.9 收 §7.70.4：
+                # 数组字面量的元素类别现在可信；布尔数组读取要按 bool 打）
+                ek = self._arr_elem_kind(fn, obj)
+                if self.arr_elem.get(obj) == "f64" or ek == "f64":
                     self._mark_float(fn, d, "f64")
+                elif ek == "bool":
+                    self._mark_bool(fn, d)
                 return d
             if self._is_slice(fn, obj):
                 # 切片：ptr = s.word0，长度是运行期值（动态越界检查）
@@ -4741,6 +4783,9 @@ class Lower:
                     if cret is not None and cret[0] == "array":
                         tmp = self.alloc_array(fn, cret[1])
                         fn.emit("callr", None, code, [tmp, envp] + args)
+                        if len(cret) > 2:
+                            self._mark_arr_elem_kind(
+                                fn, tmp, self._annot_kind_of(cret[2])[0])
                         return tmp
                     if cret is not None and cret[0] == "named" \
                             and self.is_agg(cret[1]):
@@ -4864,6 +4909,10 @@ class Lower:
         if ret[0] == "array":
             tmp = self.alloc_array(fn, ret[1])
             fn.emit("call", None, name, [tmp] + args)
+            # v5.9：返回声明的元素类别带进临时值（后续 let 复制能继续比）
+            if len(ret) > 2:
+                self._mark_arr_elem_kind(
+                    fn, tmp, self._annot_kind_of(ret[2])[0])
             return tmp
         if ret[0] == "named" and self.is_agg(ret[1]):
             # 聚合返回值：隐藏出参指针约定（调用方开帧槽，callee 拷入）
@@ -5555,11 +5604,15 @@ class Lower:
     #       - int → f64（v4.246 的 `let x: f64 = <int 表达式>` 强制）
     #       - int ↔ bool（与 `_check_arg_types` 同口径：0/1 当 bool 是既成写法）
     #       - 具体 struct/enum → 接口（v1.81 隐式装箱；只在注解是接口时放行）
-    #   * 容器只比**类别**（vec/map/slice/array/chan/rc），不查元素类型 ——
-    #     元素推断在两侧口径不同，比下去会制造假阳性。
+    #   * vec/map/slice/chan/rc 只比**类别**，不查元素类型 —— 元素推断在两侧
+    #     口径不同，比下去会制造假阳性；
+    #   * 定长数组 v5.9（收 §7.70.4）起额外比**元素类别**：数组字面量的
+    #     元素类别在降级时记进 `arr_elem_kind`（int/f64/bool），注解侧用
+    #     `_annot_kind_of(元素)`；长度仍不比。整数宽度在类别里都归 int，
+    #     所以 `[3]u8 = [300, 1, 258]` 仍放行。
     #
-    # 不改 `Infer` / `_ast_scalar_ty`：这是**一条独立检查**，关闭/回退只动
-    # 这一个函数与它的调用点。
+    # v5.9 只给数组字面量加了一份**旁路元数据**（`arr_elem_kind`），
+    # 不改 `Infer` / `_ast_scalar_ty` / 发射形状。
     # ------------------------------------------------------------------
     ANNOT_INT_NAMES = frozenset((
         "int", "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "byte"))
@@ -5615,7 +5668,12 @@ class Lower:
                 return "closure", "closure", n
             # struct / enum / 接口：细节留名字，struct→struct 时同名才算过
             return "agg", n, n
-        if k in ("vec", "map", "slice", "array", "chan", "rc", "ref"):
+        if k == "array":
+            # v5.9（收 §7.70.4）：数组注解的元素类别作为细节带给
+            # `_annot_compatible`，与 qlmc 的 `_ty_elem` 比对同口径。
+            ek = self._annot_kind_of(ty[2])[0]
+            return "array", text, ek
+        if k in ("vec", "map", "slice", "chan", "rc", "ref"):
             return k, text, None
         return None, text, None
 
@@ -5642,7 +5700,9 @@ class Lower:
         if sn is not None:
             return "agg", sn, sn
         if self._arr_of(fn, spec) is not None:
-            return "array", "array", None
+            # v5.9（收 §7.70.4）：元素类别取自字面量第一个元素（未知则 None，
+            # 放行）。与 qlmc 的 `_ty_annot_actual` E_ARRLIT 同口径。
+            return "array", "array", self._arr_elem_kind(fn, spec)
         if self._is_vec(fn, spec):
             return "vec", "vec", None
         if self._map_of(fn, spec) is not None:
@@ -5685,6 +5745,15 @@ class Lower:
             return True
         if ak == "ref":
             return True                            # 引用目前无运行期标签，不查
+        if ak == "array":
+            if vk != "array":
+                return False
+            # v5.9（收 §7.70.4）：元素类别可信时按类别比；长度仍不比。
+            # `aex` 是注解元素类别（int/f64/bool/str），`vex` 是字面量/变量
+            # 的实际类别；任一侧未知（None）就放行（数组形参、函数返回值）。
+            if aex is None or vex is None:
+                return True
+            return aex == vex
         if ak == "slice":
             return vk in ("slice", "array")        # slice_of(数组) 是合法来源
         return ak == vk
@@ -6102,6 +6171,14 @@ class Lower:
                 if nb is not None:
                     self.arr_narrow[dst] = nb
                     self.arr_elem[dst] = ann[2][1]
+                # 复制路径也把元素类别带过去；源未知就用注解侧（此时
+                # `_check_type_annot` 已放行，注解类别就是可信声明）。
+                kind = self._arr_elem_kind(fn, spec)
+                if kind is None and ann is not None \
+                        and isinstance(ann, tuple) and ann[0] == "array":
+                    kind = self._annot_kind_of(ann[2])[0]
+                if kind is not None:
+                    self._mark_arr_elem_kind(fn, dst, kind)
                 env[s[2]] = dst
                 if self.dbg:
                     self._dbg_bind(fn, s[2], env[s[2]])
@@ -7212,6 +7289,10 @@ class Lower:
                     self.arr_elem[dst] = ty[2][1]
                 if len(ty) > 2 and "f64" in str(ty[2]):
                     self.arr_elem[dst] = "f64"
+                # 形参的声明类型就是可信的元素类别（v5.9 §7.70.4）
+                if len(ty) > 2:
+                    self._mark_arr_elem_kind(
+                        fn, dst, self._annot_kind_of(ty[2])[0])
             elif ty[0] == "array":
                 self._mark_arr(fn, params[i], ty[1])
             elif ty[0] == "named" and self.is_agg(ty[1]):

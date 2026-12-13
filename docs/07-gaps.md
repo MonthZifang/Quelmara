@@ -4974,36 +4974,45 @@ wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.el
    或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
    看不到它（它不是内建）。
 
-### 7.70 🟡 已知缺口（v5.8 登记，不修）：`_ty_of_expr` 的五类漏项
+### 7.70 ✅ 已修（v5.9）：`_ty_of_expr` 的五类漏项
 
 v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
 `_check_type_annot` + stage-0 的 `Lower._check_type_annot`）。审计时确认：
 `_ty_of_expr` 是"布局用"的类型推断，不是完整类型系统。下面五类形态会被它
-报成 **`TY_INT`**（或硬编码元素类型），但运行期实际不是 int。**本版不修**，
-因为根因是类型推断本身，改它会波及每一个标量 `let` / 字段 / 下标（改动面与
-注解检查完全不同）；v5.8 的绕法是独立函数 `_ty_annot_actual` 显式分支 +
-放行表，**不裸比类型码**。
+报成 **`TY_INT`**（或硬编码元素类型），但运行期实际不是 int。v5.8 **只登记
+不修**，绕法是独立函数 `_ty_annot_actual` 显式分支 + 放行表，**不裸比类型码**。
 
-| # | 形态 | `_ty_of_expr` 结果 | 实际 | 直接比类型码会误报的写法 |
-|---|---|---|---|---|
-| 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `bool` | `let ok: bool = a < b` |
-| 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `str` | `let s: str = "a" + b` |
-| 7.70.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（`_ty_of_expr` 没有 `E_NUM` 分支） | `bool` | `let b: bool = true` |
-| 7.70.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 元素实际类型 | `let a: [2]f64 = [1.0, 2.0]` |
-| 7.70.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | 接口类型 | `let i: Iface = make()`（stage-0 侧） |
+v5.9 修掉 1–4（qlmc + stage-0 元素类别同步），并把 `_ty_annot_actual` 里
+对应的显式绕行分支改为直接委托 `_ty_of_expr`；数组放行从"只比是数组"收窄为
+"元素类别必须一致"（整数宽度仍归 int 类，长度仍不比）。5（接口装箱）在
+qlmc 侧不适用（qlmc 不支持 `interface`，parse 期就拒），stage-0 侧本来就由
+`_annot_compatible` 的 `_is_iface(aex)` 放行 + let 降级装箱，v5.9 补了
+stage-0-only 回归断言。
+
+| # | 形态 | 修改前 `_ty_of_expr` | v5.9 结果 | 直接比类型码会误报的写法 | 状态 |
+|---|---|---|---|---|---|
+| 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `TY_BOOL` | `let ok: bool = a < b` | ✅ |
+| 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `TY_STR`（两侧都是 str） | `let s: str = "a" + b` | ✅ |
+| 7.70.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（没有 `E_NUM` 分支） | `TY_BOOL` | `let b: bool = true` | ✅ |
+| 7.70.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 第一个元素的类型（空数组仍 int） | `let a: [2]f64 = [1.0, 2.0]` | ✅ |
+| 7.70.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | stage-0：注解侧按接口放行（原本就正确） | `let i: Iface = make()`（stage-0 侧） | ✅ |
 
 同一张审计表还记了一例（同属保守放行）：**`E_METHOD` 的 str 接收者**
 （`s.substr(...)` 等）只处理 `vec`/`map` 接收者，其余落 `TY_INT`；实际是方法
-返回类型。它不在这五类里，但未来修类型推断时一并处理。
+返回类型。**它不在五类里，v5.9 未动** —— `_ty_annot_actual` 对 str 接收者
+方法仍返回 -1（放行），未来修类型推断时一并处理。
 
-**复核判据**（v5.8 实测，`_ty_annot_actual` 已用显式分支绕开）：
+**复核判据**（v5.9 实测）：
 `let ok: bool = a < b`、`let s: str = "a" + "b"`、`let b: bool = true`、
-`let a: [2]f64 = [1.0, 2.0]` 全部**接受**；`let x: int = "hello"` 两侧**拒绝**。
-证据：`docs/versions/v5.8/CHANGELOG.md` §四/§七、`tests/qlmc_test.py` 的
-「let 类型注解」段。
+`let a: [2]f64 = [1.0, 2.0]` 全部**接受**；`let x: int = "hello"` 两侧**拒绝**；
+`let a: [2]f64 = [1, 2]` 两侧**拒绝**（元素类别收窄）。
+证据：`docs/versions/v5.9/CHANGELOG.md`、`tests/selfhost/s115_tyinfer_gaps.qma`、
+`tests/bad/type_annot_array_mismatch.qma`、`tests/qlmc_test.py` 的
+「定长数组注解」/「接口隐式装箱」段。
 
-> **给下一个做类型系统的人**：如果打算让注解检查**直接**比较
-> `_ty_of_expr(nid) == 注解类型`，必须先修上面 1–5（以及 str 接收者方法），
-> 否则正确程序会被编不过。反过来说，修这五类时应把
-> `_ty_annot_actual` 的显式分支视为**临时绕行**，修完后可简化（但要保留
-> 放行表里的合法隐式转换）。
+> **给下一个做类型系统的人**：五类漏项已修，`_ty_annot_actual` 对
+> E_NUM / E_BIN / E_ARRLIT 已直接委托 `_ty_of_expr`。放行表里仍是**语言规则**
+> （必须保留）：整数宽度 ↔ int、int → f64（v4.246）、int ↔ bool（0/1 当 bool）、
+> 具体 struct/enum → 接口（stage-0）、vec/map/slice/chan/rc 只比类别、
+> `&T` 无运行期标签、slice ← array。
+

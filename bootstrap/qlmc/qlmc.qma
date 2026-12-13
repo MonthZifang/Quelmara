@@ -7278,17 +7278,20 @@ fn _check_immutable(fc: FnCtx, nid: int, line: int) {
 //
 // 为什么是独立函数（独立于 `_lower_stmt` / `_ty_of_expr`）：
 //   * `_lower_stmt` 的帧贴着 416 上限（§4.1）—— 检查只能在里面留一行调用；
-//   * `_ty_of_expr` 是"布局用"的类型推断，v5.8 审计发现它有已知漏项
-//     （E_BIN 的比较/字符串拼接、E_METHOD 的 str 方法、E_NUM 的 true/false、
-//     E_ARRLIT 的元素类型、接口装箱）。**本版不修 `_ty_of_expr`**（那是
-//     另一条根因），而是在这里做**只判"能确定"的保守分类**：拿不准就返回
-//     `-1`（AK_UNKNOWN）放行。宁可漏报，不能误报 —— 误报会把正确程序编不过。
+//   * `_ty_of_expr` 是"布局用"的类型推断。v5.8 审计发现它有五类漏项
+//     （§7.70），当时靠 `_ty_annot_actual` 的显式分支 + 放行表绕开；
+//     **v5.9 已修掉 7.70.1–7.70.4**（比较/逻辑、str 拼接、bool 字面量、
+//     数组元素类型），`_ty_annot_actual` 对这几类改为直接委托
+//     `_ty_of_expr`。7.70.5（接口装箱）在 qlmc 侧不适用（qlmc 不支持
+//     interface）。`_ty_annot_actual` 仍对"拿不准"的形态返回 `-1` 放行：
+//     宁可漏报，不能误报 —— 误报会把正确程序编不过。
 //
 // 放行的合法隐式转换（与 stage-0 同表）：
 //   * 任意整数宽度 ↔ int（存储点截断，v3.91 语义）；
 //   * int → f64（v4.246 `let x: f64 = <int 表达式>` 强制）；
 //   * int ↔ bool（0/1 当 bool 是既成写法，与 v3.31 `_check_arg_types` 同口径）；
-//   * 容器只比**类别**（vec/map/slice/array/chan/rc），不比元素类型；
+//   * vec/map/slice/chan/rc 只比**类别**，不比元素类型；定长数组 v5.9 起
+//     额外比**元素类别**（`_ty_elem` → `_annot_kind`），长度仍不比；
 //   * `&T` 引用没有运行期标签 → 不查；`closure` 已有更具体的专项检查。
 // ---------------------------------------------------------------------------
 
@@ -7396,18 +7399,17 @@ fn _annot_actual_text(fc: FnCtx, ty: int) -> str {
 
 /// 初始值表达式的**实际类型码**；拿不准返回 -1（放行）。
 ///
-/// 这里的每一条分支都只覆盖"类型是确定的"形态；`_ty_of_expr` 的已知漏项
-/// 用**显式分支**兜住（比较/逻辑 → bool、str 拼接 → str、bool 字面量 →
-/// bool、`vec.get/pop` 元素、`map.get/has`、用户函数返回类型……），
+/// v5.9（收 §7.70）：`_ty_of_expr` 的五类漏项修好之后，比较/逻辑、str 拼接、
+/// bool 字面量、数组字面量元素类型**不再需要这里的显式绕行分支** ——
+/// 直接委托 `_ty_of_expr`，让"布局用类型"与"注解检查用类型"只有一个出处。
+/// 仍然保留的显式分支只覆盖 `_ty_of_expr` 不擅长/不敢下结论的形态
+/// （`vec.get/pop` 元素、`map.get/has`、用户函数返回类型……）；
 /// 其余（内建函数调用、str 接收者方法、未知字段/下标）一律 -1。
 fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
     if nid < 0 || nid >= len(fc.nodes) { return 0 - 1 }
     let nd = fc.nodes.get(nid)
-    if nd.op == E_NUM {
-        // true/false 在 parse 期是 E_NUM + ty=TY_BOOL（v4.239 的 `_node_bool`）
-        if nd.ty == TY_BOOL { return TY_BOOL }
-        return TY_INT
-    }
+    // §7.70.3：E_NUM 的 bool/int 由 `_ty_of_expr` 统一判。
+    if nd.op == E_NUM { return _ty_of_expr(fc, nid) }
     if nd.op == E_FNUM { return TY_F64 }
     if nd.op == E_STR { return TY_STR }
     if nd.op == E_VAR {
@@ -7416,24 +7418,22 @@ fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
         if _fn_index(fc, nd.a) >= 0 { return TY_INT }     // 函数名作值 = 代码地址
         return _let_ty(fc, nd.a)
     }
+    // §7.70.1 / §7.70.2：比较/逻辑/str 拼接由 `_ty_of_expr` 统一判。
+    // `+` 再保留一条**保守放行**：只要任一侧已确定是 str 就报 str。
+    // 原因不在五类里 —— `E_METHOD` 的 str 接收者（`s.substr(…)`）仍是
+    // 已知漏项，`_ty_of_expr` 会报 int；若这里只认"两侧都 str"，
+    // `let s: str = "a" + n.to_str()` 这类合法写法会被误报。放行与
+    // v5.8 的旧分支同口径，不影响 7.70.2 的修复。
     if nd.op == E_BIN {
-        if nd.a == P_EQ || nd.a == P_NE || nd.a == P_LT || nd.a == P_LE ||
-           nd.a == P_GT || nd.a == P_GE || nd.a == P_AND || nd.a == P_OR {
-            return TY_BOOL
-        }
+        let t = _ty_of_expr(fc, nid)
+        if t == TY_STR { return TY_STR }
         if nd.a == P_PLUS {
-            // 字符串拼接：`"a" + s` / `s + "a"`。`_ty_of_expr` 不认这条，
-            // 会把结果报成 int —— 那正是本检查需要先判 str 的原因。
             if _ty_annot_actual(fc, nd.b) == TY_STR ||
                _ty_annot_actual(fc, nd.c) == TY_STR {
                 return TY_STR
             }
         }
-        if _ty_annot_actual(fc, nd.b) == TY_F64 ||
-           _ty_annot_actual(fc, nd.c) == TY_F64 {
-            return TY_F64
-        }
-        return TY_INT
+        return t
     }
     if nd.op == E_UN {
         if nd.a == P_MINUS {
@@ -7504,9 +7504,12 @@ fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
     if nd.op == E_ENUMCTOR { return TY_ENUM + nd.a }
     if nd.op == E_VECNEW { return nd.a }
     if nd.op == E_MAPNEW { return TY_MAP + (nd.a << 8) + nd.c }
-    // 数组字面量：元素类型在 AST 里没有存（`_ty_of_expr` 也硬编码 int），
-    // 只报"是数组"这一层；元素宽度由 let 降级的截断路径负责。
-    if nd.op == E_ARRLIT { return TY_ARRAY + (nd.b << 8) + TY_INT }
+    // §7.70.4：元素类型现在由 `_ty_of_expr` 从第一个元素推。
+    // 空数组仍报 -1（未知 → 放行），因为类型码里的元素位没有可信来源。
+    if nd.op == E_ARRLIT {
+        if nd.a < 0 { return 0 - 1 }
+        return _ty_of_expr(fc, nid)
+    }
     if nd.op == E_CLOSURE { return TY_FN }
     if nd.op == E_SPAWN { return TY_INT }
     return 0 - 1
@@ -7533,7 +7536,14 @@ fn _annot_compat(fc: FnCtx, ann: int, act: int) -> bool {
     if ak == AK_VEC { return vk == AK_VEC }
     if ak == AK_MAP { return vk == AK_MAP }
     if ak == AK_SLICE { return vk == AK_SLICE || vk == AK_ARRAY }
-    if ak == AK_ARRAY { return vk == AK_ARRAY }
+    if ak == AK_ARRAY {
+        if vk != AK_ARRAY { return false }
+        // v5.9（收 §7.70.4）：元素类型现在可信，按**元素类别**比。
+        // 长度仍不比（两侧的 `_ty_arr_len`/`arrv` 口径一致，但本版不引入
+        // 新拒绝面）；整数宽度在 `_annot_kind` 里都归 AK_INT，所以
+        // `[3]u8 = [300, 1, 258]` 这类既有写法仍然放行。
+        return _annot_kind(_ty_elem(ann)) == _annot_kind(_ty_elem(act))
+    }
     if ak == AK_CHAN { return vk == AK_CHAN }
     if ak == AK_RC { return vk == AK_RC }
     if ak == AK_CLOSURE { return true }      // 闭包有更具体的专项检查（见 S_LET）
@@ -9243,9 +9253,9 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         // 以前这里直接 `exit(2)`（"只能出现在 let / 赋值 / 字段初始化里"），
         // 于是 `assert(a[0] == 44 && a[1] == 1, ...)` 里嵌的 `[...]` 编不过。
         //
-        // 元素类型从字面量第一个元素推（与 `_ty_of_expr` 的口径一致；
-        // 声明侧的 `[N]u8` 由 `_lower_into_agg` 负责截断）。
-        let ty = TY_ARRAY + (nd.b << 8) + TY_INT
+        // 元素类型从字面量第一个元素推（v5.9 起 `_ty_of_expr` 也走同一个
+        // `_arrlit_elem_ty`；声明侧的 `[N]u8` 由 `_lower_into_agg` 负责截断）。
+        let ty = TY_ARRAY + (nd.b << 8) + _arrlit_elem_ty(fc, nid)
         let d = _new_var(fc, -1, ty)
         _lower_into_agg(fc, nid, d, ty)
         let a = _vnew(fc)
@@ -9449,6 +9459,37 @@ fn _let_ty(fc: FnCtx, nid: int) -> int {
     return 0 - 1
 }
 
+/// 数组字面量的元素类型（取第一个元素）；空数组 / 推算不出时返回 `TY_INT`。
+///
+/// v5.9（收 §7.70.4）：`E_ARRLIT` 的类型码以前**硬编码** `TY_INT`，
+/// 于是 `let a = [1.5, 2.5]` 把 a 推成 `[2]int` —— 值本身按 8 字节存对了，
+/// 但后续 `a[0]` 按 int 读，`print(a[0])` 打出位模式。元素类型只能从
+/// 字面量第一个元素推（`E_AINIT` 链头，`nd.a`），与 `_lower_expr` 的
+/// E_ARRLIT 共用本函数，避免三处口径漂移。
+///
+/// 独立函数是硬要求：`_ty_of_expr` 与 `_lower_expr` 都在类型推断热路径上，
+/// 而且 `_ty_of_expr` 的帧也不宽裕（§4.1）。这里只信任**第一个**元素：
+/// 混合类型字面量（`[1, 2.0]`）本来就不合法，按第一元素定类型与
+/// stage-0 的 `arr_elem` 口径一致。
+fn _arrlit_elem_ty(fc: FnCtx, nid: int) -> int {
+    let nd = fc.nodes.get(nid)
+    if nd.a < 0 || nd.a >= len(fc.nodes) {
+        return TY_INT
+    }
+    let e0 = fc.nodes.get(nd.a)
+    if e0.op != E_AINIT {
+        return TY_INT
+    }
+    let t = _ty_of_expr(fc, e0.a)
+    // 类型码只给元素留低 8 位（`TY_ARRAY + (n << 8) + elem`）。聚合元素
+    // 走不进这里（`_type` 在 parse 期就拒绝 `[N]Struct`），再兜一层是
+    // 防止 0x1000 被拼进长度位、把 `[2]x` 变成 `[18]x` 这类静默错码。
+    if t >= 0 && t < 256 {
+        return t
+    }
+    return TY_INT
+}
+
 /// 把表达式算进一个已存在的位置（变量）。顶层是二元/一元运算时直接发射到位。
 /// 只做类型推导（不发指令）：`let q = p` 要按 p 的类型决定 q 是标量还是聚合
 fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
@@ -9456,6 +9497,16 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         return TY_INT
     }
     let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM {
+        // v5.9（收 §7.70.3）：`true`/`false` 在 parse 期是 `E_NUM + ty=TY_BOOL`
+        // （v4.239 的 `_node_bool`）。这里以前没有 E_NUM 分支，bool 字面量
+        // 一路落到末尾 `return TY_INT` —— `let b: bool = true` 靠 v5.8 的
+        // 放行表才没误报；修掉后 `_ty_of_expr` 自己也报 bool。
+        if nd.ty == TY_BOOL {
+            return TY_BOOL
+        }
+        return TY_INT
+    }
     if nd.op == E_FNUM {
         return TY_F64
     }
@@ -9585,7 +9636,9 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         return TY_INT
     }
     if nd.op == E_ARRLIT {
-        return TY_ARRAY + (nd.b << 8) + TY_INT
+        // v5.9（收 §7.70.4）：元素类型取第一个元素，不再硬编码 int。
+        // 空数组保持旧口径（元素位 = TY_INT），布局不变。
+        return TY_ARRAY + (nd.b << 8) + _arrlit_elem_ty(fc, nid)
     }
     if nd.op == E_STR {
         return TY_STR
@@ -9631,11 +9684,30 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         }
     }
     if nd.op == E_BIN {
-        // v2.38：算术里有一边是 f64 就整体是 f64（比较仍返回 int）。
-        // 只加这一条，不动原有的 int/str 口径（避免波及既有行为）。
+        // v5.9（收 §7.70.1）：比较 / 逻辑产生 **bool**，不是 int。
+        //
+        // v2.38 的注释写"比较仍返回 int"，是当时只关心 f64 推断时留下的
+        // 旧口径；`_emit_bin` 实际早就对比较返回 `TY_BOOL`（v3.79 收 §7.22）。
+        // 类型推断落后于发射器，`let ok: bool = a < b` 便只能靠 v5.8 的
+        // 注解放行表兜住。这里与 `_emit_bin` 对齐。
+        if _fcmp_cc(nd.a) != 0 || nd.a == P_AND || nd.a == P_OR {
+            return TY_BOOL
+        }
+        // v5.9（收 §7.70.2）：字符串拼接返回 str。
+        //
+        // `"a" + b` 的两个操作数必须都是 str —— 与 stage-0 的
+        // `arith()` 同口径（`str + int` 在那里是显式编译错误，不是拼接）。
+        // `_emit_bin` 按"任一侧是 str"走 RT_CAT，那是因为它只在已经合法的
+        // 表达式上被调用；类型推断要更严格，避免把非法拼接推成 int。
+        if nd.a == P_PLUS {
+            if _ty_of_expr(fc, nd.b) == TY_STR &&
+               _ty_of_expr(fc, nd.c) == TY_STR {
+                return TY_STR
+            }
+        }
+        // v2.38：算术里有一边是 f64 就整体是 f64。
         // v4.320：`_ty_maybe_f64` 现在已经**自己**兜底 `_ty_of_expr`（见那里的
-        // 注释），E_FIELD / E_INDEX / E_CALL 等 f64 形态也能被认出来了 ——
-        // 这里不需要再改。
+        // 注释），E_FIELD / E_INDEX / E_CALL 等 f64 形态也能被认出来了。
         if nd.a != P_AND && nd.a != P_OR {
             if _fcmp_cc(nd.a) == 0 {
                 if _ty_maybe_f64(fc, nd.b) || _ty_maybe_f64(fc, nd.c) {
