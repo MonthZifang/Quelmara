@@ -1,0 +1,131 @@
+// t177_tls_cv_gate.qma —— "cv 不参与成功判定"的封闭证据（v4.312）
+//
+// 修前：`std/tls_client.tls_client_handshake` 只看服务器 Finished（fin_ok），
+// CertificateVerify 的 cv 只存字段（tls_client.qma:462-467）；`tls_net.tls_connect`
+// 又只看 r.ok ⇒ **cv=0 的握手在 v4.312 前会被端到端接受**。
+//
+// 本测试用 RFC 8448 §3 真实向量**手工构造 cv=0**：
+//   1. 先跑正常握手，拿到握手流量密钥（s_hs_key/iv）与 s_hs_secret；
+//   2. 用 s_hs_key/iv 解密服务器 flight，翻转 CertificateVerify 签名的最后一个字节；
+//   3. 用篡改后的 transcript 重算服务器 Finished verify_data 并重新加密
+//      （Finished 仍然合法，所以 "握手成功" 这一半不变）；
+//   4. 再跑 tls_client_handshake → `ok=1`（Finished 过）但 `cv=0`。
+// 判据（"改前接受 / 改后拒绝"）：
+//   * cv=0 时 tls_client_handshake 仍返回 ok=1（改前 tls_connect 会接受）；
+//   * v4.312 默认策略 tls_policy_err 必须返回 "cert-cv"、trusted=0（改后拒绝）。
+module t177
+
+import std.hex
+import std.str
+import std.tls13
+import std.tls_client
+import std.tls_net
+
+fn main() {
+    let priv = hex_decode("49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005")
+    let ch = hex_decode("16030100c4010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001")
+    let srv = hex_decode("160303005a020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b0002030417030302a2d1ff334a56f5bff6594a07cc87b580233f500f45e489e7f33af35edf7869fcf40aa40aa2b8ea73f848a7ca07612ef9f945cb960b4068905123ea78b111b429ba9191cd05d2a389280f526134aadc7fc78c4b729df828b5ecf7b13bd9aefb0e57f271585b8ea9bb355c7c79020716cfb9b1183ef3ab20e37d57a6b9d7477609aee6e122a4cf51427325250c7d0e509289444c9b3a648f1d71035d2ed65b0e3cdd0cbae8bf2d0b227812cbb360987255cc744110c453baa4fcd610928d809810e4b7ed1a8fd991f06aa6248204797e36a6a73b70a2559c09ead686945ba246ab66e5edd8044b4c6de3fcf2a89441ac66272fd8fb330ef8190579b3684596c960bd596eea520a56a8d650f563aad27409960dca63d3e688611ea5e22f4415cf9538d51a200c27034272968a264ed6540c84838d89f72c24461aad6d26f59ecaba9acbbb317b66d902f4f292a36ac1b639c637ce343117b659622245317b49eeda0c6258f100d7d961ffb138647e92ea330faeea6dfa31c7a84dc3bd7e1b7a6c7178af36879018e3f252107f243d243dc7339d5684c8b0378bf30244da8c87c843f5e56eb4c5e8280a2b48052cf93b16499a66db7cca71e4599426f7d461e66f99882bd89fc50800becca62d6c74116dbd2972fda1fa80f85df881edbe5a37668936b335583b599186dc5c6918a396fa48a181d6b6fa4f9d62d513afbb992f2b992f67f8afe67f76913fa388cb5630c8ca01e0c65d11c66a1e2ac4c85977b7c7a6999bbf10dc35ae69f5515614636c0b9b68c19ed2e31c0b3b66763038ebba42f3b38edc0399f3a9f23faa63978c317fc9fa66a73f60f0504de93b5b845e275592c12335ee340bbc4fddd502784016e4b3be7ef04dda49f4b440a30cb5d2af939828fd4ae3794e44f94df5a631ede42c1719bfdabf0253fe5175be898e750edc53370d2b")
+
+    let r0 = tls_client_handshake(priv, ch, srv)
+    assert(r0.ok == 1, "baseline ok")
+    assert(r0.cv == 1, "baseline cv")
+
+    // ---- 记录拆分：第一条是 ServerHello 明文记录，其余是加密记录 ----
+    let first_len = (srv[3] << 8) | srv[4]
+    let first_rec = substr(srv, 0, 5 + first_len)
+    let sh_payload = substr(srv, 5, first_len)
+    let mut flight = ""
+    let mut pos = 5 + first_len
+    let mut seq = 0
+    while pos < len(srv) {
+        let rr = tls_record_parse(srv, pos)
+        if len(rr) == 0 {
+            break
+        }
+        let sealed = substr(srv, rr.get(2), rr.get(3))
+        let plain = tls_open_record(r0.s_hs_key, r0.s_hs_iv, seq, sealed)
+        assert(len(plain) > 0, "decrypt flight")
+        flight = flight + plain
+        seq = seq + 1
+        pos = rr.get(4)
+    }
+
+    // ---- 解密成功性自检：用未篡改 flight 重算 Finished 应与原文一致 ----
+    let mut tr = substr(ch, 5, len(ch) - 5) + sh_payload
+    let mut q = 0
+    let mut orig_fin = ""
+    while q < len(flight) {
+        let m = tls_hs_parse(flight, q)
+        if len(m) == 0 {
+            break
+        }
+        let mt = m.get(0)
+        let body = substr(flight, m.get(2), m.get(3))
+        if mt == TLS_HS_FINISHED {
+            orig_fin = body
+            break
+        }
+        tr = tr + substr(flight, q, m.get(4) - q)
+        q = m.get(4)
+    }
+    let fk = tls_finished_key(r0.s_hs_secret)
+    assert(tls_finished_verify_data(fk, tls_hash(tr)) == orig_fin, "Finished 重算自检")
+
+    // ---- 篡改 CertificateVerify 签名最后一个字节 ----
+    let buf = vec[int].new(len(flight) + 1)
+    let mut i = 0
+    while i < len(flight) {
+        buf.push(flight[i])
+        i = i + 1
+    }
+    let mut q2 = 0
+    let mut cv_tampered = 0
+    while q2 < len(flight) {
+        let m = tls_hs_parse(flight, q2)
+        if len(m) == 0 {
+            break
+        }
+        if m.get(0) == TLS_HS_CERTIFICATE_VERIFY {
+            let last = m.get(2) + m.get(3) - 1      // 签名最后一个字节
+            buf.set(last, flight[last] ^ 0x01)
+            cv_tampered = 1
+        }
+        q2 = m.get(4)
+    }
+    assert(cv_tampered == 1, "找到 CertificateVerify")
+    let bad_flight = str_from_bytes(buf)
+
+    // ---- 用篡改后的 transcript 重算 Finished，重建服务器 flight ----
+    let mut tr2 = substr(ch, 5, len(ch) - 5) + sh_payload
+    let mut rebuilt = ""
+    let mut q3 = 0
+    while q3 < len(bad_flight) {
+        let m = tls_hs_parse(bad_flight, q3)
+        if len(m) == 0 {
+            break
+        }
+        if m.get(0) == TLS_HS_FINISHED {
+            break
+        }
+        rebuilt = rebuilt + substr(bad_flight, q3, m.get(4) - q3)
+        tr2 = tr2 + substr(bad_flight, q3, m.get(4) - q3)
+        q3 = m.get(4)
+    }
+    let vd2 = tls_finished_verify_data(tls_finished_key(r0.s_hs_secret), tls_hash(tr2))
+    let new_flight = rebuilt + tls_hs_msg(TLS_HS_FINISHED, vd2)
+    let new_rec = tls_seal_record(r0.s_hs_key, r0.s_hs_iv, 0, TLS_CT_HANDSHAKE, new_flight)
+    let bad_srv = first_rec + new_rec
+
+    // ---- 重跑握手：Finished 仍合法（ok=1），但 cv=0 ----
+    let rb = tls_client_handshake(priv, ch, bad_srv)
+    assert(rb.ok == 1, "改前：Finished 合法 → tls_client 判定 ok=1（tls_connect 会接受）")
+    assert(rb.cv == 0, "cv 必须为 0（签名被篡改）")
+
+    // ---- v4.312 默认策略：拒绝 ----
+    assert(tls_policy_err(rb, "server") == "cert-cv", "改后：cert-cv 拒绝")
+    assert(tls_result_trusted(rb, "server") == 0, "改后：trusted=0")
+    // 正常向量（RFC8448 测试证书不在 12 根表）→ 链验失败（策略不假通过）
+    assert(tls_policy_err(r0, "server") == "cert-verify", "RFC 测试证书不在根表 → cert-verify")
+
+    print("t177_tls_cv_gate ok")
+}
