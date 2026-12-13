@@ -780,6 +780,22 @@ CASES = [
     ("t141_vecindex", "tests/t141_vecindex.qma"), # vec[T] 下标
     ("t142_exitcode", "tests/t142_exitcode.qma"), # 运行期 exit 码（rc=42）
     ("t151_interp_arith", "tests/t151_interp_arith.qma"),  # 解释器算术差分
+    # v5.32：**`tests/t21_slice.qma` 是"能编过、跑起来 SIGSEGV"的活 bug**。
+    #
+    # 它以前只被 `run_win_tests.py` 的 stage-0 轨道引用（`case_selfcheck`），
+    # qlmc 侧没有任何差分门禁看它 —— 于是"qlmc 能编过"被当成"t21 没问题"，
+    # 而实际运行时 ELF SIGSEGV / PE `page fault read 0x65`。
+    #
+    # 根因：**数组实参 → `[]T` 形参的隐式转换只有 stage-0 实现**
+    # （`tools/stage0/qlm.py:7241` 的 `((QlmSliceX){ base, n })`）。qlmc 的
+    # E_CALL 直接把数组数据区地址当 16 字节切片头传下去，被调方入口
+    # `COPY 16` 把 `a[0]`/`a[1]` 读成 `ptr`/`len` —— t21 里 `bump_head(s)`
+    # 先把 `a[0]` 改成 101，PE 故障地址就是 0x65（= 元素值当地址解引用）。
+    #
+    # **必须是差分用例**：崩/不崩与"len 读成 a[1]"都没有任何诊断，
+    # 只有两编译器逐字节对拍能抓住；单独一条断言见 main() 的
+    # "数组实参 → []T 形参" 块。
+    ("t21_slice", "tests/t21_slice.qma"),
 ]
 
 
@@ -2417,6 +2433,59 @@ def main():
                 f"err={p1.stderr!r}")
     else:
         bad(f"to_int 边界夹具编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
+            f"stderr={r1.stderr[-160:]!r}")
+
+    # ---- v5.32：数组实参 → []T 形参（t21_slice 的 SIGSEGV）----
+    #
+    # 隐式"数组 → 切片"以前只在 stage-0 的实参编组处实现
+    # （`tools/stage0/qlm.py:7241`）。qlmc 的 E_CALL 无条件 `_lower_expr`，
+    # 把数组**元素数据区**的地址当成 16 字节切片头传下去；被调方入口
+    # `COPY 16` 于是把 a[0]/a[1] 读成 ptr/len。最小复现（f 只读 s[0]）：
+    #     fn f(s: []int) { let x = s[0] }
+    #     f([1, 2])           # qlmc ELF SIGSEGV / PE page fault read 0x1
+    # stage-0 一直 rc=0。t21_slice 里 `bump_head(s)` 先把 a[0] 改成 101，
+    # PE 的故障地址就是 **0x65** —— 与 v5.23 调研记录逐字对上。
+    #
+    # 这条断言**独立于 CASES**：t21 以后被移出 CASES 它也仍然红。
+    # 三件事一起钉：① 不崩；② ptr 取数组基址（不是 a[0]）；
+    # ③ len 取数组长度（不是 a[1]）。只断言"不崩"会漏掉静默错值。
+    print("== 数组实参 → []T 形参：不得崩、ptr/len 不得错位（v5.32） ==")
+    sa_src = os.path.join(BUILD, "slice_arr_arg.qma")
+    with open(sa_src, "w", encoding="utf-8") as f:
+        f.write("module slice_arr_arg\n"
+                "fn first(s: []int) -> int { return s[0] }\n"
+                "fn count(s: []int) -> int { return len(s) }\n"
+                "fn main() {\n"
+                '    assert(first([1, 2]) == 1, "literal arg")\n'
+                "    let a = [7, 8, 9]\n"
+                '    assert(first(a) == 7, "var arg")\n'
+                '    assert(count(a) == 3, "len")\n'
+                '    print("slice-arg ok")\n'
+                "}\n")
+    sa0 = os.path.join(BUILD, "slice_arr_arg_s0.exe")
+    sa1 = os.path.join(BUILD, "slice_arr_arg_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", sa_src, "--target", "win",
+                         "-o", sa0], capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", sa_src, "-o", sa1],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        p0 = subprocess.run(_exe_runner(sa0), capture_output=True,
+                            env=_RUN_ENV)
+        p1 = subprocess.run(_exe_runner(sa1), capture_output=True,
+                            env=_RUN_ENV)
+        want = b"slice-arg ok\n"
+        if p0.stdout == want and p1.stdout == want \
+                and p0.returncode == 0 and p1.returncode == 0:
+            ok("数组实参 → []T：两侧 rc=0 且 stdout 逐字节相同"
+               "（不崩、ptr/len 正确）")
+        else:
+            bad(f"数组实参 → []T 不符：期望 {want!r} rc=0；"
+                f"stage0 rc={p0.returncode} out={p0.stdout[:80]!r} "
+                f"stderr={p0.stderr[-120:]!r} / qlmc rc={p1.returncode} "
+                f"out={p1.stdout[:80]!r} stderr={p1.stderr[-120:]!r}")
+    else:
+        bad(f"数组实参 → []T 夹具编译失败：stage0 rc={r0.returncode} "
             f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
             f"stderr={r1.stderr[-160:]!r}")
 
