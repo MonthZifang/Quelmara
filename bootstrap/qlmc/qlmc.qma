@@ -17450,6 +17450,55 @@ fn _emit_ir_case_ret(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_loadd(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+    // 一条搞定：`mov d, [base+disp]` / `mov d, [base+idx*8]`
+    // （LOAD8* 是 `movzx d, byte [...]`）。原来要 lea+mov+mov 三条算地址。
+    let dloc = fc.vloc.get(ins.dst)
+    let mut d = RAX
+    if dloc > 0 {
+        d = dloc - 1
+    }
+    let mut isbyte = 0
+    if op == OP_LOAD8D || op == OP_LOAD8X {
+        isbyte = 1
+    }
+    // 基址已经在寄存器里就直接寻址（省掉一条 `mov rax, rXX`）；
+    // 在帧槽里才搬进 RAX。`_modrm_mem` 会处理 RSP/R12 需要的 SIB。
+    let aloc = fc.vloc.get(ins.a)
+    let mut base = RAX
+    if aloc > 0 {
+        base = aloc - 1
+    } else {
+        _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
+    }
+    if op == OP_LOADD || op == OP_LOAD8D {
+        _rex2(code, 1, d, base)
+        if isbyte == 1 {
+            _b(code, 0x0F)
+            _b(code, 0xB6)
+        } else {
+            _b(code, 0x8B)
+        }
+        _modrm_mem(code, 2, d, base)
+        _w32(code, ins.imm)
+    } else {
+        let idx = _idx_reg(fc, ins.b)
+        _rex_full(code, 1, d, idx, base)
+        if isbyte == 1 {
+            _b(code, 0x0F)
+            _b(code, 0xB6)
+        } else {
+            _b(code, 0x8B)
+        }
+        _modrm_sibidx(code, 2, d, base, idx, 3)
+        _w32(code, 0)
+    }
+    if dloc <= 0 {
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -17994,52 +18043,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOADD || op == OP_LOADX || op == OP_LOAD8D || op == OP_LOAD8X {
-        // 一条搞定：`mov d, [base+disp]` / `mov d, [base+idx*8]`
-        // （LOAD8* 是 `movzx d, byte [...]`）。原来要 lea+mov+mov 三条算地址。
-        let dloc = fc.vloc.get(ins.dst)
-        let mut d = RAX
-        if dloc > 0 {
-            d = dloc - 1
-        }
-        let mut isbyte = 0
-        if op == OP_LOAD8D || op == OP_LOAD8X {
-            isbyte = 1
-        }
-        // 基址已经在寄存器里就直接寻址（省掉一条 `mov rax, rXX`）；
-        // 在帧槽里才搬进 RAX。`_modrm_mem` 会处理 RSP/R12 需要的 SIB。
-        let aloc = fc.vloc.get(ins.a)
-        let mut base = RAX
-        if aloc > 0 {
-            base = aloc - 1
-        } else {
-            _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
-        }
-        if op == OP_LOADD || op == OP_LOAD8D {
-            _rex2(code, 1, d, base)
-            if isbyte == 1 {
-                _b(code, 0x0F)
-                _b(code, 0xB6)
-            } else {
-                _b(code, 0x8B)
-            }
-            _modrm_mem(code, 2, d, base)
-            _w32(code, ins.imm)
-        } else {
-            let idx = _idx_reg(fc, ins.b)
-            _rex_full(code, 1, d, idx, base)
-            if isbyte == 1 {
-                _b(code, 0x0F)
-                _b(code, 0xB6)
-            } else {
-                _b(code, 0x8B)
-            }
-            _modrm_sibidx(code, 2, d, base, idx, 3)
-            _w32(code, 0)
-        }
-        if dloc <= 0 {
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
-        }
-        return
+        return _emit_ir_case_loadd(fc, i, ins, code, op)
     }
     if op == OP_LOAD8I {
         // dst = 零扩展 [a + b]（SIB scale=0 即 ×1）
