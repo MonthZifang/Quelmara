@@ -1,7 +1,9 @@
-# v4.312 — TLS 安全：会话密钥改 OS CSPRNG + 默认证书链验证
+# v4.314 — TLS 安全：会话密钥改 OS CSPRNG + 默认证书链验证
+
+> **版本号说明**：本条原定 v4.312，因 v4.313（`06-status` 数字脚本化）先落地，改号为 v4.314。
 
 - 日期：2026-12-13
-- 版本：v4.312
+- 版本：v4.314
 - 任务：**安全修复（优先级高于功能）**。用户原话：「TLS 服务端 + 默认验证书链
   （现在 https 客户端**默认不验证书链**、会话私钥来自 **xorshift64\***
   非 CSPRNG —— 这是**能出事的**）」。
@@ -173,7 +175,7 @@ stage-0 与 qlmc 两个编译器各编一遍并实跑 **PASS**（输出 `t175_ra
      用 RFC 8448 §3 真实向量解密服务器 flight，翻转 CertificateVerify 签名
      最后一字节，再用篡改后 transcript 重算 Finished 并重新加密；此时
      `tls_client_handshake` 仍返回 `ok=1`（Finished 合法）但 `cv=0`：
-     **v4.312 前 tls_connect 会接受（它只看 ok）**；v4.312 策略返回
+     **v4.314 前 tls_connect 会接受（它只看 ok）**；v4.314 策略返回
      `"cert-cv"`、`trusted=0`（拒绝）。
      同时断言 RFC 测试证书（不在 12 根表）→ `"cert-verify"`（链验不假通过）。
    - 两者注册进 `run_win_tests.py` 自检档。

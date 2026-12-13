@@ -10324,3 +10324,118 @@ parfor i in 0..100 { s += i  t += 1 }     // stage-0 输出 s=100（应 4950）�
 而这次一次性扫出 11 处漂移、其中 1 处差 8 倍。
 
 > 凡是"人写下来、机器能算"的数字，都应该由机器写。
+
+---
+
+## v4.314 — TLS 安全：会话密钥改 OS CSPRNG + **默认证书链验证**
+
+> 全项目唯一有**安全后果**的缺陷。用户原话：「这是能出事的」。
+
+### ① 会话密钥结构性可预测（改前）
+
+`std/tls_net.qma:44-50`：
+
+```
+rnd  = tls_random(64)     // xorshift64*，种子 = now_ns()
+priv = rnd[0:32]          // X25519 临时私钥
+crnd = rnd[32:64]         // ClientHello.client_random（明文发出）
+```
+
+**不只是"种子弱"**：`crnd` 明文公开，与 `priv` 来自**同一次调用的连续输出**；
+xorshift 是 GF(2) 线性递推、64 位状态 ⇒ 公开的 32 字节给出 256 个线性方程 > 64 个未知数
+⇒ **可解出状态并反向递推得到 `priv`**。
+
+**实测证据**（`tools/dev/xorshift_recover.py`，随 commit 入库）：
+
+```
+priv (secret)      = 0c1c…（略）
+client_random (公) = 83e9dafa73dcf7e0…
+仅凭公开 client_random 恢复出的 priv = 0cfbd2d8dca7bf2f…
+✅ 恢复出的 priv 与真实 priv 逐字节相同
+```
+
+⇒ **不需要知道种子、不需要猜时间**：公开值直接决定私钥 → 会话密钥可被第三方算出
+→ **全部流量可事后解密，无前向保密**。
+
+**修法**：新增 `std/rand_cs.qma`（`advapi32!SystemFunction036`，OS CSPRNG），
+**API 失败 → stderr + `exit(1)`，绝不回退弱随机**；`tls_random` 改用它，TLS 路径零 xorshift 依赖。
+`std/rand.qma` 头注释升级为「**非密码学安全，密钥/会话密钥/nonce/token 禁用**」。
+
+**改后同一攻击失败**：
+```
+✅ 攻击失败：这 32 字节不满足 xorshift 的线性关系（方程组不一致）
+   ⇒ 公开一半推不出另一半；CSPRNG 两半是独立输出
+```
+
+### ② 默认 HTTPS 客户端 = 任意证书都接受（改前）
+
+`std/tls_client.qma:5-6/:15-16` 自陈「不校验证书链/有效期/域名」。
+**更严重的一条**：`cv`（CertificateVerify 结果）**根本不参与成功判定**
+（`:462-467`：只要服务器 Finished 通过就 `r.ok = 1`，`r.cv` 只是存字段）
+⇒ **连"证书私钥持有证明"失败也照收**。
+
+**机制其实全都有、只是没接线**：`x509_verify_chain(...)`（CA 标志 / issuer-subject /
+有效期 / SAN / P-256·P-384·RSA 签名全实现）、`x509_verify_stored(...)`（12 根）、
+`tls_verify_chain(...)` —— 但**唯一调用方是测试**；产品路径 `std/httpc_net.qma:479-501` 零验证。
+
+**联网实测**：
+
+| 目标 | 改前 | 改后 `tls_connect` 默认 | `tls_connect_insecure` |
+|---|---|---|---|
+| `pypi.org` | ok=1、`chain_stored=1` | **ok=1**（策略通过） | — |
+| `example.com` | **ok=1**、`chain_stored=**0**`（接受不可验证链） | **ok=0 `cert-verify`** | ok=1 + stderr 警告 |
+| `www.cloudflare.com` | **ok=1**、`chain_stored=0` | **ok=0 `cert-verify`** | ok=1 + 警告 |
+
+**修法**：`tls_policy_err`（**fail-closed**）：`cv==1` + 证书数 ≥1 +
+`x509_verify_stored(leaf, inters, host, wall_ms()/1000)` → 通过，否则
+`not-handshaked / cert-cv / cert-none / cert-verify`；**验不过不发 client_finished**。
+`tls_connect_insecure` / `httpc_get_tls_insecure` 为显式逃生口，**每次调用打一行 stderr 警告**
+（不验证证书的 HTTPS 看起来和正常的一模一样，只有日志能留痕）。
+
+### ③ `cv=0` 的「改前接受 / 改后拒绝」封闭证据（`tests/t177_tls_cv_gate.qma`）
+
+用 **RFC 8448 §3 真实向量**：解密服务器 flight → **翻转 CertificateVerify 签名最后 1 字节**
+→ 用篡改后 transcript **重算服务器 Finished 并重新加密**（Finished 仍合法）→
+重跑握手得到 **`ok=1`（Finished 过）但 `cv=0`**。
+
+| | 结果 |
+|---|---|
+| 改前 `tls_connect` 只看 `ok` | **接受** |
+| v4.314 策略 | **`cert-cv`、`trusted=0`（拒绝）** |
+
+同时断言正常 RFC 测试证书不在 12 根表 → `cert-verify`（链验不假通过）。
+**两个编译器的产物都 PASS。**
+
+> **这是"对抗性测试"而不是"抽查"**：构造一个协议层完全合法、只有证书证明无效的输入，
+> 证明"改前接受、改后拒绝"。没有这一步，"加了验证"只是一句声明。
+
+### ④ 降级面（已小，不改代码）
+
+ClientHello 只发 **TLS 1.3（0x0304）+ 唯一套件 0x1301**（`tls_client.qma:235/243`），
+ServerHello 校验 suite 与版本（`:286-289`、`:311-321`）⇒ **结构上无法降级，无弱套件可谈**。
+
+### ⑤ 验证
+
+`std -lib` **71/71**（72 模块，仅平台排除 `park_linux`；`qlmc_coverage` 的 `BASELINE` 已 70→71）；
+`t66/t69` 回归 PASS；`t175`(CSPRNG)/`t176`(policy)/`t177`(cv gate) **两编译器产物都 PASS**；
+真实 HTTPS GET `examples/https_get`（pypi.org）用 stage-0 与 qlmc 产物分别跑通 → `HTTP/1.1 200 OK`（1378 字节）。
+
+### ⑥ 残余风险（如实登记，不美化）
+
+1. 内置根只有 **12 个（演示级，非完整 Mozilla bundle）** → `example.com` / `cloudflare` 这类
+   桥锚不在表内的链**会被默认策略拒绝**（有意 fail-closed）
+2. **无 OCSP/CRL 吊销检查**（吊销证书仍会验过）
+3. 验不动 **SHA-1 / Ed25519 / Ed448 / RSA-PSS** 证书签名（这些服务器会被 `cert-cv` 拒绝，**不是假通过**）
+4. **Windows-only**（`tcp_connect`/`getaddrinfo`）；Linux TLS 网络未实现，
+   CSPRNG 因此也只在 Windows 落地（将来另建 `std/rand_cs_linux`，`getrandom`）
+5. `tls_connect_insecure` 逃生口存在（显式命名 + 每次 stderr 警告，但代码仍可能误用）
+6. 无会话票据/PSK/0-RTT（只有 1-RTT ECDHE + 证书）
+
+### 教训
+
+**这是"看起来安全但实际不安全"的典型**，比"功能缺失"危险得多 ——
+用户会在不知情的情况下信任它，而**所有测试都是绿的**（因为测试只验证"能连上"，
+从没验证"该拒绝的应该被拒绝"）。
+
+> 与 v4.291（并行编译 `mov r8,1`）、v4.317（stage-0 多归约变量静默错值）构成同一组：
+> **`CI 绿 ≠ 产物对` / `CI 绿 ≠ 安全`。**
