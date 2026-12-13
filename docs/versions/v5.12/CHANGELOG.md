@@ -67,10 +67,13 @@
 | vtable 启动修正 | 实测 7 个槽全部 = 链接地址 + bias |
 | **x86-64 零改动** | `git diff master..HEAD` 只有上述 3 文件；`qlm_native.py` / `VERSION` / `qlm_cli.py` **零 diff** |
 
-## 五、未收口（如实）
+## 五、collatz 模拟器收口（原「未收口」项现已关闭）
 
 `collatz` 用纯 Python 模拟器约 **3.8 亿条指令**，默认 2 亿步上限不够；
-已用 6 亿步上限后台重跑（约 20–25 分钟）。**其余全部可交付。**
+**已用 6 亿步上限跑完（约 25 分钟）：rc=0，stdout 与 qemu 完全一致。**
+
+另：合并主线后 `bash tests/run_native_tests.sh` **PASS=169 FAIL=0**
+（含 `[7]`/`[10]`/`[21]` 全部 a64 段 + 新 `[28]` `*at` ABI）。
 
 ## 六、意义
 
