@@ -1547,8 +1547,8 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 
 | 目录 | 内容 |
 |---|---|
-| `tests/*.qma` | 168 个顶层夹具（v2.95 口径，`ls tests/*.qma | wc -l`；另有 121 个子目录夹具（`tests/bad/` 负向 82 个 + selftest/lowheap 等执行级子套件）），多数用 `assert` 自校验（含 `t130_router_dispatch` / `t141_vecindex` / `t158_chunk`（chunked 解码，三后端同一份）/ `net_echo_linux` + `net_connect_linux`（POSIX 真 socket 自环）） |
-| `tests/bad/*.qma` | 68 个负向夹具，**必须编译失败**（v2.12 新增 `net_serve_builtin`：reactor 搬进 std 后直接调内建 `net_serve` 必须给出迁移诊断） |
+| `tests/*.qma` | 231 个顶层夹具（check_cases v2 口径，`ls tests/*.qma | wc -l`；另有 228 个子目录夹具（`tests/selfhost/` 114 + `tests/bad/` 91（77 个单文件 + 7 个多文件目录）+ 23 个执行级子套件）），多数用 `assert` 自校验（含 `t130_router_dispatch` / `t141_vecindex` / `t158_chunk`（chunked 解码，三后端同一份）/ `net_echo_linux` + `net_connect_linux`（POSIX 真 socket 自环））。**注册状态由 `tools/dev/check_cases.py` 逐项判**：真差分只认 `tests/qlmc_test.py` 的 `CASES`，其余计入“已引用但未差分”或“零引用” |
+| `tests/bad/*.qma` | 77 个负向夹具（递归 91 个 `.qma`，含 7 个多文件目录），**必须编译失败**（v2.12 新增 `net_serve_builtin`：reactor 搬进 std 后直接调内建 `net_serve` 必须给出迁移诊断） |
 | `examples/*.qma` | 19 个可运行示例 |
 | `bench/*.qma` | 32 个基准（v2.10 `http_router_bench`；v2.12 新增 `echo_bench`（无日志的 reactor echo 服务端）与 `net_cpu_bench`（handler 烧固定 CPU，用于多核标定）） |
 | `fixtures/` | 端到端工程夹具（srcproj / qpm-demo / lspdemo / dbgdemo …） |
@@ -1591,7 +1591,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tests/cache_test.py` | 增量缓存：冷/热、改主文件、改依赖、改回原样命中旧条目、开关隔离、产物截断、`--stat/--clear`、串行=并行 | Windows |
 | `tests/kv_test.py` | **KV 进程级恢复**：跨进程重开、撕裂尾（砍半条记录）、垃圾尾（追加 200 B）、Python 独立解析器逐条对拍磁盘格式 + FNV-1a 64 标准向量 | Windows |
 | `tests/qla_test.py` | **`.qla` 目标文件**（v2.11）：往返逐字节（直编 vs 档案→链接）、函数级增量四种形态（无改动/改小函数/改大函数/加函数/改布局）、二进制库无源码链接、7 条失败路径、CLI | Windows |
-| `tests/qlmc_test.py` | **stage-1 编译器差分**（v2.14）：先用 stage-0 编出 `bootstrap/qlmc/qlmc.qma`，再对 3 组用例分别用两个编译器编，比较 stdout 与退出码**逐字节相同** + 产物 PE 结构（PE32+/AMD64/节数）；`--time` 追加两侧编译墙钟 | Windows |
+| `tests/qlmc_test.py` | **stage-1 编译器差分**（v2.14）：先用 stage-0 编出 `bootstrap/qlmc/qlmc.qma`，再对 `CASES` 的 139 条（136 条二元组差分 + 3 条 qlmc-only）分别用两个编译器编，比较 stdout 与退出码**逐字节相同** + 产物 PE 结构（PE32+/AMD64/节数）；`--time` 追加两侧编译墙钟 | Windows |
 | `tests/http_router_test.py` | **HTTP 服务端路由 / 中间件端到端**：编译并启动 `examples/http_router.qma`，真实 socket 断言 26 项（命中 / 归一化 / 404 / 405 / 鉴权中间件 / 请求体 / gzip 协商 / keep-alive / 流水线 / **chunked 请求体 R9–R12（v2.95：两块 / 分片 / ext+trailer / TE 覆盖 CL 两种头序 / 病态流 400）**）；`--bench` 追加吞吐与服务端 CPU | Windows |
 | `tools/dev/net_bench.py` | **服务端网络探针**（v2.12）：echo / http / cpu 三种模式，`--conns`/`--reqs`/`--threads`，报告 req/s 与 RTT p50/p99（min-of-reps）；服务端由调用方先起（手动） | 全平台 |
 | `tools/dev/incr_bench.py` | 增量/并行编译性能探针（单单元冷/热、多源 `-j`、`test -j`、进程创建基线，手动） | 全平台 |
@@ -1615,6 +1615,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/check_names.py` | 旧项目名残留、`.ros` 扩展名残留、C 运行时符号自洽 |  <!-- legacy-ok -->
 | `tools/dev/check_origin.py` | 只用标准库、无异语言运行时特征、无第三方目录 |
 | `tools/dev/check_docs.py` | 过期断言黑名单、文档索引完整性、版本目录完整性、数字单一来源、`VERSION` 与版本目录同源；并调用 `gen_status_doc.py --check` 做 06-status 区块的结构校验 |
+| `tools/dev/check_cases.py` | **夹具注册门禁（v4.256 新增，check_cases v2 修差分口径）**：差分档只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py` 从它派生）。`tests/run_win_tests.py` 的 `case_selfcheck*` / `case_output` / `build()` 只走 `qlm_pe.transpile_win`，**只编 stage-0，不算差分**；扫描范围同时覆盖 `tests/selfhost/*.qma` 与根 `tests/*.qma`。`--report` 只报不红，`--strict` 在“已引用但未差分 / 零引用”上红；CI 用 `--strict --max-gap 205` 做棘轮（只拦新增缺口；缺口修复后应下调这个数）。`--self-test` 覆盖 case_selfcheck-only 必须判红等伪造回归。**口径边界**：其它脚本里的两侧对拍（如 `tests/args_e2e_test.py` 对 `t200_qlmc_args.qma`）不计差分 —— 只有 `CASES` 是统一入口，想被记为差分就登记进去 |
 | `tools/dev/check_status_doc.py` | **v4.313**：`06-status.md` 的机器生成区块 ↔ `docs/status-results.json` 是否一致（默认 < 0.1 s，不跑测试；`--run-fast` 重跑 fast 档约 40 s） |
 | `tools/dev/check_bad.py` | **v2.32**：`tests/bad/` 里每个文件都必须**编不过**。负向用例的价值全在"它失败"上——特性一旦落地（v1.96 的 enum 派生 / f64 派生 / 运行时反射），原本该失败的用例就变成"能编过"，而主回归只跑名单里的用例，**不会有任何东西变红**。这个门禁把整目录扫一遍（并行，约 36 s），列出失效清单 |
 | `tools/dev/fault_probe.py` | **v2.19**：让 exe 在调试器下跑，捕获访问违例并打印 RIP/RSP/RBP、AV 地址、rbp 链（支持 `PROBE_TRIES=n` 重试，因为这类崩溃常常是间歇的） |
@@ -1627,6 +1628,8 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 python tools/dev/check_names.py
 python tools/dev/check_origin.py
 python tools/dev/check_docs.py
+python tools/dev/check_cases.py --self-test  # 伪造注册状态，验证门禁自己
+python tools/dev/check_cases.py --report     # 全量分布：differences / 未差分 / 零引用
 python tools/dev/check_bad.py      # 负向用例必须仍然编不过（约 36 s，不放进主回归）
 python tools/dev/check_cases.py --self-test  # 夹具注册门禁自己的伪造回归
 python tools/dev/check_cases.py --report     # 真实分布（根 tests 未注册项多，只报不红）
@@ -1639,12 +1642,13 @@ python tools/dev/check_status_doc.py --run-fast  # 重跑 fast 档再对（约 4
 
 ## 6. CI
 
-`.github/workflows/ci.yml`，push 到 master 或 PR 触发，三个 job：
+`.github/workflows/ci.yml`，push 到 master 或 PR 触发，四个 job：
 
 | job | 步骤 |
 |---|---|
-| `linux`（ubuntu） | 三道门禁 + 文档生成门禁 → 四套对拍（lex/parse/IR/emit）→ C 后端回归 → 自研 ELF 回归（含 A64 模拟器）→ 运行时回归（corelib + io_uring） |
-| `windows` | 三道门禁 + 文档生成门禁 → PE 回归 → gzip 解码 / ECDSA / X.509 互操作 → 词法/声明级对拍 → `test --targets all` 多后端矩阵 |
+| `linux`（ubuntu） | 文本门禁（names / origin / docs / cases / backlog 等）+ 文档生成门禁 → 四套对拍（lex/parse/IR/emit）→ C 后端回归 → 自研 ELF 回归（含 A64 模拟器）→ 运行时回归（corelib + io_uring） |
+| `windows` | 文本门禁 + 文档生成门禁 → PE 回归 → gzip 解码 / ECDSA / X.509 互操作 → 词法/声明级对拍 → `test --targets all` 多后端矩阵 |
+| `elfdiff`（ubuntu） | `tests/elf_diff.py --allow-known-red`（ELF 侧运行时差分；用例表从 `CASES` 派生） |
 | `perf`（windows） | 门禁自测（`tests/bench_gate_test.py`）→ 性能回归门禁（`--ab origin/<base>`，同机交错 A/B，阈值 20%） |
 
 `perf` 单开一个 job 不是洁癖：A/B 要跑两棵树并交替计时，混在功能回归里会互相抢
@@ -1709,6 +1713,8 @@ gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs | grep -E "PASS=|FAIL="
 python tools/dev/check_docs.py           # 文档门禁（改了文档必跑）
 python tools/dev/check_names.py
 python tools/dev/check_origin.py
+python tools/dev/check_cases.py --self-test
+python tools/dev/check_cases.py --report # 全量夹具分布（只报不红）
 python tests/qlmc_test.py                # 按需；纯 Python 驱动，中等开销
 
 # 其余全部交给 CI：push 之后看 gh run list
