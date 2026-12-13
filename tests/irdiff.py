@@ -9,6 +9,7 @@
 用法：
     python tests/irdiff.py          # 全量
     python tests/irdiff.py -v
+    python tests/irdiff.py --self-test   # 伪造六类 IR 差异，验证归一化/判定
 """
 import argparse
 import concurrent.futures
@@ -106,9 +107,18 @@ def check_one(path):
     if "__tcp_send_n_to" in out1 or "__tcp_send_n_to" in out2:
         return rel, "skip", \
             "aarch64 ppoll(5 参数) vs x86-64 poll(3 参数)：tcp_send_n_to 运行时", 0
+    state, detail, nlines = compare_ir(out1, out2)
+    return rel, state, detail, nlines
+
+
+def compare_ir(out1, out2):
+    """归一化后逐字节比较（纯函数；`--self-test` 直接喂伪造 IR）。
+
+    返回 (state, detail, nlines)：state = "ok" / "bad"。
+    """
     a, b = normalize(out1), normalize(out2)
     if a == b:
-        return rel, "ok", "", a.count("\n")
+        return "ok", "", a.count("\n")
     al, bl = a.splitlines(), b.splitlines()
     detail = f"x86 {len(al)} 行 / a64 {len(bl)} 行"
     for i in range(max(len(al), len(bl))):
@@ -117,7 +127,65 @@ def check_one(path):
         if x != y:
             detail += f"\n         第 {i + 1} 行：x86 {x!r}  a64 {y!r}"
             break
-    return rel, "bad", detail, len(al)
+    return "bad", detail, len(al)
+
+
+def self_test():
+    """门禁自己也要被门禁：伪造六类 IR 差异，验证归一化与判定都对。
+
+    这道门禁的核心不是"跑真夹具"，而是**归一化规则**：
+      * 允许的架构差异（syscall 号 / target_os / target_arch 折叠出的立即数）
+        必须被抹掉 —— 抹多了会掩盖真分叉，抹少了会把正确用法判红；
+      * 其余任何字节差异必须判 bad。
+    两条都只喂伪造文本验证，不依赖真的编两份 IR。
+    """
+    print("=== irdiff 自测（伪造 IR 差异）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：{detail}")
+
+    base = "('mov', ('var', 1), ('imm', 5))\n('ret', ('var', 1))\n"
+    st, _d, n = compare_ir(base, base)
+    expect("完全相同 → ok", st == "ok" and n == 2, (st, n))
+
+    x = "('syscall', None, 1, ('var', 2))\n"
+    y = "('syscall', None, 39, ('var', 2))\n"
+    st, _d, _n = compare_ir(x, y)
+    expect("syscall 号不同 → 归一化后 ok", st == "ok", st)
+
+    x = "('jcc', 'ne', ('imm', 1), ('imm', 2), L)\n"
+    y = "('jcc', 'ne', ('imm', 2), ('imm', 2), L)\n"
+    st, _d, _n = compare_ir(x, y)
+    expect("target_arch 立即数不同 → 归一化后 ok", st == "ok", st)
+
+    x = "('jnz', ('imm', 1), L)\n"
+    y = "('jnz', ('imm', 2), L)\n"
+    st, _d, _n = compare_ir(x, y)
+    expect("折叠后的 target 立即数不同 → ok", st == "ok", st)
+
+    x = "('mov', ('var', 1), ('imm', 5))\n"
+    y = "('mov', ('var', 1), ('imm', 6))\n"
+    st, d, _n = compare_ir(x, y)
+    expect("普通常量不同 → bad", st == "bad" and "第 1 行" in d, (st, d))
+
+    x = "a\nb\n"
+    y = "a\n"
+    st, d, _n = compare_ir(x, y)
+    expect("行数不同 → bad（缺行）", st == "bad" and "缺行" in d, (st, d))
+
+    x = "[qlm-native] foo -> bar (1 字节)\n" + base
+    st, _d, _n = compare_ir(x, base)
+    expect("编译横幅行被忽略", st == "ok", st)
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
 
 
 def main():
@@ -125,7 +193,12 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-j", "--jobs", type=int, default=0,
                     help="并行度（默认 = CPU 核数；0 = 自动）")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造六类 IR 差异，验证归一化/判定会红")
     args = ap.parse_args()
+
+    if args.self_test:
+        return self_test()
 
     files = collect()
     jobs = args.jobs or min(16, (os.cpu_count() or 4))

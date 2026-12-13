@@ -50,6 +50,7 @@ ELF 的（`@ffi`）自然记 SKIP。
   python tests/elf_diff.py --allow-known-red    # CI 口径：已知红不计失败
   python tests/elf_diff.py s6_vec s21_f64       # 指定用例
   python tests/elf_diff.py --list
+  python tests/elf_diff.py --self-test          # 伪造五类差分，验证判定会红
 """
 import argparse
 import os
@@ -131,6 +132,30 @@ def run_exe(path):
     return r.returncode, r.stdout
 
 
+def judge_build(name, ok0, ok1, msg0, msg1):
+    """编译期判据（纯函数；`--self-test` 直接喂伪造结果）。
+
+    返回 (state, msg)；state 为 None 表示"两侧都编出，进入运行期比较"。
+    """
+    if not ok0 and not ok1:
+        # 两侧都编不过：可能是 @ffi/spawn 结构不支持，记 SKIP（无分叉可测）
+        return "SKIP", (f"{name}: 两侧都编不出 ELF"
+                        f"（{msg0.strip()[:120] or msg1.strip()[:120]}）")
+    if ok0 != ok1:
+        which = "stage-0 编不出" if not ok0 else "qlmc 编不出"
+        msg = (msg0 if not ok0 else msg1).strip()[:200]
+        return "FAIL", f"{name}: 能力分叉（{which}）\n      {msg}"
+    return None, None
+
+
+def judge_run(name, rca, outa, rcb, outb):
+    """运行期判据（纯函数）：stdout + rc 必须逐字节相同。"""
+    if rca == rcb and outa == outb:
+        return "PASS", f"{name}: 逐字节一致（{len(outa)} 字节, rc={rca}）"
+    return "FAIL", (f"{name}: 输出不同 rc {rca} vs {rcb}\n"
+                    f"      stage0={outa[:200]!r}\n      qlmc  ={outb[:200]!r}")
+
+
 def one(name, rel):
     src = os.path.join(ROOT, rel)
     if not os.path.isfile(src):
@@ -144,13 +169,9 @@ def one(name, rel):
     rc1, msg1 = build(_qlmc_argv(), src, o1, "elf")
     ok0 = rc0 == 0 and os.path.exists(o0)
     ok1 = rc1 == 0 and os.path.exists(o1)
-    if not ok0 and not ok1:
-        # 两侧都编不过：可能是 @ffi/spawn 结构不支持，记 SKIP（无分叉可测）
-        return "SKIP", f"{name}: 两侧都编不出 ELF（{msg0.strip()[:120] or msg1.strip()[:120]}）"
-    if ok0 != ok1:
-        which = "stage-0 编不出" if not ok0 else "qlmc 编不出"
-        msg = (msg0 if not ok0 else msg1).strip()[:200]
-        return "FAIL", f"{name}: 能力分叉（{which}）\n      {msg}"
+    st, msg = judge_build(name, ok0, ok1, msg0, msg1)
+    if st is not None:
+        return st, msg
     # 两侧都编出：跑，逐字节比
     try:
         rca, outa = run_exe(o0)
@@ -160,10 +181,48 @@ def one(name, rel):
         rcb, outb = run_exe(o1)
     except Exception as ex:
         return "FAIL", f"{name}: qlmc 产物跑挂 {ex}"
-    if rca == rcb and outa == outb:
-        return "PASS", f"{name}: 逐字节一致（{len(outa)} 字节, rc={rca}）"
-    return "FAIL", (f"{name}: 输出不同 rc {rca} vs {rcb}\n"
-                    f"      stage0={outa[:200]!r}\n      qlmc  ={outb[:200]!r}")
+    return judge_run(name, rca, outa, rcb, outb)
+
+
+def self_test():
+    """门禁自己也要被门禁：伪造五类差分结果，验证判定真的会红。
+
+    为什么不能只跑真夹具：真夹具全绿只证明"当前两侧一致"，不能证明
+    "不一致会被判红"。这道门禁的值全在 FAIL 分支 —— 判据写反/写空时，
+    全表和"真的没有分叉"看起来一模一样。
+    """
+    print("=== elf_diff 自测（伪造差分结果）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：{detail}")
+
+    # 运行期：一致 → PASS；stdout 或 rc 任一不同 → FAIL（两个方向都验）
+    st, _m = judge_run("a", 0, b"x\n", 0, b"x\n")
+    expect("stdout+rc 相同 → PASS", st == "PASS", st)
+    st, msg = judge_run("a", 0, b"x\n", 0, b"y\n")
+    expect("stdout 不同 → FAIL", st == "FAIL" and "输出不同" in msg, msg)
+    st, msg = judge_run("a", 0, b"x\n", 1, b"x\n")
+    expect("rc 不同 → FAIL", st == "FAIL", msg)
+    # 编译期：一侧编出一侧编不出 → FAIL；两侧都编不出 → SKIP；都编出 → 无判定
+    st, msg = judge_build("a", True, False, "", "qlmc: 未定义函数 x")
+    expect("能力分叉（qlmc 编不出）→ FAIL",
+           st == "FAIL" and "能力分叉" in msg, msg)
+    st, _m = judge_build("a", False, True, "stage0: 错", "")
+    expect("反向能力分叉 → FAIL", st == "FAIL", st)
+    st, _m = judge_build("a", False, False, "e0", "e1")
+    expect("两侧都编不出 → SKIP", st == "SKIP", st)
+    st, _m = judge_build("a", True, True, "", "")
+    expect("两侧都编出 → 交运行期判据", st is None, st)
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
 
 
 def main():
@@ -172,7 +231,12 @@ def main():
     ap.add_argument("--allow-known-red", action="store_true",
                     help="把 KNOWN_RED 里的能力缺口记为已知红、不计失败（CI 用）")
     ap.add_argument("--list", action="store_true", help="列出用例表后退出")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造五类差分结果，验证判定规则本身会红")
     a = ap.parse_args()
+
+    if a.self_test:
+        return self_test()
 
     all_cases, warns = cases()
     for w in warns:

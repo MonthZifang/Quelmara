@@ -3714,7 +3714,24 @@ status, hdrs, rest, key = handshake(sock)   # rest 被赋值后直接丢弃
   **没有判据的截断不做** —— 静默错值比"明确不支持"危险得多。
 
 
-### 7.50 🟡 部分已修（v3.97）：qlmc ELF 后端 `now_ns` 相关的两个缺陷
+### 7.50 ✅ 已修（v4.03 修缺陷 B 根因；v5.13 复核）：qlmc ELF 后端 `now_ns` 相关的两个缺陷
+
+#### 收口（v5.13 复核）
+
+- **缺陷 A**（v3.97）：`RT_CGT`/`RT_SYSCALL` 破坏 RSI/RDI —— 已修。
+- **缺陷 B**（v4.03，`9c388fd`）：`now_ns` 的 timespec buffer 原来是
+  `CALLRT RT_ALLOC` 的临时 vreg，分配器会把它和随后的 `LOAD` 结果放进同一个
+  寄存器，`[buf+8]` 读到垃圾地址。修法：`buf` 改用 `OP_ADDRV` 取**帧槽地址**
+  并 `_pin` 成变量（帧槽固定、不会被分配决策复用）。
+  commit 里当时还登记了 `b12_gcd` 一种形状仍为负数；后续 v4.287/v4.296 的
+  活跃区间修正覆盖了它。
+- **v5.13 复核**：判据修正为 `--dir tests/selfhost`（s91 在 selfhost，旧命令
+  匹配不到任何文件）；`diff_sweep s91_now_ns_heap` 四格全 OK；
+  `b12_gcd` / `b13_collatz` 用 qlmc ELF 跑重复 3 轮，耗时均为正
+  （7059ms / 135.9ms）；文档里的"1000 轮循环 + 双赋值"压力样本重复 5 次，
+  `now_ns` 差值全部单调、非负。
+
+#### 原始记录（v3.97 部分已修）
 
 **缺陷 A（已修）**：`RT_CGT` / `RT_SYSCALL` 破坏 `RSI`/`RDI`
 
@@ -3729,7 +3746,7 @@ status, hdrs, rest, key = handshake(sock)   # rest 被赋值后直接丢弃
 
 修完 A 之后，`b13_collatz` 的**主结果正确**了（`4420230631`），不再段错误。
 
-**缺陷 B（未修）**：`RT_CGT` 返回的 `timespec` 指针被后续 `LOAD` 覆盖
+**缺陷 B（v4.03 已修，见上面的收口）**：`RT_CGT` 返回的 `timespec` 指针被后续 `LOAD` 覆盖
 
 最小复现（`bg.qma`）：
 
@@ -3911,7 +3928,26 @@ $ git log -S_opt_flag_loop --oneline -- bootstrap/qlmc/qlmc.qma
 qlmc 硬编码成 **`vec[str]`**。见下一条（§7.52）。
 
 
-### 7.52 🟡 待修（v4.250 登记）：`args()` 的返回类型两侧不一致
+### 7.52 ✅ 已修（v5.13）：`args()` 的返回类型两侧不一致
+
+#### 收口（v5.13）
+
+- **返回类型**：v4.302 已按 v4.253 的实测把 qlmc 的 `ARGS_PRELUDE` /
+  `ARGS_PRELUDE_ELF` 都改成 `-> []str`（`return out[0..len(out)]`），
+  `_ty_of_expr` / `_ty_annot_actual` 的 `args` 特判返回 `TY_SLICE + TY_STR`。
+  越界消息两侧实测都是 `quelmara: index out of bounds (fail-fast)`。
+- **`arg(i)`**：v5.13 补齐 qlmc 侧的内建（此前只有 stage-0 有，t29 在 qlmc
+  侧直接"未定义函数 arg"）。做法与 `args()` 同源：预置 `_qlm_arg_impl(i)`
+  = `let a = <args impl>(); return a[i]`，`_lower_builtin` 只发一次普通调用
+  （`_lower_builtin` 贴着 416 槽上限，不内联）；`_toks_use_args` 的注入开关
+  同时认 `args` / `arg`。
+- **门禁**：`tests/qlmc_test.py` 新增 args 段（带 `alpha beta` 两侧各跑一次，
+  逐字节比 `2\nalpha\nbeta\n` 的 stdout）；D03 的判据
+  `diff_sweep.py --dir tests --only args` 四格全 OK（t29 + t200）。
+- **复核**：`python3 tools/dev/diff_sweep.py --dir tests --only args
+  --qlmc build/qlmc.exe` → 8 格 ok / 0 分叉；`arg(99)` 两侧同文 fail-fast。
+
+#### 原始登记（v4.250）
 
 | 后端 | `args()` 返回 | 依据 |
 |---|---|---|
@@ -3969,10 +4005,9 @@ wine build/bootstrap/stage2.exe build <同一文件> --target elf -o /tmp/b
    stage-0 的 `args()` 返回的同样是切片（不可增长），所以**两侧口径仍然一致**；
    但需要确认有没有现有夹具对 `args()` 返值做 `push`（实测 t29/t200/s52 都没有）。
 
-**仍未做**：3 处改动牵涉 PE/ELF 两套预置 + `_lower_builtin`，属"两侧一起改"
-的类型收敛，值得单独一版 + 全门禁，不宜夹在别的改动里。
-修的方向**应当是把 qlmc 改成 slice**（native 是差分基准），
-而不是反过来改 native。
+**v5.13 已做**：按上面的方向把 qlmc 改成 slice（v4.302 落地返回类型，
+v5.13 补 `arg(i)`），PE/ELF 两套预置 + `_lower_builtin` 一起改，
+并加了 `tests/qlmc_test.py` 的 args 门禁。
 
 ### 7.53 ✅ 已修（v4.250）：IAT 名字表少一项，ws2_32 整组错位
 
@@ -4413,7 +4448,26 @@ qlmc    → PE : 45 20 30 10 0 7   rc=0
 在 PE 后端上从来没有过任何夹具**。§7.58 提的那条"扫 `tests/selfhost/*.qma`
 检查是否都进 `CASES`"的门禁仍然**尚未实现**。
 
-### 7.60 🟡 待修（v4.256 登记）：两侧**都拒**合法的 `INT64_MIN` 十进制写法
+### 7.60 ✅ 已定档（v5.13，显式契约）：两侧**都拒**合法的 `INT64_MIN` 十进制写法
+
+#### 处置（v5.13：明确契约，不是"漏改"）
+
+- **契约**：`to_int` 的接受区间是 `[-2^63 + 1, 2^63 - 1]`。
+  `"-9223372036854775808"`（INT64_MIN 的合法十进制写法）两侧**显式拒绝**，
+  rc=1，正文逐字相同：`quelmara: str.to_int() invalid decimal input (fail-fast)`。
+  边界内的 `-9223372036854775807` 正常解析（实测两侧一致）。
+- **为什么选契约而不是本版修**：正确接受它要把累加改成**无符号幅度**、
+  上限按 `neg` 取 `INT64_MAX`/`2^63`、溢出判据改成无符号比较 —— 两侧同版
+  改，且 qlmc 侧的检查是手写机器码（`_gen_str_to_int`），风险高于收益。
+  这条在 v4.256 补回绕检查后就已"两侧同口径"，本版把它从"待修"改成
+  **有判据的显式限制**，避免它继续以"隐含缺陷"存在。
+- **门禁**：`tests/qlmc_test.py` 新增 to_int 边界段 —— 同一程序先打印
+  INT64_MIN+1、再解析 INT64_MIN；两侧 stdout/rc/stderr 逐字节比对。
+  任何单侧修复（只让一侧接受）都会立刻红。
+- **解除条件**：哪一版真把两侧改成接受 INT64_MIN，就同步改这条契约与
+  门禁（判据换成"打印 INT64_MIN 成功"）。
+
+#### 原始登记（v4.256）
 
 `"-9223372036854775808"` 是 int64 最小值的合法十进制写法（C 的 `strtoll`
 接受它）。当前行为：
@@ -4577,7 +4631,25 @@ b52_io_scan b61_cache_scan b79_binary_tree b87_memcopy_big`，同窗口改前/�
 另见 `04-compiler.md §10.4`（SIB.index 的 REX.X 助手不发射 → r8 当 index 会被
 静默当成 rax）。
 
-### 7.63 🟡 新发现（v4.305）：**顶层函数重复定义**两侧不一致
+### 7.63 ✅ 已修（v5.13）：**顶层函数重复定义**两侧不一致
+
+#### 收口（v5.13）
+
+- **stage-0 补齐检查**：`Parser.parse_program` 在返回前按模块内函数名查重，
+  重复即 `SyntaxError("line N: 函数重复定义 name")`（rc=1）。之前各处的
+  `{f["name"]: f}` 表是后写覆盖、运行时查找又可能命中先登记的那份 ——
+  "跑的是哪一份"取决于具体路径，正是最难查的静默错编。
+- **qlmc 诊断对齐**：原 `_fail(...)` 走 `qlmc: line N:` 前缀，去掉 CLI 前缀后
+  仍与 stage-0 不同；改成 v5.9 的 `_err_line` 出口（`error: line N: ...`），
+  两侧正文逐字相同。行号取函数名 token 行（与 stage-0 的 `fn` 行一致）。
+- **夹具与登记**：`tests/bad/dup_fn.qma` 进 `tests/qlmc_test.py` 的
+  `NEGATIVE_BOTH_SIDES`，判据是 stage-0 rc=1 / qlmc rc=2 且正文
+  `line 8: 函数重复定义 f` 逐字节相同。`check_bad.py` 的 17 条"两侧同文"
+  棘轮从此覆盖它。
+- **复核**：`python3 tools/dev/check_bad.py` PASS（85 个负向用例）；
+  `python3 tests/qlmc_test.py` 的负向段两侧同文。
+
+#### 原始记录（v4.305）
 
 v4.305 实现空闲链时，上一个 agent 在 `qlmc.qma` 里留下了一个**重复的
 `_test_rr`**（`_gen_alloc` 旁边又写了一份，与 5314 行那份逐字节相同）。
@@ -4601,9 +4673,10 @@ fn main() { print(f()) }        // stage-0: 111 / qlmc: 编译期错误 rc=2
 才在**编译期**炸。v4.305 就是这样才发现的（`bootstrap --strict` 的 `[1]` 红）。
 
 **判定**：**qlmc 的行为是对的**（重复定义是源码错误），stage-0 的宽容是缺陷。
-本版只**删掉重复定义**，不修 stage-0（属 stage-0 侧的诊断收口，独立任务）。
-在修好之前：**不能拿 stage-0 的"编过"当源码合法的证据** —— 自举链路必须跑
-`bootstrap --strict`（它用 qlmc 编自己，是唯一能抓到重复定义的门禁）。
+v4.305 只**删掉重复定义**、没修 stage-0（属 stage-0 侧的诊断收口，独立任务）；
+**v5.13 已按上面的收口补齐两侧**，不再需要"不能拿 stage-0 的编过当证据"的
+免责说明 —— 但自举链路仍应跑 `bootstrap --strict`（它用 qlmc 编自己，能抓到
+跨模块/模板展开层面的重名）。
 
 ### 7.64 🟡 新发现（v4.307）：**vreg 编号位移可能触发既有 f64 潜伏缺陷**
 
@@ -4924,7 +4997,26 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
-### 7.69 🟡 新发现（v5.3 epoll 验收登记，本版不修）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+### 7.69 ✅ 已修（v5.13）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
+
+#### 收口（v5.13）
+
+- **根因**：`_block()` 对空 `{}` 返回 `head = -1`，`_fn()` 原样填进
+  `Fn.body`，与 `@ffi` 声明共用"没有体"的哨兵。
+- **修法**（按下面"修复方向"第 1 条）：`_fn()` 在非 @ffi 的函数上解析完
+  块后，若 `body < 0` 就补一条 `S_NOP` 节点（新增 `const S_NOP = 27`，
+  `_lower_stmt` 直接 `return`，不发指令）。`body` 从此永远指向真实节点，
+  与 `ffi_idx >= 0` 的声明彻底分开；调用点 `body < 0` 分支只剩真正的
+  @ffi。
+- **门禁**：
+  - 新夹具 `tests/selfhost/s104_empty_body.qma` 进 `tests/qlmc_test.py`
+    的 `CASES`（PE 四格 stdout/rc 逐字节，旧编译器在第一次调用即
+    page fault rc=5）；
+  - `tests/qlmc_test.py` 新增静态 IR 段：`irdump ... main --target win`
+    必须含 1 条 `CALL`、`CALLIAT` 计数为 0。
+- **复核**：`wine build/qlmc.exe irdump tests/selfhost/s104_empty_body.qma
+  main --target win` → `CALL dst=1 imm=0`（修前 `CALLIAT ... imm=37(select)`）；
+  自举不动点 md5 `d9436d89…`（stage2 == stage3）。
 
 #### 现象
 
@@ -4956,23 +5048,22 @@ wine build/qlmc.exe build /tmp/empty_body.qma --target elf -o /tmp/empty_body.el
 # （旧编译器同一条路径报 槽 35 = DeleteFileA）
 ```
 
-#### 本版不修的理由与影响面
+#### v5.3 当时的处置（历史）
 
-这是**独立缺陷**，与 v5.3 epoll / reactor 无关；按验收约定不在本版修。
+这是**独立缺陷**，与 v5.3 epoll / reactor 无关；当时按验收约定不在本版修。
 `std/net/reactor_linux.qma` 的空回调只作为**函数值**传参（`net_serve` 里
 按 `on_data == 0` 判空），不会直接调用空体函数，所以本版交付不受影响。
 但用户代码直接调用 `fn f() {}` 会静默编出错误的 PE，属于应尽快单独
 修的高危语言层缺口。
 
-#### 修复方向（下一版单独做）
+#### 修复方向（v5.13 已按第 1 条实现）
 
-1. 让空块在 AST 里有一个真实节点（例如 `S_BLOCK` 空链），而不是 `-1`；
-   或把 `@ffi` 声明与"空体"用**独立字段**区分，绝不共用 `body < 0`；
-2. 调用点对"有声明但无体且非 @ffi"的函数显式报错（`_die(2)`），
-   不要落到 `I_USER + nlocals`；
-3. 加一条门禁：`fn f() {}` 直接调用必须在 PE / ELF 两侧都编译期拒绝，
-   或至少不在 `irdump` 里出现 `CALLIAT`。当前 `check_builtin_arity`
-   看不到它（它不是内建）。
+1. ~~让空块在 AST 里有一个真实节点~~ **已做**：空块补 `S_NOP`，`body`
+   不再是 `-1`；`@ffi` 声明仍用 `ffi_idx >= 0`，两条路径不共用哨兵。
+2. ~~调用点对"有声明但无体且非 @ffi"显式报错~~ **不需要**：修好后这种
+   状态在 AST 上不可表达，调用点 `body < 0` 只剩真 @ffi。
+3. ~~加门禁~~ **已做**：`s104_empty_body.qma` 进 CASES + qlmc_test 的
+   静态 IR 段断言 `CALL` 且 `CALLIAT`=0。
 
 ### 7.70 ✅ 已修（v5.9）：`_ty_of_expr` 的五类漏项
 

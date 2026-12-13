@@ -39,6 +39,7 @@ v5.6 之前这里**只跑 stage-0**，所以它证明的其实是"stage-0 拒绝
     python tools/dev/check_bad.py            # 全量扫描（两侧）
     python tools/dev/check_bad.py --verbose  # 打印每个用例的失败信息首行
     python tools/dev/check_bad.py --jobs 8   # 并行（默认按 CPU 数）
+    python tools/dev/check_bad.py --self-test     # 伪造九类回归，验证判定规则会红
     python tools/dev/check_bad.py --stage0-only   # 只跑 stage-0（v5.6 之前的行为）
 
 退出码：0 = 全部不变量成立；1 = 有违例（逐条列出）。
@@ -165,33 +166,18 @@ def probe(item):
     return nm, rel, rc0, msg0, rc1, msg1
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--verbose", action="store_true")
-    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
-    ap.add_argument("--stage0-only", action="store_true",
-                    help="只跑 stage-0（v5.6 之前的旧行为，不做两侧判据）")
-    args = ap.parse_args()
+def judge(results, both_sides, single_side_known, stage0_only=False):
+    """按三条不变量判定扫描结果（v5.6 起抽成纯函数，供 `--self-test` 用）。
 
-    items = collect()
-    both_sides = load_both_sides()
-    print(f"扫描 {len(items)} 个负向用例（tests/bad/）…")
-    with ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        results = list(ex.map(probe, items))
-
-    if args.verbose:
-        for nm, rel, rc0, msg0, rc1, msg1 in results:
-            flag = "编过了!!" if rc0 == 0 else "ok"
-            print(f"  [{flag:8}] {nm:32} s0={rc0} {msg0[:60]}")
-            if rc1 is not None:
-                print(f"  [{'':8}] {'':32} q ={rc1} {msg1[:60]}")
-
+    判定只吃 `probe()` 的结果元组，不碰编译器、不碰文件 —— 这样自测可以
+    构造任意"假想回归"直接喂进来，验证每一条规则**真的会红**。
+    """
     stale0 = [(nm, msg0, msg1) for nm, rel, rc0, msg0, rc1, msg1 in results
               if rc0 == 0 and rc1 is not None and rc1 == 0]
     broken = [(nm, msg0) for nm, rel, rc0, msg0, rc1, msg1 in results
               if rc0 == "TIMEOUT" or rc1 == "TIMEOUT"]
 
-    two_sided = not args.stage0_only and all(r[4] is not None for r in results)
+    two_sided = not stage0_only and all(r[4] is not None for r in results)
     unreg, undeclared, stale_decl, stale_reg = [], [], [], []
     if two_sided:
         for nm, rel, rc0, msg0, rc1, msg1 in results:
@@ -208,14 +194,14 @@ def main():
             elif rej0 != rej1:
                 # (2) 单侧拒绝：必须显式声明
                 side = "stage0" if rej0 else "qlmc"
-                got = SINGLE_SIDE_KNOWN.get(rel)
+                got = single_side_known.get(rel)
                 if got is None:
                     undeclared.append((rel, side, msg0 if rej0 else msg1))
                 elif got[0] != side:
                     stale_decl.append((rel, got[0], side))
     # (3) 棘轮：声明了却已经不成立
     seen = {rel for _, rel, *_ in results}
-    for rel, (side, _why) in SINGLE_SIDE_KNOWN.items():
+    for rel, (side, _why) in single_side_known.items():
         if rel not in seen:
             stale_decl.append((rel, side, "MISSING"))
             continue
@@ -231,6 +217,129 @@ def main():
     for rel in both_sides:
         if rel not in seen:
             stale_reg.append((rel, "MISSING", ""))
+
+    return {"stale0": stale0, "broken": broken, "unreg": unreg,
+            "undeclared": undeclared, "stale_decl": stale_decl,
+            "stale_reg": stale_reg, "two_sided": two_sided}
+
+
+def self_test():
+    """门禁自己也要被门禁：伪造九类回归，每条都必须在对应规则上判红。
+
+    为什么自测必须走 `judge()` 而不是跑真编译器：真编译器只能证明"当前
+    仓库绿"，不能证明"规则本身会红"。门禁最危险的失效是**判据写反/写空**
+    —— 那时全仓永远绿，和"真的没有违例"看起来一模一样。
+    """
+    print("=== check_bad 自测（伪造负向用例判定）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：{detail}")
+
+    def row(rel, rc0, msg0, rc1, msg1):
+        return ("x", rel, rc0, msg0, rc1, msg1)
+
+    # (1) 两侧都拒绝 + 正文逐字相同 + 未登记 -> 必须红（unreg）
+    o = judge([row("tests/bad/a.qma", 1, "缺分号", 2, "缺分号")], {}, {})
+    expect("两侧同文未登记 -> unreg 红", len(o["unreg"]) == 1, o)
+
+    # (1) 同上但已登记 -> 绿
+    o = judge([row("tests/bad/a.qma", 1, "缺分号", 2, "缺分号")],
+              {"tests/bad/a.qma": "a"}, {})
+    expect("两侧同文已登记 -> 不红", not o["unreg"] and not o["stale_reg"], o)
+
+    # (1b) 已登记但正文已经不一致 -> 棘轮红（stale_reg）
+    o = judge([row("tests/bad/a.qma", 1, "缺分号", 2, "别的诊断")],
+              {"tests/bad/a.qma": "a"}, {})
+    expect("登记后正文分叉 -> stale_reg 红", len(o["stale_reg"]) == 1, o)
+
+    # (2) 只有 stage-0 拒绝 + 未声明 -> 必须红（undeclared）
+    o = judge([row("tests/bad/b.qma", 1, "只有 s0 拒", 0, "")], {}, {})
+    expect("单侧拒绝未声明 -> undeclared 红", len(o["undeclared"]) == 1, o)
+
+    # (2) 只有 qlmc 拒绝 + 未声明 -> 也必须红（方向相反也抓）
+    o = judge([row("tests/bad/c.qma", 0, "", 2, "只有 qlmc 拒")], {}, {})
+    expect("反向单侧拒绝未声明 -> undeclared 红", len(o["undeclared"]) == 1, o)
+
+    # (2b) 声明了 stage0，实际是 qlmc -> 声明过期（stale_decl）
+    o = judge([row("tests/bad/b.qma", 0, "", 2, "只有 qlmc 拒")], {},
+              {"tests/bad/b.qma": ("stage0", "理由")})
+    expect("声明侧写错 -> stale_decl 红", len(o["stale_decl"]) == 1, o)
+
+    # (3) 声明了单侧，但两侧已经都拒绝 -> 棘轮红
+    o = judge([row("tests/bad/b.qma", 1, "同文", 2, "同文")], {},
+              {"tests/bad/b.qma": ("stage0", "理由")})
+    expect("声明已不成立(BOTH_REJECT) -> stale_decl 红",
+           any(x[2] == "BOTH_REJECT" for x in o["stale_decl"]), o)
+
+    # (3) 声明了单侧，但夹具已经不存在 -> 棘轮红（MISSING）
+    o = judge([], {}, {"tests/bad/gone.qma": ("stage0", "理由")})
+    expect("声明条目对应夹具消失 -> stale_decl 红",
+           any(x[2] == "MISSING" for x in o["stale_decl"]), o)
+
+    # (3) 登记了两侧同文，但夹具消失 -> 棘轮红（stale_reg MISSING）
+    o = judge([], {"tests/bad/gone.qma": "gone"}, {})
+    expect("登记条目对应夹具消失 -> stale_reg 红",
+           any(x[1] == "MISSING" for x in o["stale_reg"]), o)
+
+    # 两侧都能编过 -> 失效样本，必须红（stale0）
+    o = judge([row("tests/bad/d.qma", 0, "", 0, "")], {}, {})
+    expect("两侧都能编过 -> stale0 红", len(o["stale0"]) == 1, o)
+
+    # 超时 -> 必须红（broken），不能被当成"编不过"放过
+    o = judge([row("tests/bad/e.qma", "TIMEOUT", "超时", 2, "")], {}, {})
+    expect("编译超时 -> broken 红", len(o["broken"]) == 1, o)
+
+    # 干净输入 -> 全绿
+    o = judge([row("tests/bad/f.qma", 1, "错", 2, "错"),
+               row("tests/bad/g.qma", 1, "只 s0", 0, "")],
+              {"tests/bad/f.qma": "f"},
+              {"tests/bad/g.qma": ("stage0", "理由")})
+    expect("干净输入 -> 不红",
+           not any(o[k] for k in ("stale0", "broken", "unreg", "undeclared",
+                                  "stale_decl", "stale_reg")), o)
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    ap.add_argument("--stage0-only", action="store_true",
+                    help="只跑 stage-0（v5.6 之前的旧行为，不做两侧判据）")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造九类负向用例回归，验证判定规则本身会红")
+    args = ap.parse_args()
+
+    if args.self_test:
+        return self_test()
+
+    items = collect()
+    both_sides = load_both_sides()
+    print(f"扫描 {len(items)} 个负向用例（tests/bad/）…")
+    with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        results = list(ex.map(probe, items))
+
+    if args.verbose:
+        for nm, rel, rc0, msg0, rc1, msg1 in results:
+            flag = "编过了!!" if rc0 == 0 else "ok"
+            print(f"  [{flag:8}] {nm:32} s0={rc0} {msg0[:60]}")
+            if rc1 is not None:
+                print(f"  [{'':8}] {'':32} q ={rc1} {msg1[:60]}")
+
+    out = judge(results, both_sides, SINGLE_SIDE_KNOWN, args.stage0_only)
+    stale0, broken = out["stale0"], out["broken"]
+    unreg, undeclared = out["unreg"], out["undeclared"]
+    stale_decl, stale_reg = out["stale_decl"], out["stale_reg"]
+    two_sided = out["two_sided"]
 
     print("-" * 56)
     rc = 0
