@@ -23828,21 +23828,13 @@ fn _bi_wall_ms(fc: FnCtx) -> int {
 /// PE 侧沿用原来的 `_bi_read_text`（CreateFileA / GetFileSize / ReadFile /
 /// CloseHandle，v3.48 写的，一行不动）。
 ///
-/// **ELF 侧本版未实现，且是显式的**。原因说清楚：
-/// `read_text` 要把"不定长内容"变成 `str`，而 qlmc 的 **vec 全部在 AST
-/// 层展开** —— IR 里根本没有 `vec_new` / `vec_push` / `vec_get` 这类
-/// opcode（实测：91 个 OP_ 常量里与 vec 相关的只有 `OP_JCMPVLEN`）。
-/// 也就是说 lowering 阶段拿不到可增长的缓冲。
+/// **ELF 侧**（v4.233 起）：`openat` / `lseek` / 循环 `read` / `close`。
+/// v4.297 起改成"先 lseek 量大小、按大小分配、循环 read 到 EOF"，与 PE 侧
+/// 同语义：**没有固定上限，也不会静默截断**（旧版是固定 4 MiB 缓冲 + 单次
+/// `read`，>4 MiB 静默截断 —— 收 07-gaps §4.3）。不可 seek 的输入 fail-fast。
 ///
-/// 硬要现在做，只有两条路，都不该仓促选：
-///   ① 两趟 `read`：第一趟读到 EOF 只累计长度（丢掉内容），第二趟重读
-///      并直接写进按总长分配的缓冲 —— 对**不可 seek 的输入**（管道）
-///      不成立，而 `read_text` 的路径参数可能是 `/dev/stdin`；
-///   ② 让 IR 认识 vec —— 那是给后端加一族 opcode + 分配器支持，
-///      属于「第二阶段：编译器架构」的活，不该顺路塞进来。
-///
-/// 所以本版**明确 fail-fast**，而不是产出一个会崩或会截断的可执行文件。
-/// 下一版要么做成①（并在文档里写明不支持管道），要么先补 vec 的 IR。
+/// 为什么不再走"给 IR 加 vec 一族 opcode"那条路：`lseek` 就能拿到文件长度，
+/// 一次精确分配 + 循环 read 已经足够；vec 那一套是第二阶段的事。
 fn _bi_read_text_dispatch(fc: FnCtx, pv0: int) -> int {
     if _cur_target() != 1 {
         return _bi_read_text(fc, pv0)
@@ -23850,50 +23842,60 @@ fn _bi_read_text_dispatch(fc: FnCtx, pv0: int) -> int {
     return _bi_read_text_elf(fc, pv0)
 }
 
-/// `read_text(path) -> str` 的 ELF 实现：`openat` / `read` / `close`（裸 syscall）。
+/// `read_text(path) -> str` 的 ELF 实现：`openat` / `lseek` / 循环 `read` / `close`。
 ///
-/// 常量（x86-64 Linux）：openat = 257、read = 0、close = 3；
-/// AT_FDCWD = -100、O_RDONLY = 0。
+/// 常量（x86-64 Linux）：openat = 257、lseek = 8、read = 0、close = 3；
+/// AT_FDCWD = -100、SEEK_SET = 0、SEEK_END = 2。
 ///
-/// **缓冲策略与 stage-0 完全一致**：固定 1 MiB，**单次 `read`**。
-/// v4.233 曾以为这里必须"两趟扫描"（先量长度再读）或给 IR 加 vec 一族
-/// opcode，其实不必 —— stage-0 的 POSIX 分支从 v3.x 起就是固定缓冲单次读，
-/// 语义上限是 **1 MiB**，超过部分被截断（见 `docs/07-gaps.md` §4.3）。
-/// 统一核心要的是"两侧行为一样"，所以这里**照抄 stage-0 的口径**，
-/// 而不是顺手做成更好的（那会让差分测试在 >1 MiB 的文件上分叉）。
+/// **v4.297（收 07-gaps §4.3）：不再用固定 4 MiB 缓冲。**
 ///
-/// 缓冲布局与 PE 侧一致：`[len:8][bytes][NUL]`，返回值是**数据指针**
-/// （即 `buf + 8`），所以 `OP_LEN` 读 `[p - 8]` 正好拿到长度。
+/// 旧实现是 `alloc(4 MiB+9)` + **单次 `read`**：超过 4 MiB 的部分**静默截断**
+/// （rc=0、stderr 空、无诊断）。而 4 MiB 不是 Linux 的上限 —— 是实现里写死的
+/// 缓冲。PE 侧一直是 `GetFileSize` + 按大小分配 + `ReadFile`（无上限），
+/// 于是同一份源码在 PE 上读得到、在 ELF 上被悄悄截短（v4.242 那次
+/// `lexdiff` 的 `exit`→`exi` 就是这么来的）。
+///
+/// 现在改成与 PE 同语义的"读整个文件"：
+///   `openat` → `lseek(SEEK_END)` 量大小 → `lseek(SEEK_SET)` 回卷
+///   → `alloc(size+9)` → **while total<size: read(fd, dp+total, size-total)**
+///   → 长度头 / NUL → `close`。
+///
+/// 循环是必需的，不是保险：`read` 对普通文件也允许短读（信号、/proc 等），
+/// 单次 read 不保证读满；循环到 EOF 才与文件大小无关。
+///
+/// **不可 seek 的输入**（管道 / `/dev/stdin`）：`lseek` 返回负 errno →
+/// fail-fast（`exit 1`）。与 stage-0 同口径：宁可明确失败，也不产出截断数据。
 fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     // openat(AT_FDCWD, path, O_RDONLY, 0)
-    let cwd = _const_v(fc, 0 - 100)
-    let ronly = _const_v(fc, 0)
-    let z1 = _const_v(fc, 0)
-    let fd = _elf_syscall(fc, 257, cwd, pv0, ronly, z1)
-    // 打不开 → fail-fast（读不到文件是调用方的 bug，不是可恢复结果）
+    let fd0 = _elf_syscall(fc, 257, _const_v(fc, 0 - 100), pv0,
+                           _const_v(fc, 0), _const_v(fc, 0))
+    let fdp = _pin(fc, fd0)
     let lfail = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
     let zc = _const_v(fc, 0)
-    _ir_emit(fc, OP_JCMP, 0x8D, fd, zc, lok)      // fd >= 0 → 正常
+    _ir_emit(fc, OP_JCMP, 0x8D, fdp, zc, lok)      // fd >= 0 → 正常
     _ir_emit(fc, OP_JMP, 0, 0, 0, lfail)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
     _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
-    // buf = alloc(4 MiB + 9)；数据从 buf + 8 开始
-    //
-    // v4.242：1 MiB → **4 MiB**。`read_text` 的固定缓冲上限（07-gaps §4.3）
-    // 第一次真正咬人：v4.242 给 `bootstrap/qlmc/qlmc.qma` 加了 125 行后，
-    // 文件从 1048576 以下涨到 **1048907 字节 —— 超出 331 字节**。
-    //
-    // 症状极其隐蔽：`qlm_lex`（lexdiff 的对拍工具）用 `read_text` 读源码，
-    // 读到 1 MiB 处就 EOF。而截断点正好落在 `exit(2)` 中间 ——
-    // 于是 token 流末尾是 `NAME|exi` 而不是 `NAME|exit`，差分报
-    // "want 'NAME|exit' got 'NAME|exi'"。
-    //
-    // 更麻烦的是**编译器本身完全正常**（qlmc 自举、差分、不动点全过），
-    // 只有这一个诊断工具红 —— 很容易被误判成"工具的问题"而放过。
-    let nbytes = _const_v(fc, 4194313)            // 4194304 + 9
-    _ir_emit(fc, OP_ARG, 0, nbytes, 0, 0)
+    // size = lseek(fd, 0, SEEK_END)
+    let two = _const_v(fc, 2)
+    let sz0 = _elf_syscall(fc, 8, fdp, _const_v(fc, 0), two, _const_v(fc, 0))
+    let sz = _pin(fc, sz0)
+    // 不可 seek（管道 / /dev/stdin）→ fail-fast（以前是"前 4 MiB 静默截断"）
+    let lok2 = _newlab(fc.labs)
+    let z2 = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, sz, z2, lok2)       // size >= 0 → 正常
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok2)
+    // lseek(fd, 0, SEEK_SET) 回卷到文件头
+    _elf_syscall(fc, 8, fdp, _const_v(fc, 0), _const_v(fc, 0), _const_v(fc, 0))
+    // buf = alloc(size + 9)；数据从 buf + 8 开始
+    let nine = _const_v(fc, 9)
+    let nsz = _vnew(fc)
+    fc.vty.set(nsz, TY_INT)
+    _ir_emit(fc, OP_ADD, nsz, sz, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, nsz, 0, 0)
     let buf = _vnew(fc)
     fc.vty.set(buf, TY_INT)
     _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
@@ -23903,27 +23905,34 @@ fn _bi_read_text_elf(fc: FnCtx, pv0: int) -> int {
     fc.vty.set(dp, TY_INT)
     _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
     let dpp = _pin(fc, dp)
-    // read(fd, dp, 4 MiB)
-    let ncap = _const_v(fc, 4194304)
-    let got = _elf_syscall(fc, 0, fd, dpp, ncap, _const_v(fc, 0))
-    // 读失败 → fail-fast
-    let lf2 = _newlab(fc.labs)
-    let lo2 = _newlab(fc.labs)
-    let z2 = _const_v(fc, 0)
-    _ir_emit(fc, OP_JCMP, 0x8D, got, z2, lo2)     // got >= 0 → 正常
-    _ir_emit(fc, OP_JMP, 0, 0, 0, lf2)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lf2)
-    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0)
-    _ir_emit(fc, OP_LAB, 0, 0, 0, lo2)
+    // total = 0；while total < size { got = read(...); got <= 0 → fail; total += got }
+    let total = _pin(fc, _const_v(fc, 0))
+    let ltop = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_JCMP, 0x8D, total, sz, ldone)   // total >= size → 完成
+    let cur = _vnew(fc)
+    fc.vty.set(cur, TY_INT)
+    _ir_emit(fc, OP_ADD, cur, dpp, total, 0)        // 目标 = dp + total
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_SUB, rem, sz, total, 0)         // 剩余 = size - total
+    let got = _elf_syscall(fc, 0, fdp, cur, rem, _const_v(fc, 0))
+    let lgot = _newlab(fc.labs)
+    let z3 = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8F, got, z3, lgot)      // got > 0 → 继续
+    _ir_emit(fc, OP_EXIT, 0, _const_v(fc, 1), 0, 0) // got <= 0：短读/EOF/错 → fail-fast
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lgot)
+    _ir_emit(fc, OP_ADD, total, total, got, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
     // close(fd)
-    _elf_syscall(fc, 3, fd, _const_v(fc, 0), _const_v(fc, 0),
-                 _const_v(fc, 0))
+    _elf_syscall(fc, 3, fdp, _const_v(fc, 0), _const_v(fc, 0), _const_v(fc, 0))
     // 长度头 + 末尾 NUL
-    let gotp = _pin(fc, got)
-    _ir_emit(fc, OP_STORE, 0, bufp, gotp, 8)
+    _ir_emit(fc, OP_STORE, 0, bufp, total, 8)
     let endp = _vnew(fc)
     fc.vty.set(endp, TY_INT)
-    _ir_emit(fc, OP_ADD, endp, dpp, gotp, 0)
+    _ir_emit(fc, OP_ADD, endp, dpp, total, 0)
     let zz = _const_v(fc, 0)
     _ir_emit(fc, OP_STORE8, 0, endp, zz, 0)
     let out = _vnew(fc)

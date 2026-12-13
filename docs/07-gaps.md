@@ -678,7 +678,39 @@ result[int,str] → __res_int_str{Ok(value: int), Err(error: str)}
 **`spawn`/`parfor` 保持 `0x511` 不动**：它们靠 `wait4` 回收、有 join 语义，
 而 `wait4` 在真线程上返回 `ECHILD`——不能一并改。
 
-### 4.3 🟡 `read_text` 的固定缓冲上限：1 MiB → **4 MiB**（v4.242）
+### 4.3 ✅ 已修（v4.297）：`read_text` 的固定缓冲上限（历史：1 MiB → 4 MiB）
+
+**✅ v4.297 收口**：两侧编译器（stage-0 的 `__read_text` POSIX 分支 / qlmc 的
+`_bi_read_text_elf`）都改成 `lseek(SEEK_END)` 量文件大小 → 按大小分配 →
+**循环 `read` 到 EOF**。`read_text` 从此**没有固定上限**（只受堆：qlmc 默认
+256 MB、stage-0 默认 512 MB），PE/ELF 两个后端语义一致。**不可 seek 的输入**
+（管道 / `/dev/stdin`）改为**明确 fail-fast**（rc=1），不再静默截断。
+差分夹具 `tests/selfhost/s96_read_text_big.qma`（自包含：程序内倍增造
+1 MiB+10 / **5 MiB+10** 两档，write_text → read_text → 校验旧 4 MiB 墙两侧
+字节 → 清理），注册进 `CASES`，自动进 `elf_diff`（PE + ELF 都跑）。
+
+**根因判定（v4.297 实测）**：4 MiB **不是** Linux/平台 API 的上限 —— `read(2)`
+对普通文件没有这个限制，是实现里写死的缓冲 + 单次 read；PE 侧一直是
+`GetFileSize` + 按大小分配 + `ReadFile`（无上限）。所以这是**后端读取策略
+分叉**（PE 按大小 vs ELF 固定缓冲），不是平台能力限制。修复前实测的
+**四格矩阵**（探针只打 `len(read_text(file))`）：
+
+| 文件大小 | stage-0 PE | stage-0 ELF | qlmc PE | qlmc ELF |
+|---|---|---|---|---|
+| 4,194,304（4 MiB） | 4194304 | 4194304 | 4194304 | 4194304 |
+| 4,194,314（4M+10） | 4194314 | **4194304** ❌ | 4194314 | **4194304** ❌ |
+| 5,242,890（5M+10） | 5242890 | **4194304** ❌ | 5242890 | **4194304** ❌ |
+| 8,388,611 / 32 MiB / 64 MiB | 精确 | **4194304** ❌ | 精确 | **4194304** ❌ |
+
+（阈值**恰好 4,194,304 字节**；>4 MiB 时 ELF 两侧 rc=0、stderr 0 字节、
+无任何诊断，读回的是文件前 4 MiB 的合法前缀。）
+
+**风险方向值得记住**：这属于"在 Windows 上跑得通、在 Linux 上悄悄出错"——
+比反过来更危险。v4.242 的 `lexdiff`（`exit` 截成 `exi`）和 **qlmc ELF 读自己
+源码**（`_read_text` helper）都走这条路径；源码一旦涨过上限，编译器本身不会
+报错，只会基于被截短的文件工作。
+
+---
 
 `read_text(path)` 的缓冲在 **ELF 侧**是**固定 4 MiB、单次 `read`**，超过部分
 被静默截断、不报错。
