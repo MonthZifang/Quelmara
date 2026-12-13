@@ -2,8 +2,15 @@
 """qlmc_test.py —— stage-1 编译器（`bootstrap/qlmc/qlmc.qma`）的差分回归
 
 做法：同一份源码**分别**用 stage-0（`tools/stage0/qlm_cli.py`）和 qlmc 编译，
-跑两个 exe，比较 stdout 与退出码**逐字节相同**。这是唯一有说服力的判据——
-"能编出一个 exe"很容易，"和既有编译器行为一致"才是真的对。
+跑两个 exe，比较 **stdout + 退出码 + stderr（归一化后）**。这是唯一有说服力的
+判据——"能编出一个 exe"很容易，"和既有编译器行为一致"才是真的对。
+
+**v4.300：加入 stderr 诊断判据**（v4.299 审计发现的结构性盲区：所有差分门禁
+只比 stdout+rc，5 条诊断分叉一直在门禁里但看不见）。比较分三步：
+① 原始字节全等 → ② 归一化后全等（规则集中在 `tests/qlm_diag_norm.py`：
+路径 / 十六进制 / 十进制数 / wine 噪声行）→ ③ 仍不等则查 `KNOWN_DIAG_DIFF`。
+**平台差异不进这个判据**；`KNOWN_DIAG_DIFF` 只登记"确实是两个编译器的行为分叉、
+但本版不修"的条目，且是**棘轮**（不再分叉就必须删条目，否则门禁报红）。
 
 覆盖的用例都只用子集 S1（见 `docs/05-toolchain.md` §1.11）：
   examples/fib.qma            递归 + if + 比较
@@ -28,9 +35,22 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
 
+# v4.300：诊断归一化（路径/hex/十进制/wine 噪声）+ 比较。规则集中在
+# `tests/qlm_diag_norm.py`，门禁与审计脚本共用同一份实现。
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from qlm_diag_norm import compare_diag, normalize_diag  # noqa: E402
+
 # Linux 上跑 qlmc 产出的 PE **必须显式走 wine**：binfmt_misc 的 `MZ`
 # handler 会把 argv[0] 重复塞进去，qlmc 于是把 `build` 当成源文件名，
 # 报"打不开源文件 build"（v3.63 实测，与 tools/dev/qlmc_coverage.py 同因）。
+# v4.300：stderr 判据的测试运行环境。
+# wine 的调试诊断（`err:winediag:` / `wine:` / XDG_RUNTIME_DIR 噪声）会写进
+# 子进程 stderr，且**两侧线程号不同**——那不是被测程序的输出。显式关掉
+# （与 `qlmc_coverage.py` / `elf_diff.py` 同口径），再由 `qlm_diag_norm.py`
+# 兜底归一化；Windows 原生运行不需要。
+_RUN_ENV = dict(os.environ, WINEDEBUG="-all") if os.name != "nt" else None
+
+
 def _exe_runner(exe):
     if os.name == "nt":
         return [exe]
@@ -526,6 +546,21 @@ CASES = [
 ]
 
 
+# v4.300：**归一化后仍不一致的已知诊断分叉**（真分叉，但本版不修）。
+#
+# 判据是棘轮：条目还在却已经不分叉 → 门禁直接红，强制删除过期条目。
+# **平台差异不要登记在这里**（那属于平台允许清单，不是"两个编译器分叉"）。
+# 当前唯一一条 = v4.299 审计的 §7.52：qlmc 的 args() 返回 vec[str]、
+# stage-0 返回 []str，越界消息因此不同。修完 §7.52 后请删除本条。
+KNOWN_DIAG_DIFF = {
+    "rt_elf": (
+        "§7.52：qlmc args() 返回 vec[str] / stage-0 返回 []str → 越界消息"
+        "（vec index out of bounds vs index out of bounds）。"
+        "属真分叉，待把 qlmc 的 args() 改成 slice 后删除本条目。"
+    ),
+}
+
+
 npass = 0
 nfail = 0
 
@@ -839,14 +874,32 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        a = subprocess.run(_exe_runner(out0), capture_output=True)
-        b = subprocess.run(_exe_runner(out1), capture_output=True)
+        a = subprocess.run(_exe_runner(out0), capture_output=True, env=_RUN_ENV)
+        b = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
         # v4.123：不再有"手写期望值"的逃生口——两个编译器必须逐字节一致。
-        if a.stdout == b.stdout and a.returncode == b.returncode:
-            ok(f"{name}: 与 stage-0 输出逐字节相同（{len(a.stdout)} 字节, rc={a.returncode}）")
-        else:
+        # v4.300：**加入 stderr 诊断判据**（归一化后比较，规则见
+        # `tests/qlm_diag_norm.py`）。平台差异不进这里；已知真分叉走
+        # `KNOWN_DIAG_DIFF` 棘轮。
+        out_same = a.stdout == b.stdout and a.returncode == b.returncode
+        diag = compare_diag(a.stderr, b.stderr)
+        if not out_same:
             bad(f"{name}: 输出不同 rc {a.returncode} vs {b.returncode}\n"
-                f"      stage0={a.stdout[:120]!r}\n      qlmc  ={b.stdout[:120]!r}")
+                f"      stage0 stdout={a.stdout[:120]!r} stderr={a.stderr[:120]!r}\n"
+                f"      qlmc   stdout={b.stdout[:120]!r} stderr={b.stderr[:160]!r}")
+        elif diag == "diff":
+            if name in KNOWN_DIAG_DIFF:
+                ok(f"{name}: 已知诊断分叉（{KNOWN_DIAG_DIFF[name][:60]}）")
+            else:
+                bad(f"{name}: stderr 不同（stdout+rc 相同，归一化后仍不同）\n"
+                    f"      stage0={normalize_diag(a.stderr)[:200]!r}\n"
+                    f"      qlmc  ={normalize_diag(b.stderr)[:200]!r}")
+        elif name in KNOWN_DIAG_DIFF:
+            # 棘轮：登记了但已经一致 → 强制删条目（否则门禁永绿、清单腐烂）。
+            bad(f"{name}: 登记在 KNOWN_DIAG_DIFF 但诊断已一致 —— 请删除该条目")
+        else:
+            tag = "" if diag == "same" else "（stderr 归一化后一致）"
+            ok(f"{name}: 与 stage-0 输出逐字节相同（{len(a.stdout)} 字节, "
+               f"rc={a.returncode}）{tag}")
         if show_time:
             print(f"      编译墙钟：stage-0 {dt0:.0f} ms  |  qlmc {dt1:.0f} ms"
                   f"（含 {370} ms 量级的进程创建税，见 06-status §3.25）")
