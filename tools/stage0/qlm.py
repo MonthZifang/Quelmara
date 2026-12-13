@@ -1863,6 +1863,21 @@ class Parser:
             sub.const_fns = self.const_fns
             fns.extend(sub.parse_program()[2])
         self._methods = self.methods
+
+        # v5.13（收 §7.63）：同一模块内**顶层函数重复定义**必须报错。
+        #
+        # 此前是静默接受（运行到先登记的那份），于是一份"能编过、跑的是另一份
+        # 代码"的源码在 stage-0 链路上完全看不出问题 —— v4.305 的 `_test_rr`
+        # 重复定义就是这样藏到自举 `[1]` 才炸的。qlmc 一直拒绝；这里补齐 rc=1
+        # 与逐字相同的诊断正文（`line N: 函数重复定义 name`），把这项差异钉进
+        # tests/qlmc_test.py 的 NEGATIVE_BOTH_SIDES。
+        seen_fns = {}
+        for fd in fns:
+            fname = fd["name"]
+            if fname in seen_fns:
+                raise SyntaxError(
+                    f"line {fd['line']}: 函数重复定义 {fname}")
+            seen_fns[fname] = fd
         return mod, imports, fns, tests, self.structs, self.enums, self.decl_order
 
     # ---- 类型 ----

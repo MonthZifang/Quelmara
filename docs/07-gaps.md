@@ -4577,7 +4577,25 @@ b52_io_scan b61_cache_scan b79_binary_tree b87_memcopy_big`，同窗口改前/�
 另见 `04-compiler.md §10.4`（SIB.index 的 REX.X 助手不发射 → r8 当 index 会被
 静默当成 rax）。
 
-### 7.63 🟡 新发现（v4.305）：**顶层函数重复定义**两侧不一致
+### 7.63 ✅ 已修（v5.13）：**顶层函数重复定义**两侧不一致
+
+#### 收口（v5.13）
+
+- **stage-0 补齐检查**：`Parser.parse_program` 在返回前按模块内函数名查重，
+  重复即 `SyntaxError("line N: 函数重复定义 name")`（rc=1）。之前各处的
+  `{f["name"]: f}` 表是后写覆盖、运行时查找又可能命中先登记的那份 ——
+  "跑的是哪一份"取决于具体路径，正是最难查的静默错编。
+- **qlmc 诊断对齐**：原 `_fail(...)` 走 `qlmc: line N:` 前缀，去掉 CLI 前缀后
+  仍与 stage-0 不同；改成 v5.9 的 `_err_line` 出口（`error: line N: ...`），
+  两侧正文逐字相同。行号取函数名 token 行（与 stage-0 的 `fn` 行一致）。
+- **夹具与登记**：`tests/bad/dup_fn.qma` 进 `tests/qlmc_test.py` 的
+  `NEGATIVE_BOTH_SIDES`，判据是 stage-0 rc=1 / qlmc rc=2 且正文
+  `line 8: 函数重复定义 f` 逐字节相同。`check_bad.py` 的 17 条"两侧同文"
+  棘轮从此覆盖它。
+- **复核**：`python3 tools/dev/check_bad.py` PASS（85 个负向用例）；
+  `python3 tests/qlmc_test.py` 的负向段两侧同文。
+
+#### 原始记录（v4.305）
 
 v4.305 实现空闲链时，上一个 agent 在 `qlmc.qma` 里留下了一个**重复的
 `_test_rr`**（`_gen_alloc` 旁边又写了一份，与 5314 行那份逐字节相同）。
@@ -4601,9 +4619,10 @@ fn main() { print(f()) }        // stage-0: 111 / qlmc: 编译期错误 rc=2
 才在**编译期**炸。v4.305 就是这样才发现的（`bootstrap --strict` 的 `[1]` 红）。
 
 **判定**：**qlmc 的行为是对的**（重复定义是源码错误），stage-0 的宽容是缺陷。
-本版只**删掉重复定义**，不修 stage-0（属 stage-0 侧的诊断收口，独立任务）。
-在修好之前：**不能拿 stage-0 的"编过"当源码合法的证据** —— 自举链路必须跑
-`bootstrap --strict`（它用 qlmc 编自己，是唯一能抓到重复定义的门禁）。
+v4.305 只**删掉重复定义**、没修 stage-0（属 stage-0 侧的诊断收口，独立任务）；
+**v5.13 已按上面的收口补齐两侧**，不再需要"不能拿 stage-0 的编过当证据"的
+免责说明 —— 但自举链路仍应跑 `bootstrap --strict`（它用 qlmc 编自己，能抓到
+跨模块/模板展开层面的重名）。
 
 ### 7.64 🟡 新发现（v4.307）：**vreg 编号位移可能触发既有 f64 潜伏缺陷**
 

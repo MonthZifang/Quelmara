@@ -741,6 +741,9 @@ NEGATIVE_BOTH_SIDES = [
     # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
     ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
      "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    # v5.13（收 §7.63）：顶层函数重复定义。stage-0 原本静默接受、qlmc 拒绝；
+    # 现在两侧都拒绝，且行号与正文逐字相同。
+    ("dup_fn", "tests/bad/dup_fn.qma", 1, 2, "line 8: 函数重复定义 f"),
     # ---- v5.9：12 条反向分叉的镜像收口（stage-0 有、qlmc 原本没有）----
     # 判据与上面相同：两侧 rc 按各自惯例失败，且去掉 CLI 前缀后的正文逐字相同。
     ("bound_body_exceed", "tests/bad/bound_body_exceed.qma", 1, 2,

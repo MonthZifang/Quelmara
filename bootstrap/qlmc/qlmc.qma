@@ -4722,7 +4722,10 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int) {
     let mut fi = 0
     while fi < len(p.fns) {
         if p.fns.get(fi).name == nid && p.stt.get(FMOD_BASE + fi) == mcur {
-            _fail(p, pos, "函数重复定义 " + nm.s)
+            // v5.13（收 §7.63）：诊断走 `error:` 出口、报函数名所在行，
+            // 与 stage-0 的 `line N: 函数重复定义 name` 逐字对齐（此前用
+            // `_fail` 会多一个 `qlmc:` 前缀，去掉 CLI 前缀后仍不同）。
+            _err_line(nm.line, "函数重复定义 " + nm.s)
         }
         fi = fi + 1
     }
