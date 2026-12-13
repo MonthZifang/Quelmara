@@ -1,0 +1,27 @@
+// s102_udp_loopback —— v4.320：ELF 后端的 IPv4 UDP 裸 syscall（四格必须一致）
+//
+// 修前 qlmc ELF 没有 tcp_*/udp_* 内建，撞 IAT 发射期门禁编不过；本版补了
+// socket=41/sendto=44/recvfrom=45/bind=49/setsockopt=54（x86-64 Linux 裸 syscall）。
+//
+// 判据（确定性，无外部依赖）：loopback 两个 socket 互发 + 0 长度包 +
+// recvfrom_to 超时返回空串。PE 侧走原 IAT 路径（本版一行未动），ELF 侧走
+// 新 syscall 路径，两侧 stdout 必须逐字节相同 —— 这就是"没有静默假成功"的
+// 差分证明：真发真收才能打出 4/ping。
+fn main() {
+    let a = udp_open()
+    let b = udp_open()
+    print(udp_bind(a, 46411))                 // 0
+    print(udp_bind(b, 46412))                 // 0
+    let lo = 127 | (1 << 24)                  // 127.0.0.1（网络序 u32）
+    print(udp_sendto(a, lo, 46412, "ping"))   // 4：真发出去 4 字节
+    print(udp_recvfrom(b, 64))                // ping：真收到
+    print(udp_sendto(a, lo, 46412, ""))       // 0（0 长度 datagram）
+    print(len(udp_recvfrom(b, 64)))           // 0：0 长度也能收
+    let t0 = wall_ms()
+    let r = udp_recvfrom_to(b, 64, 150)       // 没人发 → 超时
+    let d = wall_ms() - t0
+    print(len(r))                             // 0（空串，不 fail-fast）
+    print(d >= 100)                           // 真的等了 ~150ms（不是立即假成功）
+    print(d <= 3000)
+    print("ok")
+}
