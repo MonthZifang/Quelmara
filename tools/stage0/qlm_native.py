@@ -847,9 +847,16 @@ _BUILTIN_SCALAR_RET = {
 # timer / reactor / sync 抢的是同一批槽位 —— 症状是"同时用 std.log 和
 # std.timer 就静默崩溃"。槽位只有 8 字节，扩一倍 = 256 字节静态区。
 #
+# v5.4：64 -> 128。64 个槽位已经一个不剩，而 qlmc 自己的编译器私有状态
+# （`bootstrap/qlmc/qlmc.qma` 的 `SW_*`）此前和 std 挤在 0..63 里，泛型
+# 模板表第 0 项覆盖了 `--heap-mb`/`--no-bounds-check`/`--trace` 三个开关
+# （P0：有泛型就静默关掉 str 边界检查，见 tests/selfhost/s109_gen_oob.qma）。
+# 新分区：**0..63 永久留给目标程序 ABI**（std 0..39、heap 内建 60/61），
+# **64..127 是编译器私有槽**。bss +512 字节。
+#
 # 加新槽位：先看 tools/dev/check_static_words.py 的 REGISTRY 有没有空位，
-# 那个门禁会强制源码与登记表一致。
-STATIC_SLOTS = 64
+# 那个门禁会强制源码与登记表一致，并校验本常量与 qlmc.qma 的 STATIC_SLOTS。
+STATIC_SLOTS = 128
 
 
 # v1.33：GHASH 用的 SSE 族（xmm 槽 + 立即数），与 AES 族分开登记便于排查
