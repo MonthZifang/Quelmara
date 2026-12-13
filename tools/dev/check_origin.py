@@ -5,11 +5,14 @@
 用法：
     python tools/dev/check_origin.py
     python tools/dev/check_origin.py --verbose
+    python tools/dev/check_origin.py --self-test   # 伪造回归，验证门禁会红
 """
 import argparse
 import ast
 import os
+import shutil
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SKIP_DIRS = {".git", "build", "__pycache__", ".openclaw", "archive", "node_modules", "bench"}
@@ -136,10 +139,67 @@ def check_third_party():
     return found
 
 
+def self_test():
+    """门禁自己也要被门禁：伪造四类回归，都必须被抓到。
+
+    所有样本写到 `build/dev/` 下的临时目录，跑完即删；`build/` 本来就在
+    `SKIP_DIRS` 里，不会污染正常扫描。
+    """
+    print("=== check_origin 自测（伪造回归）===")
+    ok = bad = 0
+
+    def expect(tag, cond, detail=""):
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  [PASS] {tag}")
+        else:
+            bad += 1
+            print(f"  [FAIL] {tag}：没抓到（伪造回归漏过）{detail}")
+
+    build_dir = os.path.join(ROOT, "build")
+    os.makedirs(build_dir, exist_ok=True)
+    base = tempfile.mkdtemp(prefix="origin_selftest_", dir=build_dir)
+    try:
+        def write(name, text):
+            path = os.path.join(base, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return path
+
+        clean = write("clean.py", "import json\nprint('ok')\n")
+        third = write("third.py", "import numpy\n")
+        optional = write("optional.py",
+                         "try:\n    import numpy\nexcept ImportError:\n    pass\n")
+        marker = write("marker.py", "x = 1  # GOMAXPROCS\n")
+        os.makedirs(os.path.join(base, "vendor"), exist_ok=True)
+
+        expect("干净样本", not check_imports([clean], False))
+        bad_third = check_imports([third], False)
+        expect("第三方 import", any("numpy" in msg for _, msg in bad_third),
+               bad_third)
+        # try/except ImportError 包住的按可选依赖处理，只警告不失败
+        expect("可选 import 放行", not check_imports([optional], False))
+        expect("外部运行时特征", bool(check_markers([marker], False)))
+        found = check_third_party()
+        rel_vendor = os.path.relpath(os.path.join(base, "vendor"), ROOT)
+        expect("第三方产物目录", rel_vendor in found, found)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+    print(f"=== 自测：PASS={ok} FAIL={bad} ===")
+    return 0 if bad == 0 else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--self-test", action="store_true",
+                    help="伪造四类回归，验证门禁真的会红")
     args = ap.parse_args()
+
+    if args.self_test:
+        return self_test()
 
     files = py_files()
     print(f"[1/3] 依赖检查（{len(files)} 个 .py）")
