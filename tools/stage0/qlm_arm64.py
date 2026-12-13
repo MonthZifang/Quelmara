@@ -213,7 +213,11 @@ class EncA64:
 
     def csel(self, rd, rn, rm, cond):
         # CSEL Xd, Xn, Xm, cond：sf=1, 0011010100, Rm, cond, 00, Rn, Rd
-        self.emit(0x1A800000 | ((rm & 31) << 16) | ((cond & 15) << 12)
+        #
+        # v5.23（A64-1 编码器对拍）：这里原来写的是 0x1A800000（sf=0，W
+        # 形态）。GNU as 对 `csel x0,x1,x2,eq` 给的是 0x9A800000；用 W 形态
+        # 写 X 寄存器会把高 32 位清零，`sdiv` 的余数在 INT64_MIN 附近会错。
+        self.emit(0x9A800000 | ((rm & 31) << 16) | ((cond & 15) << 12)
                   | ((rn & 31) << 5) | (rd & 31))
 
     def subs_rr(self, rd, rn, rm):
