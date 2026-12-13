@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-72 个模块，**663 个公开函数**（另有 550 个内部函数）
+73 个模块，**669 个公开函数**（另有 550 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -59,6 +59,7 @@
 | `std/rand` | xorshift64* 伪随机 | 4 / 5 |
 | `std/rand_cs` | 密码学安全随机（Windows advapi32!SystemFunction036 / RtlGenRandom；TLS 私钥/会话随专用，API 失败 fail-fast） | 2 / 3 |
 | `std/regex` | 正则引擎（回溯 VM）：字面/./字符类/转义类/量词 *+?{n,m}/交替/分组(?:)/锚点 ^$；compile+match/full/exec/find/replace[_all]，步数上限防病态回溯 | 7 / 24 |
+| `std/region` | 区域分配器（arena，对齐 nginx `ngx_pool_t`）：按请求整块 reset、不逐个 free —— 在 bump 分配器之上实现，是长跑服务（HTTP/KV 等）控制堆增长的主要手段。 | 6 / 6 |
 | `std/router` | 路径模板匹配（/users/:id、尾部 * 通配、query/尾斜杠归一化、方法白名单） | 11 / 14 |
 | `std/rsa` | RSA PKCS#1 v1.5 / PSS 验签（SHA-256，证书链与 TLS 用） | 3 / 14 |
 | `std/serialize` | LEB128 varint / 定长整数 / 长度前缀帧 | 10 / 10 |
@@ -1504,6 +1505,33 @@ fn regex_find(prog: vec[int], s: str) -> int
 fn regex_replace(prog: vec[int], s: str, rep: str) -> str
 /// 替换全部（空匹配跳过，避免 Python 空匹配邻接规则的复杂度）
 fn regex_replace_all(prog: vec[int], s: str, rep: str) -> str
+```
+
+### `std/region.qma`
+
+区域分配器（arena，对齐 nginx `ngx_pool_t`）：按请求整块 reset、不逐个 free —— 在 bump 分配器之上实现，是长跑服务（HTTP/KV 等）控制堆增长的主要手段。
+
+```quelmara
+/// 建一个 arena：首块数据容量 `chunk` 字节（<64 按 64 算，向上 8 对齐）。
+/// 返回句柄（7 字头指针）。
+fn arena_new(chunk: int) -> int
+/// 从 arena 分配 `n` 字节（向上 8 对齐；n<=0 按 1 算）。返回 8 字节对齐的指针。
+/// 当前块放不下时：沿块链找**第一块容量足够的后续块**复用（reset 后
+/// 跨请求复用就靠这条）；都没有才 `mem_alloc` 追加一块（容量
+/// = max(默认块大小, n)）。这一步之后 heap 才可能增长 —— 稳态下不会。
+fn arena_alloc(a: int, n: int) -> int
+/// 整体释放：把 `cur` 回卷到首块开头（O(1)，块保留复用）。**之前返回的指针全部失效。**
+/// 打开 debug 时把**所有块的数据区**填 0xDD（use-after-reset 会立刻暴露）。
+fn arena_reset(a: int)
+/// 归还 arena 句柄（**只还 7 字头**；块在 bump 分配器下不归全局，见文件头警告）。
+fn arena_free(a: int)
+/// 本 arena 自上次 reset 以来分配的字节数（含 8 对齐填充）。
+/// 服务器可用它做"每请求水位"观测/上限告警。
+fn arena_bytes_used(a: int) -> int
+/// 打开/关闭 debug 毒值（返回切换后的状态）。**每 arena 独立**。
+/// 与最初设计的"全局 `arena_debug(on)`"不同：服务器通常有多个 arena
+/// （每 worker 一个），全局开关会把无关 arena 也拖慢 —— 所以改成按句柄。
+fn arena_debug(a: int, on: int) -> int
 ```
 
 ### `std/router.qma`
