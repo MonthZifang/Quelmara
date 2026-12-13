@@ -221,11 +221,60 @@ python3 tools/dev/pie_sweep.py --all -v   # 27 个
 
 ## 5. Android 侧硬约束
 
-（见 §7 实测补充；工具链 `qemu-aarch64 10.2.1` / `binutils-aarch64-linux-gnu 2.46`）
+> ⚠ **本会话环境无外网**（DNS 能解析，HTTPS 全部失败，`web_search` 无凭据），
+> 因此本节是**文档知识 + 本机 qemu 实测**，**没有现场抓取的一手 URL**。
+> 标了「待核实」的条目请在能联网时按给出的文件/路径复核，不要当已证结论引用。
+
+### 5.1 `adb shell /data/local/tmp/x` 能不能跑
+
+| 前提 | 结论 | 置信度 |
+|---|---|---|
+| PIE 强制 | Android 5.0（API 21）起官方要求可执行文件为 PIE；`ET_EXEC` 不再被支持 | 高（官方长期口径） |
+| 静态 `ET_EXEC` 是否**一定**被拒 | **不一定**：拒绝发生在 linker（动态可执行）与厂商内核策略层；纯静态 `ET_EXEC` 在部分设备的内核上仍可能被 `execve` 接受，但**不受支持、跨设备不可依赖** | 中 —— 待核实 `bionic/linker/linker.cpp`、各厂商内核 |
+| `/data/local/tmp` 可执行 | 是。它在 `/data`（ext4，无 `noexec`），`adb push` + `chmod 755` 后 `adb shell` 可直接执行；这是官方调试路径 | 高 |
+| 权限 | 以 `shell` uid 运行，不需要 root；SELinux 域 `shell`/`shell_data_file` 允许执行 | 高 |
+| Android 10+ 的 W^X | 限制的是**应用数据目录**里的 `execve`（`untrusted_app`），`/data/local/tmp` 不受影响 | 中高 |
+| arm64 | 64 位设备直接跑 aarch64 ELF；我们**没有 `PT_INTERP`**，根本不经过 `/system/bin/linker64`，反而少一层 | 高 |
+
+对我们最有利的一点：**无 `PT_INTERP` 的静态 PIE 根本不进 linker**，所以
+"Android linker 拒绝非 PIE" 这条对我们只在新旧格式上有意义——真正要满足的是
+**内核 binfmt_elf 的 ET_DYN 装载**，而它我们已经用 qemu 验证过（qemu-user 复刻的
+就是这套逻辑）。
+
+### 5.2 `ET_DYN` + 无 `.dynamic` 有没有兼容问题
+
+- 内核 `fs/binfmt_elf.c` 对 `ET_DYN` 且无 `PT_INTERP` 的处理是标准路径：
+  选一个 `ELF_ET_DYN_BASE` 附近的**页对齐随机基址**，`load_bias = map_addr − (p_vaddr & ~(align−1))`，
+  然后按 `p_filesz` 拷、把 `p_memsz` 多出来的部分**清零**（BSS）。→ 与我们的实测一致
+  （`bss0=0` 读得到、`p_memsz > p_filesz` 正常）。
+- **不需要 `.dynamic`**：没有 `PT_INTERP` 就没有任何东西去读它。反过来说，
+  **也没有任何东西会替我们应用重定位** —— 这正是 A3 必须自己修的原因。
+- load_bias 粒度：页对齐（4 KB；16 KB 设备是 16 KB）。实测每次不同
+  （`0x13c47000` / `0xcc1ed000` / `0xfc14b000` 量级），说明随机化范围很大，
+  **不能假设低地址**。
+
+### 5.3 16 KB 页（Android 15+）
+
+- Google Play 从 2025-11 起要求新应用/更新支持 16 KB 页（官方 "16 KB page sizes" 文档）。
+- 对我们的手写 ELF：**单 `PT_LOAD`、`p_offset=0`、`p_vaddr=0x400000`（16 KB 对齐）**
+  在 16 KB 内核上仍能装载；但规范做法是把 `p_align` 写成 **`0x4000`**。
+- 代价为零（一个常量），建议**直接改成 `0x4000`**，别等踩坑。
+  待核实：`developer.android.com/guide/practices/page-sizes` 与 NDK 的
+  `-Wl,-z,max-page-size=16384` 口径。
+
+### 5.4 验证路径
+
+`qemu-aarch64`（本机已有，10.2.1）→ 真机 `adb`（最快确认 `/data/local/tmp` 与
+SELinux 口径）→ Android 模拟器（Cuttlefish，可跑 16 KB 页镜像）。
+**没有真机时 16 KB 页无法验证**：本机 `qemu-aarch64 10.2.1` 没有页大小开关
+（`-p` 报 unknown option，实测），qemu-user 固定按 4 KB 页模拟。
+16 KB 页只能靠真机或 Cuttlefish 镜像验证 —— 这也是为什么建议**直接把
+`p_align` 写成 `0x4000`**：写对了就不需要验证。
 
 ## 6. `tests/a64_emu.py` 还能不能用
 
-模拟器 `tests/a64_emu.py` 把 blob **按固定 `BASE=0x400000` 装载**（L18-19、L54-60），
+模拟器 `tests/a64_emu.py` 把 blob **按固定地址装载**（`img_base = ENTRY = 0x400078`，
+L18-19/L54-60；文件偏移 `0x78` 映射到 `0x400078`，`BASE=0x400000` 只是个没被引用的死常量），
 且**不解析 ELF 头**（`self.img = bytearray(blob)`，直接用 `ENTRY=0x400078` 当 PC）。
 两个后果：
 
@@ -278,5 +327,8 @@ P1 一改 ADRP，CI 就断。两个选项，建议都做：
 1. 同一版补 `a64_emu`（+42 行，如上），保住"无 qemu 也能跑";
 2. CI 加装 `qemu-user-static`，对 3 个产物做真 PIE 冒烟（bias 无关性只有真 loader 能证）。
 
-**qemu 是唯一能证明"bias 无关"的执行级手段**；模拟器补完后能测"语义 + 相对寻址
-算术对不对"，但它的 load_bias 是我们自己塞的，证明力仍弱一档。
+**边界要说准**：给模拟器补「随机 load_bias」之后，它在 `--mode abs` / `--mode vtable`
+两类上**与 qemu 同址失败**（实测：`0x401c60` / `0x40029c` / `0x40025c` 逐字节一致），
+所以它能当 PIE 类 bug 的红线。但 **qemu 仍是唯一验证真实 ELF/loader/页权限的**手段
+（模拟器连 `e_type` 都不读，页权限、`PT_INTERP`、16 KB 页一律无从谈起）。两者定位不同，
+不能互相替代。
