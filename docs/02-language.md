@@ -105,6 +105,18 @@ true  false
 
 字符串是**长度前缀 ABI**：值指向 `[len:8][bytes][NUL]`，`len(s)` / `s[i]` 为 O(1)。
 
+> **`str` 按字节，不按字符**（与 Go / Rust 的字符串模型相同）：
+> * `len(s)` 是**字节数**，不是字符数 —— `len("中") == 3`（UTF-8 三字节）。
+> * `substr(s, lo, n)` 与切片语法 `s[lo..hi]` 都按**字节**切。切点落在多字节字符
+>   中间时，结果是**非法 UTF-8**（运行期由调用者负责；只有"字面量 + 常量下标"
+>   能在编译期静态判定时报错，见 §7.2）。
+> * **字符级**操作（字符数 / 按字符切片 / 码点遍历 / 严格校验）用 **`std/utf8`**：
+>   `utf8_count` / `utf8_slice` / `utf8_to_chars` / `utf8_valid`；API 见
+>   [`03-stdlib.md`](03-stdlib.md) 的 `std/utf8.qma` 节。
+>
+> 为什么保持字节语义：`str` 是长度前缀字节缓冲 ABI，TLS / HTTP / gzip 全按字节切；
+> 改成字符语义是 breaking change，而且 `len` 会从 O(1) 退化成 O(n)。
+
 **插值字符串（v1.61）**：前缀 `f`，`{expr}` 段在运行时求值并转成文本。
 
 > **后端支持**：`stage-0` 从 v1.61 起支持；**`qlmc` 从 v4.239 起支持**
@@ -185,7 +197,7 @@ p.module_doc               # //! 模块文档
 | 宽度整数 | `u8 u16 u32 u64 i8 i16 i32 i64` | 只在边界截断，表达式内按 C 提升（§8.1） |
 | 浮点 | `f64` / `f32` | 四则、比较、`to_int`、`to_str` |
 | 布尔 | `bool` | |
-| 字符串 | `str` | 长度前缀，按字节索引，无 UTF-8 解码 |
+| 字符串 | `str` | 长度前缀；**按字节索引/切片，`len` 是字节数**；无 UTF-8 解码，字符级操作见 `std/utf8`（§2.3） |
 | 结构体 | `struct Point { x: int, y: int }` | 值语义，赋值/传参整体拷贝 |
 | 枚举 | `enum Light { Red, Yellow, Green, Flashing(rate: int) }` | 可带载荷，`match` 必须穷尽 |
 | 定长数组 | `[N]T` | 值语义，可作参数/返回值 |
@@ -878,8 +890,8 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 
 | 函数 | 说明 |
 |---|---|
-| `len(s)` | 长度（str/vec/slice/map） |
-| `substr(s, lo, hi)` | 子串 |
+| `len(s)` | 长度。**`str` 是字节数**（`len("中") == 3`）；vec/slice 是元素个数，map 是键值对数 |
+| `substr(s, lo, n)` | 子串；第三参是**长度**、按**字节**切（§9 陷阱 11）。切在多字节字符中间会得到**非法 UTF-8**（运行期调用者负责；字面量 + 常量下标在编译期报错）。字符级切片用 `std/utf8` 的 `utf8_slice` |
 | `chr(n)` | 单字节字符串 |
 | `str_alloc(n)` | 分配 n 字节字符串（`[n][bytes][NUL]`） |
 | `str_from_mem(p, n)` | 从内存拷贝构造 |
@@ -1300,8 +1312,11 @@ defer 顺序 / 两种移动 / 覆盖赋值 / 枚举析构 / 析构体写字段 /
     `map[K]Struct` 是**按值存储**（v1.41）：`set` 拷 N 字进表槽、`get` 拷出副本，
     改副本不影响表内——与 struct 赋值同语义；struct 里的 vec/map/chan 字段
     是句柄，随值拷贝、底层共享（陷阱 7 同款）。
-11. **`substr(s, start, count)` 的第二参是长度，不是结束位置**——`substr("abcde", 1, 4)` 得
-    `"bcde"`（4 个字符），不是 `"bcd"`。切片语法 `s[lo..hi]` 才是左闭右开。
+11. **`substr(s, start, count)` 的第二参是长度，不是结束位置，且按字节**——
+    `substr("abcde", 1, 4)` 得 `"bcde"`（4 个**字节**，这里恰好也是 4 个 ASCII 字符），
+    不是 `"bcd"`。切片语法 `s[lo..hi]` 才是左闭右开。**CJK 等 UTF-8 文本按字节**：
+    `substr("中", 0, 1)` 得到单个字节 `0xE4`（非法 UTF-8）；字符级切片见 `std/utf8`
+    的 `utf8_slice`（§2.3 有完整的字节语义说明）。
 12. **`==` 对 `struct`/`enum` 是地址比较**——`Color.Red == Color.Red` 实测为 `false`；
     聚合判等/排序要按字段、按变体手写（`match`），泛型里请声明 `Eq`，让编译器在调用点
     拦下（§4.5.1、`07-gaps.md` §7.6）。
