@@ -1819,6 +1819,9 @@ def main():
     case_selfcheck("t67_ecdsa", "tests/t67_ecdsa.qma")
     case_selfcheck("t68_x509", "tests/t68_x509.qma")
     case_selfcheck("t69_tls_client", "tests/t69_tls_client.qma")
+    # v4.312：OS CSPRNG（std/rand_cs）自检 —— TLS 的私钥/random 必须来自它而非
+    # xorshift（改前"公开 client_random 可反推临时私钥"，见版本 CHANGELOG）。
+    case_selfcheck("t175_rand_cs", "tests/t175_rand_cs.qma")
     case_selfcheck("t70_times", "tests/t70_times.qma")
     case_selfcheck("t71_rsa", "tests/t71_rsa.qma")
     case_selfcheck("t72_rsa2048", "tests/t72_rsa2048.qma")

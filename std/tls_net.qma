@@ -12,21 +12,19 @@
 //   * 不校验证书链/有效期/域名（见 std/x509 与 07-gaps）
 
 import std.net
-import std.rand
+import std.rand_cs
 import std.tls13
 import std.tls_client
 import std.x25519
 
-// n 字节伪随机（xorshift64* 混 now_ns；不是 CSPRNG，握手临时密钥够用）
+// n 字节 CSPRNG（OS 熵源）。**不要改回 std/rand（xorshift）**：
+// TLS 的 X25519 临时私钥与 ClientHello random 都必须不可预测。
+// v4.312 前这里是"同一次 xorshift 输出切两半"：公开的 client_random
+// 是前/后半之一，而 xorshift 是 GF(2) 线性递推 → 公开值可反推私钥
+// （详见 docs/versions/v4.312/CHANGELOG.md）。
+// 现在两半是**同一次 CSPRNG 调用的独立输出**，公开值与私钥无代数关联。
 fn tls_random(n: int) -> str {
-    rand_seed(now_ns() ^ (now_ns() >>> 7))
-    let v = vec[int].new(n + 1)
-    let mut i = 0
-    while i < n {
-        v.push(rand_next() & 0xFF)
-        i = i + 1
-    }
-    return str_from_bytes(v)
+    return rand_cs_bytes(n)
 }
 
 // 精确读 n 字节（对端提前关闭返回不足 n 的串）

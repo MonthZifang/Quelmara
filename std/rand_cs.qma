@@ -1,0 +1,51 @@
+// std/rand_cs.qma —— 密码学安全随机（CSPRNG，Windows）—— v4.312
+//
+// 与 `std/rand` 的分工（**这条是安全边界，不要混**）：
+//   * `std/rand`   = xorshift64*（Vigna），**不是密码学安全**。只用于抖动 /
+//     采样 / 非安全标识；密钥、会话密钥、nonce、token 一律禁用。
+//   * `std/rand_cs`（本模块）= **OS CSPRNG**。TLS 的 X25519 连接私钥、
+//     ClientHello random、AEAD nonce 等一律从这里取。
+//
+// 平台口径：
+//   * Windows：`advapi32!SystemFunction036`（即 RtlGenRandom，OS CSPRNG）。
+//   * `@ffi` 只在 PE 后端实现；TLS 的网络路径本身也只在 Windows 可用
+//     （`tcp_connect` 依赖 getaddrinfo），所以本模块只被 Windows 链路引用。
+//   * **Linux 侧将来需要时另建 `std/rand_cs_linux.qma`**（getrandom(2) 走
+//     `syscall` 内建）。不要把平台分支塞进同一个模块：`@ffi` 在 ELF 是声明期
+//     硬失败、`syscall` 在 PE 是声明期硬失败 —— 混写会让另一后端整个编不过。
+//
+// 失败语义：**fail-fast（exit 1），绝不回退到弱随机**。
+// 密码学调用里"随机源坏了但继续跑"比直接崩危险得多：密钥会静默变可预测。
+//
+// 物理解释（给下一个改这里的人）：
+//   `rand_cs_bytes(64)` 的两半（0..31 / 32..63）是**同一次 CSPRNG 调用的
+//   两次独立输出**——公开一半（如 ClientHello random）**推不出**另一半
+//   （临时私钥）。**不要为了"省一次 syscall"把公开值和私钥改成某个确定性
+//   关系**（例如同一 PRNG 流的相邻输出、hash(公开值)、counter 加密等），
+//   v4.312 之前正是"xorshift 同一流切两半"，导致公开的 client_random 可
+//   反推临时私钥（见 docs/versions/v4.312/CHANGELOG.md）。
+import std.core
+
+// SystemFunction036(PVOID buf, ULONG len) -> BOOLEAN（RtlGenRandom）
+@ffi("advapi32.dll", "SystemFunction036")
+fn _rtl_gen_random(buf: int, len: int) -> bool
+
+/// rand_cs_bytes(n) -> str：n 字节 CSPRNG 输出（长度前缀 ABI 的 str）。
+/// n <= 0 返回空串；OS CSPRNG 失败 → 写 stderr 并 exit(1)。
+pub fn rand_cs_bytes(n: int) -> str {
+    if n <= 0 {
+        return ""
+    }
+    let p = mem_alloc(n)
+    if _rtl_gen_random(p, n) == false {
+        eprint("quelmara: CSPRNG (RtlGenRandom) failed (fail-fast)")
+        exit(1)
+    }
+    return mem_str(p, n)
+}
+
+/// rand_cs_int() -> int：64 位 CSPRNG（nonce / 非安全标识也可用，但不要当 UUID 用）。
+pub fn rand_cs_int() -> int {
+    let s = rand_cs_bytes(8)
+    return mem_load64(str_ptr(s), 0)
+}
