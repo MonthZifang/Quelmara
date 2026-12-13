@@ -1,0 +1,32 @@
+// parfor_multi_red —— `parfor` 体内**多于一个** `+=` 归约变量必须编译期拒绝（v4.317）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+//
+// 背景：stage-0 的 `lower_parfor` 把归约结果回写到 `intern_array(T)` ——
+// 只有 T 个槽（每线程一个），**没有"归约变量"这一维**。worker 回写
+// `for r in reds { store out[tid] = accs[r] }` 让所有归约变量挤同一个槽，
+// `sorted(reds)` 里最后一个活下来，父侧再把这个值加进**每一个**变量。
+//
+// 实测（修前，stage-0 → PE）：
+//   parfor i in 0..100 { s += i  t += 1 }
+//   print(s) / print(t)  ==  `100` / `100`      （应为 4950 / 100）
+// 无任何诊断 —— 是**静默错值**，而 stage-0 同时是差分门禁的 oracle。
+//
+// 多个累加器要的是真正的并行归约语义（每线程按变量分别归约、最后分维合并），
+// 不是本阶段能做的；所以两侧统一改为**编译期响亮拒绝**，消息体逐字相同
+// （见 tools/stage0/qlm_native.py 的 PARFOR_MULTI_RED_MSG）。
+//
+// 判据（tests/qlmc_test.py 的「parfor 多归约」段）：stage-0 与 qlmc
+// 都必须 rc != 0，且剥掉 CLI 前缀后的消息体逐字相同。
+module parfor_multi_red
+
+fn main() {
+    let mut s = 0
+    let mut t = 0
+    parfor i in 0..100 {
+        s += i
+        t += 1
+    }
+    print(s)
+    print(t)
+}

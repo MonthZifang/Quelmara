@@ -1993,13 +1993,31 @@ fn _rename_in_list(p: P, head: int, from: int, to: int) {
         }
         p.nodes.set(cur, Node { op: nd.op, a: na, b: nd.b, c: nd.c, n: nd.n,
                                 slot: nd.slot, ty: nd.ty, nx: nd.nx })
-        // 递归子块与 else 链
-        if nd.n >= 0 && nd.op != S_LET && nd.op != S_ASSIGN {
+        // v4.317：**then 体在 `b`、while 体也在 `b`**（S_IF 的 `n` 只是
+        // else 链头；S_WHILE 的 `n` 恒为 -1）。原来这里只递归 `nd.n`，
+        // 于是嵌套在 if-then / while 里的 `s = s + i` **不会被改名**成
+        // worker 的累加器 —— 归约识别修好之后，降低期直接报
+        // "未定义变量 s"（实测：`if i % 3 == 0 { s += i }` 形状全中）。
+        // 其余子块仍按 `n` 递归（S_FOR / S_FOREACH / S_PARFOR 的体在 `n`）。
+        //
+        // 注意：`_clone_list` 只深拷顶层链，嵌套块节点与原始体**共享**。
+        // 这里是原地改名，会把原始体里的嵌套节点也改掉 —— 安全，因为
+        // `S_PARFOR` 降低只走 worker（`nd.ty`），原始体不再被降低。
+        if nd.op == S_IF {
+            _rename_in_list(p, nd.b, from, to)
             _rename_in_list(p, nd.n, from, to)
+            _rename_expr(p, nd.a, from, to)
+        } else if nd.op == S_WHILE {
+            _rename_in_list(p, nd.b, from, to)
+            _rename_expr(p, nd.a, from, to)
+        } else {
+            if nd.n >= 0 && nd.op != S_LET && nd.op != S_ASSIGN {
+                _rename_in_list(p, nd.n, from, to)
+            }
+            // 表达式子树里也可能有 E_VAR（如 `s = s + x` 的右值）
+            _rename_expr(p, nd.b, from, to)
+            _rename_expr(p, nd.c, from, to)
         }
-        // 表达式子树里也可能有 E_VAR（如 `s = s + x` 的右值）
-        _rename_expr(p, nd.b, from, to)
-        _rename_expr(p, nd.c, from, to)
         cur = nd.nx
     }
 }
@@ -2095,9 +2113,24 @@ fn _collect_stmt_names(p: P, head: int, out: vec[int]) {
         } else if nd.op == S_EXPR || nd.op == S_RETURN ||
                   nd.op == S_PRINT || nd.op == S_EXIT || nd.op == S_DEFER {
             _collect_names(p, nd.a, out)
-        } else if nd.op == S_IF || nd.op == S_WHILE {
+        } else if nd.op == S_IF {
             _collect_names(p, nd.a, out)
+            // v4.317：**then 体在 `b`、while 体在 `b`**（见 S_IF/S_WHILE 的
+            // 节点布局注释：S_IF = a 条件 / b then 头 / c then 数 / n else 头；
+            // S_WHILE = a 条件 / b 体头 / c 体数）。
+            //
+            // v4.244 起这里只递归了 `nd.n` —— 对 S_IF 那只是 **else** 链头、
+            // 对 S_WHILE 干脆是 -1（while 的 n 从不赋值）。于是 then 体与
+            // while 体里的名字**整个被漏掉**：嵌套 `+=` 归约不识别（退化成
+            // 串行）、then/while 里的自由变量诊断漏报 → worker 读到未初始化
+            // 的帧槽（静默错值）。stage-0 的 walk_stmts 是完整递归的，两侧
+            // 在嵌套形状上必然分叉，本版补齐。块链的末节点 nx = -1，
+            // 所以从 `nd.b` 单独 walk 不会越界到兄弟语句。
+            _collect_stmt_names(p, nd.b, out)
             _collect_stmt_names(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_names(p, nd.a, out)
+            _collect_stmt_names(p, nd.b, out)
         } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_names(p, nd.b, out)
             _collect_names(p, nd.c, out)
@@ -2135,8 +2168,17 @@ fn _collect_pluseq(p: P, head: int, out: vec[int]) {
                 }
             }
         }
-        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
-           nd.op == S_FOREACH || nd.op == S_PARFOR {
+        // v4.317：同 `_collect_stmt_names`，**then 体 / while 体在 `b`**。
+        // 原来只递归 `nd.n`（S_IF 的 else 链头；S_WHILE 的 n 恒为 -1），
+        // 于是嵌套在 then/while 里的 `+=` 归约完全识别不到 —— qlmc 会退化成
+        // 串行 for（结果对但没并行），而 stage-0 完整递归、会拿去并行归约。
+        // 两侧在嵌套形状上的行为分叉由此而来。
+        if nd.op == S_IF {
+            _collect_pluseq(p, nd.b, out)
+            _collect_pluseq(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_pluseq(p, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_pluseq(p, nd.n, out)
         }
         cur = nd.nx
@@ -2152,8 +2194,15 @@ fn _collect_let_names(p: P, head: int, out: vec[int]) {
         if nd.op == S_LET {
             if _vec_has_i(out, nd.a) == 0 { out.push(nd.a) }
         }
-        if nd.op == S_IF || nd.op == S_WHILE || nd.op == S_FOR ||
-           nd.op == S_FOREACH || nd.op == S_PARFOR {
+        // v4.317：同 `_collect_stmt_names`，**then 体 / while 体在 `b`**。
+        // 漏掉它们会让"循环体自己的 let"被误判成归约变量（或反过来），
+        // 嵌套形状的归约识别跟着错。
+        if nd.op == S_IF {
+            _collect_let_names(p, nd.b, out)
+            _collect_let_names(p, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _collect_let_names(p, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH || nd.op == S_PARFOR {
             _collect_let_names(p, nd.n, out)
         }
         cur = nd.nx
@@ -2177,6 +2226,39 @@ fn _p_is_fn_name(p: P, nid: int) -> int {
         i = i + 1
     }
     return 0
+}
+
+/// v4.317：**多个归约变量必须响亮拒绝**（与 stage-0 同一条消息体）。
+///
+/// 为什么拒绝而不是修对：stage-0 的共享输出数组只有 T 个槽（每线程一个），
+/// **没有"归约变量"这一维** —— worker 回写 `for r in reds { out[tid] = accs[r] }`
+/// 让所有归约变量挤同一个槽、`sorted(reds)` 里最后一个活下来，父侧再把它
+/// 加进每一个变量。实测 `parfor i in 0..100 { s += i  t += 1 }` 打出
+/// s=100 / t=100（应为 4950/100），**静默错值**。多累加器要的是真正的
+/// 并行归约语义，不是本阶段能做的 —— 所以与 stage-0 同口径编译期拒绝。
+///
+/// 判据与 stage-0 同构：收集循环体里所有 `x += ...` 的变量，排除循环变量
+/// 与循环体自己 `let` 出来的局部变量，**剩下多于一个就拒**。
+/// 消息体与 `tools/stage0/qlm_native.py` 的 `PARFOR_MULTI_RED_MSG` 逐字
+/// 相同 —— `tests/qlmc_test.py` 的「parfor 多归约」段会剥掉 CLI 前缀后
+/// 逐字比较，改一边必须同步改另一边。
+fn _parfor_check_multi_red(p: P, pos: vec[int], loopname: int, body: int) {
+    let mut peq = vec[int].new(4)
+    _collect_pluseq(p, body, peq)
+    let mut lets = vec[int].new(4)
+    _collect_let_names(p, body, lets)
+    let mut n = 0
+    let mut q = 0
+    while q < len(peq) {
+        let cand = peq.get(q)
+        if cand != loopname && _vec_has_i(lets, cand) == 0 {
+            n = n + 1
+        }
+        q = q + 1
+    }
+    if n > 1 {
+        _fail(p, pos, "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量（多变量并行归约需要真正的并行归约语义支持）")
+    }
 }
 
 /// v4.100：`parfor` 循环体引用了外部变量就给出**可操作的诊断**。
@@ -3659,6 +3741,11 @@ fn _stmt(p: P, pos: vec[int]) -> int {
                 r = r + 1
             }
         }
+        // v4.317：**多归约变量先拒**（stage-0 的共享 out 数组没有"归约变量"
+        // 这一维，多变量会静默错值；见 `_parfor_check_multi_red` 的函数头）。
+        // 放在捕获诊断之前：多变量时两侧给的是同一条"单一归约变量"消息，
+        // 而不是把第二个变量误报成"外部变量"。
+        _parfor_check_multi_red(p, pos, _name_id(p, nm.s), body)
         // v4.100：先给"引用了外部变量"一个明确诊断（而不是降低期的
         // 模糊"未定义变量"）。
         _parfor_check_captures(p, pos, _name_id(p, nm.s), red, body)
@@ -6013,7 +6100,11 @@ const RT_MEMMOVE = 35
 /// `str` 的 `<` `<=` `>` `>=`（按字节字典序），qlmc 一直只支持 `+` 与
 /// `==`/`!=` —— 这是"文档说支持、qlmc 没实现"的又一处。
 const RT_STRCMP = 36
-const RT_COUNT = 37      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v4.305：`mem_free(p,n)` 的尺寸类空闲链回收（只在程序用过 `mem_free` 时发射）。
+/// 与 `RT_ALLOC` 共用 bss+8 的自旋锁；空闲链表头放 bss 末尾的
+/// `FREE_CLASSES` 个 8 字节槽（`FREE_HEADS_OFF`）。
+const RT_FREE = 37
+const RT_COUNT = 38      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -19108,6 +19199,34 @@ const ARGV_BSS_OFF = ARGC_BSS_OFF + 8
 // 游标/锁/基址/上限 + 静态字区 + 时钟校准区(24) + (argc, argv)
 const BSS_SIZE = 32 + STATIC_SLOTS * 8 + 24 + 16
 
+// ---- v4.305：`mem_free` 的尺寸类空闲链（只在 uses_free=1 时占用/发射）----
+//
+// 语义**照 stage-0 的 `__alloc`/`__free`**（`tools/stage0/qlm_native.py`）：
+//   * 所有分配按 **32 字节**上取整（否则 __free 回收的 8 字节块会被当成
+//     32 字节块复用 → 写穿）；
+//   * `cls = (n >> 5) - 1`，`0 <= cls < FREE_CLASSES` 的块（**32..1024 B**）
+//     进空闲链，其它尺寸丢弃；
+//   * 块首 8 字节存 next（头插/弹链），**分配器级**（不分调用点）。
+//
+// **注意**：v4.295 的方案文档写的是 "64..1024"（`1 <= cls`），但 stage-0 的
+// 真实代码是 `jc cls,0` / `jge cls,FREE_CLASSES`（即 cls=0 也进链，32 字节块
+// 可复用）—— `t40_mem` 的 alloc(256)/free(256)/alloc(256) 必须逐字节对齐
+// stage-0，所以这里以**代码**为准。
+//
+// 表头放在**现有 BSS 之后**（不在中间插）：既有 bss 偏移全部不变 →
+// uses_free=0 的程序连 bss 布局都不变（机器码零变化）。
+const FREE_CLASSES = 32
+const FREE_HEADS_OFF = BSS_SIZE              // 584
+const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
+
+/// v4.305：main 在发射运行库**之前**扫 AST 的结果（1 = 程序用过 mem_free）。
+///
+/// 为什么用静态字而不是 FnCtx 字段：① 运行库在 lowering 之前发射，
+/// 决定要不要发 `RT_FREE` 必须在 lowering 之前知道（v4.295 §二的架构级
+/// 发现）；② FnCtx 字段数敏感（坑表：加字段会连锁改 `_new_fc`/`_fc_reset`），
+/// 一个只读的进程级标志用静态字最省。槽 62 在现有占用（0..11、58、63）之外。
+const SW_USESFREE = 62
+
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
     let lo = mem_load64(hdr, wid * 8)
@@ -20679,6 +20798,45 @@ fn _check_builtin_arity(fc: FnCtx, nd: Node, bn: str) {
     }
 }
 
+fn _lower_mem_free(fc: FnCtx, nd: Node) -> int {
+    // v4.305：程序用过 mem_free 时**真的回收**到尺寸类空闲链（RT_FREE）；
+    // 没用过时保持旧行为（bump 分配器 no-op，零代码）。
+    //
+    // 是否发射 RT_FREE 由 main 在**发射运行库之前**扫 AST 决定
+    // （v4.295 §二：运行库先于 lowering 发射，lowering 期再决定就晚了），
+    // 这里读 main 写好的静态字 `SW_USESFREE`，两个分支不会同时出现。
+    //
+    // **单独成函数是为了压 `_lower_builtin` 的帧槽**：那边已经贴着
+    // `SLOT_TEMP`(416) 上限，多 4 个局部变量就是"需要 417 个槽"的 CI 红灯
+    // （v3.90 踩过，见 `_emit_ir` 同一处理）。与 `_emit_f64` /
+    // `_emit_csubns` 的处理方式一致 —— 帧敏感区不能直接加代码。
+    //
+    // 返回值恒为 0（bump/回收都不改变"返回 0"的语义），且实参求值次序
+    // 保持 (p, n) —— 两侧都有副作用时不能换序。
+    let pv = _lower_expr(fc, nd.b)
+    let nv = 0
+    if nd.c >= 0 {
+        nv = _lower_expr(fc, nd.c)
+    } else {
+        let zc = _vnew(fc)
+        fc.vty.set(zc, TY_INT)
+        _ir_emit(fc, OP_CONST, zc, 0, 0, 0)
+        nv = zc
+    }
+    if _uses_free_now() == 1 {
+        let sav = vec[int].new(3)
+        sav.push(pv)
+        sav.push(nv)
+        let stk = _emit_call_args(fc, sav, 0)
+        _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_FREE)
+        _emit_call_free(fc, stk)
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
 fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     let bn = fc.names.get(nd.a)
     // v4.267：实参个数统一校验（一处收口；表在 `_builtin_arity` 里）。
@@ -20801,15 +20959,7 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         return d
     }
     if bn == "mem_free" {
-        // bump 分配器：不回收。实参照求值（保持副作用次序），返回 0。
-        _lower_expr(fc, nd.b)
-        if nd.c >= 0 {
-            _lower_expr(fc, nd.c)
-        }
-        let d = _vnew(fc)
-        fc.vty.set(d, TY_INT)
-        _ir_emit(fc, OP_CONST, d, 0, 0, 0)
-        return d
+        return _lower_mem_free(fc, nd)
     }
     if bn == "mem_load64" {
         let p = _lower_expr(fc, nd.b)
@@ -26626,7 +26776,137 @@ fn _gen_cpuid1ecx(ctx: Ctx) {
     _ret(code)
 }
 
-fn _gen_alloc(ctx: Ctx) {
+/// v4.305：bss 访问/位运算的**统一助手**。
+///
+/// 背景（v4.295 §三 / `04-compiler.md` §10）：手写机器码最容易错的就是
+/// REX 位方向 —— `lea rdx` 写成 REX.R 变成 `lea r10`、`mov r8,1` 写成
+/// REX.R 变成 `mov rax,1`（v4.291 的 P0）。**空闲链实现里一个字节的
+/// REX 都不手写**，全部走下面这些助手（助手内部用 `_rex2`/`_modrm*`）。
+fn _xchg_bss(ctx: Ctx, src: int, off: int) {
+    // xchg [rip+bss+off], src（内存操作数隐含 LOCK）
+    let code: vec[int] = ctx.code
+    _rex2(code, 1, src, 0)
+    _b(code, 0x87)
+    _modrm(code, 0, src, 5)
+    let at = len(code)
+    _w32(code, 0)
+    _addfix(ctx.fixes, at, off, 4)
+}
+
+fn _load_bss(ctx: Ctx, dst: int, off: int) {
+    // mov dst, [rip+bss+off]
+    let code: vec[int] = ctx.code
+    _rex2(code, 1, dst, 0)
+    _b(code, 0x8B)
+    _modrm(code, 0, dst, 5)
+    let at = len(code)
+    _w32(code, 0)
+    _addfix(ctx.fixes, at, off, 4)
+}
+
+fn _store_bss(ctx: Ctx, src: int, off: int) {
+    // mov [rip+bss+off], src
+    let code: vec[int] = ctx.code
+    _rex2(code, 1, src, 0)
+    _b(code, 0x89)
+    _modrm(code, 0, src, 5)
+    let at = len(code)
+    _w32(code, 0)
+    _addfix(ctx.fixes, at, off, 4)
+}
+
+fn _lea_bss(ctx: Ctx, dst: int, off: int) {
+    // lea dst, [rip+bss+off]（disp32 已由 _lea_rip 发出，位置 = len-4）
+    let code: vec[int] = ctx.code
+    _lea_rip(code, dst, 0)
+    _addfix(ctx.fixes, len(code) - 4, off, 4)
+}
+
+/// `shr reg, imm8`（C1 /5）
+fn _shr_imm(code: vec[int], reg: int, imm: int) {
+    _rex2(code, 1, 0, reg)
+    _b(code, 0xC1)
+    _modrm(code, 3, 5, reg)
+    _b(code, imm)
+}
+
+/// `shl reg, imm8`（C1 /4）
+///
+/// v4.305：空闲链的槽位地址是 `&heads[0] + cls*8`。**不要写成
+/// `lea dst, [dst + cls*8]`** —— SIB.index 的扩展位是 REX.X，而
+/// `_rex2`/`_modrm_sibidx` 都没有 X：cls 住 r8（≥8）时会被编成
+/// `[dst + rax*8]`（index 低 3 位 = 000 = rax），静默读错槽位。
+/// `shl` + `add` 只用 REX.B/W，不碰 X，是这条路径上最稳的形状。
+fn _shl_imm(code: vec[int], reg: int, imm: int) {
+    _rex2(code, 1, 0, reg)
+    _b(code, 0xC1)
+    _modrm(code, 3, 4, reg)
+    _b(code, imm)
+}
+
+/// `lea dst, [base + index*scale + disp8]`
+///
+/// **index 必须 < 8**：`_rex2` 没有 X 位（SIB.index 的扩展位在 REX.X，
+/// 而本文件所有 REX 助手都不发 X）。index ≥ 8 会被静默编成 `index-8`
+/// （低 3 位），读到错误的槽位。要索引 r8–r15 请用 `shl`+`add`（见 `_shl_imm`）。
+///
+/// 当前唯一用途是 `[rax+rcx+31]` / `[rax+rcx+7]`（rcx=1，安全）。
+fn _lea_sib8(code: vec[int], dst: int, base: int, index: int, scale: int, disp: int) {
+    _rex2(code, 1, dst, base)
+    _b(code, 0x8D)
+    _modrm_sibidx(code, 1, dst, base, index, scale)
+    _b(code, disp)
+}
+
+/// `mov dst, [src]`（基址寄存器寻址，src 是 rsp/r12 时自动补 SIB）
+fn _load_ptr(code: vec[int], dst: int, src: int) {
+    _rex2(code, 1, dst, src)
+    _b(code, 0x8B)
+    _modrm_mem(code, 0, dst, src)
+}
+
+/// `mov [dst], src`
+fn _store_ptr(code: vec[int], dst: int, src: int) {
+    _rex2(code, 1, src, dst)
+    _b(code, 0x89)
+    _modrm_mem(code, 0, src, dst)
+}
+
+/// v4.305：程序是否用过 `mem_free`（**发射运行库之前**扫 AST）。
+///
+/// 为什么必须扫 AST：运行库在 lowering **之前**发射（v4.295 §二的架构级发现），
+/// 那时还没有任何 IR 可以看。`E_CALL` 的 `a` 是名字 id（与内建 `assert`
+/// 的识别方式一致），线性扫一遍 nodes 即可。
+///
+/// 用户自己定义了 `mem_free` 函数时内建不参与（`_fn_index` 优先），
+/// 直接返回 0 —— 否则会给纯用户代码白塞一份运行库。
+fn _ast_uses_free(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
+    let mut fi = 0
+    while fi < len(fns) {
+        if names.get(fns.get(fi).name) == "mem_free" {
+            return 0
+        }
+        fi = fi + 1
+    }
+    let mut i = 0
+    while i < len(nodes) {
+        let nd = nodes.get(i)
+        if nd.op == E_CALL && nd.a > 0 && nd.a < len(names) {
+            if names.get(nd.a) == "mem_free" {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+/// v4.305：lowering 期读"程序用过 mem_free"（main 在发射运行库前写好的静态字）。
+fn _uses_free_now() -> int {
+    return mem_load64(static_word(SW_USESFREE), 0)
+}
+
+fn _gen_alloc(ctx: Ctx, with_free: int) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_ALLOC, len(code))
@@ -26664,6 +26944,55 @@ fn _gen_alloc(ctx: Ctx) {
     _b(code, 0xC0)
     let pz = _jcc(code, 0x85)              // jnz .lock（没抢到就自旋）
     _addfix(ctx.fixes, pz, llock, 1)
+    // ---- v4.305：空闲链快路径（只在程序用过 mem_free 时发射）----
+    //
+    // 语义照 stage-0 `__alloc`：n 已在入口按 8 对齐，这里再按 32 上取整，
+    // cls = (n>>5)-1，`0 <= cls < FREE_CLASSES` 且链非空 → 头插弹链，
+    // **直接返回、不碰 bump 游标**（这就是"释放即复用"的全部秘密）。
+    //
+    // 四处最容易写错的地方（v4.295 原型 + 本版都踩过）：
+    //   ① 弹链后必须**先更新 heads[cls] 再解锁返回**，否则并发下同一个块
+    //      会被两个线程拿到；
+    //   ② 返回路径**不能落到 bump 的锁释放/游标 store 上**（直接 ret）；
+    //   ③ 所有 bss 访问都走 `_lea_bss`/`_load_bss`/`_store_bss`（REX 助手），
+    //      槽位偏移在 `_addfix(..., kind=4)` 里回填，**不手写 rip 位移**；
+    //   ④ **寄存器纪律**：这条路径与 bump 路径共用尾部，而 `__alloc` 对
+    //      调用方的承诺是"只破坏 rax/r8/rcx"（`__str_cat` 这类手写例程在
+    //      call 之后还要用 rdx/r9/r10/r11）。v4.295 原型用 rdx 存 n、用
+    //      r9/r10/r11 弹链，**即使不命中也会把调用方的值冲掉** —— 这就是
+    //      "连续两次 mem_alloc 拿到同一地址"以外更难查的一类静默错值。
+    //      现在 cls 住 r8、槽位指针住 rax、next 住 rcx：**只用三个允许破坏的**。
+    //
+    // 为什么 cls 用 `shl`+`add` 而不是 `lea [rax+r8*8]`：SIB.index 的扩展位是
+    // REX.X，`_rex2`/`_modrm_sibidx` 都没有 X，r8 当 index 会被编成 rax
+    // （低 3 位 = 000）→ 读到别的槽。见 `_shl_imm` 的注释。
+    if with_free == 1 {
+        let lbump = _newlab(labs)
+        _mov_rr(code, R8, RCX)             // r8 = n
+        _alu_imm(code, 0, R8, 31)          // n = n + 31
+        _shr_imm(code, R8, 5)              // n >>= 5
+        _alu_imm(code, 5, R8, 1)           // cls = n/32 - 1
+        _alu_imm(code, 7, R8, 0)           // cmp cls, 0
+        let pb0 = _jcc(code, 0x8C)         // jl .bump（cls < 0）
+        _addfix(ctx.fixes, pb0, lbump, 1)
+        _alu_imm(code, 7, R8, FREE_CLASSES)
+        let pb1 = _jcc(code, 0x8D)         // jge .bump（超过最大类）
+        _addfix(ctx.fixes, pb1, lbump, 1)
+        _lea_bss(ctx, RAX, FREE_HEADS_OFF) // rax = &heads[0]
+        _shl_imm(code, R8, 3)              // r8 = cls*8
+        _alu_rr(code, 0x01, RAX, R8)       // rax = &heads[cls]
+        _load_ptr(code, R8, RAX)           // r8 = head
+        _test_rr(code, R8, R8)
+        let pb2 = _jcc(code, 0x84)         // jz .bump（该尺寸没有空闲块）
+        _addfix(ctx.fixes, pb2, lbump, 1)
+        _load_ptr(code, RCX, R8)           // rcx = head->next（n 到这儿已经不用了）
+        _store_ptr(code, RAX, RCX)         // heads[cls] = next（解锁前）
+        _mov_imm(code, RCX, 0)             // rcx = 0
+        _store_bss(ctx, RCX, 8)            // 释放锁
+        _mov_rr(code, RAX, R8)             // return 块首
+        _ret(code)
+        _setlab(labs, code, lbump)
+    }
     _b(code, 0x48)                         // mov rax, [rip+bss+0]（游标，0 = 未初始化）
     _b(code, 0x8B)
     _b(code, 0x05)
@@ -26676,15 +27005,16 @@ fn _gen_alloc(ctx: Ctx) {
     let p0 = _jcc(code, 0x84)              // jz .init（首次分配才去拿堆）
     _addfix(ctx.fixes, p0, linit, 1)
     _setlab(labs, code, lhave)
-    _b(code, 0x4C)                         // lea r8, [rax+rcx+7]
-    _b(code, 0x8D)
-    _b(code, 0x44)
-    _b(code, 0x08)
-    _b(code, 7)
-    _b(code, 0x49)                         // and r8, -8
-    _b(code, 0x83)
-    _b(code, 0xE0)
-    _b(code, 0xF8)
+    // v4.305：uses_free=1 时按 **32 字节**上取整（尺寸类的块大小必须一致，
+    // 否则 __free 回收的 8 字节块会被当成 32 字节块复用 → 写穿）。
+    // uses_free=0 时保持原来的 +7/-8 —— **逐字节相同**，benchmark 零变化。
+    if with_free == 1 {
+        _lea_sib8(code, R8, RAX, RCX, 0, 31)   // lea r8, [rax+rcx+31]
+        _alu_imm(code, 4, R8, -32)             // and r8, -32
+    } else {
+        _lea_sib8(code, R8, RAX, RCX, 0, 7)    // lea r8, [rax+rcx+7]
+        _alu_imm(code, 4, R8, -8)              // and r8, -8
+    }
     // 越界 fail-fast：新游标 > 堆上限就退 3，绝不静默写到未映射页。
     // 上限在首次分配时算好存在 bss+24（= 基址 + HEAP_SIZE），这里只比一次。
     let lok = _newlab(labs)
@@ -26848,6 +27178,71 @@ fn _gen_alloc(ctx: Ctx) {
     _addfix(ctx.fixes, f8, 24, 4)
     let p7 = _jmp(code)                    // jmp .have
     _addfix(ctx.fixes, p7, lhave, 1)
+}
+
+/// v4.305：`__free(p, n)` —— O(1) 归还到尺寸类空闲链（**只在 uses_free=1 时发射**）。
+///
+/// 语义照 stage-0 `__free`：
+///   * `p == 0` 是合法 no-op（也防把 bss 写坏）；
+///   * `n` 按 32 上取整，`cls = (n>>5)-1`，只有 `0 <= cls < FREE_CLASSES`
+///     的块进链（**32..1024 B**，cls=0 也算，见 `FREE_CLASSES` 的说明），
+///     更大/更小的块直接丢弃（"交给 arena"，本版不回收）；
+///   * 块首 8 字节存 next，**头插**；与 `__alloc` 共用 bss+8 的自旋锁。
+///
+/// **不做指针合法性校验**（与 stage-0 一致：double free / free 非分配块是 UB）。
+/// 所有编码走助手，不手写 REX；bss 偏移全部经 `_addfix(kind=4)` 回填。
+///
+/// 寄存器纪律与 `__alloc` **完全一致：只破坏 rax/r8/rcx**，rdx/r9/r10/r11 原样
+/// 保留（rdx 只读：它是实参 n，cls 算在 rax 里）。这条约定不是可选的 ——
+/// `__str_cat` / `__f64fmt` / `__spawn` 这些**手写**运行库在 `call __alloc`
+/// 之后仍然用 rdx/r9/r10/r11 里存着的中间值，而它们不会为 `__free` 破例。
+/// 第一版把 cls 算在 rdx 里、用 r9/r10 弹链：单线程看起来只是"多破坏几个
+/// 寄存器"，实际会在 `std` 的容器路径上读出垃圾长度。
+fn _gen_free(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
+    ctx.rt_pos.set(RT_FREE, len(code))
+    let ldone = _newlab(labs)
+    let lspin = _newlab(labs)
+    // if p == 0 → done
+    _test_rr(code, RCX, RCX)
+    let pz = _jcc(code, 0x84)              // jz .done
+    _addfix(ctx.fixes, pz, ldone, 1)
+    // rax = cls = ((n+31) & -32) >> 5 - 1（与 stage-0 `__free` 逐条对齐）
+    _mov_rr(code, RAX, RDX)                // rax = n
+    _alu_imm(code, 0, RAX, 31)             // n = n + 31
+    _alu_imm(code, 4, RAX, -32)            // n &= -32
+    _shr_imm(code, RAX, 5)                 // n >>= 5
+    _alu_imm(code, 5, RAX, 1)              // cls = n/32 - 1
+    // cls < 0 → done
+    _alu_imm(code, 7, RAX, 0)
+    let p1 = _jcc(code, 0x8C)              // jl .done
+    _addfix(ctx.fixes, p1, ldone, 1)
+    // cls >= FREE_CLASSES → done
+    _alu_imm(code, 7, RAX, FREE_CLASSES)
+    let p2 = _jcc(code, 0x8D)              // jge .done
+    _addfix(ctx.fixes, p2, ldone, 1)
+    // 自旋锁（与 __alloc 共用 bss+8）
+    _setlab(labs, code, lspin)
+    _mov_imm(code, R8, 1)
+    _xchg_bss(ctx, R8, 8)
+    _test_rr(code, R8, R8)
+    let p3 = _jcc(code, 0x85)              // jnz .spin
+    _addfix(ctx.fixes, p3, lspin, 1)
+    // heads[cls] 头插：[p] = head; heads[cls] = p
+    _shl_imm(code, RAX, 3)                 // cls*8
+    _lea_bss(ctx, R8, FREE_HEADS_OFF)      // r8 = &heads[0]
+    _alu_rr(code, 0x01, R8, RAX)           // r8 = &heads[cls]
+    _load_ptr(code, RAX, R8)               // rax = head
+    _store_ptr(code, RCX, RAX)             // *p = head
+    _store_ptr(code, R8, RCX)              // heads[cls] = p（解锁前）
+    // 释放锁（用 mov ecx,0 而不是 mov [rip+disp],imm32：后者 disp 后面还跟
+    // imm32，`_addfix` 按 pos+4 算会偏 4 字节 —— v2.34 的老坑）
+    _mov_imm(code, RCX, 0)
+    _store_bss(ctx, RCX, 8)
+    _setlab(labs, code, ldone)
+    _mov_imm(code, RAX, 0)
+    _ret(code)
 }
 
 /// 入口：sub rsp,0x28 -> call main -> ExitProcess(rax)
@@ -27569,7 +27964,7 @@ fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
     return total
 }
 
-fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int]) -> int {
+fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int], bss_size: int) -> int {
     let text_len = len(code)
     let rdata_len = len(rdata)
     let rdata_rva = TEXT_RVA + _align_up(text_len, SECT_ALIGN)
@@ -27579,7 +27974,7 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int]) -> int {
     let text_raw_size = _align_up(text_len, FILE_ALIGN)
     let rdata_raw = headers + text_raw_size
     let rdata_raw_size = _align_up(rdata_len, FILE_ALIGN)
-    let image = _align_up(bss_rva + BSS_SIZE, SECT_ALIGN)
+    let image = _align_up(bss_rva + bss_size, SECT_ALIGN)
     _b(blob, 77)
     _b(blob, 90)
     _zero(blob, 58)
@@ -27602,7 +27997,7 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int]) -> int {
     _b(blob, 0)
     _w32(blob, text_raw_size)
     _w32(blob, rdata_raw_size)
-    _w32(blob, BSS_SIZE)                // SizeOfUninitializedData
+    _w32(blob, bss_size)                // SizeOfUninitializedData
     _w32(blob, TEXT_RVA)
     _w32(blob, TEXT_RVA)
     _w64(blob, IMAGE_BASE)
@@ -27673,7 +28068,7 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int]) -> int {
     _w32(blob, SCN_RDATA)
     _bytes(blob, ".bss")
     _zero(blob, 4)
-    _w32(blob, BSS_SIZE)                // VirtualSize
+    _w32(blob, bss_size)                // VirtualSize
     _w32(blob, bss_rva)
     _w32(blob, 0)                       // SizeOfRawData = 0：不占文件
     _w32(blob, 0)                       // PointerToRawData = 0
@@ -28277,6 +28672,25 @@ fn main() {
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
     _set_target(tgt)
+    // v4.306：**macho 目标明确拒绝**（静默成功比明确拒绝坏得多）。
+    //
+    // 现在 `--target macho` 只完成了「容器写入器」（`build_macho`），平台层
+    // 仍是 Win32：运行库/分配/打印全走 IAT，而 Mach-O 没有导入表 ——
+    // `call [rip+disp]` 会跳到 rdata 里存着的 hint/name 偏移（实测 hello 的
+    // 12 条 FF15 目标全是 8 字节常量，不是代码地址）；`build_macho` 还忽略
+    // `bss_size`、只写 __PAGEZERO+__TEXT 两个段（没有 __DATA/__BSS），
+    // 入口仍是 PE 入口桩。实测 **70/71 个 std 模块都能"静默编过"** ——
+    // 产出的二进制在 macOS 上必崩。
+    //
+    // 在 macOS 运行库落地前 fail-fast；容器写入器保留给运行时开发用
+    // （见 docs/versions/v4.306/CHANGELOG.md 的分层方案）。
+    if tgt == 2 {
+        eprint("qlmc: macho 后端尚未实现运行库（当前只有 Mach-O 容器写入器：")
+        eprint("       运行库仍发 Win32 IAT、没有 __DATA/__BSS 段、入口是 PE 桩）")
+        eprint("       —— 产出的二进制无法运行，明确拒绝而不是静默输出。")
+        eprint("       详见 docs/versions/v4.306/CHANGELOG.md")
+        exit(2)
+    }
     if !file_exists(src) {
         eprint("qlmc: 找不到 " + src)
         exit(2)
@@ -28505,6 +28919,17 @@ fn main() {
         si = si + 1
     }
 
+    // v4.305：**运行库在 lowering 之前发射**（v4.295 §二的架构级发现），
+    // 所以"程序是否用过 mem_free"必须在这里扫 AST 定下来：
+    //   * uses_free=1 → 发带空闲链快路径的 __alloc + __free + 32 类表头（bss 末尾 256 B）；
+    //   * uses_free=0 → **一个字节都不变**（默认 bump 路径、bss 大小都不动）。
+    // 静态字 SW_USESFREE 供 lowering 期（worker 线程里）读，避免给 FnCtx 加字段。
+    let uses_free = _ast_uses_free(nodes, names, fns)
+    mem_store64(static_word(SW_USESFREE), 0, uses_free)
+    let mut bss_sz = BSS_SIZE
+    if uses_free == 1 {
+        bss_sz = BSS_SIZE + FREE_HEADS_BYTES
+    }
     let ctx = Ctx { code: code, labs: labs, fixes: fixes, nodes: nodes,
                     names: names, strs: strs, fns: fns, fnpos: fnpos,
                     rdata: rdata, strpos: strpos, str_true: s_true, str_false: s_false,
@@ -28536,7 +28961,10 @@ fn main() {
     }
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)
-    _gen_alloc(ctx)
+    _gen_alloc(ctx, uses_free)
+    if uses_free == 1 {
+        _gen_free(ctx)                       // v4.305：尺寸类空闲链回收
+    }
     _gen_str_cat(ctx)
     _gen_str_eq(ctx)
     _gen_die(ctx)
@@ -28703,11 +29131,11 @@ _gen_memcmp(ctx)
 
     let blob = vec[int].new(8192)
     if tgt == 1 {
-        let _t = build_elf(code, rdata, BSS_SIZE, blob)
+        let _t = build_elf(code, rdata, bss_sz, blob)
     } else if tgt == 2 {
-        let _t2 = build_macho(code, rdata, BSS_SIZE, blob)
+        let _t2 = build_macho(code, rdata, bss_sz, blob)
     } else {
-        let pe_bss = build_pe(code, rdata, blob)
+        let pe_bss = build_pe(code, rdata, blob, bss_sz)
         if pe_bss != real_bss {
             eprint("qlmc: 内部错误：bss RVA 不一致 " + pe_bss.to_str() +
                    " vs " + real_bss.to_str())

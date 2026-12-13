@@ -36,7 +36,7 @@
 | 类别 | 缺什么 | 撞到什么场景 |
 |---|---|---|
 | 压缩 | ✅ v1.32：多 member gzip 拼接流 + **zlib 容器**（RFC 1950，含 adler32 校验）；`adler32` 也可单独用 | 仍无 zlib 预置字典（FDICT）与 raw inflate 的窗口复用 |
-| TLS | ~~根证书库~~ ✅ **v2.97**：`std/x509roots`（12 个主流根 DER 内联 + 按主题 DN 配锚 + `x509_verify_stored` 一键验证）。~~P-384/SHA-384~~ ✅ **v2.99**：`std/p384`（12 limb Montgomery + Jacobian，P-384 ECDSA）+ `rsa_verify_pkcs1_sha384` + **摘要算法与曲线解耦**（按子证书 signatureAlgorithm 选摘要，不再按签发者密钥宽度硬绑 SHA-256）。12 个内置根的自验证覆盖 **5/12 → 11/12**（唯一剩余是 Certum 的 SHA-1 自签，RFC 9155 已弃用，不实现）。**仍缺**：SHA-1 签名、Ed25519/Ed448 证书、RSA-PSS 证书签名（PSS 只做了 TLS 1.3 CertificateVerify 那个用途）、OCSP/CRL 吊销检查 | sha256/384-RSA 与 P-256/P-384 ECDSA 的链都能验（覆盖公网绝大多数）；吊销状态不检查（证书被吊销仍会验过）|
+| TLS | ~~根证书库~~ ✅ **v2.97**：`std/x509roots`（12 个主流根 DER 内联 + 按主题 DN 配锚 + `x509_verify_stored` 一键验证）。~~P-384/SHA-384~~ ✅ **v2.99**：`std/p384`（12 limb Montgomery + Jacobian，P-384 ECDSA）+ `rsa_verify_pkcs1_sha384` + **摘要算法与曲线解耦**（按子证书 signatureAlgorithm 选摘要，不再按签发者密钥宽度硬绑 SHA-256）。12 个内置根的自验证覆盖 **5/12 → 11/12**（唯一剩余是 Certum 的 SHA-1 自签，RFC 9155 已弃用，不实现）。**仍缺**：SHA-1 签名、Ed25519/Ed448 证书、RSA-PSS 证书签名（PSS 只做了 TLS 1.3 CertificateVerify 那个用途）、OCSP/CRL 吊销检查 | sha256/384-RSA 与 P-256/P-384 ECDSA 的链都能验（覆盖公网绝大多数）；吊销状态不检查（证书被吊销仍会验过）; **v4.312 安全收口**：① TLS 会话随机改用 OS CSPRNG（`std/rand_cs`；此前 xorshift 的公开 client_random 可反推 X25519 临时私钥，见版本 CHANGELOG）；② `tls_connect` **默认验证证书链**（CertificateVerify + 内置根 + 主机名 + 有效期，fail-closed；`tls_connect_insecure` 是显式逃生口、每次调用打 stderr 警告）。**仍缺**：完整 Mozilla 根集（现 12 根；example.com / www.cloudflare.com 这类桥锚不在表内的链会被默认策略拒绝 —— 有意 fail-closed）、OCSP/CRL 吊销、SHA-1/Ed25519 证书签名、Linux 侧 TLS 网络。|
 | HTTP 客户端 | ✅ v1.50：`std/httpc`（URL 拆分 / 请求构造 / 响应解析 content-length+chunked / 重定向判定，纯函数）+ `std/httpc_net`（get / get_tls / get_follow，Windows，loopback E2E 实测）。**v3.12 修掉接收侧两层 O(n²)**：老循环每轮 `buf = buf + part` 且整段重解析，2 MB 响应即 `heap_limit_mb exceeded`；现在可扩容缓冲 + 头块只解析一次 + 增量 chunk 状态机，8 MB 45 ms。数字见 `06-status.md` §3.66 | 仍缺：连接池 / 流水线、自动解压 Content-Encoding、HTTP/2、Linux DNS、**总时长上限**（要接 `std/net` 的 `*_to` 三件套）；`httpc_net` 自带 64 MB 接收上限，超限返回已收部分且 `complete=0` |
 | 路由 / 中间件 | ✅ v2.10：`std/router`（`/users/:id` 参数段、尾部 `*` 通配、query/尾斜杠归一化、参数捕获、方法白名单）+ **`std/http` 已可导入**（原有 40 个顶层函数里 29 个补成 `pub` + `///`，本版新增的 10 个路由/中间件 API 也全部公开——现在 54 个顶层函数 / 39 个公开）并带**路由表 + 中间件链**：`http_route`（64 条）/ `http_use`（16 个；1 = 继续，0 = 终止）/ `http_dispatch` / `http_param` / `http_query`；匹配零拷贝（路径字节直接喂 `route_match_bytes`，注册期归一化 + 字面前缀过滤）。边界：先注册先匹配（不按具体度排序）、无正则路由、405 不带 `Allow`、handler 必须裸函数名（闭包是两字聚合，`callr` 进不了 reactor）；`std/sse` / `std/ws` 仍不可导入（§7.13） | 路径分发不用再手写 if 链；日志 / 鉴权 / gzip 协商按中间件链挂上去（`examples/http_router.qma` 是完整样板） |
 | 静态文件 / MIME / cookie / session / multipart | **MIME ✅ v1.67**（`std/mime`）；**静态文件 ✅ v1.69**（`std/staticfile`：URL 解码 / 穿越防护 / index / Cache-Control / ETag / Range + `static_serve` 直接产出 200/206/403/404 完整响应）；剩 If-None-Match / Last-Modified / 分块发送 / gzip 协商；**Cookie ✅ v1.70**（`std/cookie`）；**Session ✅ v1.71**（`std/session`：TTL 惰性过期 / 滑动续期 / 墓碑销毁；sid 可预测、无后台 GC、无并发保护）；**multipart ✅ v1.72**（`std/multipart`：boundary / 字段与文件 / CRLF 正文） | 这条 §2 行已全绿 |
@@ -773,7 +773,7 @@ native 142/0、覆盖率 70/70 全过），只有 `lexdiff` 这一个诊断工�
 | **SSE2 自动向量化（b61/b48/b52 的 ISA 例外）** | ⚠️ **v4.226 评估：收益上界 1.7–2.0×，但成本与风险不匹配，暂不做**。本机实测（`-fno-tree-vectorize` 对照）：`b61` qlmc/标量C = **1.03**、`b48` = **1.00**、`b52` = **1.26** —— 差距确实**全部**来自 gcc 的 AVX2 自动向量化，qlmc 的标量代码与 gcc 标量版同速。上界：`b61` 1.98×、`b48` 1.68×、`b52` 2.12× | **为什么暂不做**：① qlmc 的优化层**没有循环信息**（`_opt_*` 只在"降级后、分配前"跑，设计上明确排除需要支配关系/循环信息的 pass，见 §4 优化层注释）；② 现成的 `@simd` 只认**四种固定语句形状**（`acc += a[i]` / `acc += a[i]*b[i]`，int/f64 各一），文档 §8.2 明写"不是向量化器"，且**只接受定长数组 `[N]T`，不接受 `vec`** —— 而三个基准用的都是 `vec.get()`；③ 真正做 pass 要新增"识别循环 + 证明无别名 + 生成向量循环 + 标量尾"四件事，而 §5 已记录 LICM 两次实现都因**插入机制不安全**而撤回（`b28` SIGSEGV），同一套插入机制正是向量化要复用的。**重启条件**：先有可靠的循环识别与插入机制（`_licm_inv2` 那条的重启条件），再谈向量化 |
 
 | **`_licm_inv2` 恒返回 0 → LICM 是个死 pass** | ⚠️ **v4.174 发现但未启用**（见下）。`_opt_licm` 在流水线里（v2.59 起"默认开启"），但它对每个候选都要求 `_licm_inv2(...) == 1`，而那个函数**只有失败分支返回 0，走到末尾（= 判据全过）也是 `return 0`** —— 于是一条也提不出去。不崩、不报警、不动 IR，所以自举/差分/覆盖率全部照常 PASS | **不能简单把末尾改成 `return 1`**：v4.174 实测那样改之后 `b28_matrix` 直接 **SIGSEGV**（exit 139）。说明这套保守判据虽然"证明了不变"，但**插入机制**（`_ir_insert` + 手工改 `vstart/vend`）在嵌套循环/多处使用下仍然不安全 —— 这与 §5 里 LICM 那行记的"两次实现都撤回"是同一类问题。**重启条件**：先把插入机制写成"冻结扫描区间 + 重算全部区间"（而不是边扫边插），并配一个 `b28/b11/b1_int/b9_json` 四项的 checksum 门禁 |
-| **统一核心（`std/ucore.qma`）✅ v4.86** | 用户只调 `ucore_sum(...)` 一个入口，运行时把全部核当一个核用。本机 4 核效率 **0.72–0.74**；同机 C+pthread 对照只有 **0.60**（Quelmara 更高） | 0.8 达不到是**硬件属性**：Celeron J1900 是 4 个共享 1 MB L2 的 Silvermont 核，同频集算时前端与 L2 带宽就是瓶颈。夹具断言诚实版本 `eff(usable) >= 0.8`（usable = 曲线里仍 ≥0.8 的最大 nw，本机 2–3）。**边界**：区间 kernel 必须**可加分解**（`k(lo,m)+k(m,hi)==k(lo,hi)`），滚动哈希/LCG 不满足 → 用 `ucore_map_sum` 逐元素接口。另记：qlmc 无 `parfor`/`cores()`/`syscall` 内建；~~`thread_yield`/`sleep_ms`/`read_text`/`args` 在 ELF 后端 segfault（走 Win32 IAT）~~ ✅ **v4.235 全部收掉**：`read_text` → `openat/read/close`；`thread_yield` → `sched_yield`；`sleep_ms` → `nanosleep`；`args` → 内核给的 `argc`/`argv`。病根是 lowering 无条件发 `OP_CALLIAT <Win32 IAT 槽>`，而 ELF 的 IAT 表里没有那些槽 —— 见 `06-status.md` 的 v4.235 段与 `versions/v4.235/CHANGELOG.md` |
+| **统一核心（`std/ucore.qma`）✅ v4.86** | 用户只调 `ucore_sum(...)` 一个入口，运行时把全部核当一个核用。本机 4 核效率 **0.72–0.74**；同机 C+pthread 对照只有 **0.60**（Quelmara 更高） | 0.8 达不到是**硬件属性**：Celeron J1900 是 4 个共享 1 MB L2 的 Silvermont 核，同频集算时前端与 L2 带宽就是瓶颈。夹具断言诚实版本 `eff(usable) >= 0.8`（usable = 曲线里仍 ≥0.8 的最大 nw，本机 2–3）。**边界**：区间 kernel 必须**可加分解**（`k(lo,m)+k(m,hi)==k(lo,hi)`），滚动哈希/LCG 不满足 → 用 `ucore_map_sum` 逐元素接口。另记：写该模块时（v4.86）qlmc 尚无 `parfor`/`cores()`/`syscall` —— 三者已分别由 v4.91 / v4.99 / v4.232 补齐（`bootstrap/qlmc/qlmc.qma:3596`、`:21090`、`:20904`），本节其余边界不变；`std/ucore` 作为「统一核心」原型的定位见 [`09-unified-core.md`](09-unified-core.md) §0.2；~~`thread_yield`/`sleep_ms`/`read_text`/`args` 在 ELF 后端 segfault（走 Win32 IAT）~~ ✅ **v4.235 全部收掉**：`read_text` → `openat/read/close`；`thread_yield` → `sched_yield`；`sleep_ms` → `nanosleep`；`args` → 内核给的 `argc`/`argv`。病根是 lowering 无条件发 `OP_CALLIAT <Win32 IAT 槽>`，而 ELF 的 IAT 表里没有那些槽 —— 见 `06-status.md` 的 v4.235 段与 `versions/v4.235/CHANGELOG.md` |
 | ~~接收侧 O(n²) 字符串拼接~~ | ✅ **v3.09 已做**：六个接收函数改缓冲区累积，4 MB / 4 KB 分块从 `heap_limit_mb exceeded` 变成 **75 ms**，4 MB / 64 KB **191 → 80 ms（2.4×）**。数字见 `06-status.md` §3.64 | 不是算法改造，是「别每轮复制已累计的全部数据」。**v3.07 在发送侧修过同一个坑**（`str_ptr` 零拷贝），当时接收侧没跟上——`t164` 用 64 KB 分块掩盖了它。教训：**验证 O(n²) 要用最坏形状（最小分块 + 最大负载），不是默认形状** |
 | ~~HTTP 客户端接收 O(n²)~~ | ✅ **v3.12 已做**：`std/httpc_net` 的接收循环是**两层** O(n²)（每轮 `buf + part` + 每轮整段 `httpc_parse_response`），`_dechunk` 还有第三层（逐块 `body + slice`）。2 MB 响应即 `heap_limit_mb exceeded`；改后可扩容缓冲 + 头块只解析一次 + 增量 chunk 状态机，**2 MB 28 ms / 8 MB 45 ms**，1 MB→8 MB 线性。数字见 `06-status.md` §3.66 | 与 v3.09 同一个坑，`std/net` 修完**没有横向扫一遍同形状**。教训：修完一类缺陷要 grep 整个 `std/` 找 `x = x + part`（本次就是这么找到的）。**另一个教训**：第一版增量状态机把 `pos` 当"下一个 size 行起点"，跨 recv 边界的大块会重复搬——7 字节的老用例全绿也看不出来。**验证增量状态机要用跨边界的形状** |
 | ~~`std/tls_net` 的两处 O(n²) 残党~~ | ❌ **v3.16 实测：不值得动**（`build/probe_tls_recv.qma`） | `tls_recv_exact` 的 `out = out + part`（第 40 行）与 `tls_connect` 的 `buf = buf + hdr + body`（第 74 行）。复刻同一形状实测：16 KB → **0 ms**、64 KB → **0 ms**、128 KB → **0 ms**、256 KB → **2 ms**。262 KB 已经是 TLS 的最坏情况（记录上限 16 KB+256、握手最多 16 轮），**2 ms 完全可接受**。形状确实是同一个，谁把记录上限或握手轮数调大才会踩 —— 那时再收口（把 v3.12 的 `_bappend` 抽成 `std/mem` 的公共工具复用） |
@@ -4478,7 +4478,25 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 - qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
   而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。
 
-### 7.62 🟡 设计差异（v4.290 登记 / v4.295 定契约）：qlmc 的 `mem_free` 是 bump 分配器（**不回收**）
+### 7.62 ✅ 已修（v4.305）：qlmc 的 `mem_free` 尺寸类空闲链（was: bump 分配器**不回收**）
+
+> **历史**（v4.290 登记 / v4.295 定"契约收口"）：`t40_mem` 的
+> `assert(b == a, "free list reuse")` 在 qlmc 上红 —— `mem_free` 是空操作。
+> v4.295 决定"以契约定调、零编译器改动"；v4.305 **按 stage-0 的真实代码**
+> 实现了尺寸类空闲链，把这条分叉收掉。
+>
+> **现在**：程序只要用到 `mem_free(p,n)`，qlmc 就发射 `__free` + `__alloc` 的
+> 尺寸类快路径（32 字节粒度、`cls=(n>>5)-1`、`0 <= cls < 32` 即 **32..1024 B**
+> 进链、与 `__alloc` 共用 bss+8 自旋锁），这些块 O(1) 复用。
+> `uses_free=0` 的程序（**含编译器自身**）机器码逐字节不变。
+> `t40_mem` 因此**注册进 `CASES`**（PE/ELF × stage-0/qlmc 四格逐字节一致）。
+> 实现、两个坑的根因、"够不够跑 HTTP 服务"的判断与工作量区间见
+> `docs/versions/v4.305/CHANGELOG.md`。
+>
+> **仍然成立**：`mem_free(p,n)` **要求调用点知道 n**（块头不存尺寸），
+> 所以 `vec` 扩容的老缓冲、`str` 拼接的临时串**没法让容器自己 free**；
+> `> 1024 B` 的块释放即丢弃。长跑服务的下一步是 **arena（按请求整体释放）**，
+> 不是 GC。
 
 `t40_mem` 有一条 `assert(b == a, "free list reuse")`：`mem_free(a, 256)` 之后
 再 `mem_alloc(256)`，期望**复用同一块**。stage-0 有真正的空闲链，能复用；
@@ -4501,20 +4519,20 @@ python3 tools/dev/diff_sweep.py --dir tests --only t40_mem --qlmc build/qlmc.exe
 # 期望：PE/ELF 都 DIFF，stderr 是 `assert failed: free list reuse`
 ```
 
-### 7.62.1 **契约（v4.295 明确，以此为准）**
+### 7.62.1 **契约（v4.295 定 / v4.305 起收益：复用已实现）**
 
 `qlmc` 与 stage-0 在 `mem_free` 上的**唯一保证**是**接口形状**：
 
 | 项 | 契约 |
 |---|---|
 | 签名 | `mem_free(p, n)`，**两个实参都必须给**（缺实参 = 编译期错误） |
-| 副作用 | **允许**空操作（qlmc）；stage-0 会真正回收。二者都**不**保证 `p` 之后不可读写 —— 调用方必须在 `mem_free` 之后不再碰 `p` |
-| 复用 | **不保证** `mem_alloc(同尺寸)` 返回同一块（qlmc 不保证、stage-0 保证） |
-| 程序可观察 | 只能通过"释放后**不再使用**该块"来保证两侧一致；**任何依赖复用地址的程序都是不可移植的** |
+| 副作用 | **允许**空操作（`uses_free=0` 不会有；但**块必须不再被使用**）。二者都**不**保证 `p` 之后仍可读写 —— 调用方必须在 `mem_free` 之后不再碰 `p` |
+| 复用 | v4.305 起两侧都保证 `mem_alloc(同尺寸类)` **会**优先复用（qlmc 与 stage-0 同为 32 字节粒度 32 类，`t40_mem` 已钉住）；但**不保证**"释放 A 之后下一次分配一定返回 A"（还有其它尺寸类与 bump 交错） |
+| 程序可观察 | 依赖"复用地址"的程序在 qlmc/stage-0 之间**现在**一致；但依赖"块首字内容保留"仍然**不可移植**（空闲链把 next 写在块首字，两侧同） |
 
-⇒ 因此 `t40_mem` 的 `assert(b == a, "free list reuse")` 属于**不可移植断言**，
-它钉的是 stage-0 的实现细节。`t40_mem` **不进** `CASES`。跨编译器可移植的写法
-是把该断言改成"释放后不再读写 `b`"，或改成只检查 `mem_alloc` 返回**非 0 且不重叠**。
+⇒ `t40_mem` 的 `assert(b == a, "free list reuse")` 在 v4.305 起**两侧都成立**，
+所以它**已注册进 `CASES`**（v4.295 那条"不可移植、不进 CASES"的结论作废）。
+跨编译器仍可移植的写法是"释放后不再读写该块"。
 
 ### 7.62.2 v4.295 的实现尝试与两个硬发现（未实施，留档）
 
@@ -4535,8 +4553,45 @@ v4.295 曾按 stage-0 口径实现过一版（32 字节取整 + 32 类空闲链 
    误写 REX.R 变 `mov rax,1`）同一个根因。**别手写 `lea`/`mov reg,imm`，
    用现成助手**（`_mov_imm` 等）。
 
-**要修的话**（下一版候选）：`RT_ALLOC` 加尺寸类空闲链、`mem_free(p,n)` 头插回收；
-风险：改的是**所有分配**的路径（编译器自身构建、`std` 全部容器），必须重跑
-`bootstrap --strict` 不动点 + `parallel_j4_gate` + 性能基准
-（`bench/speed/run.py --only b5_string b6_hash b31_memcpy b46_strcat b52_io_scan b61_cache_scan b79_binary_tree b87_memcopy_big`，
-同窗口改前/改后对比，>5% 报停）。
+**要修的话**（~~下一版候选~~ → **v4.305 已实施**）：`RT_ALLOC` 加尺寸类空闲链、
+`mem_free(p,n)` 头插回收；风险：改的是**所有分配**的路径（编译器自身构建、
+`std` 全部容器），必须重跑 `bootstrap --strict` 不动点 + `parallel_j4_gate` +
+性能基准（`bench/speed/run.py --only b5_string b6_hash b31_memcpy b46_strcat
+b52_io_scan b61_cache_scan b79_binary_tree b87_memcopy_big`，同窗口改前/改后对比，
+>5% 报停）。
+
+**v4.305 实施后的补充（第三个坑）**：v4.295 的两个发现之外还有一条 ——
+`__alloc` 的 **"只破坏 rax/r8/rcx"** 是**调用方（手写运行库）依赖的 ABI**，
+不是注释。原型把 `n` 复制进 `rdx`、用 `r9/r10/r11` 弹链，命中/不命中都会冲掉
+调用方还在用的中间值 → 症状是"连续两次 `mem_alloc` 拿到同一地址"（长度被冲掉
+后按垃圾长度落在同一片区域）。**快路径与 `__free` 都只用 rax/r8/rcx**。
+另见 `04-compiler.md §10.4`（SIB.index 的 REX.X 助手不发射 → r8 当 index 会被
+静默当成 rax）。
+
+### 7.63 🟡 新发现（v4.305）：**顶层函数重复定义**两侧不一致
+
+v4.305 实现空闲链时，上一个 agent 在 `qlmc.qma` 里留下了一个**重复的
+`_test_rr`**（`_gen_alloc` 旁边又写了一份，与 5314 行那份逐字节相同）。
+结果：
+
+| 编译器 | 行为 |
+|---|---|
+| stage-0 | **接受**，静默取**第一个**定义（`fn f() {return 111}` 后再来一个 `return 222` → 打 111），rc=0 |
+| qlmc | **编译期拒绝**：`qlmc: line 4: 函数重复定义 f`，**rc=2**，无产物 |
+
+最小复现（`dup.qma`）：
+
+```qma
+fn f() -> int { return 111 }
+fn f() -> int { return 222 }
+fn main() { print(f()) }        // stage-0: 111 / qlmc: 编译期错误 rc=2
+```
+
+**为什么危险**：stage-0 静默取第一个定义 → 一份"能编过、跑的是另一份代码"的
+源码在 stage-0 链路上完全看不出问题，直到自举到 stage-1→stage-2（qlmc 编自己）
+才在**编译期**炸。v4.305 就是这样才发现的（`bootstrap --strict` 的 `[1]` 红）。
+
+**判定**：**qlmc 的行为是对的**（重复定义是源码错误），stage-0 的宽容是缺陷。
+本版只**删掉重复定义**，不修 stage-0（属 stage-0 侧的诊断收口，独立任务）。
+在修好之前：**不能拿 stage-0 的"编过"当源码合法的证据** —— 自举链路必须跑
+`bootstrap --strict`（它用 qlmc 编自己，是唯一能抓到重复定义的门禁）。

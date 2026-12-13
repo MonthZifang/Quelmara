@@ -1598,6 +1598,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/qla_bench.py` | `.qla` 性能探针（冷编译 / 无改动增量 / 改一个函数 / link，附"解析占增量下限"的分离测量，手动） | 全平台 |
 | `tools/dev/link_bench.py` | 链接期性能探针（import 合并 + 限定引用 + per-module mangling 三档同规模对照，手动） | 全平台 |
 | `tools/dev/selfhost_status.py` | 自举进度：组件数与行数占比（`06-status.md` §4 的口径来源） | 全平台 |
+| `tools/dev/gen_status_doc.py` | `06-status.md` 机器生成区块的生成器：纯渲染 / `--run` 采集 / `--from-log` / `--from-json`，`--check` 是门禁入口（见 §5.3） | 全平台 |
 | `tools/dev/doc_bench.py` | doc 扫描吞吐与编译期占比探针（手动） | 全平台 |
 | `tools/dev/dbg_bench.py` | 调试链路性能探针（构建开销 / 体积占比 / 每命中 / 每步，手动） | Windows |
 | `tools/dev/cov_bench.py` | 覆盖率与 fuzz 链路性能探针（分支表体积 / 采集开销 / 汇总耗时 / fuzz 吞吐，手动） | Windows |
@@ -1613,7 +1614,8 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 |---|---|
 | `tools/dev/check_names.py` | 旧项目名残留、`.ros` 扩展名残留、C 运行时符号自洽 |  <!-- legacy-ok -->
 | `tools/dev/check_origin.py` | 只用标准库、无异语言运行时特征、无第三方目录 |
-| `tools/dev/check_docs.py` | 过期断言黑名单、文档索引完整性、版本目录完整性、数字单一来源、`VERSION` 与版本目录同源 |
+| `tools/dev/check_docs.py` | 过期断言黑名单、文档索引完整性、版本目录完整性、数字单一来源、`VERSION` 与版本目录同源；并调用 `gen_status_doc.py --check` 做 06-status 区块的结构校验 |
+| `tools/dev/check_status_doc.py` | **v4.313**：`06-status.md` 的机器生成区块 ↔ `docs/status-results.json` 是否一致（默认 < 0.1 s，不跑测试；`--run-fast` 重跑 fast 档约 40 s） |
 | `tools/dev/check_bad.py` | **v2.32**：`tests/bad/` 里每个文件都必须**编不过**。负向用例的价值全在"它失败"上——特性一旦落地（v1.96 的 enum 派生 / f64 派生 / 运行时反射），原本该失败的用例就变成"能编过"，而主回归只跑名单里的用例，**不会有任何东西变红**。这个门禁把整目录扫一遍（并行，约 36 s），列出失效清单 |
 | `tools/dev/fault_probe.py` | **v2.19**：让 exe 在调试器下跑，捕获访问违例并打印 RIP/RSP/RBP、AV 地址、rbp 链（支持 `PROBE_TRIES=n` 重试，因为这类崩溃常常是间歇的） |
 | `tools/dev/frame_scan.py` | **v2.19**：扫 PE 里所有函数的帧大小（`push rbp; mov rbp,rsp; sub rsp,N`），报出 ≥ 阈值的——帧 > 4 KB 必须做栈探测，见 §7.17 |
@@ -1626,6 +1628,8 @@ python tools/dev/check_docs.py
 python tools/dev/check_bad.py      # 负向用例必须仍然编不过（约 36 s，不放进主回归）
 python tools/stage0/qlm_cli.py doc std --missing          # 公开 API 面缺 /// 就失败
 python tools/dev/gen_stdlib_doc.py --check --require-doc  # 03-stdlib 与源码一致 + 覆盖
+python tools/dev/check_status_doc.py        # 06-status 机器生成区块与结果 JSON 一致（<0.1s）
+python tools/dev/check_status_doc.py --run-fast  # 重跑 fast 档再对（约 40s，可选）
 ```
 
 ## 6. CI
@@ -1643,6 +1647,16 @@ CPU，把噪声变成红。基线模式（`--check`）只在**有对应基线的
 与参考机 CPU 不同，key 对不上会 SKIP 而不是误判——CI 上真正生效的是 A/B 那一档。
 
 超时 30 分钟。本机没有 gcc/WSL，Linux 侧只能在 CI 上验证。
+
+> **06-status 数字门禁（v4.313）**：`check_docs.py` 已含**结构档**
+> （`gen_status_doc.py --check`，< 0.1 s，只比文档区块与结果 JSON，不跑测试）。
+> **不要**把 `--run --tier all` 塞进 CI —— 那会额外跑 `qlmc_test` /
+> `bootstrap_test` / `qlmc_coverage`，本机实测约 20 min，且多数数字 CI 的
+> 其它 job 已经产出。推荐做法：各 job 用 `tee` 留下日志（或上传 JSON artifact），
+> 最后用一个轻量 job 执行
+> `python tools/dev/check_status_doc.py --from-json <artifact> --partial`；
+> 历史版本节（`06-status.md` 的 vX.Y 附录）**不纳入**门禁，它们是一次性记录，
+> 重跑没有意义。
 
 ### 6.1 **构建与性能测试一律在 CI 上做**（v4.152 起的硬约定）
 

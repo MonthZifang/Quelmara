@@ -8,6 +8,10 @@
 > **v3.00 里程碑（2026-10-29）**：2.x 线 v2.01–v2.99（99 次编号更新 / 97 个版本目录）
 > 收口，`VERSION` → `3.00.0`。本版**无代码改动**，下表数字沿用 v2.99 的实测值；
 > 2.x 线整体复盘见 [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md)。
+>
+> **v4.313 起**：当前可复现的套件数字在 §1.1（由 `tools/dev/gen_status_doc.py`
+> 从 `docs/status-results.json` 生成）；§1.2 是冻结的历史手抄口径，§1.3 是
+> 机器生成化时发现的手抄错误清单。引用"现在"的数字请用 §1.1。
 
 ## 0. ✅ 已修（v4.291）：并行编译曾会崩**且静默产出错产物**
 
@@ -26,7 +30,54 @@
 > 独立 CI step）。若将来再出现"并行编译产物不确定"，先怀疑共享状态/
 > 手写机器码编码，按 v4.291 CHANGELOG 的排除清单走。
 
-## 1. 回归与对拍## 1. 回归与对拍
+## 1. 回归与对拍
+
+### 1.1 当前实测（机器生成，勿手改）
+
+<!-- BEGIN GENERATED: test-suites -->
+> **机器生成，勿手改。** 输入是 `docs/status-results.json`；生成命令 `python3 tools/dev/gen_status_doc.py`。
+> `—（未采集）` 表示该套件本次没有结果（**不是 0**）；带 `--run` 或 `--from-log/--from-json` 才会填。
+
+| 套件 | 结果 | 命令 | 采集 |
+|---|---|---|---|
+| **编译器对拍** | | | |
+| 词法器对拍 | **PASS=447 FAIL=0**（453 个源文件，SKIP 6） | `python tests/lexdiff.py` | 2026-12-13T07:25:27Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| 声明级 AST 对拍 | **PASS=354 FAIL=0**（354 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-13T07:25:33Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-13T07:28:51Z，SKIP，0.0s，3cf7658 |
+| IR 架构无关对拍 | **PASS=132 FAIL=0 SKIP=115** | `python tests/irdiff.py` | 2026-12-13T07:26:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-13T07:25:56Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| **自举与编译器** | | | |
+| qlmc PE 差分（stage-0 vs qlmc） | **PASS=282 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-13T07:19:13Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| 自举等价 + 不动点 | **等价 97/97 组；不动点 PASS** | `python tests/bootstrap_test.py --strict --keep` | 2026-12-13T07:20:36Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| qlmc 覆盖 std/ 模块 | **70/70 个模块** | `python tools/dev/qlmc_coverage.py` | 2026-12-13T07:25:15Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| 并行编译确定性（-j4 vs -j1） | **60/60 次 -j4 全部成功且产物 == -j1** | `python tests/parallel_j4_gate.py --runs 60` | 2026-12-13T07:21:46Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| ELF 运行时差分（stage-0 native vs qlmc ELF） | **PASS=123 SKIP=1 KNOWN-RED=3 FAIL=0**（用例 127/127） | `python tests/elf_diff.py --allow-known-red` | 2026-12-13T07:21:14Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| **平台/互操作** | | | |
+| PE 主回归（Windows） | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/run_win_tests.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
+| gzip 解码互操作 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/gzip_inflate_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
+| ECDSA P-256 验签互操作 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/ecdsa_p256_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
+| X.509 解析 + 自签验签互操作 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/x509_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
+| X.509 证书链 / 有效期 / 域名 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/x509_chain_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
+| AArch64 接口 vtable 执行级 | **PASS=7 FAIL=0**（7 个接口用例） | `python tests/a64_iface_test.py` | 2026-12-13T07:18:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| **文档与门禁** | | | |
+| 文档生成门禁（模块 / 公开函数） | **71 个模块 / 657 个公开函数**（内部 548） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-13T07:25:56Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| doc comment 覆盖（模块 / 公开声明） | **71 个模块 / 660 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-13T07:50:11Z，Linux-7.0.0-44-generic-x86_64，0.2s，3b2f47b |
+<!-- END GENERATED: test-suites -->
+
+> **这张表是生成物**：`docs/status-results.json` 是采集结果，本表由
+> `python tools/dev/gen_status_doc.py` 渲染。改数字请重跑套件再生成，
+> 不要直接编辑表格；`—（未采集）` 不等于 0。
+> 套件 → 命令的完整映射见 `python tools/dev/gen_status_doc.py --list`。
+>
+> **生成耗时（本机 Linux 实测）**：纯渲染 < 0.1 s；`--check --run --tier fast`
+> ≈ 40 s；`--run --tier all` ≈ 20 min（其中 `qlmc_test` ≈ 7 min、
+> `qlmc_coverage` ≈ 5 min、`irdiff` ≈ 70 s）。日常合并回填优先用
+> `--from-log` / `--from-json`，不要每次全量重跑。
+
+### 1.2 历史口径（v3.49 及以前，人工记录，已冻结）
+
+> **警告：本表是历史快照，不是当前值。** 它的多处数字已被 §1.1 的机器生成表
+> 证明过期；具体差异见 §1.3。引用数字请用 §1.1，不要把本表当现状。
 
 | 项 | 结果 | 命令 |
 |---|---|---|
@@ -68,12 +119,41 @@
 > "HEAD + 本版改动"的隔离 worktree（`git worktree add ../qbase183 HEAD`）上的实测值，
 > 不取正在被另一条轨编辑的工作区。合并后若用例数变化，由合并方复核这一行。
 
+### 1.3 机器生成化时发现的手抄错误（v4.313 审计）
+
+> 只列**能被命令复核**的差异；本表是 v4.313 的审计快照，后续数字变化以 §1.1 为准。
+> Windows-only 套件（PE 主回归 / gzip / ECDSA / X.509）本轮在 Linux 上无法执行，
+> 不列为“错误”，但也不应继续当作当前值；它们的当前数字要等 Windows CI 采集后
+> 由 `gen_status_doc.py --from-log` 回填。
+
+| 位置 | 手抄值 | 本轮实测 | 判定 |
+|---|---|---|---|
+| §1.2 词法器对拍 | PASS=297（300 个源文件） | PASS=447（453 个源文件，SKIP 6） | 过期（测试面增长） |
+| §1.2 声明级 AST 对拍 | PASS=201（201 个源文件） | PASS=354（354 个源文件，跳过 17） | 过期 |
+| §1.2 IR 架构无关对拍 | PASS=89 FAIL=0 SKIP=68 | PASS=132 FAIL=0 SKIP=115 | 过期 |
+| §1.2 文档生成门禁 | 62 个模块 / 531 个公开声明 | 71 个模块 / 660 个公开声明 | 过期 |
+| §1.2 五道门禁 | 62 个模块 / 528 个公开函数 | 71 个模块 / 657 个公开函数 | 过期 |
+| v4.296 / v4.301 附录 `qlmc_test` | PASS=272 | **PASS=282** | 过期 10 条 |
+| v4.301 附录 `bootstrap --strict` | 等价 92/92 组 | **等价 97/97 组** | 过期 5 组 |
+| v4.301 附录 `elf_diff` | 118 PASS / 3 KNOWN-RED / 0 FAIL | **123 PASS / 1 SKIP / 3 KNOWN-RED / 0 FAIL** | 过期 |
+| §4 自举 | 组件自举 2/9；2024 / 34413 = 5.6% | **阶段自举 8/8；33544 / 38264 = 46.7%** | **实质错误**（整节停在 v2.12；8 个阶段已全部自举） |
+| §2 `hello.exe` | 8.7 KB | **12.0 KB（12,288 B）** | 过期 |
+| §2 `ls.exe` | 6.6 KB | **8.0 KB（8,192 B）** | 过期 |
+| §1.2 函数体 dump 对拍 | 一致 1719 / 分叉 1608 / SKIP 同步 26 / SKIP 不同步 44 | —（`build/_qp.qex` 无生成脚本） | **来源缺失**，无法复现 |
+
+以下套件本轮实测与手抄值**一致**，不列为错误：发射层对拍 10/10、
+AArch64 vtable 7/7、`qlmc_coverage` 70/70、`parallel_j4_gate` 60/60。
+
 ## 2. 产物
+
+<!-- BEGIN GENERATED: artifacts -->
+> **机器生成，勿手改。** `python3 tools/dev/gen_status_doc.py --run --suite artifacts` 编译 `examples/` 后测得。
 
 | 程序 | 大小 | 说明 |
 |---|---|---|
-| `examples/hello.qma` → `hello.exe` | 8.7 KB | 无 CRT，只导入 kernel32 |
-| `examples/loop_sum.qma` → `ls.exe` | 6.6 KB | 全局 DCE 后只保留可达函数 |
+| `examples/hello.qma` → `hello.exe` | 12.0 KB（12,288 B） | 无 CRT，只导入 kernel32 |
+| `examples/loop_sum.qma` → `ls.exe` | 8.0 KB（8,192 B） | 全局 DCE 后只保留可达函数 |
+<!-- END GENERATED: artifacts -->
 
 ## 3. 性能
 
@@ -4843,26 +4923,33 @@ PE 侧 110 项差分全过，ELF 侧只验了 9 个基准和十几个小程序�
 
 ## 4. 自举
 
-| 组件 | 阶段 | 状态 |
-|---|---|---|
-| 词法 | stage-1 | ✅ 对拍通过 |
-| 语法（声明级） | stage-1 | ✅ 对拍通过 |
-| 类型推断 | stage-0 | ❌ 缺失 |
-| AST→IR | stage-0 | ❌ 缺失（有对拍骨架） |
-| 优化 | stage-0 | ❌ 缺失 |
-| x86-64 编码 | stage-0 | ❌ 缺失（有对拍骨架） |
-| ELF 写出 | stage-0 | ❌ 缺失 |
-| PE 写出 | stage-0 | ❌ 缺失 |
-| AArch64 | stage-0 | ❌ 缺失（有 IR 对拍） |
-| C99 后端 | — | 不移植（仅交叉验证） |
+<!-- BEGIN GENERATED: selfhost -->
+> **机器生成，勿手改。** 来源：`python3 tools/dev/selfhost_status.py`。
 
-**组件自举 2/9；代码行数 自举 2024 / stage-0 34413 = 5.6%**（`python tools/dev/selfhost_status.py`）。
+| 组件 | 状态 | `qlmc.qma` 行号 | 说明 |
+|---|---|---|---|
+| 词法 | ✅ 自举 | 486 | 字符串 → 记号流 |
+| 语法 | ✅ 自举 | 2424 | 记号 → AST（Node 表） |
+| 降级/IR | ✅ 自举 | 6501 | AST → 三地址 IR |
+| 优化 | ✅ 自举 | 12391 | 常量折叠/强度削减/融合/DCE/LICM |
+| 寄存器分配 | ✅ 自举 | 12957 | 线性扫描 + 循环深度加权 |
+| x86-64 编码 | ✅ 自举 | 15816 | IR → 机器码字节 |
+| ELF64 写出 | ✅ 自举 | 27521 | → Linux 可执行文件 |
+| PE32+ 写出 | ✅ 自举 | 27573 | → Windows 可执行文件 |
+| AArch64 后端 | ⚠️ 仅 Python（805 行） | — | qlmc 只能出 x86-64；A64 仍只有 stage-0 实现 |
+| C99 交叉验证后端 | ⚠️ 仅 Python（8203 行） | — | 仅用于对拍，按设计不移植 |
+| stage-0 参考编译器 | ⚠️ 仅 Python（14383 行） | — | 自举的对照基准，保留但不参与产品链路 |
 
-> v2.12 按当前树**重算**了这行：旧值 26541 是 v1.9x 的，之后 stage-0 陆续加了
-> `qlm_index`（LSP）/`qlm_dbg`/`qlm_uring`/`qlm_store`/`qlm_qla` 等模块，分母早就变了。
-> 同一次改动删掉 400 行手写 IR（reactor 搬进 `std/net/reactor.qma`），净减 ~310 行。
-> 这 9 个组件只统计**编译器**；服务端运行时（reactor）v2.12 起已 100% Quelmara，
-> 但它不在这个分母里——库层一直不计入自举口径。
+**阶段自举 8/8；Quelmara 核心 33544 行 / Python stage-0 38264 行；自举占比 46.7%；`bootstrap/qlmc/qlmc.qma` 28723 行。**
+
+端到端自举（stage-2 编自己 → stage-3，逐字节相同）：**✅ 成立**。
+<!-- END GENERATED: selfhost -->
+
+> **口径**：8 个编译器阶段（词法 → PE 写出）；C99 后端按设计不移植、
+> AArch64 仍只有 stage-0 实现，二者在表里标为“仅 Python”。端到端自举
+> （stage-2 == stage-3）由 `tests/bootstrap_test.py --strict` 验证。
+> 本节数字由 `python tools/dev/gen_status_doc.py --run --suite selfhost_status` 生成，
+> **不要手抄**——旧的手抄值曾停在“组件自举 2/9”。
 
 ## 5. 平台
 
@@ -9265,7 +9352,7 @@ stage-1（编译器二进制）**变**了：`_bi_now_ns_pe` 是 qlmc 自己的�
 
 | 类别 | 条目 |
 |---|---|
-| **已知设计差异**（4） | `t40_mem`/`t41_mem_lib`（qlmc bump allocator 不回收，§7.20 已登记；stage-0 是 free-list，断言"复用"按设计过不了）、`t192_qlmc_udp_send`/`t193_qlmc_udp6_send`（打印 socket **句柄值** `48` vs `80`，实现定义） |
+| **已知设计差异**（4） | ~~`t40_mem`/`t41_mem_lib`（qlmc bump allocator 不回收，§7.20 已登记）~~ **v4.305 已收**：qlmc 现在有尺寸类空闲链，`t40_mem` 已进 `CASES`；`t192_qlmc_udp_send`/`t193_qlmc_udp6_send`（打印 socket **句柄值** `48` vs `80`，实现定义） |
 | 平台格式（1） | `win_assert` |
 | **待定位（5）** | `t110_session`（`assert failed: 读 a.user`，PE+ELF 双 DIFF）、`t127_kv`（`reopen len`）、`t132_timer`（`2000 个全部弹出`）、`t165_recvtimeout`、`t167_sendtimeout` |
 
@@ -9526,6 +9613,11 @@ v4.285 登记了一条"`_opt_copy` 把消费者 `b` 从 `d` 换成 `a` 时只 `u
 **越界破坏只在哨兵/相邻结构上才看得见**。
 
 ### `t40_mem` 剩余的一条是**设计差异**（不是回归）
+
+> **v4.305 已收**：qlmc 的 `mem_free` 不再是空操作 —— 尺寸类空闲链已实现
+> （32 字节粒度、`0 <= cls < 32` 即 32..1024 B）。`t40_mem` 四格逐字节一致，
+> **已注册进 `CASES`**。见本文 §`v4.305` 与 `versions/v4.305/CHANGELOG.md`。
+> 下面这段是 v4.30x 之前的历史记录。
 
 qlmc 的 `mem_free` 是**空操作**（bump 分配器不回收），stage-0 有真正空闲链 →
 `t40` 的 `assert(b == a, "free list reuse")` 必红、其余断言全过。
@@ -10075,10 +10167,14 @@ fn f3(m: int) -> int { return ((48 + m / 10) << 40) | ((48 + m % 10) << 48) }
 
 ### 扫到的另两条判定（不修）
 
-- `t40_mem` = bump 分配器 / `mem_free` no-op **设计差异**（v4.295 已定契约）；
+- ~~`t40_mem` = bump 分配器 / `mem_free` no-op **设计差异**（v4.295 已定契约）~~
+  → **v4.305 已收**（尺寸类空闲链），见本文件末尾 §`v4.305`；
 - `t22_map` = `arena { ... }` 块 **能力缺口**；
 - `t64_math` = stdout 带墙钟时间戳 → **输出不确定**（`cases_cover` 判定的 8 个之一）
   → **不能直接进 `CASES`**，确定性回归由 `s98` 承担，`t64_math` 仅作发现源。
 
 > **"归一化后再比"这个手法已从"处理噪声"升级成"验证工具"** ——
 > 把 `t64_math` 的时间戳归一化后与 stage-0 逐字节对比，才能确认"差异只在时间戳、其余全同"。
+
+---
+

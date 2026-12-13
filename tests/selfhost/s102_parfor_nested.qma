@@ -1,0 +1,55 @@
+// s102_parfor_nested —— `parfor` 归约写在 **if-then / while 体**里（v4.317）
+//
+// 背景：qlmc 的 `S_IF` 节点布局是 `a=条件, b=then 头, c=then 数,
+// n=else 头, slot=else 数`，`S_WHILE` 是 `a=条件, b=体头, c=体数`。
+// 而 v4.244 加的隐式归约收集器 `_collect_pluseq` / `_collect_stmt_names` /
+// `_collect_let_names` 一律只递归 `nd.n` —— 对 S_IF 那只是 **else 链头**，
+// 对 S_WHILE 干脆恒为 -1。于是：
+//
+//   * then 体 / while 体里的 `+=` 归约**识别不到** → qlmc 退化成串行 for
+//     （结果对、没并行），而 stage-0 的 `walk_stmts` 是完整递归的、会并行；
+//   * then 体 / while 体里的自由变量**诊断漏报** → worker 读未初始化帧槽
+//     （静默错值）。
+//
+// 本夹具钉的是修复后**两侧行为一致**：嵌套形状要么都并行归约、要么都拒绝
+// （多归约/外部捕获见 tests/bad/parfor_*.qma 的负向门禁）。这里三条都是
+// 合法单归约，判据是逐字节输出。
+//
+// 注意：期望值全部手算，不从任何一侧产物抄。
+module s102
+
+fn main() {
+    // 1. 归约在 if-then 里：0..100 里 3 的倍数之和 = 1683
+    let mut s = 0
+    parfor i in 0..100 {
+        if i % 3 == 0 {
+            s += i
+        }
+    }
+    print(s)
+
+    // 2. 归约在 while 体里：每轮 0+1+2 = 3，共 10 轮 = 30
+    //    （`k` 是循环体自己的 let，不能被判成归约变量）
+    let mut t = 0
+    parfor i in 0..10 {
+        let mut k = 0
+        while k < 3 {
+            t += k
+            k += 1
+        }
+    }
+    print(t)
+
+    // 3. 混合：if-then 里再嵌 while —— (6+7+8+9) * 2 = 60
+    let mut u = 0
+    parfor i in 0..10 {
+        if i > 5 {
+            let mut k = 0
+            while k < 2 {
+                u += i
+                k += 1
+            }
+        }
+    }
+    print(u)
+}

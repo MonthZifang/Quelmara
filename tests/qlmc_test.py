@@ -588,6 +588,29 @@ CASES = [
     ("t27_str", "tests/t27_str.qma"),
     ("t34_vec", "tests/t34_vec.qma"),
     ("t75_utf8", "tests/t75_utf8.qma"),
+    # v4.305：`mem_free` 的尺寸类空闲链（收 07-gaps §7.62）。
+    #
+    # 修前 qlmc 的 `mem_free` 是空操作（纯 bump），夹具里
+    # `assert(b == a, "free list reuse")` 在 qlmc 上必红（stage-0 有真空闲链）。
+    # 本版按 stage-0 的**代码**实现：32 字节取整、cls=(n>>5)-1、
+    # `0 <= cls < 32`（**32..1024 B**；v4.295 方案文档写的 64..1024 是错的）、
+    # 与 `__alloc` 共用自旋锁、`uses_free=0` 的程序机器码零变化。
+    #
+    # **必须是差分用例**：复用地址 / 块大小 / 32 取整都是"不崩不报错"的
+    # 语义差异，只有四格（PE/ELF × 两编译器）逐字节比对才抓得到。
+    # 也正因为两侧现在都保证复用，这条夹具才**可以**进 CASES
+    # （v4.295 曾判定它"不可移植、不进 CASES"，那条结论随本版作废）。
+    ("t40_mem", "tests/t40_mem.qma"),
+    # v4.317：**parfor 的归约写在 if-then / while 体里**。qlmc 的三个收集器
+    # （`_collect_stmt_names` / `_collect_pluseq` / `_collect_let_names`）从
+    # v4.244 起只递归 `nd.n`，而 `S_IF` 的 then 体在 `b`（`n` 只是 else 链头）、
+    # `S_WHILE` 的体也在 `b`（`n` 恒为 -1）—— 嵌套归约因此识别不到、退化成
+    # 串行 for，自由变量诊断也漏报。stage-0 的 walk_stmts 是完整递归的，两侧
+    # 在嵌套形状上必然分叉。**必须是差分用例**：退化成串行时输出仍对，只有
+    # "两侧都并行"这件事看不出来 —— 但它决定同一份源码在两侧是否走同一路径。
+    # 多归约 / 只读外部捕获的**负向**夹具在 tests/bad/parfor_*.qma，
+    # 由 `tools/dev/check_bad.py` 自动扫描 + 本文件 main 里的差分断言段覆盖。
+    ("parfor_nested", "tests/selfhost/s102_parfor_nested.qma"),
 ]
 
 
@@ -639,6 +662,20 @@ def pe_info(path):
     optsz = struct.unpack_from("<H", d, e + 20)[0]
     magic = struct.unpack_from("<H", d, e + 24)[0]
     return {"machine": machine, "nsec": nsec, "magic": magic, "size": len(d)}
+
+
+def parfor_msg_body(text):
+    """从编译诊断里截出 parfor 的**消息体**（去掉 CLI 前缀）。
+
+    v4.317：parfor 的两条拒绝消息要求两侧**正文逐字相同** —— 前缀是既有
+    CLI 风格差异（stage-0 是 `[qlm] 编译错误：`、qlmc 是 `qlmc: line N: `，
+    "CLI 前缀不统一是既有风格，别强改"），所以这里只比正文。
+    """
+    for line in (text or "").splitlines():
+        i = line.find("parfor ")
+        if i >= 0:
+            return line[i:].rstrip()
+    return ""
 
 
 def main():
@@ -756,6 +793,70 @@ def main():
         ok("map.new 合法容量（1/16/省略）：两个编译器都接受")
     else:
         bad(f"map.new 合法容量应该两边都接受：stage0 rc={r0.returncode} "
+            f"qlmc rc={r1.returncode}")
+
+    # v4.317：`parfor` 的两类**静默错值**形状必须两侧都在编译期拒绝，
+    # 且消息体逐字相同。
+    #
+    # 背景（stage-0 是差分门禁的 oracle，它静默错值 = 判据地基坏了）：
+    #   * **多归约**：共享 out 数组只有 T 个槽（每线程一个）、没有"归约变量"
+    #     这一维。worker 让所有归约变量挤同一个槽，`sorted(reds)` 里最后
+    #     一个活下来，父侧再把它加进每一个变量。实测
+    #     `parfor i in 0..100 { s += i  t += 1 }` 打出 100/100
+    #     （应为 4950/100），无诊断；变量名改 z/b 时赢家是 z（字典序最后），
+    #     证明是 sorted 序而不是语句序。
+    #   * **只读外部捕获**：worker 的 `env2 = dict(env)` 把父函数的 vreg 号
+    #     原样留给非归约名字，worker 帧上那些槽未初始化。实测
+    #     `let base = 7; parfor i in 0..10 { s += base }` 打出 55（应为 70）。
+    # qlmc 一直拒绝这两类（worker 是解析期合成的真函数，结构上看不到外层
+    # 局部变量），但多变量时它把第二个归约变量误报成"外部变量"，诊断误导。
+    # 本版两侧统一成两条同文消息（见 tools/stage0/qlm_native.py 的
+    # PARFOR_MULTI_RED_MSG / PARFOR_CAPTURE_MSG）。
+    #
+    # 负向夹具放 `tests/bad/`（`tools/dev/check_bad.py` 自动扫描；不注册就等于
+    # 没写的老教训在这里不适用 —— 那个门禁扫目录，不扫名单）。本段额外验证
+    # **qlmc 一侧**也拒绝、且两侧正文逐字相同。
+    print("== parfor 多归约 / 外部捕获（两侧都拒绝、消息体逐字相同） ==")
+    parfor_bad = [
+        ("parfor_multi_red.qma",
+         "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量"
+         "（多变量并行归约需要真正的并行归约语义支持）"),
+        ("parfor_capture.qma",
+         "parfor 的循环体不能引用外部变量 `base`：并行 worker 是独立函数，"
+         "看不到外层的局部变量。改写方式：把该值先拷进循环体能自己算出来的"
+         "形式（例如用 `for` 串行），或把整个计算包成一个顶层函数、用 "
+         "`parfor` 之外的 `spawn` 手动分块。"),
+    ]
+    for fname, want in parfor_bad:
+        fsrc = os.path.join(ROOT, "tests", "bad", fname)
+        r0 = subprocess.run([PY, CLI, "build", fsrc, "--target", "win",
+                             "-o", os.path.join(BUILD, "err_" + fname[:-4] + "_s0.exe")],
+                            capture_output=True, text=True)
+        r1 = subprocess.run(_exe_runner(QLMC) + ["build", fsrc, "-o",
+                             os.path.join(BUILD, "err_" + fname[:-4] + "_q1.exe")],
+                            capture_output=True, text=True)
+        m0 = parfor_msg_body((r0.stdout or "") + (r0.stderr or ""))
+        m1 = parfor_msg_body((r1.stdout or "") + (r1.stderr or ""))
+        if r0.returncode != 0 and r1.returncode != 0 and m0 == want and m1 == want:
+            ok(f"parfor {fname}：两个编译器都拒绝，消息体逐字相同")
+        else:
+            bad(f"parfor {fname}：期望两侧都拒绝且消息体相同\n"
+                f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+                f"      qlmc   rc={r1.returncode} msg={m1!r}")
+    # 正向对照：**单一**归约 + 归约写在 if-then / while 体里，两侧必须都接受
+    # （v4.317 修了 qlmc 收集器只递归 `nd.n` 的缺口；这形状以前在 qlmc 上
+    # 退化成串行 for，现在应并行归约且输出逐字节一致）。
+    ok_nested = os.path.join(ROOT, "tests/selfhost/s102_parfor_nested.qma")
+    r0 = subprocess.run([PY, CLI, "build", ok_nested, "--target", "win",
+                         "-o", os.path.join(BUILD, "ok_parfor_nested_s0.exe")],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ok_nested, "-o",
+                         os.path.join(BUILD, "ok_parfor_nested_q1.exe")],
+                        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("parfor 嵌套单归约（if-then / while）：两个编译器都接受")
+    else:
+        bad(f"parfor 嵌套单归约应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
@@ -886,6 +987,63 @@ def main():
                         f"（stdout={(ex.stdout or b'')[:60]!r}）")
                 else:
                     ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
+
+    # ---- v4.306：目标平台门禁（两个"静默成功"必须明确拒绝）----
+    #
+    # 背景：跨平台现状审计发现两条**静默产出不可执行产物**的路：
+    #   ① qlmc `--target macho`：只有容器写入器，运行库仍是 Win32 IAT、
+    #      没有 __DATA/__BSS；实测 70/71 个 std 模块都能"静默编过"。
+    #   ② stage-0 在 Darwin 上 `--target native`：`native` 是「裸 ELF64」
+    #      后端名，产出 Linux ELF（macOS 上 Exec format error），但用户会
+    #      以为编出了 macOS 程序。
+    # 修法：两条都 fail-fast。这里钉住"必须报错且不产生产物"。
+    print("== 目标平台门禁：macho（qlmc）与 Darwin native（stage-0）必须拒绝 ==")
+    macho_src = os.path.join(BUILD, "target_gate_macho.qma")
+    with open(macho_src, "w", encoding="utf-8") as f:
+        f.write('fn main() { print("x") }\n')
+    macho_out = os.path.join(BUILD, "target_gate_macho.bin")
+    if os.path.exists(macho_out):
+        os.remove(macho_out)
+    r = subprocess.run(_exe_runner(QLMC) + ["build", macho_src,
+                                            "--target", "macho", "-o", macho_out],
+                       cwd=ROOT, capture_output=True, text=True)
+    terr = r.stderr or ""
+    if r.returncode == 2 and "macho" in terr and "未实现" in terr:
+        ok("qlmc --target macho：明确拒绝（rc=2 且点名'未实现运行库'）")
+    else:
+        bad(f"qlmc --target macho 应明确拒绝：rc={r.returncode} "
+            f"stderr={terr[-200:]!r}")
+    if os.path.exists(macho_out):
+        bad("qlmc --target macho 被拒绝后仍留下了产物文件 —— 必须不产出")
+    else:
+        ok("qlmc --target macho：拒绝后无产物")
+    # stage-0：模拟 Darwin（platform.system()='Darwin'）——走的是同一份
+    # `build()` 分支；断言 rc=1、诊断含 "--target native"/"ELF"/"macOS"。
+    sim = os.path.join(BUILD, "darwin_native_gate.py")
+    with open(sim, "w", encoding="utf-8") as f:
+        f.write("import sys, platform, os\n"
+                "platform.system = lambda: 'Darwin'\n"
+                "platform.machine = lambda: 'x86_64'\n"
+                f"sys.path.insert(0, {os.path.join(ROOT, 'tools', 'stage0')!r})\n"
+                "import qlm_cli\n"
+                f"sys.argv = ['qlm_cli.py', 'build', "
+                f"{os.path.join(ROOT, 'examples', 'hello.qma')!r}, "
+                "'--target', 'native', '-o', " 
+                f"{os.path.join(BUILD, 'darwin_gate_out')!r}]\n"
+                "try:\n"
+                "    print('RC=', qlm_cli.main())\n"
+                "except SystemExit as e:\n"
+                "    print('RC=', e.code)\n")
+    r = subprocess.run([PY, sim], cwd=ROOT, capture_output=True, text=True)
+    txt = (r.stdout or "") + (r.stderr or "")
+    if "RC= 1" in txt and "--target native" in txt and "ELF" in txt and "macOS" in txt:
+        ok("stage-0 Darwin --target native：明确拒绝（rc=1 且诊断点名 macOS/ELF）")
+    else:
+        bad(f"stage-0 Darwin --target native 应明确拒绝：out={txt[-260:]!r}")
+    if os.path.exists(os.path.join(BUILD, "darwin_gate_out")):
+        bad("stage-0 Darwin --target native 被拒绝后仍留下了产物 —— 必须不产出")
+    else:
+        ok("stage-0 Darwin --target native：拒绝后无产物")
 
     for name, rel in CASES:
         src = os.path.join(ROOT, rel)
