@@ -29,7 +29,7 @@ stage-1 = `bootstrap/qlmc/qlmc.qma`）之间的全部语义/平台分叉，方�
     ③ stage-0 → ELF  （`--target native`） + 直接 execve
     ④ qlmc    → ELF  （`--target elf`）    + 直接 execve
 
-比较 **stdout 逐字节 + 退出码**（不比 stderr：wine 会往里写噪声，
+比较 **stdout（带日期的 ISO 时间戳归一化后）逐字节 + 退出码**（不比 stderr：wine 会往里写噪声，
 而且诊断文本本来就不是契约）。
 
 * **PE 格判据**：② 与 ① 逐字节一致 —— 产品链路（qlmc 出 PE）对不对就看这条；
@@ -100,6 +100,13 @@ import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PY = sys.executable
+
+# v5.28（BACKLOG B009）：stdout 时间戳归一化。规则只收"带日期的 ISO 时刻"，
+# 见 `tests/qlm_stdout_norm.py` 头的边界说明；不归一路径/十进制数/空白 ——
+# 那是 stderr 诊断比较的规则（`tests/qlm_diag_norm.py`），拿来比 stdout 会把
+# `print(1)` / `print(2)` 判成相等。`ts_same` 只表示"仅时间戳不同"。
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from qlm_stdout_norm import compare_stdout  # noqa: E402
 CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
 DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 SELFHOST = os.path.join(ROOT, "tests", "selfhost")
@@ -364,9 +371,13 @@ def _judge(a, b):
     if a["status"] == "exec-error" or b["status"] == "exec-error":
         return "DIFF", "一侧产物无法执行"
     rc_same = a["rc"] == b["rc"]
-    out_same = a["stdout"] == b["stdout"]
+    # v5.28（B009）：时间戳只抹"带日期的 ISO 时刻"；`diff` 仍是逐字节不等。
+    out_cmp = compare_stdout(a["stdout"], b["stdout"])
+    out_same = out_cmp != "diff"
     if rc_same and out_same:
-        return "OK", "stdout 逐字节一致"
+        if out_cmp == "same":
+            return "OK", "stdout 逐字节一致"
+        return "OK", "stdout 仅 ISO 时间戳不同（归一化后一致）"
     if not rc_same and not out_same:
         return "DIFF", "stdout 与退出码都不同"
     if not rc_same:
@@ -378,7 +389,10 @@ def _cross(a, b):
     """横向信息：stage-0 自己的 PE/ELF 有没有分叉（不参与退出码）。"""
     if a["status"] != "ok" or b["status"] != "ok":
         return "-"
-    return "same" if (a["rc"] == b["rc"] and a["stdout"] == b["stdout"]) else "diff"
+    # 时间戳夹具在 PE/ELF 两次运行间也必然不同；归一化后仍不同才是真分叉。
+    same = (a["rc"] == b["rc"]
+            and compare_stdout(a["stdout"], b["stdout"]) != "diff")
+    return "same" if same else "diff"
 
 
 def _scan_one(ctx, path):

@@ -40,6 +40,9 @@ PY = sys.executable
 # `tests/qlm_diag_norm.py`，门禁与审计脚本共用同一份实现。
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from qlm_diag_norm import compare_diag, normalize_diag  # noqa: E402
+# v5.28（BACKLOG B009）：stdout 的**带日期 ISO 时间戳**归一化。只抹墙钟，
+# 不抹普通数字/路径（见 `tests/qlm_stdout_norm.py` 头的边界说明）。
+from qlm_stdout_norm import compare_stdout  # noqa: E402
 
 # Linux 上跑 qlmc 产出的 PE **必须显式走 wine**：binfmt_misc 的 `MZ`
 # handler 会把 argv[0] 重复塞进去，qlmc 于是把 `build` 当成源文件名，
@@ -721,10 +724,40 @@ CASES = [
     ("divmod", "tests/divmod.qma"),               # 正负数除法/取模截断语义
     ("map_bounds", "tests/map_bounds.qma"),       # 缺键 fail-fast → rc=1 + 诊断
     ("str_bounds", "tests/str_bounds.qma"),       # str 下标越界 → rc=1 + 诊断
-    # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）与尾调用返回 0
-    # 两条 s_* 夹具也只有 stage-0 轨道在跑；四格实测全一致后注册。
+    # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）也只有 stage-0
+    # 轨道在跑；四格实测全一致后注册。
     ("lcg_branch", "tests/s_lcg_branch_sound.qma"),
-    ("tail_ret0", "tests/s_tail_ret0.qma"),       # 尾调用返回 0 的 IR 形态
+    # v5.27：**`s_tail_ret0` 从 CASES 移除**。它测的是 qlmc 独有的 RET0 语义
+    # （裸 `return` 在尾递归候选里返回累加器），v5.27 的返回类型检查让
+    # stage-0 **按设计**拒绝它（v5.27 CHANGELOG §二(c)：stage-0 侧按
+    # `test_qlmc_tail` 的预期拒绝）。差分门禁要求两侧都能编，所以它不属于
+    # CASES；qlmc 侧覆盖由 `tests/test_qlmc_tail.py` 承担（`RET0_OUTPUT`）。
+    # 这里保留注释而不是悄悄删行：bl3 注册时（v5.24）stage-0 还放行裸 return，
+    # v5.27 改变的是**判据**，不是夹具。
+    # B009：std/log 的通道分流。stdout 里带**墙钟 ISO 时间戳**，逐字节判据
+    # 必然假红；v5.28 给 stdout 判据加了时间戳归一化（`qlm_stdout_norm.py`），
+    # 抹掉时间戳后两编译器仍逐字节一致（含 stderr 的 err-line 分流）。
+    ("log_streams", "tests/log_streams.qma"),
+    # B015/B042：顶层 `test "..." {}` 块（SPEC §8）。v5.28 前 qlmc 直接报
+    # "顶层期望 fn / const / struct"；现在 token 层改写成函数 + 合成 main，
+    # 语义与 stage-0 `with_test_runner` 一致（依次调用、打印 `ok <名字>`、
+    # assert 失败 rc=1）。四格 PE/ELF 全一致后注册。
+    ("selftest", "tests/selftest.qma"),
+    ("doc", "tests/t119_doc.qma"),
+    # B016：`slice_of(数组)`（stage-0 有、qlmc 没有）。实现为**零拷贝**
+    # 完整切片视图，长度取编译期数组长度（不可能越界）；越界用例
+    # slice_bounds 走视图的运行期检查，rc=1 + 两侧同文诊断。
+    ("slice_bounds", "tests/slice_bounds.qma"),
+    # B-diff 直接档（无平台依赖）：一批最小的根夹具，四格 stdout+rc 全一致。
+    # 每条都单独跑过 diff_sweep（见 v5.28 CHANGELOG），不是"批量猜绿"。
+    ("t1", "tests/t1.qma"),
+    ("t2", "tests/t2.qma"),
+    ("t3", "tests/t3.qma"),
+    ("t5", "tests/t5.qma"),
+    ("t6", "tests/t6.qma"),
+    ("t7", "tests/t7.qma"),
+    ("t8", "tests/t8.qma"),
+    ("t28_toint", "tests/t28_toint.qma"),         # to_int 边界/非法输入
 ]
 
 
@@ -2234,7 +2267,11 @@ def main():
         # v4.300：**加入 stderr 诊断判据**（归一化后比较，规则见
         # `tests/qlm_diag_norm.py`）。平台差异不进这里；已知真分叉走
         # `KNOWN_DIAG_DIFF` 棘轮。
-        out_same = a.stdout == b.stdout and a.returncode == b.returncode
+        # v5.28（B009）：stdout 判据前先抹"带日期的 ISO 时间戳"。输出带墙钟
+        # 的夹具（log_streams）两次运行必然不同字节，逐字节判据是**结构性
+        # 假红**；只抹时间戳，正文/数字/顺序仍逐字节比。
+        out_cmp = compare_stdout(a.stdout, b.stdout)
+        out_same = out_cmp != "diff" and a.returncode == b.returncode
         diag = compare_diag(a.stderr, b.stderr)
         if not out_same:
             bad(f"{name}: 输出不同 rc {a.returncode} vs {b.returncode}\n"
@@ -2252,6 +2289,8 @@ def main():
             bad(f"{name}: 登记在 KNOWN_DIAG_DIFF 但诊断已一致 —— 请删除该条目")
         else:
             tag = "" if diag == "same" else "（stderr 归一化后一致）"
+            if out_cmp == "ts_same":
+                tag = "（stdout 仅 ISO 时间戳不同，归一化后一致）" + tag
             ok(f"{name}: 与 stage-0 输出逐字节相同（{len(a.stdout)} 字节, "
                f"rc={a.returncode}）{tag}")
         if show_time:

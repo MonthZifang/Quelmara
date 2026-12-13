@@ -4798,6 +4798,156 @@ fn _skip_brace(p: P, pos: vec[int]) {
     }
 }
 
+/// 顶层 `test "名字" { ... }` → 普通函数 + 合成 main（v5.28，BACKLOG B015/B042）。
+///
+/// ## 为什么在 token 层改写
+///
+/// `test` 块的正文与普通语句完全同构，交给既有 parser 解析最省事；在 node
+/// 层手工拼一棵 main 反而要重新构造表达式/语句节点（容易漏字段、错 op）。
+/// 改写后的 token 流对 parser 来说就是普通的 `fn __test_N()` + `fn main()`。
+///
+/// ## 语义（必须与 stage-0 `with_test_runner` 同口径）
+///
+/// * 每个 `test "名" { ... }` → `fn __test_N() { ... }`；
+/// * 文件里出现 test 块时，**同文件的 main 被替换**（不是并存）：合成的
+///   main 依次调用每个测试、每个之后打印 `ok <名字>`；块内 assert 失败
+///   即退出码 1。这与 stage-0 的 `with_test_runner` 一致；
+/// * `with_main=0`（被 import 的模块）只剥 test 块、不合成 main。
+///
+/// ## 边界
+///
+/// 只认**顶层**（花括号深度 0）的 `test` 关键字。`test` 是保留字，fn 体里
+/// 不可能出现同名变量；深度判断只是防止把未来某个表达式里的 `test` 误认。
+/// 生成的 fn/主函数行号记 0 或 test 行号（诊断只对用户代码行有意义）。
+fn _expand_tests(toks: vec[Tok], with_main: int) -> vec[Tok] {
+    // 第一遍：有没有顶层 test。`{`/`}` 深度只在顶层声明之间归零。
+    let mut has_test = 0
+    let mut depth = 0
+    let mut i = 0
+    while i < len(toks) {
+        let t = toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        }
+        if t.k == T_PUNCT && t.n == P_RBRACE {
+            depth = depth - 1
+        }
+        if depth == 0 && t.k == T_KW && t.n == K_TEST {
+            has_test = 1
+        }
+        i = i + 1
+    }
+    if has_test == 0 {
+        return toks
+    }
+
+    let out = vec[Tok].new(len(toks) + 32)
+    let tnames = vec[str].new(4)
+    let mut i = 0
+    let mut depth = 0
+    while i < len(toks) {
+        let t = toks.get(i)
+        if t.k == T_EOF {
+            break
+        }
+        // ---- 顶层 test 块 ----
+        if depth == 0 && t.k == T_KW && t.n == K_TEST {
+            let nm = toks.get(i + 1)              // T_STR：显示名
+            let ti = len(tnames)
+            tnames.push(nm.s)
+            let fname = "__test_" + ti.to_str()
+            out.push(Tok { k: T_KW, n: K_FN, s: "", line: t.line })
+            out.push(Tok { k: T_NAME, n: 0, s: fname, line: nm.line })
+            out.push(Tok { k: T_PUNCT, n: P_LPAREN, s: "", line: t.line })
+            out.push(Tok { k: T_PUNCT, n: P_RPAREN, s: "", line: t.line })
+            // 从 `{` 原样搬到配对的 `}`（含）
+            i = i + 2
+            let mut d = 0
+            while i < len(toks) {
+                let b = toks.get(i)
+                out.push(b)
+                i = i + 1
+                if b.k == T_PUNCT && b.n == P_LBRACE {
+                    d = d + 1
+                }
+                if b.k == T_PUNCT && b.n == P_RBRACE {
+                    d = d - 1
+                    if d == 0 {
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        // ---- 有 test 时，同文件 main 被合成入口替换 ----
+        if depth == 0 && t.k == T_KW && t.n == K_FN {
+            let nx = toks.get(i + 1)
+            if nx.k == T_NAME && nx.s == "main" {
+                // 跳到函数体的 `{`，再跳到配对的 `}`
+                let mut j = i
+                while j < len(toks) && toks.get(j).k != T_EOF {
+                    let b = toks.get(j)
+                    if b.k == T_PUNCT && b.n == P_LBRACE {
+                        break
+                    }
+                    j = j + 1
+                }
+                let mut d2 = 0
+                while j < len(toks) {
+                    let b = toks.get(j)
+                    j = j + 1
+                    if b.k == T_PUNCT && b.n == P_LBRACE {
+                        d2 = d2 + 1
+                    }
+                    if b.k == T_PUNCT && b.n == P_RBRACE {
+                        d2 = d2 - 1
+                        if d2 == 0 {
+                            break
+                        }
+                    }
+                }
+                i = j
+                continue
+            }
+        }
+        // 普通 token 原样搬，同时维护深度
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        }
+        if t.k == T_PUNCT && t.n == P_RBRACE {
+            depth = depth - 1
+        }
+        out.push(t)
+        i = i + 1
+    }
+
+    // ---- 合成测试入口 main ----
+    if with_main == 1 && len(tnames) > 0 {
+        out.push(Tok { k: T_KW, n: K_FN, s: "", line: 0 })
+        out.push(Tok { k: T_NAME, n: 0, s: "main", line: 0 })
+        out.push(Tok { k: T_PUNCT, n: P_LPAREN, s: "", line: 0 })
+        out.push(Tok { k: T_PUNCT, n: P_RPAREN, s: "", line: 0 })
+        out.push(Tok { k: T_PUNCT, n: P_LBRACE, s: "", line: 0 })
+        let mut k = 0
+        while k < len(tnames) {
+            let fname = "__test_" + k.to_str()
+            out.push(Tok { k: T_NAME, n: 0, s: fname, line: 0 })
+            out.push(Tok { k: T_PUNCT, n: P_LPAREN, s: "", line: 0 })
+            out.push(Tok { k: T_PUNCT, n: P_RPAREN, s: "", line: 0 })
+            out.push(Tok { k: T_KW, n: K_PRINT, s: "", line: 0 })
+            out.push(Tok { k: T_PUNCT, n: P_LPAREN, s: "", line: 0 })
+            out.push(Tok { k: T_STR, n: 0, s: "ok " + tnames.get(k), line: 0 })
+            out.push(Tok { k: T_PUNCT, n: P_RPAREN, s: "", line: 0 })
+            k = k + 1
+        }
+        out.push(Tok { k: T_PUNCT, n: P_RBRACE, s: "", line: 0 })
+    }
+
+    // EOF 永远最后（parser 靠它收尾）
+    out.push(toks.get(i))
+    return out
+}
+
 /// **第零遍**：只收 `import` 路径（v3.52，收 §7.39）。
 ///
 /// 为什么需要单独一趟：原来的顺序是「parse 主文件 → 再装载 import」，
@@ -9046,6 +9196,16 @@ fn _ty_annot_actual(fc: FnCtx, nid: int) -> int {
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "arg" {
             return TY_STR
         }
+        // v5.28（B016）：`slice_of(数组)` 返回 `[]elem`（视图，元素类型随数组）。
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "slice_of" {
+            if nd.b >= 0 {
+                let aty = _ty_of_expr(fc, nd.b)
+                if aty >= TY_ARRAY {
+                    return TY_SLICE + _ty_elem(aty)
+                }
+            }
+            return 0 - 1
+        }
         return 0 - 1
     }
     if nd.op == E_METHOD {
@@ -11462,6 +11622,17 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         // v5.13（收 §7.52）：`arg(i)` 的返回类型是 str（预置 `_qlm_arg_impl`）。
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "arg" {
             return TY_STR
+        }
+        // v5.28（B016）：`slice_of(数组)` 返回 `[]elem`（与 `_ty_of_expr` 同口径；
+        // `let s: []T = slice_of(a)` 的注解检查走这里）。
+        if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "slice_of" {
+            if nd.b >= 0 {
+                let aty = _ty_of_expr(fc, nd.b)
+                if aty >= TY_ARRAY {
+                    return TY_SLICE + _ty_elem(aty)
+                }
+            }
+            return 0 - 1
         }
     }
     if nd.op == E_BIN {
@@ -22344,6 +22515,45 @@ fn _lower_slice(fc: FnCtx, nd: Node) -> int {
     return va
 }
 
+/// `slice_of(数组)`（v5.28，BACKLOG B016）：定长数组 → **完整切片视图**。
+///
+/// stage-0 的口径是**零拷贝**：视图指向数组首元素、长度 = 数组长度。
+/// 与 `a[0..n]` 的区别只是省掉两条运行期边界检查 —— 长度是**编译期已知**
+/// （`_ty_arr_len`），不可能越界。
+///
+/// 参数限制与 stage-0 一致（`qlm_native.py` 的 `slice_of` 分支）：只支持
+/// **定长数组变量**。数组字面量/字段/下标不是零拷贝语义能覆盖的形态，
+/// 宁可显式拒绝也不静默生成"指向临时帧副本"的视图。
+///
+/// **单独成函数**：`_lower_builtin` 贴着 SLOT_TEMP(416) 上限，不能在它
+/// 里面再展开 8 个局部变量（同上一条 `_lower_tcp_elf` 的理由）。
+fn _lower_slice_of(fc: FnCtx, nd: Node) -> int {
+    if nd.b < 0 || fc.nodes.get(nd.b).op != E_VAR {
+        eprint("qlmc: slice_of() 目前只支持定长数组变量（零拷贝转换）")
+        _die(2)
+    }
+    let bty = _ty_of_expr(fc, nd.b)
+    if bty < TY_ARRAY {
+        eprint("qlmc: slice_of() 目前只支持定长数组变量（零拷贝转换）")
+        _die(2)
+    }
+    let elem = _ty_elem(bty)
+    let base = _addr_of(fc, nd.b)
+    let n = _map_const(fc, _ty_arr_len(bty))
+    let ty = TY_SLICE + elem
+    let v = _new_var(fc, -1, ty)
+    let va = _vnew(fc)
+    fc.vty.set(va, TY_INT)
+    _ir_emit(fc, OP_ADDRV, va, 0, 0, -fc.vloc.get(v) - 1)
+    _ir_emit(fc, OP_STORE, 0, va, base, 8)
+    let la2 = _vnew(fc)
+    fc.vty.set(la2, TY_INT)
+    _ir_emit(fc, OP_ADDRF, la2, va, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, la2, n, 8)
+    fc.vty.set(va, ty)
+    return va
+}
+
 // ---- map（v2.21）：固定容量 + 线性扫描；布局 [cap][count] + cap*(key,val) ----
 // 约定：键槽为 0 表示空位（所以 int 键不能用 0，str 键的 null 天然表示空）。
 
@@ -23600,6 +23810,8 @@ fn _builtin_arity(bn: str) -> int {
     if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
     if bn == "heap_set_limit_mb" { return 1 }
     if bn == "arg" { return 1 }
+    // v5.28（B016）：`slice_of(数组)`（stage-0 的零拷贝数组→切片）。
+    if bn == "slice_of" { return 1 }
     // v5.14：`_die` 的内部内建（只有 qlmc 自己的源码会调用，用户碰不到）。
     // 进表而不是进豁免名单：少给实参时 `_lower_builtin` 会读 nd.b = -1、
     // 直接 `_lower_expr(fc, -1)` 把编译器自己崩在 vec 越界（v4.267 的原题）。
@@ -23793,6 +24005,11 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // **必须在读 nd.b/nd.c 之前**：少给实参时那些字段是 -1，
     // 直接 `_lower_expr(fc, -1)` 会让编译器自己崩在 vec 越界。
     _check_builtin_arity(fc, nd, bn)
+    // v5.28（B016）：数组 → 完整切片视图。委托独立函数 —— 本函数贴着
+    // SLOT_TEMP(416) 上限，不能再展开局部变量（同 tcpelf/simd 的理由）。
+    if bn == "slice_of" {
+        return _lower_slice_of(fc, nd)
+    }
     // v4.323：**ELF 目标上的 TCP 内建**统一委托给独立函数。
     //
     // 与 v3.59 的 SIMD 那批同一个理由：`_lower_builtin` 贴着
@@ -34208,8 +34425,13 @@ fn main() {
     }
     let text = _read_text(src)
 
-    let toks = vec[Tok].new(256)
+    let mut toks = vec[Tok].new(256)
     lex(text, toks)
+    // v5.28（BACKLOG B015/B042）：顶层 `test "名字" { ... }` → 普通函数 +
+    // 合成 main（语义与 stage-0 `with_test_runner` 一致）。必须在任何
+    // prescan/parse 之前做：`test` 关键字不是合法顶层声明，且生成的 token
+    // 区间要参与后面的泛型模板记录（`_expand_all` 用 token 下标）。
+    toks = _expand_tests(toks, 1)
     // v3.56：`args()` 走**源码级前置注入**（见 `ARGS_PRELUDE` 的说明）。
     // **在 lex 之后按 token 判**：注释和字符串已经不是 T_NAME，
     // 所以「注释里写着 args()」不会被误判（第一版扫文本就栽在这里）。
@@ -34342,8 +34564,11 @@ fn main() {
     let ord = _topo_order(msrc, loaded)
     let mut mi = 0
     while mi < len(ord) {
-        let mtk2 = vec[Tok].new(256)
+        let mut mtk2 = vec[Tok].new(256)
         lex(msrc.get(ord.get(mi)), mtk2)
+        // v5.28：被 import 的模块只**剥掉** test 块（模块里没有入口），
+        // 不合成 main —— 合成 main 会让每个模块都想当程序入口。
+        mtk2 = _expand_tests(mtk2, 0)
         // v3.62：模块号 = 该模块在 `loaded` 里的下标 + 1（0 留给主文件）。
         // **必须用 `ord.get(mi)` 而不是 `mi`** —— 拓扑排序后 `mi` 是
         // 输出位置，`ord.get(mi)` 才是模块下标；两者不同。
