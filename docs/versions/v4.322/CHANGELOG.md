@@ -74,7 +74,7 @@ $ git diff --stat HEAD~1
 ## 3. 证据 2：UDP 四格跑通（真发真收，不是"能编"）
 
 探针 `build/scout-plat/probes/udp_loopback.qma`（也注册成夹具
-`tests/selfhost/s102_udp_loopback.qma`）：两个 UDP socket 绑 loopback 端口 →
+`tests/selfhost/s107_udp_loopback.qma`）：两个 UDP socket 绑 loopback 端口 →
 发 `"ping"` → 收 → 发 0 长度包 → 收 → `udp_recvfrom_to(150ms)` 超时。
 
 四格（stage-0/qlmc × PE/ELF）实测 stdout **逐字节相同、rc=0**：
@@ -93,7 +93,7 @@ $ git diff --stat HEAD~1
 ## 4. 证据 3：ELF IR 里没有 IAT，只有裸 syscall
 
 ```console
-$ wine build/impl/qlmc.exe irdump tests/selfhost/s102_udp_loopback.qma main --target elf
+$ wine build/impl/qlmc.exe irdump tests/selfhost/s107_udp_loopback.qma main --target elf
 # 461 行 IR：CALLIAT = 0 条
 # SYSCALL（编号从 imm 低 16 位解出）：
 #   socket 41 x2  bind 49 x2  sendto 44 x2  recvfrom 45 x3  setsockopt 54 x1
@@ -133,7 +133,7 @@ qlmc: udp_*6 系列尚未实现 ELF 后端（v4.322 只补了 IPv4 UDP）
 
 | 项 | 结果 |
 |---|---|
-| `tests/selfhost/s102_udp_loopback.qma`（注册 `CASES`，自动进 PE 差分与 `elf_diff`） | PASS：PE 侧 qlmc == stage-0 逐字节相同（30 字节, rc=0） |
+| `tests/selfhost/s107_udp_loopback.qma`（注册 `CASES`，自动进 PE 差分与 `elf_diff`） | PASS：PE 侧 qlmc == stage-0 逐字节相同（30 字节, rc=0） |
 | 门禁断言：`std/net/udp.qma`、`std/net/dns.qma` `-lib --target elf` | **rc=0 且有产物**（修前 IAT 门禁失败） |
 | 门禁断言：`std/net/udp6.qma -lib --target elf` | **rc≠0 且无产物**（明确拒绝，不允许"编过但运行期崩"） |
 | 门禁断言：`irdump --target elf` 的 CALLIAT / SYSCALL | CALLIAT=0；SYSCALL 含 `{41,44,45,49}` |

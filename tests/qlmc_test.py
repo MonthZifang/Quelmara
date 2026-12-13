@@ -585,7 +585,7 @@ CASES = [
     # udp_* 内建（撞 IAT 发射期门禁）；本版补 socket/sendto/recvfrom/bind/
     # setsockopt。判据是 loopback 真发真收 + 0 长度包 + 超时返回空串，
     # PE/ELF 两侧 stdout 逐字节相同 —— 只有"真发出去"才能打出 4/ping。
-    ("udp_loopback", "tests/selfhost/s102_udp_loopback.qma"),
+    ("udp_loopback", "tests/selfhost/s107_udp_loopback.qma"),
     # v4.296：**优化器把定义提前后，活跃区间起点必须跟着往前扩**。
     # `_opt_mod_fuse` 的 `MOV qdst, qnew` 提前了定义，而 `_rebuild_temp_ends`
     # 只允许 `pos >= vstart` 时收缩 → 区间比真实范围晚开始 → 分配器把寄存器
@@ -1181,7 +1181,7 @@ def main():
     # IR 层证据：ELF 目标的 UDP 探针不得出现任何 CALLIAT（IAT），
     # 且必须真的发出 socket/sendto/recvfrom/bind 四个 syscall 号。
     r = subprocess.run(_exe_runner(QLMC) + ["irdump",
-                                            os.path.join(ROOT, "tests/selfhost/s102_udp_loopback.qma"),
+                                            os.path.join(ROOT, "tests/selfhost/s107_udp_loopback.qma"),
                                             "main", "--target", "elf"],
                        cwd=ROOT, capture_output=True, text=True)
     ir = r.stdout or ""
