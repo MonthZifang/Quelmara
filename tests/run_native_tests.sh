@@ -749,6 +749,18 @@ want=$(printf '%s\n' 3 -3 -1 -3 -1 true 0 -1000000000000000000 7 7 true 7 10 hit
   && ok "f64.to_int 方法形式：向零截断 / 一元负号 / int·bool 恒等 14 行全过" \
   || bad "f64.to_int 方法形式 rc=$rc [$(printf '%s' "$out" | tr '\n' ' ')]"
 
+echo "[28] aarch64 *at 系列 syscall ABI（mkdirat/unlinkat/faccessat + ppoll）"
+# aarch64 没有 mkdir/unlink/access 独立入口，只有 *at；参数顺序照抄 x86
+# 会得到 -EFAULT 且**静默**（fs 内建只把负值当失败，程序不崩）。门禁三层：
+# 静态 IR 的 args→x0..x5 顺序、qemu -strace 的真实参数、ppoll 5 参数。
+# 无 qemu 时运行期层显式 SKIP（静态层永远跑）。
+if python3 tests/at_abi_test.py > build/.at_abi.log 2>&1; then
+  ok "aarch64 *at ABI：x0=AT_FDCWD / x1=path / x2=mode + ppoll 5 参数全过"
+else
+  bad "aarch64 *at ABI（详见 build/.at_abi.log）"
+  tail -40 build/.at_abi.log
+fi
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ $FAIL -eq 0 ]

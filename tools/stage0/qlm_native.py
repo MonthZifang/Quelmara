@@ -4078,15 +4078,28 @@ class Lower:
             # v4.233 修两处：
             #   ① `d` 要先 new_v（POSIX 分支原来直接用，Linux 上抛
             #      UnboundLocalError）；
-            #   ② **参数顺序错了** —— `access(2)` 的签名是
+            #   ② **x86-64 的参数顺序错了** —— `access(2)` 的签名是
             #      `access(pathname, mode)`，两个参数。原来把 `-100`
             #      （那是 `*at` 系的 AT_FDCWD）当成第一个参数传进去，
             #      于是内核拿 -100 当路径指针 → 恒返回 -EFAULT ≠ 0
             #      → `file_exists` **永远返回 0**。
             #      这条 bug 从来没被发现，因为 Linux 上没有夹具覆盖它。
+            #
+            # A64 修复：aarch64 没有 `access(2)`，48 号是
+            #   `faccessat(dirfd, path, mode, flags)`，**4 个参数**。
+            # 所以两个架构必须分开发：x86-64 是 `(path, F_OK)`，
+            # aarch64 是 `(AT_FDCWD, path, F_OK, 0)`。把 x86 顺序照搬到
+            # aarch64 会让 x0 拿到路径指针、x1 拿到 0 → -EFAULT。
+            # `tests/at_abi_test.py` 门禁钉住两边的寄存器装载顺序。
             d = fn.new_v()
-            fn.emit("syscall", d, self.sc["access"],
-                    [pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
+            if self.arch == "aarch64":
+                fn.emit("syscall", d, self.sc["faccessat"],
+                        [("imm", AT_FDCWD), pa, ("imm", 0), ("imm", 0),
+                         ("imm", 0), ("imm", 0)])
+            else:
+                fn.emit("syscall", d, self.sc["access"],
+                        [pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0),
+                         ("imm", 0)])
             z = fn.new_v()
             fn.emit("cmpset", "e", z, d, ("imm", 0))
             return z
@@ -4137,9 +4150,20 @@ class Lower:
                 # UnboundLocalError（`cannot access local variable 'd'`）。
                 # 也就是说 stage-0 的 `fs_mkdir` 在 Linux 上**从来没跑通过**，
                 # 只是一直没有夹具覆盖它。
+                #
+                # A64 修复：aarch64 没有 `mkdir(2)`，34 号是
+                # `mkdirat(dirfd, path, mode)` —— 3 个参数，dirfd 在前。
+                # x86-64 仍是 `mkdir(path, 0755)`。照抄 x86 顺序会让
+                # x0=路径指针（被当 dirfd）、x1=0755（被当路径）→ -EFAULT。
                 d = fn.new_v()
-                fn.emit("syscall", d, self.sc["mkdir"],
-                        [pa, ("imm", 493), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
+                if self.arch == "aarch64":
+                    fn.emit("syscall", d, self.sc["mkdirat"],
+                            [("imm", AT_FDCWD), pa, ("imm", 493), ("imm", 0),
+                             ("imm", 0), ("imm", 0)])
+                else:
+                    fn.emit("syscall", d, self.sc["mkdir"],
+                            [pa, ("imm", 493), ("imm", 0), ("imm", 0),
+                             ("imm", 0), ("imm", 0)])
                 # v4.233：**幂等语义**（与 `docs/02-language.md` §7.4 的
                 # "mkdir 幂等"一致，也与 qlmc 侧对齐）。
                 #
@@ -4169,9 +4193,20 @@ class Lower:
                     fn.emit("bin", "sub", r, ok, ("imm", 1))
                     return r
                 # v4.233 修：同 fs_mkdir —— `d` 在 POSIX 分支也要先 new_v。
+                #
+                # A64 修复：aarch64 没有 `unlink(2)`，35 号是
+                # `unlinkat(dirfd, path, flags)` —— 3 个参数。`fs_remove`
+                # 只删文件（目录走 fs_rmdir，未做），flags=0；
+                # 传 AT_REMOVEDIR 会变成删目录的语义，这里绝不能带。
                 d = fn.new_v()
-                fn.emit("syscall", d, self.sc["unlink"],
-                        [pa, ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0), ("imm", 0)])
+                if self.arch == "aarch64":
+                    fn.emit("syscall", d, self.sc["unlinkat"],
+                            [("imm", AT_FDCWD), pa, ("imm", 0), ("imm", 0),
+                             ("imm", 0), ("imm", 0)])
+                else:
+                    fn.emit("syscall", d, self.sc["unlink"],
+                            [pa, ("imm", 0), ("imm", 0), ("imm", 0),
+                             ("imm", 0), ("imm", 0)])
                 z = fn.new_v()
                 fn.emit("cmpset", "e", z, d, ("imm", 0))
                 r = fn.new_v()
@@ -4420,11 +4455,10 @@ class Lower:
             # 这是 v3.08 接收超时的发送侧对称缺口。
             if len(e[2]) != 4:
                 raise SyntaxError("tcp_send_n_to(fd, ptr, n, ms) 需要 4 个实参")
-            if self.arch != "x86_64":
-                raise SyntaxError(
-                    "tcp_send_n_to 目前只在 x86_64 实现（发送超时依赖 "
-                    "select/poll；arm64 内核没有 7 号 poll 系统调用，"
-                    "要用 ppoll 另写一条路）")
+            # A64：aarch64 没有 poll(2)，`__tcp_send_n_to` 的等待在发射
+            # 时按 arch 取 ppoll(73)（5 参数，timeout 是 struct timespec
+            # 指针）；x86-64 仍是 poll(7)（3 参数，直接吃毫秒）。两条分支
+            # 在同一个内建里，参数形状不同但语义一致，所以不再按架构 gate。
             self.uses_net = True
             self.uses_free = True          # __tcp_send_n_to 里要 __free timeval
             vals = [self.eval(a, fn, env) for a in e[2]]
@@ -9762,11 +9796,21 @@ class Lower:
             sfd, spp, snn = f.new_v(), f.new_v(), f.new_v()
             sms = f.new_v()
             f.emit("args", [sfd, spp, snn, sms])
-            # 每次调用一块工作区：Windows 544（fd_set 520 + timeval 8，留余量）
-            # / Linux 8（一个 pollfd）。用完 __free。
+            # 每次调用一块工作区：
+            #   Windows 544（fd_set 520 + timeval 8，留余量）
+            #   Linux x86_64 8（一个 pollfd）
+            #   Linux aarch64 24（pollfd 8 + struct timespec 16 —— ppoll 用；
+            #     ppoll 的 timeout 是**指针**，不能像 poll 那样直接吃毫秒）
+            # 用完 __free；分配/释放的大小必须是同一个值（__free 按尺寸类
+            # 回收，传小了会把 24 字节块挂进 8 字节类）。
+            if self.platform == "windows":
+                wsz_bytes = 544
+            elif self.arch == "aarch64":
+                wsz_bytes = 24
+            else:
+                wsz_bytes = 8
             wsz = f.new_v()
-            f.emit("call", wsz, "__alloc", [("imm", 544 if self.platform == "windows"
-                                             else 8)])
+            f.emit("call", wsz, "__alloc", [("imm", wsz_bytes)])
             l_wait = f.label("tsndw")
             l_done = f.label("tsndd")
             total = f.new_v()
@@ -9817,19 +9861,53 @@ class Lower:
                 pfd = f.new_v()
                 f.emit("bin", "or", pfd, sfd, ev)
                 f.emit("store", wsz, ("imm", 0), pfd)
-                # ms <= 0 -> -1（无限等）
-                tmo = f.new_v()
-                f.emit("cmpset", "le", tmo, sms, ("imm", 0))
-                linf = f.label("tsndi")
-                lsel = f.label("tsnds")
-                f.emit("jnz", tmo, linf)
-                f.emit("mov", tmo, sms)
-                f.emit("jmp", lsel)
-                f.emit("label", linf)
-                f.emit("mov", tmo, ("imm", -1))
-                f.emit("label", lsel)
-                pr = f.new_v()
-                f.emit("syscall", pr, self.sc["poll"], [wsz, ("imm", 1), tmo])
+                if self.arch == "aarch64":
+                    # aarch64 没有 poll(2)：73 号是 ppoll(fds, nfds,
+                    # timeout*, sigmask, sigsetsize)，**5 参数**。
+                    # timeout 是 struct timespec{tv_sec, tv_nsec}（各 8 字节，
+                    # 放在 pollfd 之后的 wsz+8）；tv_nsec 必须是 0..1e9 的
+                    # 纳秒数，所以 ms = sec*1000 + rem → rem*1e6。
+                    # ms <= 0 传 NULL 指针（无限等），与 tcp_recv_to 的
+                    # ms=0 口径一致。
+                    tsec = f.new_v()
+                    f.emit("bin", "div", tsec, sms, ("imm", 1000))
+                    trem = f.new_v()
+                    f.emit("bin", "mod", trem, sms, ("imm", 1000))
+                    tnsec = f.new_v()
+                    f.emit("bin", "mul", tnsec, trem, ("imm", 1000000))
+                    tsa = f.new_v()
+                    f.emit("bin", "add", tsa, wsz, ("imm", 8))
+                    f.emit("store", tsa, ("imm", 0), tsec)
+                    f.emit("store", tsa, ("imm", 1), tnsec)
+                    # ms <= 0 -> NULL（无限等）；否则传 &timespec
+                    tmo = f.new_v()
+                    f.emit("cmpset", "le", tmo, sms, ("imm", 0))
+                    linf = f.label("tsndi")
+                    lsel = f.label("tsnds")
+                    f.emit("jnz", tmo, linf)
+                    f.emit("mov", tmo, tsa)
+                    f.emit("jmp", lsel)
+                    f.emit("label", linf)
+                    f.emit("mov", tmo, ("imm", 0))
+                    f.emit("label", lsel)
+                    pr = f.new_v()
+                    f.emit("syscall", pr, self.sc["ppoll"],
+                           [wsz, ("imm", 1), tmo, ("imm", 0), ("imm", 0)])
+                else:
+                    # ms <= 0 -> -1（无限等）
+                    tmo = f.new_v()
+                    f.emit("cmpset", "le", tmo, sms, ("imm", 0))
+                    linf = f.label("tsndi")
+                    lsel = f.label("tsnds")
+                    f.emit("jnz", tmo, linf)
+                    f.emit("mov", tmo, sms)
+                    f.emit("jmp", lsel)
+                    f.emit("label", linf)
+                    f.emit("mov", tmo, ("imm", -1))
+                    f.emit("label", lsel)
+                    pr = f.new_v()
+                    f.emit("syscall", pr, self.sc["poll"],
+                           [wsz, ("imm", 1), tmo])
                 pb = f.new_v()
                 f.emit("cmpset", "le", pb, pr, ("imm", 0))
                 f.emit("jnz", pb, l_done)
@@ -9861,8 +9939,7 @@ class Lower:
             f.emit("jmp", l_wait)
             f.emit("label", l_done)
             zfr = f.new_v()
-            f.emit("call", zfr, "__free", [wsz, ("imm", 544 if self.platform == "windows"
-                                                 else 8)])
+            f.emit("call", zfr, "__free", [wsz, ("imm", wsz_bytes)])
             f.emit("ret", total)
             self.out.append(f)
 
@@ -12816,7 +12893,17 @@ def allocate(fn, pool=POOL, callee_saved=CALLEE_SAVED, f64=()):
 BASE = 0x400000
 ENTRY_OFF = 0x78
 
-# 各架构 Linux 系统调用号（IR 层架构无关，发射层按表取用）
+# `*at` 系的 dirfd 哨兵：相对当前工作目录（与 openat 的 -100 同值）。
+AT_FDCWD = -100
+
+# 各架构 Linux 系统调用号（IR 层架构无关，发射层按表取用）。
+#
+# ⚠ `*at` 系的名字**必须按目标架构的真实入口取键**：
+#   x86-64 有 mkdir(83) / unlink(87) / access(21)，aarch64 三个都没有 ——
+#   aarch64 只有 mkdirat(34) / unlinkat(35) / faccessat(48)，且第一个参数
+#   是 dirfd（传 AT_FDCWD）。两条发射路径的参数**形状不同**（2/2/3 vs
+#   3/3/4）；键名分开写，是为了让"照抄 x86 顺序"在 review 里一眼可见。
+#   `tests/at_abi_test.py` 门禁同时钉住两侧的寄存器装载顺序。
 SYSCALLS = {
     "x86_64": {"write": 1, "exit": 60, "mmap": 9, "clone": 56, "wait4": 61,
                "yield": 24, "read": 0, "close": 3, "openat": 257,
@@ -12832,8 +12919,16 @@ SYSCALLS = {
                 "sendto": 206, "recvfrom": 207, "connect": 203,
                 "getsockname": 204, "setsockopt": 208,
                 "clock_gettime": 113,
-                "mkdir": 34, "unlink": 35, "access": 48, "lseek": 62,
-                "nanosleep": 101, "getpid": 172},
+                # aarch64 没有 mkdir/unlink/access 独立入口（见上）
+                "mkdirat": 34, "unlinkat": 35, "faccessat": 48, "lseek": 62,
+                "nanosleep": 101, "getpid": 172,
+                # aarch64 没有 poll(2)：73 号是 ppoll(fds, nfds, timeout*,
+                # sigmask, sigsetsize)，5 参数，timeout 为 struct timespec。
+                # 也不填 epoll_wait —— aarch64 的 22 是 epoll_pwait（6 参数，
+                # 尾部 sigmask/sigsetsize 传 0）；阶段 0 没有 epoll 内建
+                # （epoll 只在 qlmc 的 x86-64 ELF 运行时里），填进来只会被
+                # 按 5 参数误发。等接 epoll 时再按 epoll_pwait 的 6 参数发。
+                "ppoll": 73},
 }
 
 # 小对象尺寸类数量：32 字节粒度，覆盖 32..1024 字节（__alloc/__free 空闲链）
