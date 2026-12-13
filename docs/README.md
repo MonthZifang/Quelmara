@@ -23,6 +23,7 @@
 | 领任务 / 查某项状态 / 看五元组格式 | [`BACKLOG.md`](BACKLOG.md) |
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看 Android/aarch64 的 ET_DYN(PIE) 迁移判定与 PoC | [`handoff/A64-PIE-MIGRATION.md`](handoff/A64-PIE-MIGRATION.md) |
+| 看 qlmc 的 AArch64 发射层（P4）分阶段方案与工作量 | [`handoff/P4-A64-EMISSION-PLAN.md`](handoff/P4-A64-EMISSION-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
 | 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) 的 §0–§7 |
@@ -43,6 +44,7 @@
 | `handoff/PERF-ROADMAP.md` | 性能优化交接：三大结构阻碍 + 已落地项 + 避坑清单 | vec 内联 5 次失败细节 |
 | `handoff/A64-PIE-MIGRATION.md` | Android/aarch64 ET_DYN 迁移判定：5 处绝对地址点、88 行改动、2–3 版；附 PoC 与差分冒烟 | 实测 27 SAME、t54 动态分发 |
 | `handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md` | 反证实验：只翻 e_type 会崩；只修 12/13 点会静默错输出 | qemu si_addr 地址 |
+| `handoff/P4-A64-EMISSION-PLAN.md` | qlmc AArch64 发射层：qlmc 后端形状、IR 目标无关性、30 个 x86 形状 opcode、四阶段+地基、**自举硬前置（qlmc 不能编 ELF）**、重估 44–68 人日 | 源码行号 |
 | `handoff/VEC-INLINE-PLAN.md` | vec 内联布局重启的**可执行步骤 + 验证门槛**（前置 &T 引用语义） | 实测数字（引用 06-status） |
 | `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
