@@ -9686,3 +9686,77 @@ qlmc 产物的 PE 头 `SizeOfStackReserve = 1MB`，stage-0 产物是 **16MB**
 **验证**：`bootstrap --strict` PASS（**91/91 组**逐字节、不动点成立）；
 `std -lib` 70/70；selfhost **92 个**仅 `s50_syscall`；assert 长度 8..20 全对；
 PE 头两侧逐字段一致（16MB / 4KB）；`s95` PE+ELF 四格 IDENTICAL。
+
+---
+
+## v4.294 — `tcp_send_n_to` 的 `SO_SNDTIMEO` 不生效（改 select-then-send）+ `I_SELECT` 扩槽
+
+### 缺陷
+
+`SO_SNDTIMEO` 在 Win32 上对**零窗口后阻塞的 send 完全不生效**（设 5s 照样挂 40s+）。
+qlmc 旧实现只做了 `setsockopt`，于是：
+
+| | 行为 |
+|---|---|
+| stage-0（select-then-send 循环） | `short at i=2 w2=0 … el=301 → send timeout ok`（3.1 s，**正确**） |
+| **qlmc（只 setsockopt）** | **0.44 s 内静默退出 rc=8、无输出** |
+
+**修法**：改成与 stage-0 **同一算法**的 select-then-send：
+每轮 `select(0, 0, &wset, 0, timeval{ms})` → 可写才 `send(剩余)`；
+`sel <= 0` / `send <= 0` 均**非致命**，返回**已发字节数（0..n）**；`ms <= 0` 传 NULL 无限等。
+**不新增退出码、不对 send 的 -1 fail-fast**（stage-0 同路径也不 fail-fast）。
+
+> **`SO_SNDTIMEO` 与 `SO_RCVTIMEO` 不对称** —— 后者（v4.286 的 `recv_to`）能用，
+> 前者对零窗口阻塞 send 无效。**同一个"超时"概念在两个方向上的实现不一样**，
+> 这是这类 bug 最容易想当然的地方。
+
+### `I_SELECT = 37` 扩槽（`I_USER` 37→38）
+
+这是**第二次**动 IAT 表（v4.264 加了 `I_NCORES=36`）。**五条逐槽位自检一条没省**：
+
+| # | 自检 | 结果 |
+|---|---|---|
+| 1 | kernel32 `0..18` / user32 / msvcrt 导入块**地址与行数完全不变**；ws2 `15→16` 行且前 15 行（WSAStartup…connect）顺序内容不变 | ✅ |
+| 2 | 新产物 **38/38 项 IAT 初值 == ILT 项**（hint/name 自洽） | ✅ |
+| 3 | `_iat_names_str` 旧表是新表**严格前缀**，新增恰为 `,select` | ✅ |
+| 4 | **调用目标反查**：`select` 调用点 = ws2 基址 + **15×8**、`send` = base+5×8；**86 个 CALL 全部解析到已知符号、无 `?addr`** | ✅ |
+| 5 | **`@ffi` 用户槽**：`GetTickCount` 落在 kernel32 第 21 行 = 逻辑槽 **38**，运行 `tick_ok=true` | ✅ |
+
+> **IAT 只能追加在组末** —— §7.53（名字表少一项、ws2 整组错位）与
+> §7.54（`I_USER` 参与槽位循环导致覆盖）两次事故都是"插在组中间"造成的。
+> 本版把 `select` 追加在 **ws2 组末（下标 15）**，既有 19..33 槽位**一个字节没动**。
+
+### "544 B/次" vs `now_ns` 的 16 B/次（必须区分）
+
+`select` 需要 544 B 的 `fd_set` + `timeval` 工作区：**这是"每次调用的工作区"**，
+与 `tcp_recv` / `read_text` 分配返回值同属 **arena 语义**（分配器不回收但对象生命周期等同返回值）。
+`t167` 的 100 轮 = 54 KB，可接受。
+
+> **与 v4.282 修的 `now_ns` 不同性质**：`now_ns` 的 16 B 是**纯临时缓冲**
+> （每次调用用完即弃、无返回值），所以改成帧槽。
+> **将来若要消掉这 544 B，正确方向也是挪帧槽，不是改分配器。**
+
+### `t192`/`t193` 判定：**不是分叉**
+
+用独立 Python UDP 服务端双侧复跑，把 `opened=<fd>` 归一化后**stdout 逐字节相同**、
+服务端实收 datagram 也相同 ⇒ v4.284 报的"PE stdout 不同"**就是句柄值那一行**
+（Winsock 句柄，实现定义）。**不修夹具**（改动会丢"句柄可打印"这个观察点）；
+语义侧已由 `udp_send_e2e_test.py` / `udp6_send_e2e_test.py` 覆盖。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| 改前必红 | qlmc `t167`：**rc=8、stdout 空**；最小复现 0.44 s 静默退 8 |
+| 改后四格 | stage-0 / 冷编 stage-1 / bootstrap stage-2 **各 3 次 = 9/9** `send timeout ok`、rc=0、stdout md5 **唯一** |
+| `qlmc_test` | **PASS=262 FAIL=0**（合并到含 v4.293 的 HEAD 后为 **264**） |
+| `std -lib` / selfhost | 70/70 / 91 个 90 编过（仅 `s50_syscall`） |
+| `bootstrap --strict` | PASS：**[2] 90/90 字节一致**、[2.5] rc=2、**[3] 不动点 10.7 s** |
+| **`parallel_j4_gate --runs 60`** | **PASS 60/60**（阻断门禁） |
+| 冷编 | RC=0 / 301.08 s / 535724 KB / md5 `a527d836…` |
+
+### 教训
+
+1. **`SO_SNDTIMEO` 与 `SO_RCVTIMEO` 不对称** —— 同一个"超时"概念在两个方向上实现不一样。
+2. **IAT 只能追加在组末**（§7.53/§7.54 两次事故的同一结论，第二次得到验证）。
+3. **实现定义输出不算分叉** —— socket 句柄值、指针值这类打印出来天生不同，判定前先归一化。
