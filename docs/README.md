@@ -16,6 +16,7 @@
 | 知道现在到哪了、跑分多少、支持哪些平台 | [`06-status.md`](06-status.md) |
 | 知道什么还不能做、下一步做什么 | [`07-gaps.md`](07-gaps.md) |
 | 刚接手：现在在哪、下一步、有哪些坑 | [`08-handoff.md`](08-handoff.md) |
+| **派任务前必读：并发/判据/协作硬规则** | [`11-agent-rules.md`](11-agent-rules.md) |
 | 搞清「统一核心」到底指什么、自动并行要满足什么契约、第一步做什么 | [`09-unified-core.md`](09-unified-core.md) |
 | 评估 Android（aarch64）目标：约束、syscall 对照、路线与最小验证 | [`10-platforms.md`](10-platforms.md) |
 | 找还有哪些活没干（404 项真实清单） | [`BACKLOG.md`](BACKLOG.md) |
@@ -23,6 +24,7 @@
 | 领任务 / 查某项状态 / 看五元组格式 | [`BACKLOG.md`](BACKLOG.md) |
 | 看 vec 内联布局重启方案（前置 &T 引用语义） | [`handoff/VEC-INLINE-PLAN.md`](handoff/VEC-INLINE-PLAN.md) |
 | 看 Android/aarch64 的 ET_DYN(PIE) 迁移判定与 PoC | [`handoff/A64-PIE-MIGRATION.md`](handoff/A64-PIE-MIGRATION.md) |
+| 看 qlmc 的 AArch64 发射层（P4）分阶段方案与工作量 | [`handoff/P4-A64-EMISSION-PLAN.md`](handoff/P4-A64-EMISSION-PLAN.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
 | 看 2.x 线（99 次更新）的整体复盘 | [`versions/v3.00/REPORT.md`](versions/v3.00/REPORT.md) |
 | 看还剩下哪些任务可按序派发 | [`BACKLOG.md`](BACKLOG.md) 的 §0–§7 |
@@ -43,10 +45,12 @@
 | `handoff/PERF-ROADMAP.md` | 性能优化交接：三大结构阻碍 + 已落地项 + 避坑清单 | vec 内联 5 次失败细节 |
 | `handoff/A64-PIE-MIGRATION.md` | Android/aarch64 ET_DYN 迁移判定：5 处绝对地址点、88 行改动、2–3 版；附 PoC 与差分冒烟 | 实测 27 SAME、t54 动态分发 |
 | `handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md` | 反证实验：只翻 e_type 会崩；只修 12/13 点会静默错输出 | qemu si_addr 地址 |
+| `handoff/P4-A64-EMISSION-PLAN.md` | qlmc AArch64 发射层：qlmc 后端形状、IR 目标无关性、30 个 x86 形状 opcode、四阶段+地基、**自举硬前置（qlmc 不能编 ELF）**、重估 44–68 人日 | 源码行号 |
 | `handoff/VEC-INLINE-PLAN.md` | vec 内联布局重启的**可执行步骤 + 验证门槛**（前置 &T 引用语义） | 实测数字（引用 06-status） |
 | `handoff/PERF-SPRINT-NOTES.md` | 已废止的性能冲刺文档存档（含勘误：自动向量化器从未接入流水线） | 实测数字（引用 06-status） |
 | `07-gaps.md` | 缺口清单与优先级路线 | 实测数字（引用 06） |
 | `08-handoff.md` | 交接：现状、下一步顺序、反复踩的坑、工作流 | 实测数字（引用 06） |
+| `11-agent-rules.md` | **协作硬规则**：并发下限 4–5 路、什么任务会失败、每条 prompt 必须写的六件事、判据纪律（CI 绿≠产物对） | 实测失败/成功记录 |
 | `09-unified-core.md` | 「统一核心」= 自动并行的**编程模型**：现状缺口（G1–G7）、契约（P1–P3）、第一步候选、判据、风险 | 实测数字（引用 06）、两侧语义对齐的历史细节（读 07） |
 | `10-platforms.md` | Android（aarch64）平台可行性：ABI/Bionic/PIE/syscall 约束、aarch64 对照表、三路线权衡与分阶段/MVP 验证 | 具体实现代码、实测回归数字（引用 06） |
 | `BACKLOG.md` | **404 项真实任务清单**：A/B/C/D/E 五类对象由 `tools/dev/backlog_gen.py` 从仓库真实枚举，每项五元组（对象/判据/证据/依赖/规模）；§9 是旧 800 项里删掉的 489 项及原因；结构门禁 `tools/dev/backlog_status.py` | 能力论证、实测数字（引用 06） |
