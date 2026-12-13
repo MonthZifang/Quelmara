@@ -142,6 +142,11 @@ hello, pie-a64 / bss0=0 / val=5 / data=7 / blr=1 / ok      rc=0
 同一份产物在随机 load_bias 下（`0x44000008` / `0x60000008` / `0xc0000008`，每跑一次不同）
 输出不变，改回 `e_type=2` 输出仍一致 → **PC 相对 + 启动期修正 = bias 无关**。
 
+**更大范围的差分**（`tools/dev/pie_sweep.py`，同一 diff 自动打补丁后逐程序比对）：
+**27 个程序 SAME / 0 DIFF**，含递归、字符串、数组边界、atomic(LL/SC)、接口静态与
+动态分发、泛型 enum 装箱、`args()` 启动路径、1 MB 低堆回收压测（`iface_rc_a64`）。
+`tools/dev/pie_sweep.py` 默认跑 12 个代表程序，`--all` 跑 27 个。
+
 > 不加 A3 的中间态实测：`t54_iface_dyn`（真动态分发）rc=139 SIGSEGV，
 > 而 `t52_iface`（编译器把它做成了**静态分发**）rc=0 —— 这也解释了为什么
 > 只用 t52 做冒烟会误判"迁移完成"。
@@ -206,6 +211,10 @@ python3 tools/dev/gen_pie_bss_arm64.py -o build/x --mode abs        # 绝对地�
 python3 tools/dev/gen_pie_bss_arm64.py -o build/x --mode vtable     # 数据段指针槽
 python3 tools/dev/gen_pie_bss_arm64.py -o build/x --mode vtable-fix # + 启动期修正
 python3 tools/dev/pie_demo.py -v                                    # 六种组合断言
+
+# 真实后端：把 docs/handoff/a64-pie-poc.diff 打进临时副本，逐程序差分
+python3 tools/dev/pie_sweep.py            # 12 个代表程序（ET_EXEC vs ET_DYN）
+python3 tools/dev/pie_sweep.py --all -v   # 27 个
 ```
 
 ---
