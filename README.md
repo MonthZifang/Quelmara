@@ -111,3 +111,15 @@ python tools/stage0/qlm_cli.py version     # 版本、后端与优化/工具能�
 > `06-status.md` 与各版本 `CHANGELOG.md`；能力断言须有文档证据；一次任务一个版本文件夹。
 >
 > ![Quelmara 仓库分析报告](https://raw.githubusercontent.com/MonthZifang/analyze/main/site/assets/analysis.svg)
+
+## 许可证
+
+本项目以 **MIT License** 发布，见 [`LICENSE`](LICENSE)。
+
+> 选 MIT 的理由：仓库内**没有 vendored 第三方代码**（`Copyright`/`SPDX` 零命中），
+> 许可可自由选择；MIT 最短、兼容性最广，**能立刻解除"法律上没人能用"的状态**。
+>
+> **待评估**：若后续需要专利授权与商标条款（编译器/语言项目常见诉求），
+> 建议改为 **`MIT OR Apache-2.0` 双许可**（Rust 的做法）。Apache-2.0 含显式专利
+> 授权与贡献者专利条款，对"鼓励企业采用"更友好；双许可保留 MIT 的易用性。
+> 这需要全体贡献者同意，**不是单方面能改的事**，故本次只落 MIT 并记录决策点。
