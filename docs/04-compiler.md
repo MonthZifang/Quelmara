@@ -245,6 +245,15 @@ v4.263（`vec[Struct].pop()` 的类型推断）与 v4.278（`E_MATCH` 漏取址�
 这张表漏掉的一行；前者推断错、后者取值错 —— **同一个症状（聚合值坏了）可能
 来自这两处，先用帧大小 / `RETAGG` 大小 / IR 里有没有 `OP_ADDRV` 分清再改。**
 
+**隐式转换也是这张表的一行**：`[N]T`（定长数组）实参传给 `[]T` 形参时，
+调用点必须先构造切片视图 `{addr(a), N}`，**不能把数组数据区的地址直接当
+16 字节切片头**传下去 —— 被调方入口按聚合形参拷贝 16 字节，会把 `a[0]`/`a[1]`
+读成 `ptr`/`len`（读 `s[i]` 就是从元素值当地址解引用）。stage-0 在实参编组处
+构造（`tools/stage0/qlm.py:7241` 的 `((QlmSliceX){ base, n })`），qlmc 在
+`_lower_arr_view`（v5.32；此前 `E_CALL` 直接 `_lower_expr`，`tests/t21_slice.qma`
+因此 ELF SIGSEGV / PE `page fault read 0x65`）。`E_CALLR`（无签名）与赋值 /
+返回不在隐式转换口径内，保持原行为。
+
 ## 4. 优化 pass
 
 `qlm_opt.py` 的 `run_pipeline(fns, inline=True, unroll=True)` 依次执行：
