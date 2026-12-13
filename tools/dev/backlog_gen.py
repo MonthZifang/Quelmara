@@ -824,8 +824,10 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("| **合计** | **%d** | | |" % bst["total"])
     add("")
     add("> 反查命令：`python3 tools/dev/check_cases.py -v` 只覆盖 "
-        "`tests/selfhost/`；根 `tests/*.qma` 的注册状态用本脚本的 "
-        "`enum_diff()`（或 `tools/dev/diff_sweep.py --dir tests --list`）核对。")
+        "`tests/selfhost/`（`FIXTURE_DIR`），**根 `tests/*.qma` 它看不到**；"
+        "B-diff 的注册状态由本脚本的 `enum_diff()`（或 "
+        "`tools/dev/diff_sweep.py --dir tests --list`）核对。P0 修法第 6 条要求"
+        "把这条覆盖缺口一并收掉。")
     add("")
     add("### 4.2 任务表")
     add("")
@@ -925,6 +927,10 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("4. `--self-test` 增加伪造回归：`run_win_tests.py` 里只有 `case_selfcheck(\"x\", ...)` 时，"
         "`x` 必须判“未差分”而不是“差分”；删掉该伪造引用后才允许绿。")
     add("5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。")
+    add("6. **覆盖范围**：`check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，"
+        "根 `tests/*.qma` 的 200 项它根本看不到。修口径时要么把根目录纳入，要么"
+        "明确由 `backlog_gen.enum_diff()` / `diff_sweep.py` 接管 B-diff 的注册判定"
+        "（本清单 §4.1 已用后者）。否则“前两档由 `check_cases` 自动判”对 B-diff 不成立。")
     add("")
     add("完成判据：`python3 tools/dev/check_cases.py --self-test` 覆盖上述伪造回归；"
         "`--strict -v` 的“差分档覆盖”数与 `tests/qlmc_test.py` 的 `CASES` + "
