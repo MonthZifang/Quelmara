@@ -1,7 +1,8 @@
-# v4.319 — 内存可回收第二层：可配置堆上限 + 两侧 5 内建 + arena（区域分配）
+# v4.320 — 内存可回收第二层：可配置堆上限 + 两侧 5 内建 + arena（区域分配）
 
 - 日期：2026-12-13
-- 版本：v4.319（分支 `v4305`，合并基 `master@1f1bcaa`）
+- 版本：v4.320（分支 `v4305`，合并基 `master@1f1bcaa`）
+  > **原定 v4.319，因生态三件套（`docs/versions/v4.319/`，分支 `v4318`）先落地，改号为 v4.320。**
 - 任务：用户原话"**写不出一个能跑过几小时的 HTTP 服务**"。
   v4.305 解决了小块复用（尺寸类空闲链），本版解决两件事：
   ① **可配置堆上限 + 超限可观测诊断**；② **arena（按请求生命周期整体释放）**。
@@ -9,6 +10,25 @@
   `std/region.qma`（新）、`tests/selfhost/s103_arena_loop.qma`（新）、
   `tests/selfhost/s104_heapcfg.qma`（新）、`tests/qlmc_test.py`（CASES +2）、
   `docs/04-compiler.md` §11（新）、`docs/07-gaps.md` §7.66（新）、本 CHANGELOG。
+
+## 0. 一句话结果（本阶段最重要的数字）
+
+**10 万次"HTTP 请求"后，全局堆一个字节都没长。**
+
+```
+heap0_eq_heap1=true
+heap_kb=48
+heap_delta=0
+bytes_used_after_reset=0
+arena loop ok
+```
+
+（`tests/selfhost/s103_arena_loop.qma`：每轮 1 KB 头 + 4 KB body + 64×32 B
+小对象 → `arena_reset`，重复 100,000 次；两侧 stdout **逐字节相同**、100k 轮
+<0.2 s。warmup 先做一次 32 KB 分配确保"增长路径"已被走过。）
+
+⇒ 用户说的"**写不出一个能跑过几小时的 HTTP 服务**"被结构性解决：
+请求级分配走 arena、每请求 O(1) 复位，**每请求净增长 = 0**。
 
 ## 一、5 个堆内建 —— **两侧都实现**（项目铁律）
 
@@ -62,6 +82,26 @@
    运行库字符串要么内联，要么 main 早期登记；**禁止** `_gen_*` 里 push 后
    `FK_STR` 引用。
 
+## 三半、`std/` 模块命名的合法字符集（v4.320 首次踩到关键字撞车）
+
+**约束**：`std/` 下模块名走**普通标识符**词法（`import std.<name>` 里
+`<name>` 必须是 `T_NAME` 记号），因此：
+
+1. **合法字符集 = 标识符字符集**：`[A-Za-z_][A-Za-z0-9_]*`；子目录用 `/`
+   （`import std.net.udp` → `std/net/udp.qma`）。
+2. **不能是语言关键字** —— 这是本次踩到的坑：`arena` 是关键字
+   （`arena { ... }` 块），两侧词法器都把它切成 `K_ARENA` 而不是 `T_NAME`：
+   - qlmc：`import std.arena` 的路径分段循环遇到非 NAME 即 `break` → 只拿到
+     `"std"` → 报 `找不到模块 tests/selfhost/std.qma`；
+   - stage-0：`self.eat("NAME")` 直接抛 `期望 NAME，得到 'arena'`。
+   **两侧报错形态完全不同，但根因同一个**（关键字撞车）。
+3. **已用名（截至 v4.320，73 个模块）**：`std/` 顶层 67 个 + 子目录 6 个
+   （`std/net/{addr,reactor,udp,udp6}`、`std/gen` 等）。命名新模块前：
+   - `grep -n 'reserved\|keywords' tools/stage0/qlm.py` 看关键字表；
+   - 或直接 `import std.<newname>` 试编一次（两侧都试）。
+4. 本次选择 **`std/region.qma`**（region/区域分配是 arena/pool 的同义词，
+   不是关键字；API 名仍保留 `arena_*` 前缀 —— 前缀不是关键字）。
+
 ## 四、arena（`std/region.qma`）：按请求生命周期整体释放
 
 **模块名不叫 `std.arena`**：`arena` 是语言关键字（`arena { ... }` 块），
@@ -107,13 +147,74 @@
 方法：合并基 `master@1f1bcaa` 冷编基线编译器（`89571fef…`）vs 本版编译器，
 对 188 个可编程序（examples + selfhost + bench）逐字节比产物：
 
-- **179 / 188 逐字节相同**；
-- 9 个不同 = 都因**传递 import 了用 `mem_free` 的 std 模块**（`uses_free=1`），
-  差异 = 本版 gated OOM 诊断（产物里出现 OOM 消息）；**属于允许变化**；
-- 8 个跳过 = 基线/新版任一侧编不过（平台/能力边界）。
-⇒ "零变化"约束在**允许变化的集合之外**成立。
+**三分法（比一句"零回归"更可信）**：
 
-## 七、验证（跑完后填）
+| 类 | 数量 | 说明 |
+|---|---|---|
+| **逐字节相同** | **179** | 全部是 `uses_free=0` 且不用 `heap_*` 的程序 —— 本版对它们**一个字节都没改** |
+| **不同（允许）** | **9** | 全部**传递 import 了用 `mem_free` 的 std 模块**（`std/net`/`std/fs`/`std/blake2b` → `uses_free=1`）；差异 = 本版 **gated OOM 诊断**（产物里能搜到 `heap_limit_mb exceeded` 消息）。这正是设计里唯一会改变产物的门 |
+| **跳过** | 8 | 基线/新版任一侧编不过（平台/能力边界，与本版无关） |
+
+⇒ **`uses_free=1` 是唯一会改变产物的门**；其余 179 个逐字节相同。
+
+## 七、验证
+
+### 7.1 冷编与自举
+
+| 项 | 结果 |
+|---|---|
+| 冷编（stage-0 → qlmc，合并后源码） | **RC=0，331.5 s**（`bootstrap [0]`；本机与其他 agent 冷编并发，慢于常态 297 s）|
+| `bootstrap_test.py --strict` | **PASS（RC=0）** |
+| `[1]` stage-2（qlmc 编自己） | **10.9 s / 1,095,168 B** |
+| **`[2]` stage-2 与 stage-1 产物一致** | **100/100 组 PASS**，1 组平台跳过（`s50_syscall`）—— 主线 v4.307 后基线是 **98/98**；本版 **+2** 是本版新增的 `s103_arena_loop` + `s104_heapcfg`（差分夹具自动进 `[2]`），**不是产物变化** |
+| `[2.5]` 错误路径 | PASS（rc=2） |
+| `[3]` 不动点 stage-2 == stage-3（`-j1`） | **PASS，8.7 s**（v4.307 起 `-j` 依赖已用 `-j1` 隔离，§7.65） |
+
+### 7.2 P0 门禁（分配器是核心路径）
+
+`parallel_j4_gate --runs 100`（stage-2 `-j4` 编 `sse_demo` ×100，产物必须 == `-j1`）：
+**PASS 100/100**（v4.291 的分配器自旋锁 P0 在空闲链/arena 改动后仍未回归）。
+
+### 7.3 `qlmc_test`（两侧差分）
+
+**PASS=303 FAIL=0**（基线 299 + 本版 2 条 CASES ×2 = 303）。
+新增 `arena_loop` / `heapcfg` 首跑即过（PE 格）。
+
+### 7.4 `std` 覆盖率
+
+- `std -lib` 逐模块：**72 过 / 1 失败**（唯一失败 `std/park_linux.qma`，平台性）；
+- 模块总数 **73**（顶层 67 + 子目录 6）= 72 可覆盖 + 1 平台性；
+- `tools/dev/qlmc_coverage.py`：**「qlmc 覆盖 std/: 72 / 72」PASS**，
+  `BASELINE` 已按本文件规矩从 **71 上调到 72**（新增 `std/region` 带来的真实覆盖率提升）。
+
+> lead 问的"BASELINE 71 还是 72"：v4.314 定 71 时模块总数是 72（71 过 + park_linux），
+> **口径正确**；本版新增 `std/region` 后总数 73 / 可覆盖 72 → BASELINE 必须 72。
+> 已核对 `ls` 实际数（67+6）并与工具输出对齐。
+
+### 7.5 bench 8 项（同窗口 A/B，min of 5，ms）
+
+| 基准 | 基线编译器 | 本版 | 变化 |
+|---|---|---|---|
+| b5_string | 70.6 | 71.6 | +1.4% |
+| b6_hash | 31.1 | 32.1 | +3.2% |
+| b31_memcpy | 69.8 | 68.2 | −2.3% |
+| b46_strcat | 15.3 | 14.9 | −2.6% |
+| b52_io_scan | 0.7 | 0.7 | 0% |
+| b61_cache_scan | 6.2 | 6.1 | −1.6% |
+| b79_binary_tree | 676.1 | 676.8 | +0.1% |
+| b87_memcopy_big | 67.9 | 68.7 | +1.2% |
+
+**全部在 ±3.2% 内（< 5% 停线）**；方向有正有负、量级与本机 VBS 噪声同阶。
+与 A/B 三分法一致：benchmark 全部 `uses_free=0` 且不用新内建 → 产物逐字节相同，
+所以这里的差异**只可能是测量噪声**（同一产物不同编译器生成？不 —— 是产物相同，
+不同 run；min-of-5 仍有 ±3% 级噪声）。
+
+### 7.6 其它
+
+- OOM 诊断两侧逐字节一致（见 §二）；
+- `s103` 两侧 stdout 逐字节相同（见 §五/§0）；
+- `s104` 两侧逐字节相同；
+- 未做 `VERSION` 变更（按惯例合并时主树对齐）。
 
 ## 八、文件
 
