@@ -175,8 +175,15 @@ def _code_only(text):
 # --------------------------------------------------------------------------
 # 解析：CASES（唯一差分权威）
 # --------------------------------------------------------------------------
-def parse_cases_text(text):
-    """从 `CASES = [...]` 里取夹具路径（按出现顺序，保留重复）。"""
+def parse_cases_entries(text):
+    """从 `CASES = [...]` 里取 (路径, 元组长度)。
+
+    **元组长度是判据**（v6.0）：
+      * 2 元组 `(名字, 路径)` = stage-0 vs qlmc 逐字节差分；
+      * 3 元组 `(名字, 路径, qlmc 期望 stdout)` = **qlmc-only**（stage-0
+        结构上跑不了，或跑出来的不是同一语义）。把它们记成差分就是
+        v4.256 同类的"门禁以为在验 X"。
+    """
     tree = ast.parse(text)
     for node in tree.body:
         if not isinstance(node, ast.Assign):
@@ -184,17 +191,27 @@ def parse_cases_text(text):
         if not any(isinstance(t, ast.Name) and t.id == "CASES" for t in node.targets):
             continue
         value = ast.literal_eval(node.value)
+        raw_items = list(node.value.elts) if isinstance(node.value, ast.List) else []
         out = []
-        for item in value:
+        for index, item in enumerate(value):
             path = None
+            arity = 0
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 path = item[1]
+                arity = len(item)
             elif isinstance(item, str):
                 path = item
+                arity = 1
             if isinstance(path, str) and path.endswith(".qma"):
-                out.append(_norm(path))
+                lineno = getattr(raw_items[index], "lineno", 0) if index < len(raw_items) else 0
+                out.append({"path": _norm(path), "arity": arity, "lineno": lineno})
         return out
     raise ValueError("找不到 `CASES = [...]`（tests/qlmc_test.py 的用例表）")
+
+
+def parse_cases_text(text):
+    """兼容包装：所有 CASES 路径（含 qlmc-only 三元组）。"""
+    return [entry["path"] for entry in parse_cases_entries(text)]
 
 
 # --------------------------------------------------------------------------
@@ -382,7 +399,7 @@ def _script_sides(tree, text):
     return sides
 
 
-def scan_other_text(text, gate):
+def scan_other_text(text, gate, known_stems=None):
     """其它 tests/*.py|sh 的引用：**不顶差分档**，只证明夹具不是完全没人跑。
 
     .py 用 AST 取字符串/`os.path.join`（docstring 不算）；.sh 走行扫描。
@@ -411,6 +428,18 @@ def scan_other_text(text, gate):
             for path, line in found:
                 if _fixture_like(path):
                     _add_ref(refs, path, tier, gate, line, "", "other")
+            # 只写基名的夹具列表（`FIXTURES = ["t151...qma"]`）与
+            # `ROOT / "tests" / (name + ".qma")` 这类动态拼接：用已知
+            # 夹具名反查。只有精确等于某个真实夹具名才算引用。
+            if known_stems and isinstance(node, ast.Constant) and isinstance(node.value, str):
+                base = _norm(node.value)
+                if base.endswith(".qma"):
+                    base = base[:-4]
+                if "/" not in base and base in known_stems:
+                    for prefix in ("tests/", "tests/selfhost/"):
+                        rel = prefix + base + ".qma"
+                        if os.path.isfile(os.path.join(ROOT, rel)):
+                            _add_ref(refs, rel, tier, gate, line, "", "other-basename")
     else:
         refs = scan_shell_text(text, gate)
         for ref in refs:
@@ -427,6 +456,7 @@ def scan_qlmc_extra_text(text, cases, gate=QLMC_GATE):
     tree = ast.parse(text)
     docs = _docstring_ids(tree)
     cases = set(cases)
+    src_lines = text.splitlines()
     refs = []
     for node in ast.walk(tree):
         if id(node) in docs:
@@ -440,7 +470,13 @@ def scan_qlmc_extra_text(text, cases, gate=QLMC_GATE):
         for path, line in found:
             if not _fixture_like(path) or path in cases:
                 continue
-            _add_ref(refs, path, "both", gate, line, "", "extra")
+            # 局部窗口里有成对的 ("stage0", ...) / ("qlmc", ...) 才是两侧都编；
+            # 只有 qlmc 构建（stage-0 只是拒绝路径）记 qlmc-only。
+            window = "\n".join(src_lines[max(0, line - 6):line + 60])
+            paired = (('"stage0"' in window or "'stage0'" in window)
+                      and ('"qlmc"' in window or "'qlmc'" in window))
+            _add_ref(refs, path, "both" if paired else "qlmc",
+                     gate, line, "", "extra")
     return refs
 
 
@@ -580,6 +616,20 @@ def fail_rows(rows, strict):
     return out
 
 
+def exit_code(rows, strict, report_mode, max_gap, hard_fails):
+    """纯退出码判定，便于 --self-test 直接验证 report/strict 语义。"""
+    if hard_fails:
+        return 2 if report_mode else 1
+    if report_mode:
+        return 0
+    n = len(fail_rows(rows, strict))
+    if n == 0:
+        return 0
+    if strict and max_gap is not None and n <= max_gap:
+        return 0
+    return 1
+
+
 def readable_fail_groups(rows):
     """把失败行按原因分组，保证 200 项时仍可读。"""
     groups = OrderedDict([
@@ -628,7 +678,7 @@ def _print_scope_block(title, stat):
             print(f"    {TIER_LABEL[tier]:<20}{tiers[tier]}")
 
 
-def report(rows, stats, strict, verbose, max_list, report_mode):
+def report(rows, stats, strict, verbose, max_list, report_mode, max_gap=None):
     print("夹具注册门禁（v6.0 差分口径）")
     print("  差分档：tests/qlmc_test.py 的 CASES（elf_diff.py 从它派生）")
     print("  stage-0：run_win_tests.py 的 case_selfcheck*/case_output/build、"
@@ -665,7 +715,7 @@ def report(rows, stats, strict, verbose, max_list, report_mode):
         else:
             print("PASS：每个可执行夹具都至少被一个门禁引用"
                   "（已引用但未差分见上方分布）")
-        return 0
+        return
 
     groups = readable_fail_groups(fails)
     show_all = verbose or report_mode
@@ -688,12 +738,13 @@ def report(rows, stats, strict, verbose, max_list, report_mode):
     print()
     if report_mode:
         print(f"REPORT：{len(fails)} 个缺口（只报不红）")
-        return 0
-    if not strict:
+    elif not strict:
         print("提示：--strict 会把\"已引用但未差分\"也判红；--report 只报不红")
-        return 1
-    print("FAIL：--strict 下，只有 CASES 里的逐字节差分才算覆盖")
-    return 1
+    elif max_gap is not None and len(fails) <= max_gap:
+        print(f"RATCHET PASS：{len(fails)} 个已知缺口 <= 基线 {max_gap}"
+              "（没有新增；--strict 不带 --max-gap 会判红）")
+    else:
+        print("FAIL：--strict 下，只有 CASES 里的逐字节差分才算覆盖")
 
 
 # --------------------------------------------------------------------------
@@ -799,16 +850,42 @@ def case_qlmc_only():
            other_map.get("tests/other.qma", {}).get("tier") == "other")
     expect("其它脚本 docstring 不算引用", "tests/other_doc.qma" not in other_map)
 
-    extra_refs = scan_qlmc_extra_text(
+    extra_pair = scan_qlmc_extra_text(
         'CASES = [("a", "tests/a.qma")]\n'
         'def main():\n'
         '    x = os.path.join(ROOT, "tests/selfhost/s89.qma")\n'
+        '    for tag, argv in (("stage0", [1]), ("qlmc", [2])):\n'
+        '        pass\n',
+        {"tests/a.qma"})
+    extra_single = scan_qlmc_extra_text(
+        'CASES = [("a", "tests/a.qma")]\n'
+        'def main():\n'
         '    y = os.path.join(ROOT, "tests/selfhost/s110.qma")\n',
         {"tests/a.qma"})
+    extra_refs = extra_pair + extra_single
     extra_map = {ref["rel"]: ref for ref in extra_refs}
-    expect("CASES 外单独用例 → 两端未对拍",
-           extra_map.get("tests/selfhost/s89.qma", {}).get("tier") == "both")
+    expect("CASES 外成对 stage-0/qlmc → 两端未对拍",
+           extra_map.get("tests/selfhost/s89.qma", {}).get("tier") == "both",
+           extra_map.get("tests/selfhost/s89.qma"))
+    expect("CASES 外仅 qlmc → qlmc",
+           extra_map.get("tests/selfhost/s110.qma", {}).get("tier") == "qlmc",
+           extra_map.get("tests/selfhost/s110.qma"))
     expect("CASES 内路径不重复计入额外档", "tests/a.qma" not in extra_map)
+
+    # CASES 三元组 = qlmc-only（带 qlmc 期望 stdout），不是差分。
+    entries = parse_cases_entries(
+        'CASES = [("a", "tests/a.qma"),\n'
+        '         ("b", "tests/b.qma", ["out"])]\n')
+    diff_cases = {e["path"] for e in entries if e["arity"] == 2}
+    qlmc_cases = {e["path"] for e in entries if e["arity"] >= 3}
+    rows_b, _ = judge(_mk_fixtures(["tests/b.qma"]),
+                      {"tests/b.qma": [{"tier": "qlmc", "gate": QLMC_GATE,
+                                        "line": 0, "func": "CASES"}]},
+                      diff_cases)
+    expect("CASES 二元组 = 差分", diff_cases == {"tests/a.qma"}, diff_cases)
+    expect("CASES 三元组 = qlmc-only，不计差分",
+           qlmc_cases == {"tests/b.qma"} and rows_b[0]["tier"] == "qlmc",
+           (qlmc_cases, rows_b[0]["tier"]))
 
     # 4. 判定：差分 / 只 stage-0 / 只 qlmc / 零引用 / 依赖模块。
     all_refs = win_refs + other_refs + extra_refs
@@ -835,6 +912,10 @@ def case_qlmc_only():
                      {"tests/t27_str.qma"})
     expect("精确路径匹配（t2 ≠ t27_str）", rows2[0]["tier"] == "none",
            rows2[0]["tier"])
+    rows2b, _ = judge(_mk_fixtures(["tests/t1.qma"]), {},
+                      {"tests/t10.qma", "tests/t11.qma"})
+    expect("精确路径匹配（t1 ≠ t10/t11）", rows2b[0]["tier"] == "none",
+           rows2b[0]["tier"])
 
     # 6. strict vs report：缺口存在时 strict 红、report 绿。
     fails_default = fail_rows(rows, strict=False)
@@ -849,6 +930,21 @@ def case_qlmc_only():
            [r["rel"] for r in fails_strict])
     expect("strict 下 CASES 夹具仍绿",
            "tests/selfhost/b.qma" not in {r["rel"] for r in fails_strict})
+
+    # 6b. 退出码语义（纯函数）：report 不红、strict 红、--max-gap 是棘轮。
+    diff_rows = [r for r in rows if r["tier"] == "diff"]
+    expect("--report 有缺口仍退出 0",
+           exit_code(rows, False, True, None, []) == 0)
+    expect("--strict 有缺口退出 1",
+           exit_code(rows, True, False, None, []) == 1)
+    expect("--strict --max-gap 基线内退出 0",
+           exit_code(rows, True, False, len(fails_strict), []) == 0)
+    expect("--max-gap 超基线退出 1",
+           exit_code(rows, True, False, max(0, len(fails_strict) - 1), []) == 1)
+    expect("真差分全绿退出 0",
+           exit_code(diff_rows, True, False, None, []) == 0)
+    expect("配置错误在 report 下仍退出 2",
+           exit_code(rows, False, True, None, ["bad config"]) == 2)
 
     # 7. HELPER_OK 自检：登记成辅助模块、却有 fn main → 硬失败。
     saved = set(HELPER_OK)
@@ -902,6 +998,9 @@ def main():
                     help="逐夹具列出档位与被谁引用")
     ap.add_argument("--max-list", type=int, default=8,
                     help="严格模式每个失败分组最多列几项（默认 8；-v/--report 全列）")
+    ap.add_argument("--max-gap", type=int, default=None,
+                    help="配合 --strict：已知缺口数不超过 N 时放行（棘轮，CI 用）；"
+                         "不带此参数则任何缺口都判红")
     ap.add_argument("--self-test", action="store_true",
                     help="伪造十余种注册状态，验证判定逻辑")
     args = ap.parse_args()
@@ -922,16 +1021,26 @@ def main():
     refs = []
     cases = []
     meta_notes = []
+    entries = []
     qlmc_path = os.path.join(ROOT, QLMC_GATE)
     if os.path.isfile(qlmc_path):
         qlmc_text = _read(qlmc_path)
         try:
-            cases = parse_cases_text(qlmc_text)
+            entries = parse_cases_entries(qlmc_text)
         except (SyntaxError, ValueError) as exc:
             sys.stderr.write(f"FAIL：{QLMC_GATE} 的 CASES 解析失败：{exc}\n")
             return 2
+        cases = [entry["path"] for entry in entries]
+        # 2 元组才是差分；3 元组（qlmc 期望 stdout）只算 qlmc-only。
+        diff_cases = {entry["path"] for entry in entries if entry["arity"] == 2}
+        for entry in entries:
+            if entry["arity"] >= 3:
+                _add_ref(refs, entry["path"], "qlmc", QLMC_GATE,
+                         entry["lineno"], "CASES", "cases-qlmc")
         refs += scan_qlmc_extra_text(qlmc_text, cases)
     else:
+        cases = []
+        diff_cases = set()
         meta_notes.append(f"缺 {QLMC_GATE}（差分档没有权威用例表）")
 
     win_path = os.path.join(ROOT, WIN_GATE)
@@ -945,6 +1054,7 @@ def main():
         if os.path.isfile(path):
             refs += scan_shell_text(_read(path), gate)
 
+    known_stems = {os.path.basename(rel)[:-4] for rel, _s, _b, _m in raw}
     skip = {QLMC_GATE, WIN_GATE, ELF_GATE} | set(STAGE0_SCRIPTS)
     for name in sorted(os.listdir(TESTS_DIR)):
         if not name.endswith((".py", ".sh")):
@@ -952,7 +1062,8 @@ def main():
         gate = "tests/" + name
         if gate in skip:
             continue
-        refs += scan_other_text(_read(os.path.join(TESTS_DIR, name)), gate)
+        refs += scan_other_text(_read(os.path.join(TESTS_DIR, name)), gate,
+                                known_stems=known_stems)
 
     # elf_diff 的用例表从 CASES 派生：只校验它没有另立一份清单。
     elf_path = os.path.join(ROOT, ELF_GATE)
@@ -962,7 +1073,7 @@ def main():
     # ----- 判定 -----
     fixtures = [(rel, scope, has_main, platform_cats(body))
                 for rel, scope, body, has_main in raw]
-    rows, hard_fails = judge(fixtures, _refs_by_rel(refs), set(cases))
+    rows, hard_fails = judge(fixtures, _refs_by_rel(refs), diff_cases)
 
     # CASES 指向不存在的夹具 → 硬失败（登记表不能骗人）。
     for path in cases:
@@ -973,19 +1084,20 @@ def main():
     print(f"检查 {len(raw)} 个夹具的注册情况（scope={args.scope}）…")
     missing_cases = [p for p in cases
                      if not os.path.isfile(os.path.join(ROOT, p))]
-    print(f"  CASES 条目 {len(cases)} 个；缺失 {len(missing_cases)} 个")
+    print(f"  CASES 条目 {len(cases)} 个"
+          f"（真差分 {len(diff_cases)} / qlmc-only {len(cases) - len(diff_cases)}）；"
+          f"缺失 {len(missing_cases)} 个")
     for note in meta_notes:
         print(f"  [WARN] {note}")
     stats = summarize(rows)
     print()
-    code = report(rows, stats, args.strict, args.verbose,
-                  max(1, args.max_list), args.report)
+    report(rows, stats, args.strict, args.verbose,
+           max(1, args.max_list), args.report, args.max_gap)
     if hard_fails:
         print()
         for msg in hard_fails:
             print(f"[FAIL] {msg}")
-        return 2 if args.report else 1
-    return code
+    return exit_code(rows, args.strict, args.report, args.max_gap, hard_fails)
 
 
 if __name__ == "__main__":

@@ -543,7 +543,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 ### 8.1 修法（P0 项）
 
 1. `DIFF_GATES` 只保留真正把两侧放在一起比的文件：`tests/qlmc_test.py`、`tests/elf_diff.py`；把 `tests/run_win_tests.py` 移出。
-2. 新增 `STAGE0_REF_GATES`：解析 `run_win_tests.py` 的调用点，只有出现在 `case_selfcheck`/`case_selfcheck_to` 实参里的夹具算 stage-0 档；出现在真正的 qlmc 对比函数（`case_qlmc_*`）里的才算差分。
+2. 新增 stage-0 引用档：解析 `run_win_tests.py` 的调用点，出现在 `case_selfcheck`/`case_selfcheck_to`/`case_output`/`build()` 实参里的算 stage-0；出现在 `case_qlmc_*` / `_build_with_qlmc` 里的算 qlmc 轨。**两者都不是差分** —— 差分只有 `CASES` 二元组。
 3. `judge()` 增加第 4 档“已引用但未差分”，`--strict` 下判 WARN→FAIL；汇总行从 `差分档覆盖：109/109` 改成真实分子/分母。
 4. `--self-test` 增加伪造回归：`run_win_tests.py` 里只有 `case_selfcheck("x", ...)` 时，`x` 必须判“未差分”而不是“差分”；删掉该伪造引用后才允许绿。
 5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。
@@ -554,12 +554,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 > **修复记录（v6.0，commit ce6129e）**：六步全部落地。
 > `DIFF_GATES` 只剩 `tests/qlmc_test.py`（`elf_diff.py` 派生）；
 > `run_win_tests.py` 的引用按函数体 AST 分 stage-0 / qlmc / both 轨；
-> `judge()` 出“已引用但未差分”档；`--self-test` 47 条断言（含
+> `judge()` 出“已引用但未差分”档；`--self-test` 51 条断言（含
 > `case_selfcheck`-only 必须判红、精确路径 `t2` ≠ `t27_str`、注释/docstring
 > 不算引用）；扫描覆盖 selfhost 114 + 根 231；`--report` 只报不红，
-> `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 202` 棘轮。
+> `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 205` 棘轮。
 > 根目录新分布：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/
-> 无夹具 0；可执行真差分 137/339。P0 任务行的状态保持 ⬜ —— 它由
+> 无夹具 0；可执行真差分 134/339。P0 任务行的状态保持 ⬜ —— 它由
 > `backlog_status.py` 管，本记录只补证据，不动清单计数。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
