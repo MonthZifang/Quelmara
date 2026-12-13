@@ -5718,8 +5718,8 @@ const ELF_ENTRY_OFF = ELF_EHDR + ELF_PHDR   // 代码起点（= 0x78）
 const ELF_TEXT_RVA = ELF_ENTRY_OFF
 // v5.21（A64-0）：ELF `e_machine`。v5.22（A64-C）起 `build_elf` 两个都认：
 // 62 = x86-64（ET_EXEC / p_align 4 KB），183 = aarch64（ET_DYN / p_align 16 KB）。
-// 选哪个由 `_cur_e_machine()` 从 arch 轴算出来；指令发射仍受 `_emit_fn_a64`
-// stub 拦截，所以容器可用 ≠ 产品可用。
+// 选哪个由 `_cur_e_machine()` 从 arch 轴算出来。A64-1 后半第一块起
+// `_emit_fn_a64` 能发序言/尾声（函数体仍空），产品路径照旧在写出文件前拒绝。
 const EM_X86_64 = 0x3E
 const EM_AARCH64 = 0xB7
 
@@ -20140,10 +20140,11 @@ fn _emit_fn(fc: FnCtx) {
     // 分派放在**序言之前**，不是 IR 循环里，有两个理由：
     //  ① A64 要换掉的是整个序言/尾声（x29/x30、x19-x28、16B 对齐），不是
     //     逐条 IR 的替换，接缝就应该在"整个函数"这一层；
-    //  ② A64-0 的 stub 在**发出任何字节之前**就退出，不会有人拿到半截
-    //     x86 序言当产物。
-    // A64-1 要做的就是把这个 stub 换成真正的 `_emit_fn_a64`（序言+逐条
-    // `_emit_ir_a64`+尾声），x86 侧一行不动。
+    //  ② A64 的接缝在"整个函数"这一层，而不是逐条 IR 的替换。
+    // A64-1 后半第一块（本版）已把 `_emit_fn_a64` 从 rc=2 的 stub 换成
+    // **真正的序言+尾声**（x19-x28/x29/x30、96B、16B 对齐）；函数体仍为空，
+    // 因为 `_emit_ir_a64` 属于下一步。产品路径继续由 `_cmd_build` 的第二道
+    // 闸拒绝，不会有人拿到"只有骨架"的文件。x86 侧一行不动。
     if _cur_arch() == ARCH_A64 {
         _emit_fn_a64(fc)
         return
@@ -20247,22 +20248,105 @@ fn _emit_fn(fc: FnCtx) {
     _ret(code)
 }
 
-/// AArch64 发射层（**A64-0 只有骨架，没有发射**）。
+// ---------------------------------------------------------------------------
+// A64-1 后半第一块：AArch64 序言/尾声（**只发序言+尾声，不做 IR→A64**）
+// ---------------------------------------------------------------------------
+
+/// AAPCS64 的 SP / FP(x29) / LR(x30) 编号。
 ///
-/// 为什么先做成 stub 并 `_die(2)`：A64-1 要写的是"32 位定长编码器 + IR→A64
-/// 发射 + A64 序言/尾声 + 运行库最小集"，那是 10–14 人日的一整块。A64-0 的
-/// 判据是**边界**：`--target arm64` 必须明确报未实现、rc=2、不产出任何文件。
+/// 31 在**访存基址与 ADD/SUB 立即数**里是 SP；在移位寄存器操作数里是 XZR。
+/// 这个区别是 A64 序言最容易静默写错的地方，见 `_a64_emit_prologue` 的注释。
+const A64_SP = 31
+const A64_FP = 29
+const A64_LR = 30
+/// 序言保存区：x19..x28（10 个）+ x29(fp) + x30(lr) = **12 个 × 8B = 96B**。
+/// 96 % 16 == 0，所以 `sub sp, sp, #96` 之后 SP 仍满足 AAPCS64 的 16 字节对齐。
+const A64_SAVE_BYTES = 96
+
+/// AArch64 序言：建立 96B 保存区并保存**全部** callee-saved 寄存器。
 ///
-/// 最坏的失败模式不是"编不过"，而是**静默产出一个 x86-64 产物冒充 arm64**
-/// —— 那样后续所有差分都会绿（两侧是同一份 x86 码），而产品全是错码。
-/// 本项目已经踩过 `a64_emu` 固定基址假绿、`check_bad` 只跑 stage-0 这类坑，
-/// 所以这里宁可 `_die`。
+/// ## 指令序列（8 条；与 GNU as 逐字节一致）
+///
+///     sub  sp, sp, #96
+///     stp  x29, x30, [sp, #0]
+///     mov  x29, sp              ; 编码必须是 add x29, sp, #0
+///     stp  x19, x20, [sp, #16]
+///     stp  x21, x22, [sp, #32]
+///     stp  x23, x24, [sp, #48]
+///     stp  x25, x26, [sp, #64]
+///     stp  x27, x28, [sp, #80]
+///
+/// ## 为什么 `mov x29, sp` 不能走 `_a64_mov`
+///
+/// `_a64_mov(rd, rm)` 编的是 `ORR Xd, XZR, Xm`，而移位寄存器形态里的
+/// `Rm=31` 表示 **XZR 而不是 SP**：`_a64_mov(29, 31)` 实际是
+/// `mov x29, xzr`（0xAA1F03FD），帧指针会变成 0。SP 只能出现在 ADD/SUB
+/// 立即数与访存基址里，所以这里用 `add x29, sp, #0`（0x910003FD；
+/// GNU as/objdump 同样把它显示成 `mov x29, sp`）。
+///
+/// ## 为什么保存"全集"
+///
+/// x86 的 `_emit_fn` 只保存**变量真正用到**的 callee-saved（查 `fc.vloc`）。
+/// A64 还没有分配器 —— `_alloc` 仍按 x86 寄存器池填 `vloc`，那些编号对
+/// AArch64 没有意义。本步函数体为空，所以按最保守的 AAPCS64 全集保存：
+/// 既不漏（将来填 body 也不会踩坏调用方寄存器），也不猜。A64-1 后半接
+/// `_emit_ir_a64` 时再按实际用到的寄存器收紧，并把保存区与帧槽统一进
+/// 一个 `sub sp, sp, #N`。
+fn _a64_emit_prologue(code: vec[int]) {
+    _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, A64_SAVE_BYTES, 0))
+    _a64_put(code, _a64_stp(A64_FP, A64_LR, A64_SP, 0))
+    _a64_put(code, _a64_add_imm(A64_FP, A64_SP, 0, 0))
+    let mut r = 19
+    let mut off = 16
+    while r < 29 {
+        _a64_put(code, _a64_stp(r, r + 1, A64_SP, off))
+        r = r + 2
+        off = off + 16
+    }
+}
+
+/// AArch64 尾声：按与序言**相反**的顺序恢复，然后 `ret`（8 条）。
+///
+///     ldp  x27, x28, [sp, #80]
+///     ldp  x25, x26, [sp, #64]
+///     ldp  x23, x24, [sp, #48]
+///     ldp  x21, x22, [sp, #32]
+///     ldp  x19, x20, [sp, #16]
+///     ldp  x29, x30, [sp, #0]
+///     add  sp, sp, #96
+///     ret
+///
+/// 恢复 SP 用 `add sp, sp, #96` 而不是 `mov sp, x29`：x86 侧 `mov rsp, rbp`
+/// 那套在 A64 里同样可行（ADD 立即数允许 SP 作 Rd），但 `add` 不依赖
+/// x29 是否被函数体改过，恢复顺序也更直观。
+fn _a64_emit_epilogue(code: vec[int]) {
+    let mut r = 27
+    let mut off = 80
+    while r >= 19 {
+        _a64_put(code, _a64_ldp(r, r + 1, A64_SP, off))
+        r = r - 2
+        off = off - 16
+    }
+    _a64_put(code, _a64_ldp(A64_FP, A64_LR, A64_SP, 0))
+    _a64_put(code, _a64_add_imm(A64_SP, A64_SP, A64_SAVE_BYTES, 0))
+    _a64_put(code, _a64_ret(A64_LR))
+}
+
+/// 一个 AArch64 函数：序言 + （本步为空的）函数体 + 尾声。
+///
+/// **本步只做序言/尾声**：没有 `_emit_ir_a64`，所以函数体一条指令都不发。
+/// 产出的函数会保存/恢复全部 callee-saved 后立即返回 —— 对调用方是安全的
+/// 空函数，但没有"源程序语义"。产品路径（`build --target arm64`）仍在
+/// `_cmd_build` 的第二道闸明确拒绝，绝不把这种"只有骨架"的代码写成产物。
+///
+/// 接缝：A64-1 后半在注释处插入 `_emit_ir_a64(fc, i)` 的循环；帧槽布局与
+/// 保存区一起在那一步设计（当前 `sub sp, sp, #96` 只覆盖 12 个寄存器的
+/// 保存区）。
 fn _emit_fn_a64(fc: FnCtx) {
-    eprint("qlmc: --target arm64 的发射层尚未实现（A64-0 只落地了 arch 轴骨架）")
-    eprint("       ELF 容器语义已按 arch 轴复用，但 AArch64 指令编码、")
-    eprint("       帧/ABI（x29/x30、x19-x28）、运行库与 syscall 层属于 A64-1..A64-4。")
-    eprint("       明确报未实现，不产出 x86-64 产物冒充 arm64。")
-    _die(2)
+    let code = fc.code
+    _a64_emit_prologue(code)
+    // ---- A64-1 后半：IR→A64 发射循环接这里（`_emit_ir_a64(fc, i)`）----
+    _a64_emit_epilogue(code)
 }
 
 /// __zero(r8 = 地址, rcx = 字节数)：逐字节清零
@@ -33182,10 +33266,11 @@ fn _write_segname(blob: vec[int], s: str) {
 /// ET_DYN 下 `e_entry` 与 `p_vaddr` 都是链接期口径，加载器统一加 load_bias
 /// （实证见 `docs/handoff/A64-PIE-MIGRATION.md` §1 的 A4/A5 与 §2）。
 ///
-/// **本函数只写容器，不负责"这个目标能不能发射"**：`_emit_fn_a64` 仍是
-/// rc=2 的 stub 时，产品路径在调用本函数**之前**就拒绝 `--target arm64`
-/// （见 main 里的第二道闸）。空 AArch64 头只由 `qlmc a64-elf-selftest`
-/// 直接调用本函数生成（容器级自检，见 `tests/a64_elf_container_test.py`）。
+/// **本函数只写容器，不负责"这个目标能不能发射"**：A64-1 后半第一块已能发
+/// 序言/尾声，但还没有 IR→A64 发射（函数体为空），所以产品路径在调用本函数
+/// **之前**就拒绝 `--target arm64`（见 main 里的第二道闸）。
+/// 「AArch64 容器 + 序言/尾声」由 `qlmc a64-fn-selftest --elf <out>` 直接调用
+/// 本函数生成；空容器由 `qlmc a64-elf-selftest` 生成（均为容器级自检）。
 fn build_elf(code: vec[int], rdata: vec[int], bss_size: int,
              blob: vec[int], e_machine: int) -> int {
     if e_machine != EM_X86_64 && e_machine != EM_AARCH64 {
@@ -33444,6 +33529,59 @@ fn _a64_elf_selftest(a: vec[str]) {
           " 字节, ehdr+phdr=" + total.to_str() + ")")
 }
 
+/// A64-1 后半第一块：**序言/尾声自检** —— 让"只有序言+尾声"的函数独立可核对。
+///
+/// 为什么不复用 `a64-elf-selftest`：那条只写 ehdr+phdr，没有代码；要验
+/// 序言/尾声必须走**产品路径的发射器** `_emit_fn_a64`，而不是在自检里另抄
+/// 一份指令序列（抄一份就等于没验发射器）。
+///
+/// 产物两种，都确定性：
+///   `<out>`（默认 `build/a64_fn.bin`）—— 裸函数字节（16 条指令 / 64 字节），
+///     `aarch64-linux-gnu-objdump -D -b binary -m aarch64 --adjust-vma=0x400078`
+///     可直接反汇编，`tests/a64_fn_prologue_test.py` 拿它逐条核对；
+///   `--elf <path>` —— 用 `build_elf` 包成 AArch64 容器（ehdr+phdr+函数），
+///     证明"容器 + 序言/尾声"能一起生成。**仍不可执行**：没有入口桩/运行库，
+///     函数体也是空的。
+///
+/// 参数：`-o <path>` / `--elf <path>`，其余忽略。
+fn _a64_fn_selftest(a: vec[str]) {
+    let mut out = "build/a64_fn.bin"
+    let mut elf_out = ""
+    let mut i = 1
+    while i < len(a) {
+        if a[i] == "-o" && i + 1 < len(a) {
+            out = a[i + 1]
+            i = i + 1
+        } else if a[i] == "--elf" && i + 1 < len(a) {
+            elf_out = a[i + 1]
+            i = i + 1
+        }
+        i = i + 1
+    }
+    // 空 FnCtx：没有节点/函数表，`_emit_fn_a64` 只碰 `fc.code`。
+    // **走产品发射器**，所以这里失败 = 产品序言/尾声失败。
+    let nodes = vec[Node].new(1)
+    let names = vec[str].new(1)
+    let fns = vec[Fn].new(1)
+    let rt = vec[int].new(1)
+    let stt = vec[int].new(1)
+    let stmtline = vec[int].new(1)
+    let fc = _new_fc(nodes, names, fns, rt, stt, stmtline)
+    _emit_fn_a64(fc)
+    let code = fc.code
+    let _nw = write_file(out, code)
+    print("[qlmc] A64 序言/尾声 -> " + out + " (" + len(code).to_str() +
+          " 字节 / " + (len(code) / 4).to_str() + " 条指令)")
+    if len(elf_out) > 0 {
+        let rdata = vec[int].new(1)
+        let blob = vec[int].new(256)
+        let total = build_elf(code, rdata, 0, blob, EM_AARCH64)
+        let _ne = write_file(elf_out, blob)
+        print("[qlmc] A64 容器 + 序言/尾声 -> " + elf_out + " (" +
+              len(blob).to_str() + " 字节, ehdr+phdr=" + total.to_str() + ")")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
@@ -33515,7 +33653,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
 }
 
 /// **拓扑排序 import 图**（v3.61，收 §7.40）：返回"被依赖的先出现"的模块下标序。
@@ -34324,6 +34462,13 @@ fn main() {
         _a64_selftest()
         return
     }
+    // A64-1 后半第一块：序言/尾声自检。走产品发射器 `_emit_fn_a64` 发一个
+    // "只有序言+尾声"的空函数，裸字节给 objdump 反汇编核对，`--elf` 再包进
+    // AArch64 容器。产品路径（build --target arm64）仍由第二道闸拒绝。
+    if a[0] == "a64-fn-selftest" {
+        _a64_fn_selftest(a)
+        return
+    }
     // A64-C：AArch64 ELF **容器**自检（不是 IR→A64 发射）。产品路径仍然
     // 拒绝 --target arm64；这条命令只写 ehdr+phdr，给容器头一个独立判据。
     if a[0] == "a64-elf-selftest" {
@@ -34421,7 +34566,8 @@ fn main() {
         if a[i] == "--target" && i + 1 < len(a) {
             // v5.21（A64-0）：`arm64` / `aarch64` **不是第三种容器**。
             // 容器语义仍是 ELF（tgt=1），只是把架构轴拨到 2 ——
-            // 发射器据此走 `_emit_fn_a64`（A64-0 里是明确报未实现的 stub）。
+            // 发射器据此走 `_emit_fn_a64`（A64-1 后半第一块起：序言/尾声可发，
+            // 函数体待 `_emit_ir_a64`；产品路径仍由第二道闸拒绝）。
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
                 tgt = 1
                 arch = ARCH_X64
@@ -34953,25 +35099,26 @@ _gen_memcmp(ctx)
         fi = fi + 1
     }
 
-    // v5.22（A64-C）：**第二道闸**。容器层已经能写 AArch64 头，但发射层
-    // 仍是 `_emit_fn_a64` 的 rc=2 stub。
+    // v5.22（A64-C）：**第二道闸**。容器层已经能写 AArch64 头，A64-1 后半
+    // 第一块也已落地**序言/尾声**，但还没有 `_emit_ir_a64` —— 函数体是空的，
+    // 产品不可执行。所以 `--target arm64` 继续在**写出任何文件之前**拒绝。
     //
-    // 现状（A64-C 实测）：有函数的源（连 `@ffi` 无体声明也会走 `_emit_fn`）
-    // 在第一道闸就退出；真正"一个函数都没有"的源在更早的 `len(fns) < 1`
-    // 就被拒。所以**今天没有已知输入能走到这里** —— A64-0 handoff 把
-    // `-lib` 纯常量模块归给这道闸的描述与代码不符：`a64_arch_test` 的 3b
-    // 实测打印的是"源文件里没有函数"（旧 build_elf 闸同样没被执行）。
+    // 现状（A64-1 实测）：有函数的源会在 `_emit_fn_a64` 里发出序言+尾声，
+    // 走完布局/回填后到这里退出；"一个函数都没有"的源在更早的
+    // `len(fns) < 1` 就被拒。
     //
     // 保留它是**最后兜底**：将来若新增不经过 `_emit_fn` 的发射路径，
-    // 也绝不能让 --target arm64 漏出一个没有代码的容器。
+    // 也绝不能让 --target arm64 漏出一个既没有 IR→A64 发射、也没有运行库的
+    // 半成品。
     //
-    // 空 AArch64 容器只由 `qlmc a64-elf-selftest` 直接调 `build_elf` 生成，
-    // 不经过这里的 arch 轴（容器自检，见 tests/a64_elf_container_test.py）。
+    // AArch64 容器 + 序言/尾声的独立自检：`qlmc a64-fn-selftest`；
+    // 空 AArch64 容器：`qlmc a64-elf-selftest`。两者都不经过这里的 arch 轴。
     if _cur_arch() == ARCH_A64 {
-        eprint("qlmc: --target arm64 的发射层尚未实现（A64-0 stub 未变；A64-C 只完成 ELF 容器）")
+        eprint("qlmc: --target arm64 的 IR→A64 发射尚未实现（A64-1 只完成序言/尾声）")
         eprint("       容器头可以写（e_machine=183 / ET_DYN / p_align=0x4000），")
-        eprint("       但 AArch64 指令发射、帧/ABI 与运行库属于 A64-1 后半..A64-4，")
-        eprint("       明确不产出文件。空容器自检：qlmc a64-elf-selftest -o <out>")
+        eprint("       A64-0 的第二道闸继续拒绝写出文件：机器码只有 x86-64 一套，")
+        eprint("       序言/尾声之外的指令发射与运行库属于 A64-1 后半..A64-4。")
+        eprint("       自检：qlmc a64-fn-selftest [-o out.bin] [--elf out.elf]")
         _die(2)
     }
 
