@@ -17643,6 +17643,21 @@ fn _emit_ir_case_print(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_lea(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let at = len(code) + 3
+        _lea_rip(code, dloc - 1, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_STR)
+    } else {
+        let at = len(code) + 3
+        _lea_rip(code, RAX, 0)
+        _addfix(fc.fixes, at, ins.imm, FK_STR)
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -17964,19 +17979,9 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LEA {
-        let dloc = fc.vloc.get(ins.dst)
-        if dloc > 0 {
-            let at = len(code) + 3
-            _lea_rip(code, dloc - 1, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_STR)
-        } else {
-            let at = len(code) + 3
-            _lea_rip(code, RAX, 0)
-            _addfix(fc.fixes, at, ins.imm, FK_STR)
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
-        }
-        return
+        return _emit_ir_case_lea(fc, ins, code, op)
     }
+
     if op == OP_BSSADDR {
         // dst = &bss[imm]：与 OP_LEA 同构，只是重定位类型是 FK_BSS
         let dloc = fc.vloc.get(ins.dst)
