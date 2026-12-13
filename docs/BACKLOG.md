@@ -1,811 +1,672 @@
-# Quelmara 800 项任务清单
+# Quelmara 任务清单（真实枚举重建）
 
-> 从 `std/` 模块表、`tests/` 文件表、`qlmc.qma` 内建名、`07-gaps` 条目、门禁清单、文档清单等**真实枚举**展开。
-> **先读分类审计**：[`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md) 把 800 项分成 213 可直接执行 / 98 需要前置 / 2 太大 / 80 已过时 / 407 不可执行。
-> **执行规则**：只从"可直接执行"里取；"需要前置"等前置解除；⛔/❌ 不再派工。完成一项 → 标 ✅ 并立刻从顶部取下一条。
-> 每项流程：改代码 → 夹具 → 文本门禁 → 提交；版本/CHANGELOG 只在该线确实升版时做。
->
-> 状态图例：⬜ 待做；✅ 完成（附短 SHA）；⛔ 已过时（主线已覆盖/已修）；❌ 不可执行（原因见右列与审计）。
+> 重建基准：v5.8.0（`ced2cb2`）。原 800 项表冻结在 [`tools/dev/backlog-800-archive.md`](../tools/dev/backlog-800-archive.md)（`git show 2d64924:docs/BACKLOG.md`）。
+> 可执行性审计：[`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md)。
+> 生成脚本：[`tools/dev/backlog_gen.py`](../tools/dev/backlog_gen.py) —— 先枚举对象再写表，数量对不上拒绝生成。
+> 结构门禁：[`tools/dev/backlog_status.py`](../tools/dev/backlog_status.py) —— 总数 / 五元组 / ✅ commit / 去重。
 
-| # | 类别 | 任务 | 状态 |
-|---|---|---|---|
-| 1 | A-ports | 移植/验证 std/aes 在 --target elf 下可用 | ⬜ |
-| 2 | A-ports | 移植/验证 std/b64 在 --target elf 下可用 | ⬜ |
-| 3 | A-ports | 移植/验证 std/blake2b 在 --target elf 下可用 | ⬜ |
-| 4 | A-ports | 移植/验证 std/cli 在 --target elf 下可用 | ⬜ |
-| 5 | A-ports | 移植/验证 std/cookie 在 --target elf 下可用 | ⬜ |
-| 6 | A-ports | 移植/验证 std/core 在 --target elf 下可用 | ⬜ |
-| 7 | A-ports | 移植/验证 std/crc64 在 --target elf 下可用 | ⬜ |
-| 8 | A-ports | 移植/验证 std/csv 在 --target elf 下可用 | ⬜ |
-| 9 | A-ports | 移植/验证 std/deque 在 --target elf 下可用 | ⬜ |
-| 10 | A-ports | 移植/验证 std/ds 在 --target elf 下可用 | ⬜ |
-| 11 | A-ports | 移植/验证 std/f64 在 --target elf 下可用 | ⬜ |
-| 12 | A-ports | 移植/验证 std/fs 在 --target elf 下可用 | ⬜ |
-| 13 | A-ports | 移植/验证 std/gen 在 --target elf 下可用 | ⬜ |
-| 14 | A-ports | 移植/验证 std/gzip 在 --target elf 下可用 | ⬜ |
-| 15 | A-ports | 移植/验证 std/hash 在 --target elf 下可用 | ⬜ |
-| 16 | A-ports | 移植/验证 std/hex 在 --target elf 下可用 | ⬜ |
-| 17 | A-ports | 移植/验证 std/http 在 --target elf 下可用 | ⬜ |
-| 18 | A-ports | 移植/验证 std/http_chunk 在 --target elf 下可用 | ⬜ |
-| 19 | A-ports | 移植/验证 std/httpc 在 --target elf 下可用 | ⬜ |
-| 20 | A-ports | 移植/验证 std/httpc_net 在 --target elf 下可用 | ⬜ |
-| 21 | A-ports | 移植/验证 std/httpdate 在 --target elf 下可用 | ⬜ |
-| 22 | A-ports | 移植/验证 std/json 在 --target elf 下可用 | ⬜ |
-| 23 | A-ports | 移植/验证 std/kv 在 --target elf 下可用 | ⬜ |
-| 24 | A-ports | 移植/验证 std/log 在 --target elf 下可用 | ⬜ |
-| 25 | A-ports | 移植/验证 std/logfile 在 --target elf 下可用 | ⬜ |
-| 26 | A-ports | 移植/验证 std/lru 在 --target elf 下可用 | ⬜ |
-| 27 | A-ports | 移植/验证 std/math 在 --target elf 下可用 | ⬜ |
-| 28 | A-ports | 移植/验证 std/md5 在 --target elf 下可用 | ⬜ |
-| 29 | A-ports | 移植/验证 std/mem 在 --target elf 下可用 | ⬜ |
-| 30 | A-ports | 移植/验证 std/mime 在 --target elf 下可用 | ⬜ |
-| 31 | A-ports | 移植/验证 std/multipart 在 --target elf 下可用 | ⬜ |
-| 32 | A-ports | 移植/验证 std/net 在 --target elf 下可用 | ⬜ |
-| 33 | A-ports | 移植/验证 std/p256 在 --target elf 下可用 | ⬜ |
-| 34 | A-ports | 移植/验证 std/p384 在 --target elf 下可用 | ⬜ |
-| 35 | A-ports | 移植/验证 std/park 在 --target elf 下可用 | ⬜ |
-| 36 | A-ports | 移植/验证 std/park_linux 在 --target elf 下可用 | ⬜ |
-| 37 | A-ports | 移植/验证 std/path 在 --target elf 下可用 | ⬜ |
-| 38 | A-ports | 移植/验证 std/rand 在 --target elf 下可用 | ⬜ |
-| 39 | A-ports | 移植/验证 std/rand_cs 在 --target elf 下可用 | ⬜ |
-| 40 | A-ports | 移植/验证 std/regex 在 --target elf 下可用 | ⬜ |
-| 41 | A-ports | 移植/验证 std/region 在 --target elf 下可用 | ⬜ |
-| 42 | A-ports | 移植/验证 std/router 在 --target elf 下可用 | ⬜ |
-| 43 | A-ports | 移植/验证 std/rsa 在 --target elf 下可用 | ⬜ |
-| 44 | A-ports | 移植/验证 std/serialize 在 --target elf 下可用 | ⬜ |
-| 45 | A-ports | 移植/验证 std/session 在 --target elf 下可用 | ⬜ |
-| 46 | A-ports | 移植/验证 std/set 在 --target elf 下可用 | ⬜ |
-| 47 | A-ports | 移植/验证 std/sha1 在 --target elf 下可用 | ⬜ |
-| 48 | A-ports | 移植/验证 std/sha256 在 --target elf 下可用 | ⬜ |
-| 49 | A-ports | 移植/验证 std/sha512 在 --target elf 下可用 | ⬜ |
-| 50 | A-ports | 移植/验证 std/sort 在 --target elf 下可用 | ⬜ |
-| 51 | A-ports | 移植/验证 std/sse 在 --target elf 下可用 | ⬜ |
-| 52 | A-ports | 移植/验证 std/staticfile 在 --target elf 下可用 | ⬜ |
-| 53 | A-ports | 移植/验证 std/str 在 --target elf 下可用 | ⬜ |
-| 54 | A-ports | 移植/验证 std/sync 在 --target elf 下可用 | ⬜ |
-| 55 | A-ports | 移植/验证 std/time 在 --target elf 下可用 | ⬜ |
-| 56 | A-ports | 移植/验证 std/timer 在 --target elf 下可用 | ⬜ |
-| 57 | A-ports | 移植/验证 std/tls13 在 --target elf 下可用 | ⬜ |
-| 58 | A-ports | 移植/验证 std/tls_client 在 --target elf 下可用 | ⬜ |
-| 59 | A-ports | 移植/验证 std/tls_net 在 --target elf 下可用 | ⬜ |
-| 60 | A-ports | 移植/验证 std/ucore 在 --target elf 下可用 | ⬜ |
-| 61 | A-ports | 移植/验证 std/url 在 --target elf 下可用 | ⬜ |
-| 62 | A-ports | 移植/验证 std/utf8 在 --target elf 下可用 | ⬜ |
-| 63 | A-ports | 移植/验证 std/uuid 在 --target elf 下可用 | ⬜ |
-| 64 | A-ports | 移植/验证 std/ws 在 --target elf 下可用 | ⬜ |
-| 65 | A-ports | 移植/验证 std/x25519 在 --target elf 下可用 | ⬜ |
-| 66 | A-ports | 移植/验证 std/x509 在 --target elf 下可用 | ⬜ |
-| 67 | A-ports | 移植/验证 std/x509roots 在 --target elf 下可用 | ⬜ |
-| 68 | A-ports | 移植/验证 std/net_addr 在 --target elf 下可用 | ⬜ |
-| 69 | A-ports | 移植/验证 std/net_core 在 --target elf 下可用 | ⬜ |
-| 70 | A-ports | 移植/验证 std/net_dns 在 --target elf 下可用 | ⬜ |
-| 71 | A-ports | 移植/验证 std/net_reactor 在 --target elf 下可用 | ⬜ |
-| 72 | A-ports | 移植/验证 std/net_udp 在 --target elf 下可用 | ⬜ |
-| 73 | A-ports | 移植/验证 std/net_udp6 在 --target elf 下可用 | ⬜ |
-| 74 | B-diff | 把 tests/array_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 75 | B-diff | 把 tests/chan_close_fail.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 76 | B-diff | 把 tests/chan_double_close.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 77 | B-diff | 把 tests/dbg.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 78 | B-diff | 把 tests/dbg2.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 79 | B-diff | 把 tests/divmod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 80 | B-diff | 把 tests/extern_decl.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 81 | B-diff | 把 tests/kv_fixture.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 82 | B-diff | 把 tests/log_streams.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 83 | B-diff | 把 tests/map_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 84 | B-diff | 把 tests/net_connect_linux.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 85 | B-diff | 把 tests/net_echo_linux.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 86 | B-diff | 把 tests/s_inline.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 87 | B-diff | 把 tests/s_inline_gen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 88 | B-diff | 把 tests/s_lcg_branch_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 89 | B-diff | 把 tests/s_load_endpoints.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 90 | B-diff | 把 tests/s_load_hoist.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 91 | B-diff | 把 tests/s_loop_induct_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 92 | B-diff | 把 tests/s_nonneg_sound.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 93 | B-diff | 把 tests/s_pow2_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 94 | B-diff | 把 tests/s_ref.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 95 | B-diff | 把 tests/s_tail_ret0.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 96 | B-diff | 把 tests/s_tail_self.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 97 | B-diff | 把 tests/s_temp_end_rebuild.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 98 | B-diff | 把 tests/s_thread_arg.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 99 | B-diff | 把 tests/s_unsigned_mod.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 100 | B-diff | 把 tests/s_unsigned_scope.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 101 | B-diff | 把 tests/selftest.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 102 | B-diff | 把 tests/slice_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 103 | B-diff | 把 tests/str_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 104 | B-diff | 把 tests/t1.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 105 | B-diff | 把 tests/t10.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 106 | B-diff | 把 tests/t100_interp.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 107 | B-diff | 把 tests/t101_bounds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 108 | B-diff | 把 tests/t102_generic_impl.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 109 | B-diff | 把 tests/t103_generic_enum.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 110 | B-diff | 把 tests/t104_generic_enum_impl.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 111 | B-diff | 把 tests/t105_strorder.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 112 | B-diff | 把 tests/t106_weblib.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 113 | B-diff | 把 tests/t107_staticfile.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 114 | B-diff | 把 tests/t108_staticserve.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 115 | B-diff | 把 tests/t109_cookie.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 116 | B-diff | 把 tests/t11.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 117 | B-diff | 把 tests/t110_session.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 118 | B-diff | 把 tests/t111_multipart.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 119 | B-diff | 把 tests/t112_httpdate.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 120 | B-diff | 把 tests/t113_csv.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 121 | B-diff | 把 tests/t114_path.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 122 | B-diff | 把 tests/t115_derive.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 123 | B-diff | 把 tests/t115_uuid.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 124 | B-diff | 把 tests/t116_iface_multi.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 125 | B-diff | 把 tests/t116_ownview.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 126 | B-diff | 把 tests/t117_simdintdot.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 127 | B-diff | 把 tests/t118_iface_own.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 128 | B-diff | 把 tests/t119_doc.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 129 | B-diff | 把 tests/t119_drop.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 130 | B-diff | 把 tests/t12.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 131 | B-diff | 把 tests/t120_ffi.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 132 | B-diff | 把 tests/t121_syncmpmc.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 133 | B-diff | 把 tests/t122_syncport.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 134 | B-diff | 把 tests/t123_derive_enum.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 135 | B-diff | 把 tests/t124_macro.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 136 | B-diff | 把 tests/t125_refl_dyn.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 137 | B-diff | 把 tests/t126_closure.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 138 | B-diff | 把 tests/t127_kv.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 139 | B-diff | 把 tests/t128_mainret.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 140 | B-diff | 把 tests/t129_ds.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 141 | B-diff | 把 tests/t13.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 142 | B-diff | 把 tests/t130_router_dispatch.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 143 | B-diff | 把 tests/t131_log.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 144 | B-diff | 把 tests/t132_timer.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 145 | B-diff | 把 tests/t13_spawn.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 146 | B-diff | 把 tests/t14.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 147 | B-diff | 把 tests/t140_net6.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 148 | B-diff | 把 tests/t141_vecindex.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 149 | B-diff | 把 tests/t142_exitcode.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 150 | B-diff | 把 tests/t143_parshard.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 151 | B-diff | 把 tests/t144_licm_bytes.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 152 | B-diff | 把 tests/t145_licm_multiedge.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 153 | B-diff | 把 tests/t146_const_div.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 154 | B-diff | 把 tests/t147_itoa_magic.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 155 | B-diff | 把 tests/t148_f64_xmm.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 156 | B-diff | 把 tests/t149_store_back.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 157 | B-diff | 把 tests/t150_flag_loop.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 158 | B-diff | 把 tests/t151_interp_arith.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 159 | B-diff | 把 tests/t152_interp_control.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 160 | B-diff | 把 tests/t153_interp_fn.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 161 | B-diff | 把 tests/t154_interp_vec.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 162 | B-diff | 把 tests/t155_interp_struct.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 163 | B-diff | 把 tests/t156_interp_enum.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 164 | B-diff | 把 tests/t157_interp_closure.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 165 | B-diff | 把 tests/t158_chunk.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 166 | B-diff | 把 tests/t159_roots.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 167 | B-diff | 把 tests/t15_chan.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 168 | B-diff | 把 tests/t160_p384.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 169 | B-diff | 把 tests/t161_p384chain.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 170 | B-diff | 把 tests/t163_recvbatch.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 171 | B-diff | 把 tests/t164_sendall.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 172 | B-diff | 把 tests/t165_recvtimeout.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 173 | B-diff | 把 tests/t166_recvbulk.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 174 | B-diff | 把 tests/t167_sendtimeout.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 175 | B-diff | 把 tests/t168_httpc_bulk.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 176 | B-diff | 把 tests/t169_spin_wait.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 177 | B-diff | 把 tests/t16_arrays.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 178 | B-diff | 把 tests/t170_wg_park.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 179 | B-diff | 把 tests/t171_syscall.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 180 | B-diff | 把 tests/t172_park_linux.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 181 | B-diff | 把 tests/t173_udp6.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 182 | B-diff | 把 tests/t174_peer_ip.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 183 | B-diff | 把 tests/t175_rand_cs.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 184 | B-diff | 把 tests/t175_static_words.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 185 | B-diff | 把 tests/t176_slot0_share.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 186 | B-diff | 把 tests/t176_tls_policy.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 187 | B-diff | 把 tests/t177_tls_cv_gate.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 188 | B-diff | 把 tests/t177_ws_sse.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 189 | B-diff | 把 tests/t178_phi_copy.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 190 | B-diff | 把 tests/t179_arg_types.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 191 | B-diff | 把 tests/t17_result.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 192 | B-diff | 把 tests/t180_qlmc_builtins.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 193 | B-diff | 把 tests/t181_qlmc_lib.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 194 | B-diff | 把 tests/t182_qlmc_memdiff.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 195 | B-diff | 把 tests/t183_qlmc_vecpop.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 196 | B-diff | 把 tests/t184_qlmc_strptr.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 197 | B-diff | 把 tests/t185_qlmc_winsock.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 198 | B-diff | 把 tests/t186_qlmc_tcp.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 199 | B-diff | 把 tests/t187_qlmc_peer.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 200 | B-diff | 把 tests/t188_qlmc_udp.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 201 | B-diff | 把 tests/t189_qlmc_time.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 202 | B-diff | 把 tests/t190_qlmc_intcall.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 203 | B-diff | 把 tests/t191_qlmc_fileio.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 204 | B-diff | 把 tests/t192_qlmc_udp_send.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 205 | B-diff | 把 tests/t193_qlmc_udp6_send.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 206 | B-diff | 把 tests/t194_qlmc_syntax.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 207 | B-diff | 把 tests/t195_qlmc_strlen.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 208 | B-diff | 把 tests/t196_qlmc_strslice.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 209 | B-diff | 把 tests/t197_qlmc_thread.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 210 | B-diff | 把 tests/t198_qlmc_tcp_connect.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 211 | B-diff | 把 tests/t199_qlmc_mapiter.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⛔ 已过时：已在 CASES |
-| 212 | B-diff | 把 tests/t19_option.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 213 | B-diff | 把 tests/t2.qma 纳入差分覆盖并判定：真分叉/平台差异/实现定义 | ⬜ |
-| 214 | C-builtin | 审计内建 _qlm_argc 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 215 | C-builtin | 审计内建 _qlm_argv_at 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 216 | C-builtin | 审计内建 _qlm_interp_str 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 217 | C-builtin | 审计内建 aesenc 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 218 | C-builtin | 审计内建 aesenclast 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 219 | C-builtin | 审计内建 args 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 220 | C-builtin | 审计内建 atomic_add 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 221 | C-builtin | 审计内建 atomic_cas 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 222 | C-builtin | 审计内建 chr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 223 | C-builtin | 审计内建 cores 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 224 | C-builtin | 审计内建 cpu_aes 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 225 | C-builtin | 审计内建 cpu_pclmul 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 226 | C-builtin | 审计内建 cstr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 227 | C-builtin | 审计内建 eprint 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 228 | C-builtin | 审计内建 file_exists 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 229 | C-builtin | 审计内建 file_size 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 230 | C-builtin | 审计内建 fs_mkdir 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 231 | C-builtin | 审计内建 fs_remove 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 232 | C-builtin | 审计内建 heap_limit_mb 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 233 | C-builtin | 审计内建 heap_reserved_mb 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 234 | C-builtin | 审计内建 heap_set_limit_mb 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 235 | C-builtin | 审计内建 heap_used 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 236 | C-builtin | 审计内建 heap_used_mb 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 237 | C-builtin | 审计内建 mem_alloc 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 238 | C-builtin | 审计内建 mem_chr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 239 | C-builtin | 审计内建 mem_cmp 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 240 | C-builtin | 审计内建 mem_copy 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 241 | C-builtin | 审计内建 mem_diff 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 242 | C-builtin | 审计内建 mem_free 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 243 | C-builtin | 审计内建 mem_load32 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 244 | C-builtin | 审计内建 mem_load64 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 245 | C-builtin | 审计内建 mem_load8 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 246 | C-builtin | 审计内建 mem_load_acq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 247 | C-builtin | 审计内建 mem_move 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 248 | C-builtin | 审计内建 mem_ptr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 249 | C-builtin | 审计内建 mem_store64 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 250 | C-builtin | 审计内建 mem_store8 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 251 | C-builtin | 审计内建 mem_store_rel 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 252 | C-builtin | 审计内建 mem_str 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 253 | C-builtin | 审计内建 mem_xchg 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 254 | C-builtin | 审计内建 mem_zero 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 255 | C-builtin | 审计内建 net_config 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 256 | C-builtin | 审计内建 now_ns 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 257 | C-builtin | 审计内建 pand 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 258 | C-builtin | 审计内建 pclmulqdq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 259 | C-builtin | 审计内建 por 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 260 | C-builtin | 审计内建 pshufb 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 261 | C-builtin | 审计内建 pslldq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 262 | C-builtin | 审计内建 psllq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 263 | C-builtin | 审计内建 psllw 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 264 | C-builtin | 审计内建 psrldq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 265 | C-builtin | 审计内建 psrlq 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 266 | C-builtin | 审计内建 psrlw 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 267 | C-builtin | 审计内建 read_text 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 268 | C-builtin | 审计内建 sleep_ms 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 269 | C-builtin | 审计内建 spin_hint 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 270 | C-builtin | 审计内建 static_word 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 271 | C-builtin | 审计内建 str_alloc 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 272 | C-builtin | 审计内建 str_from_bytes 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 273 | C-builtin | 审计内建 str_from_mem 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 274 | C-builtin | 审计内建 str_ptr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 275 | C-builtin | 审计内建 substr 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 276 | C-builtin | 审计内建 syscall 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 277 | C-builtin | 审计内建 target_arch 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 278 | C-builtin | 审计内建 target_os 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 279 | C-builtin | 审计内建 tcp_accept 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 280 | C-builtin | 审计内建 tcp_close 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 281 | C-builtin | 审计内建 tcp_connect 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 282 | C-builtin | 审计内建 tcp_listen 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 283 | C-builtin | 审计内建 tcp_listen6 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 284 | C-builtin | 审计内建 tcp_peer_raw 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 285 | C-builtin | 审计内建 tcp_recv 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 286 | C-builtin | 审计内建 tcp_recv_to 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 287 | C-builtin | 审计内建 tcp_send 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 288 | C-builtin | 审计内建 tcp_send_n 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 289 | C-builtin | 审计内建 tcp_send_n_to 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 290 | C-builtin | 审计内建 thread_start 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 291 | C-builtin | 审计内建 thread_yield 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 292 | C-builtin | 审计内建 to_f64 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 293 | C-builtin | 审计内建 to_float 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 294 | C-builtin | 审计内建 to_int 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 295 | C-builtin | 审计内建 udp_bind 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 296 | C-builtin | 审计内建 udp_open 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 297 | C-builtin | 审计内建 udp_open6 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 298 | C-builtin | 审计内建 udp_recvfrom 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 299 | C-builtin | 审计内建 udp_recvfrom6 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 300 | C-builtin | 审计内建 udp_recvfrom6_to 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 301 | C-builtin | 审计内建 udp_recvfrom_to 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 302 | C-builtin | 审计内建 udp_sendto 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 303 | C-builtin | 审计内建 udp_sendto6 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 304 | C-builtin | 审计内建 wall_ms 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 305 | C-builtin | 审计内建 write_text 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 306 | C-builtin | 审计内建 xmm_load 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 307 | C-builtin | 审计内建 xmm_mov 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 308 | C-builtin | 审计内建 xmm_pxor 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 309 | C-builtin | 审计内建 xmm_store 两侧四格行为（边界/错误/大值/负数/空输入） | ⬜ |
-| 310 | D-gaps | 处置 07-gaps 7.1：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 311 | D-gaps | 处置 07-gaps 7.10：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 312 | D-gaps | 处置 07-gaps 7.11：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 313 | D-gaps | 处置 07-gaps 7.12：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 314 | D-gaps | 处置 07-gaps 7.13：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 315 | D-gaps | 处置 07-gaps 7.14：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 316 | D-gaps | 处置 07-gaps 7.15：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 317 | D-gaps | 处置 07-gaps 7.16：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 318 | D-gaps | 处置 07-gaps 7.17：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 319 | D-gaps | 处置 07-gaps 7.18：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 320 | D-gaps | 处置 07-gaps 7.19：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 321 | D-gaps | 处置 07-gaps 7.2：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 322 | D-gaps | 处置 07-gaps 7.21：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 323 | D-gaps | 处置 07-gaps 7.22：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 324 | D-gaps | 处置 07-gaps 7.23：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 325 | D-gaps | 处置 07-gaps 7.24：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 326 | D-gaps | 处置 07-gaps 7.25：修/明确契约/登记平台差异 | ⬜ |
-| 327 | D-gaps | 处置 07-gaps 7.26：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 328 | D-gaps | 处置 07-gaps 7.27：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 329 | D-gaps | 处置 07-gaps 7.28：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 330 | D-gaps | 处置 07-gaps 7.29：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 331 | D-gaps | 处置 07-gaps 7.3：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 332 | D-gaps | 处置 07-gaps 7.30：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 333 | D-gaps | 处置 07-gaps 7.31：修/明确契约/登记平台差异 | ⬜ |
-| 334 | D-gaps | 处置 07-gaps 7.32：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 335 | D-gaps | 处置 07-gaps 7.33：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 336 | D-gaps | 处置 07-gaps 7.34：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 337 | D-gaps | 处置 07-gaps 7.35：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 338 | D-gaps | 处置 07-gaps 7.36：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 339 | D-gaps | 处置 07-gaps 7.37：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 340 | D-gaps | 处置 07-gaps 7.38：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 341 | D-gaps | 处置 07-gaps 7.39：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 342 | D-gaps | 处置 07-gaps 7.4：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 343 | D-gaps | 处置 07-gaps 7.40：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 344 | D-gaps | 处置 07-gaps 7.41：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 345 | D-gaps | 处置 07-gaps 7.42：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 346 | D-gaps | 处置 07-gaps 7.43：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 347 | D-gaps | 处置 07-gaps 7.44：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 348 | D-gaps | 处置 07-gaps 7.45：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 349 | D-gaps | 处置 07-gaps 7.46：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 350 | D-gaps | 处置 07-gaps 7.47：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 351 | D-gaps | 处置 07-gaps 7.48：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 352 | D-gaps | 处置 07-gaps 7.49：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 353 | D-gaps | 处置 07-gaps 7.5：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 354 | D-gaps | 处置 07-gaps 7.50：修/明确契约/登记平台差异 | ⬜ |
-| 355 | D-gaps | 处置 07-gaps 7.51：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 356 | D-gaps | 处置 07-gaps 7.52：修/明确契约/登记平台差异 | ⬜ |
-| 357 | D-gaps | 处置 07-gaps 7.53：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 358 | D-gaps | 处置 07-gaps 7.54：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 359 | D-gaps | 处置 07-gaps 7.55：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 360 | D-gaps | 处置 07-gaps 7.56：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 361 | D-gaps | 处置 07-gaps 7.57：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 362 | D-gaps | 处置 07-gaps 7.58：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 363 | D-gaps | 处置 07-gaps 7.59：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 364 | D-gaps | 处置 07-gaps 7.6：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 365 | D-gaps | 处置 07-gaps 7.60：修/明确契约/登记平台差异 | ⬜ |
-| 366 | D-gaps | 处置 07-gaps 7.61：修/明确契约/登记平台差异 | ⬜ |
-| 367 | D-gaps | 处置 07-gaps 7.62：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 368 | D-gaps | 处置 07-gaps 7.63：修/明确契约/登记平台差异 | ⬜ |
-| 369 | D-gaps | 处置 07-gaps 7.64：修/明确契约/登记平台差异 | ⬜ |
-| 370 | D-gaps | 处置 07-gaps 7.65：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 371 | D-gaps | 处置 07-gaps 7.66：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 372 | D-gaps | 处置 07-gaps 7.67：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 373 | D-gaps | 处置 07-gaps 7.68：修/明确契约/登记平台差异 | ❌ 不可执行：07-gaps 明确「不修」 |
-| 374 | D-gaps | 处置 07-gaps 7.7：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 375 | D-gaps | 处置 07-gaps 7.8：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 376 | D-gaps | 处置 07-gaps 7.9：修/明确契约/登记平台差异 | ⛔ 已过时：07-gaps 已修/已定档 |
-| 377 | E-gate | 门禁 check_docs：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ f138a23 |
-| 378 | E-gate | 门禁 check_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 6c99223 |
-| 379 | E-gate | 门禁 check_origin：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 3c8abfb |
-| 380 | E-gate | 门禁 check_cases：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ e6174c7 |
-| 381 | E-gate | 门禁 check_bad：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 382 | E-gate | 门禁 check_builtin_arity：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⛔ 已过时：已有 --self-test |
-| 383 | E-gate | 门禁 check_op_names：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⛔ 已过时：已有 --self-test |
-| 384 | E-gate | 门禁 check_static_words：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 385 | E-gate | 门禁 check_status_doc：加一条它能抓但现在抓不到的假想回归，验证真会红 | ✅ 574f425 |
-| 386 | E-gate | 门禁 check_type_annot：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 387 | E-gate | 门禁 qlmc_coverage：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 388 | E-gate | 门禁 parallel_j4_gate：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 389 | E-gate | 门禁 elf_diff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 390 | E-gate | 门禁 lexdiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 391 | E-gate | 门禁 parsediff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 392 | E-gate | 门禁 irdiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 393 | E-gate | 门禁 emitdiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 394 | E-gate | 门禁 bodydiff：加一条它能抓但现在抓不到的假想回归，验证真会红 | ⬜ |
-| 395 | F-doc | 核对 docs/02-language.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 396 | F-doc | 核对 docs/02-language.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 397 | F-doc | 核对 docs/02-language.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 398 | F-doc | 核对 docs/02-language.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 399 | F-doc | 核对 docs/02-language.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 400 | F-doc | 核对 docs/02-language.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 401 | F-doc | 核对 docs/02-language.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 402 | F-doc | 核对 docs/02-language.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 403 | F-doc | 核对 docs/03-stdlib.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 404 | F-doc | 核对 docs/03-stdlib.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 405 | F-doc | 核对 docs/03-stdlib.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 406 | F-doc | 核对 docs/03-stdlib.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 407 | F-doc | 核对 docs/03-stdlib.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 408 | F-doc | 核对 docs/03-stdlib.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 409 | F-doc | 核对 docs/03-stdlib.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 410 | F-doc | 核对 docs/03-stdlib.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 411 | F-doc | 核对 docs/04-compiler.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 412 | F-doc | 核对 docs/04-compiler.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 413 | F-doc | 核对 docs/04-compiler.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 414 | F-doc | 核对 docs/04-compiler.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 415 | F-doc | 核对 docs/04-compiler.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 416 | F-doc | 核对 docs/04-compiler.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 417 | F-doc | 核对 docs/04-compiler.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 418 | F-doc | 核对 docs/04-compiler.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 419 | F-doc | 核对 docs/05-toolchain.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 420 | F-doc | 核对 docs/05-toolchain.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 421 | F-doc | 核对 docs/05-toolchain.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 422 | F-doc | 核对 docs/05-toolchain.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 423 | F-doc | 核对 docs/05-toolchain.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 424 | F-doc | 核对 docs/05-toolchain.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 425 | F-doc | 核对 docs/05-toolchain.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 426 | F-doc | 核对 docs/05-toolchain.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 427 | F-doc | 核对 docs/06-status.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 428 | F-doc | 核对 docs/06-status.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 429 | F-doc | 核对 docs/06-status.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 430 | F-doc | 核对 docs/06-status.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 431 | F-doc | 核对 docs/06-status.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 432 | F-doc | 核对 docs/06-status.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 433 | F-doc | 核对 docs/06-status.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 434 | F-doc | 核对 docs/06-status.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 435 | F-doc | 核对 docs/07-gaps.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 436 | F-doc | 核对 docs/07-gaps.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 437 | F-doc | 核对 docs/07-gaps.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 438 | F-doc | 核对 docs/07-gaps.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 439 | F-doc | 核对 docs/07-gaps.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 440 | F-doc | 核对 docs/07-gaps.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 441 | F-doc | 核对 docs/07-gaps.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 442 | F-doc | 核对 docs/07-gaps.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 443 | F-doc | 核对 docs/08-handoff.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 444 | F-doc | 核对 docs/08-handoff.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 445 | F-doc | 核对 docs/08-handoff.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 446 | F-doc | 核对 docs/08-handoff.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 447 | F-doc | 核对 docs/08-handoff.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 448 | F-doc | 核对 docs/08-handoff.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 449 | F-doc | 核对 docs/08-handoff.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 450 | F-doc | 核对 docs/08-handoff.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 451 | F-doc | 核对 docs/00-convention.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 452 | F-doc | 核对 docs/00-convention.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 453 | F-doc | 核对 docs/00-convention.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 454 | F-doc | 核对 docs/00-convention.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 455 | F-doc | 核对 docs/00-convention.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 456 | F-doc | 核对 docs/00-convention.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 457 | F-doc | 核对 docs/00-convention.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 458 | F-doc | 核对 docs/00-convention.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 459 | F-doc | 核对 docs/09-unified-core.md 第 1 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 460 | F-doc | 核对 docs/09-unified-core.md 第 2 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 461 | F-doc | 核对 docs/09-unified-core.md 第 3 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 462 | F-doc | 核对 docs/09-unified-core.md 第 4 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 463 | F-doc | 核对 docs/09-unified-core.md 第 5 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 464 | F-doc | 核对 docs/09-unified-core.md 第 6 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 465 | F-doc | 核对 docs/09-unified-core.md 第 7 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 466 | F-doc | 核对 docs/09-unified-core.md 第 8 片与实现一致（找过期断言） | ❌ 不可执行：未定义「第 N 片」 |
-| 467 | G-flow | 版本流程演练 #1：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 468 | G-flow | 版本流程演练 #2：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 469 | G-flow | 版本流程演练 #3：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 470 | G-flow | 版本流程演练 #4：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 471 | G-flow | 版本流程演练 #5：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 472 | G-flow | 版本流程演练 #6：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 473 | G-flow | 版本流程演练 #7：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 474 | G-flow | 版本流程演练 #8：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 475 | G-flow | 版本流程演练 #9：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 476 | G-flow | 版本流程演练 #10：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 477 | G-flow | 版本流程演练 #11：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 478 | G-flow | 版本流程演练 #12：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 479 | G-flow | 版本流程演练 #13：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 480 | G-flow | 版本流程演练 #14：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 481 | G-flow | 版本流程演练 #15：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 482 | G-flow | 版本流程演练 #16：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 483 | G-flow | 版本流程演练 #17：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 484 | G-flow | 版本流程演练 #18：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 485 | G-flow | 版本流程演练 #19：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 486 | G-flow | 版本流程演练 #20：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 487 | G-flow | 版本流程演练 #21：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 488 | G-flow | 版本流程演练 #22：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 489 | G-flow | 版本流程演练 #23：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 490 | G-flow | 版本流程演练 #24：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 491 | G-flow | 版本流程演练 #25：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 492 | G-flow | 版本流程演练 #26：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 493 | G-flow | 版本流程演练 #27：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 494 | G-flow | 版本流程演练 #28：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 495 | G-flow | 版本流程演练 #29：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 496 | G-flow | 版本流程演练 #30：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 497 | G-flow | 版本流程演练 #31：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 498 | G-flow | 版本流程演练 #32：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 499 | G-flow | 版本流程演练 #33：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 500 | G-flow | 版本流程演练 #34：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 501 | G-flow | 版本流程演练 #35：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 502 | G-flow | 版本流程演练 #36：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 503 | G-flow | 版本流程演练 #37：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 504 | G-flow | 版本流程演练 #38：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 505 | G-flow | 版本流程演练 #39：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 506 | G-flow | 版本流程演练 #40：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 507 | G-flow | 版本流程演练 #41：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 508 | G-flow | 版本流程演练 #42：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 509 | G-flow | 版本流程演练 #43：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 510 | G-flow | 版本流程演练 #44：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 511 | G-flow | 版本流程演练 #45：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 512 | G-flow | 版本流程演练 #46：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 513 | G-flow | 版本流程演练 #47：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 514 | G-flow | 版本流程演练 #48：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 515 | G-flow | 版本流程演练 #49：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 516 | G-flow | 版本流程演练 #50：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 517 | G-flow | 版本流程演练 #51：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 518 | G-flow | 版本流程演练 #52：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 519 | G-flow | 版本流程演练 #53：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 520 | G-flow | 版本流程演练 #54：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 521 | G-flow | 版本流程演练 #55：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 522 | G-flow | 版本流程演练 #56：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 523 | G-flow | 版本流程演练 #57：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 524 | G-flow | 版本流程演练 #58：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 525 | G-flow | 版本流程演练 #59：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 526 | G-flow | 版本流程演练 #60：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 527 | G-flow | 版本流程演练 #61：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 528 | G-flow | 版本流程演练 #62：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 529 | G-flow | 版本流程演练 #63：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 530 | G-flow | 版本流程演练 #64：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 531 | G-flow | 版本流程演练 #65：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 532 | G-flow | 版本流程演练 #66：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 533 | G-flow | 版本流程演练 #67：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 534 | G-flow | 版本流程演练 #68：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 535 | G-flow | 版本流程演练 #69：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 536 | G-flow | 版本流程演练 #70：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 537 | G-flow | 版本流程演练 #71：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 538 | G-flow | 版本流程演练 #72：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 539 | G-flow | 版本流程演练 #73：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 540 | G-flow | 版本流程演练 #74：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 541 | G-flow | 版本流程演练 #75：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 542 | G-flow | 版本流程演练 #76：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 543 | G-flow | 版本流程演练 #77：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 544 | G-flow | 版本流程演练 #78：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 545 | G-flow | 版本流程演练 #79：改代码→夹具→VERSION/CHANGELOG/06-status/07-gaps→门禁→提交→推送→CI 绿 | ❌ 不可执行：与 #1 重复，无独立产出 |
-| 546 | H-audit | 审计 bench/speed 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 547 | H-audit | 审计 examples 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 548 | H-audit | 审计 std/net 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 549 | H-audit | 审计 std/tls 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 550 | H-audit | 审计 tests/selfhost 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 551 | H-audit | 审计 std/park 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 552 | H-audit | 审计 std/fs 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 553 | H-audit | 审计 std/kv 第 1 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 554 | H-audit | 审计 bench/speed 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 555 | H-audit | 审计 examples 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 556 | H-audit | 审计 std/net 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 557 | H-audit | 审计 std/tls 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 558 | H-audit | 审计 tests/selfhost 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 559 | H-audit | 审计 std/park 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 560 | H-audit | 审计 std/fs 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 561 | H-audit | 审计 std/kv 第 2 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 562 | H-audit | 审计 bench/speed 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 563 | H-audit | 审计 examples 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 564 | H-audit | 审计 std/net 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 565 | H-audit | 审计 std/tls 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 566 | H-audit | 审计 tests/selfhost 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 567 | H-audit | 审计 std/park 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 568 | H-audit | 审计 std/fs 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 569 | H-audit | 审计 std/kv 第 3 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 570 | H-audit | 审计 bench/speed 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 571 | H-audit | 审计 examples 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 572 | H-audit | 审计 std/net 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 573 | H-audit | 审计 std/tls 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 574 | H-audit | 审计 tests/selfhost 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 575 | H-audit | 审计 std/park 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 576 | H-audit | 审计 std/fs 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 577 | H-audit | 审计 std/kv 第 4 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 578 | H-audit | 审计 bench/speed 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 579 | H-audit | 审计 examples 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 580 | H-audit | 审计 std/net 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 581 | H-audit | 审计 std/tls 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 582 | H-audit | 审计 tests/selfhost 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 583 | H-audit | 审计 std/park 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 584 | H-audit | 审计 std/fs 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 585 | H-audit | 审计 std/kv 第 5 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 586 | H-audit | 审计 bench/speed 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 587 | H-audit | 审计 examples 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 588 | H-audit | 审计 std/net 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 589 | H-audit | 审计 std/tls 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 590 | H-audit | 审计 tests/selfhost 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 591 | H-audit | 审计 std/park 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 592 | H-audit | 审计 std/fs 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 593 | H-audit | 审计 std/kv 第 6 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 594 | H-audit | 审计 bench/speed 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 595 | H-audit | 审计 examples 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 596 | H-audit | 审计 std/net 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 597 | H-audit | 审计 std/tls 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 598 | H-audit | 审计 tests/selfhost 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 599 | H-audit | 审计 std/park 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 600 | H-audit | 审计 std/fs 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 601 | H-audit | 审计 std/kv 第 7 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 602 | H-audit | 审计 bench/speed 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 603 | H-audit | 审计 examples 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 604 | H-audit | 审计 std/net 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 605 | H-audit | 审计 std/tls 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 606 | H-audit | 审计 tests/selfhost 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 607 | H-audit | 审计 std/park 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 608 | H-audit | 审计 std/fs 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 609 | H-audit | 审计 std/kv 第 8 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 610 | H-audit | 审计 bench/speed 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 611 | H-audit | 审计 examples 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 612 | H-audit | 审计 std/net 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 613 | H-audit | 审计 std/tls 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 614 | H-audit | 审计 tests/selfhost 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 615 | H-audit | 审计 std/park 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 616 | H-audit | 审计 std/fs 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 617 | H-audit | 审计 std/kv 第 9 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 618 | H-audit | 审计 bench/speed 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 619 | H-audit | 审计 examples 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 620 | H-audit | 审计 std/net 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 621 | H-audit | 审计 std/tls 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 622 | H-audit | 审计 tests/selfhost 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 623 | H-audit | 审计 std/park 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 624 | H-audit | 审计 std/fs 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 625 | H-audit | 审计 std/kv 第 10 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 626 | H-audit | 审计 bench/speed 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 627 | H-audit | 审计 examples 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 628 | H-audit | 审计 std/net 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 629 | H-audit | 审计 std/tls 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 630 | H-audit | 审计 tests/selfhost 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 631 | H-audit | 审计 std/park 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 632 | H-audit | 审计 std/fs 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 633 | H-audit | 审计 std/kv 第 11 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 634 | H-audit | 审计 bench/speed 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 635 | H-audit | 审计 examples 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 636 | H-audit | 审计 std/net 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 637 | H-audit | 审计 std/tls 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 638 | H-audit | 审计 tests/selfhost 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 639 | H-audit | 审计 std/park 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 640 | H-audit | 审计 std/fs 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 641 | H-audit | 审计 std/kv 第 12 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 642 | H-audit | 审计 bench/speed 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 643 | H-audit | 审计 examples 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 644 | H-audit | 审计 std/net 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 645 | H-audit | 审计 std/tls 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 646 | H-audit | 审计 tests/selfhost 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 647 | H-audit | 审计 std/park 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 648 | H-audit | 审计 std/fs 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 649 | H-audit | 审计 std/kv 第 13 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 650 | H-audit | 审计 bench/speed 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 651 | H-audit | 审计 examples 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 652 | H-audit | 审计 std/net 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 653 | H-audit | 审计 std/tls 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 654 | H-audit | 审计 tests/selfhost 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 655 | H-audit | 审计 std/park 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 656 | H-audit | 审计 std/fs 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 657 | H-audit | 审计 std/kv 第 14 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 658 | H-audit | 审计 bench/speed 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 659 | H-audit | 审计 examples 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 660 | H-audit | 审计 std/net 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 661 | H-audit | 审计 std/tls 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 662 | H-audit | 审计 tests/selfhost 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 663 | H-audit | 审计 std/park 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 664 | H-audit | 审计 std/fs 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 665 | H-audit | 审计 std/kv 第 15 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 666 | H-audit | 审计 bench/speed 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 667 | H-audit | 审计 examples 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 668 | H-audit | 审计 std/net 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 669 | H-audit | 审计 std/tls 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 670 | H-audit | 审计 tests/selfhost 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 671 | H-audit | 审计 std/park 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 672 | H-audit | 审计 std/fs 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 673 | H-audit | 审计 std/kv 第 16 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 674 | H-audit | 审计 bench/speed 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 675 | H-audit | 审计 examples 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 676 | H-audit | 审计 std/net 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 677 | H-audit | 审计 std/tls 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 678 | H-audit | 审计 tests/selfhost 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 679 | H-audit | 审计 std/park 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 680 | H-audit | 审计 std/fs 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 681 | H-audit | 审计 std/kv 第 17 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 682 | H-audit | 审计 bench/speed 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 683 | H-audit | 审计 examples 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 684 | H-audit | 审计 std/net 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 685 | H-audit | 审计 std/tls 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 686 | H-audit | 审计 tests/selfhost 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 687 | H-audit | 审计 std/park 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 688 | H-audit | 审计 std/fs 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 689 | H-audit | 审计 std/kv 第 18 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 690 | H-audit | 审计 bench/speed 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 691 | H-audit | 审计 examples 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 692 | H-audit | 审计 std/net 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 693 | H-audit | 审计 std/tls 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 694 | H-audit | 审计 tests/selfhost 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 695 | H-audit | 审计 std/park 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 696 | H-audit | 审计 std/fs 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 697 | H-audit | 审计 std/kv 第 19 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 698 | H-audit | 审计 bench/speed 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 699 | H-audit | 审计 examples 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 700 | H-audit | 审计 std/net 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 701 | H-audit | 审计 std/tls 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 702 | H-audit | 审计 tests/selfhost 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 703 | H-audit | 审计 std/park 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 704 | H-audit | 审计 std/fs 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 705 | H-audit | 审计 std/kv 第 20 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 706 | H-audit | 审计 bench/speed 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 707 | H-audit | 审计 examples 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 708 | H-audit | 审计 std/net 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 709 | H-audit | 审计 std/tls 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 710 | H-audit | 审计 tests/selfhost 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 711 | H-audit | 审计 std/park 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 712 | H-audit | 审计 std/fs 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 713 | H-audit | 审计 std/kv 第 21 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 714 | H-audit | 审计 bench/speed 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 715 | H-audit | 审计 examples 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 716 | H-audit | 审计 std/net 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 717 | H-audit | 审计 std/tls 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 718 | H-audit | 审计 tests/selfhost 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 719 | H-audit | 审计 std/park 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 720 | H-audit | 审计 std/fs 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 721 | H-audit | 审计 std/kv 第 22 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 722 | H-audit | 审计 bench/speed 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 723 | H-audit | 审计 examples 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 724 | H-audit | 审计 std/net 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 725 | H-audit | 审计 std/tls 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 726 | H-audit | 审计 tests/selfhost 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 727 | H-audit | 审计 std/park 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 728 | H-audit | 审计 std/fs 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 729 | H-audit | 审计 std/kv 第 23 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 730 | H-audit | 审计 bench/speed 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 731 | H-audit | 审计 examples 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 732 | H-audit | 审计 std/net 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 733 | H-audit | 审计 std/tls 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 734 | H-audit | 审计 tests/selfhost 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 735 | H-audit | 审计 std/park 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 736 | H-audit | 审计 std/fs 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 737 | H-audit | 审计 std/kv 第 24 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 738 | H-audit | 审计 bench/speed 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 739 | H-audit | 审计 examples 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 740 | H-audit | 审计 std/net 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 741 | H-audit | 审计 std/tls 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 742 | H-audit | 审计 tests/selfhost 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 743 | H-audit | 审计 std/park 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 744 | H-audit | 审计 std/fs 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 745 | H-audit | 审计 std/kv 第 25 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 746 | H-audit | 审计 bench/speed 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 747 | H-audit | 审计 examples 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 748 | H-audit | 审计 std/net 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 749 | H-audit | 审计 std/tls 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 750 | H-audit | 审计 tests/selfhost 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 751 | H-audit | 审计 std/park 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 752 | H-audit | 审计 std/fs 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 753 | H-audit | 审计 std/kv 第 26 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 754 | H-audit | 审计 bench/speed 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 755 | H-audit | 审计 examples 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 756 | H-audit | 审计 std/net 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 757 | H-audit | 审计 std/tls 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 758 | H-audit | 审计 tests/selfhost 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 759 | H-audit | 审计 std/park 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 760 | H-audit | 审计 std/fs 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 761 | H-audit | 审计 std/kv 第 27 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 762 | H-audit | 审计 bench/speed 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 763 | H-audit | 审计 examples 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 764 | H-audit | 审计 std/net 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 765 | H-audit | 审计 std/tls 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 766 | H-audit | 审计 tests/selfhost 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 767 | H-audit | 审计 std/park 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 768 | H-audit | 审计 std/fs 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 769 | H-audit | 审计 std/kv 第 28 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 770 | H-audit | 审计 bench/speed 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 771 | H-audit | 审计 examples 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 772 | H-audit | 审计 std/net 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 773 | H-audit | 审计 std/tls 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 774 | H-audit | 审计 tests/selfhost 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 775 | H-audit | 审计 std/park 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 776 | H-audit | 审计 std/fs 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 777 | H-audit | 审计 std/kv 第 29 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 778 | H-audit | 审计 bench/speed 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 779 | H-audit | 审计 examples 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 780 | H-audit | 审计 std/net 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 781 | H-audit | 审计 std/tls 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 782 | H-audit | 审计 tests/selfhost 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 783 | H-audit | 审计 std/park 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 784 | H-audit | 审计 std/fs 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 785 | H-audit | 审计 std/kv 第 30 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 786 | H-audit | 审计 bench/speed 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 787 | H-audit | 审计 examples 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 788 | H-audit | 审计 std/net 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 789 | H-audit | 审计 std/tls 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 790 | H-audit | 审计 tests/selfhost 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 791 | H-audit | 审计 std/park 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 792 | H-audit | 审计 std/fs 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 793 | H-audit | 审计 std/kv 第 31 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 794 | H-audit | 审计 bench/speed 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 795 | H-audit | 审计 examples 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 796 | H-audit | 审计 std/net 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 797 | H-audit | 审计 std/tls 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 798 | H-audit | 审计 tests/selfhost 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 799 | H-audit | 审计 std/park 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
-| 800 | H-audit | 审计 std/fs 第 32 批：四格/错误路径/边界值/静默错值 | ❌ 不可执行：批次未定义，无可判定产出 |
+<!-- BACKLOG-META
+total=404
+A=74 B=200 C=106 D=7 E=16 P0=1
+direct=268 prereq=136 done=5
+deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
+-->
+
+## 0. 总账
+
+本清单不是“800 删到 311”的同一张表。按审计建议**先删后加**：
+
+- **删**：从旧 800 项移出 489 项（406 模板 / 81 已过时 / 1 太大 / 1 不修），逐条见 §9。
+- **留**：审计判定的 311 个**对象**全部保留（审计口径 213 可直接执行 + 98 需要前置）；6 个假的 `std/net_*` 路径改成真实路径。
+- **补**：真实枚举补回旧清单漏掉的 92 个对象（B +80 / C +10 / A +1 / D +1），外加 1 个本轮核实的门禁缺陷（P0）→ **404 项**。
+
+| 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
+|---|---|---:|---:|---:|---:|
+| A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
+| C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
+| D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 0 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 5 |
+| P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 0 |
+| **合计** | | **404** | **268** | **136** | **5** |
+
+### 0.1 与审计 311 项的差异
+
+| 来源 | 数量 | 证据 |
+|---|---:|---|
+| 审计保留（213 + 98） | 311 | `docs/BACKLOG-AUDIT.md` §2 |
+| B-diff 漏枚举补回 | +80 | 根 `tests/*.qma` 实测 231；旧清单只收 140（`t1*` 前缀漏 91，其中 11 已注册进 `CASES`） |
+| C-builtin 漏枚举补回 | +10 | 内建分派实测 106；v5.8 合入 epoll/eventfd/timerfd 10 个 |
+| A-ports 漏枚举补回 | +1 | `std/net/reactor_linux.qma`；另 6 个假路径已改正 |
+| D-gaps 新增 | +1 | `07-gaps 7.69`（v5.3 登记，旧审计基准之后新增） |
+| 本轮新发现 P0 | +1 | `check_cases` 把 stage-0 自检误记为差分（§8） |
+| **合计** | **404** | |
+
+> **直接/前置口径说明**：保留的 311 个对象不变；但审计的 213/98 只把网络/线程/`@ffi`/channel 算前置。本清单按代码里真实的平台 API 重算，旧 B 类 120 项中有 39 项带文件/时钟/网络依赖，因此保留集重算为 **198 直接 + 113 前置**；补录 92 项与 P0 后，全表为 **268 直接 + 136 前置**。这不是新增/删除对象，是同一批对象的依赖判定变严。
+
+## 1. 五元组与状态图例
+
+每项固定八列：`# | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态`。
+
+- **对象**：真实文件 / 函数 / 夹具，必须能在仓库里点到；
+- **判据**：可复制执行的命令；Linux 下 `build/qlmc.exe ...` 前加 `wine`（`diff_sweep.py` 内部已处理）；
+- **现状证据**：`文件:行`、夹具、commit；
+- **依赖**：`—` 或共享前置 ID（§2）；
+- **规模**：S（≤ 半天）/ M（1–2 天）/ L（> 2 天，需拆分）；
+- **状态**：⬜ 待做；✅ 完成（必须带短 SHA）；❌ 不可执行（必须写原因）；⛔ 已过时（必须写原因）。
+
+## 2. 共享前置（不计入项数）
+
+| ID | 内容 | 被谁依赖 |
+|---|---|---|
+| PRE-A | ELF 平台抽象（raw syscall 版 fs / park / net reactor）；解除前 11 个 `@ffi` 闭包模块无法在 `--target elf` 编译。 | A 类 11 个 `@ffi` 闭包模块 |
+| PRE-B | 平台夹具基座：wine、loopback、真线程/通道、时钟容差、CPU 特性探测；解除前网络/线程/文件/时钟类夹具只能 SKIP。 | B/C 类平台项 |
+| PRE-C | `build/qlmc.exe`（PE 编译器产物）；E-gate 的 8 个构建/产物门禁需要它。 | E 类 8 个构建门禁 |
+| PRE-D | vreg 编号控制器（能确定性地移位寄存器编号）；7.64 的潜伏缺陷需要它复现。 | D 类 7.64 |
+
+> 环境假设：`build/qlmc.exe` 由 CI/本地构建；它不阻塞“可直接执行”的分类（审计口径同样如此），只阻塞 E 类 8 个产物门禁。
+
+## 3. A-ports（74 项：63 直接 + 11 前置）
+
+判据统一为 qlmc 的 ELF 库编译：`build/qlmc.exe build <mod> --target elf -lib -o build/stdelf/<mod>.bin`；编译期硬失败即红。`@ffi` 闭包模块先等 PRE-A。
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| A01 | A-ports | `std/aes.qma`（1087 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/aes.qma --target elf -lib -o build/stdelf/aes.bin` | std/aes.qma:L1-1087；docs/03-stdlib.md:L16；3 个调用方 import（tests/selfhost/s45_aesmain.qma） | — | L | ⬜ |
+| A02 | A-ports | `std/b64.qma`（209 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/b64.qma --target elf -lib -o build/stdelf/b64.bin` | std/b64.qma:L1-209；docs/03-stdlib.md:L17；3 个调用方 import（tests/t177_ws_sse.qma） | — | M | ⬜ |
+| A03 | A-ports | `std/blake2b.qma`（405 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/blake2b.qma --target elf -lib -o build/stdelf/blake2b.bin` | std/blake2b.qma:L1-405；docs/03-stdlib.md:L18；1 个调用方 import（tests/t97_blake2b.qma） | — | M | ⬜ |
+| A04 | A-ports | `std/cli.qma`（181 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/cli.qma --target elf -lib -o build/stdelf/cli.bin` | std/cli.qma:L1-181；docs/03-stdlib.md:L19；1 个调用方 import（tests/t77_cli.qma） | — | S | ⬜ |
+| A05 | A-ports | `std/cookie.qma`（164 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/cookie.qma --target elf -lib -o build/stdelf/cookie.bin` | std/cookie.qma:L1-164；docs/03-stdlib.md:L20；1 个调用方 import（tests/t109_cookie.qma） | — | S | ⬜ |
+| A06 | A-ports | `std/core.qma`（25 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/core.qma --target elf -lib -o build/stdelf/core.bin` | std/core.qma:L1-25；docs/03-stdlib.md:L21；40 个调用方 import（examples/hello.qma） | — | S | ⬜ |
+| A07 | A-ports | `std/crc64.qma`（73 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/crc64.qma --target elf -lib -o build/stdelf/crc64.bin` | std/crc64.qma:L1-73；docs/03-stdlib.md:L22；1 个调用方 import（tests/t95_hash512.qma） | — | S | ⬜ |
+| A08 | A-ports | `std/csv.qma`（142 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/csv.qma --target elf -lib -o build/stdelf/csv.bin` | std/csv.qma:L1-142；docs/03-stdlib.md:L23；1 个调用方 import（tests/t113_csv.qma） | — | S | ⬜ |
+| A09 | A-ports | `std/deque.qma`（207 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/deque.qma --target elf -lib -o build/stdelf/deque.bin` | std/deque.qma:L1-207；docs/03-stdlib.md:L24；1 个调用方 import（tests/t74_set_deque.qma） | — | M | ⬜ |
+| A10 | A-ports | `std/ds.qma`（194 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/ds.qma --target elf -lib -o build/stdelf/ds.bin` | std/ds.qma:L1-194；docs/03-stdlib.md:L25；2 个调用方 import（tests/selfhost/s91_csubns_spill.qma） | — | S | ⬜ |
+| A11 | A-ports | `std/f64.qma`（393 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/f64.qma --target elf -lib -o build/stdelf/f64.bin` | std/f64.qma:L1-393；docs/03-stdlib.md:L26；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
+| A12 | A-ports | `std/fs.qma`（228 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/fs.qma --target elf -lib -o build/stdelf/fs.bin` | std/fs.qma:L1-228；docs/03-stdlib.md:L27；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ⬜ |
+| A13 | A-ports | `std/gen.qma`（103 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gen.qma --target elf -lib -o build/stdelf/gen.bin` | std/gen.qma:L1-103；docs/03-stdlib.md:L28；2 个调用方 import（tests/t105_strorder.qma） | — | S | ⬜ |
+| A14 | A-ports | `std/gzip.qma`（1009 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gzip.qma --target elf -lib -o build/stdelf/gzip.bin` | std/gzip.qma:L1-1009；docs/03-stdlib.md:L29；2 个调用方 import（tests/t47_gzip.qma） | — | L | ⬜ |
+| A15 | A-ports | `std/hash.qma`（55 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/hash.qma --target elf -lib -o build/stdelf/hash.bin` | std/hash.qma:L1-55；docs/03-stdlib.md:L30；1 个调用方 import（tests/t76_codec.qma） | — | S | ⬜ |
+| A16 | A-ports | `std/hex.qma`（111 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/hex.qma --target elf -lib -o build/stdelf/hex.bin` | std/hex.qma:L1-111；docs/03-stdlib.md:L31；17 个调用方 import（tests/selfhost/s45_aesmain.qma） | — | S | ⬜ |
+| A17 | A-ports | `std/http.qma`（1169 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/http.qma --target elf -lib -o build/stdelf/http.bin` | std/http.qma:L1-1169；docs/03-stdlib.md:L32；5 个调用方 import（examples/http_demo.qma） | PRE-A | L | ⬜ |
+| A18 | A-ports | `std/http_chunk.qma`（173 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/http_chunk.qma --target elf -lib -o build/stdelf/http_chunk.bin` | std/http_chunk.qma:L1-173；docs/03-stdlib.md:L33；1 个调用方 import（tests/t158_chunk.qma） | — | S | ⬜ |
+| A19 | A-ports | `std/httpc.qma`（449 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/httpc.qma --target elf -lib -o build/stdelf/httpc.bin` | std/httpc.qma:L1-449；docs/03-stdlib.md:L34；2 个调用方 import（tests/t168_httpc_bulk.qma） | — | M | ⬜ |
+| A20 | A-ports | `std/httpc_net.qma`（542 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/httpc_net.qma --target elf -lib -o build/stdelf/httpc_net.bin` | std/httpc_net.qma:L1-542；docs/03-stdlib.md:L35；2 个调用方 import（tests/t168_httpc_bulk.qma） | PRE-A | M | ⬜ |
+| A21 | A-ports | `std/httpdate.qma`（257 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/httpdate.qma --target elf -lib -o build/stdelf/httpdate.bin` | std/httpdate.qma:L1-257；docs/03-stdlib.md:L36；1 个调用方 import（tests/t112_httpdate.qma） | — | M | ⬜ |
+| A22 | A-ports | `std/json.qma`（1176 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/json.qma --target elf -lib -o build/stdelf/json.bin` | std/json.qma:L1-1176；docs/03-stdlib.md:L37；2 个调用方 import（tests/selfhost/s90_str_escapes.qma） | — | L | ⬜ |
+| A23 | A-ports | `std/kv.qma`（334 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/kv.qma --target elf -lib -o build/stdelf/kv.bin` | std/kv.qma:L1-334；docs/03-stdlib.md:L38；2 个调用方 import（tests/kv_fixture.qma） | PRE-A | M | ⬜ |
+| A24 | A-ports | `std/log.qma`（347 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/log.qma --target elf -lib -o build/stdelf/log.bin` | std/log.qma:L1-347；docs/03-stdlib.md:L39；6 个调用方 import（tests/log_streams.qma） | — | M | ⬜ |
+| A25 | A-ports | `std/logfile.qma`（312 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/logfile.qma --target elf -lib -o build/stdelf/logfile.bin` | std/logfile.qma:L1-312；docs/03-stdlib.md:L40；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ⬜ |
+| A26 | A-ports | `std/lru.qma`（291 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/lru.qma --target elf -lib -o build/stdelf/lru.bin` | std/lru.qma:L1-291；docs/03-stdlib.md:L41；1 个调用方 import（tests/t78_lru.qma） | — | M | ⬜ |
+| A27 | A-ports | `std/math.qma`（825 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/math.qma --target elf -lib -o build/stdelf/math.bin` | std/math.qma:L1-825；docs/03-stdlib.md:L42；2 个调用方 import（tests/t64_math.qma） | — | L | ⬜ |
+| A28 | A-ports | `std/md5.qma`（301 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/md5.qma --target elf -lib -o build/stdelf/md5.bin` | std/md5.qma:L1-301；docs/03-stdlib.md:L43；1 个调用方 import（tests/t80_md5.qma） | — | M | ⬜ |
+| A29 | A-ports | `std/mem.qma`（439 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mem.qma --target elf -lib -o build/stdelf/mem.bin` | std/mem.qma:L1-439；docs/03-stdlib.md:L44；3 个调用方 import（tests/t143_parshard.qma） | — | M | ⬜ |
+| A30 | A-ports | `std/mime.qma`（215 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mime.qma --target elf -lib -o build/stdelf/mime.bin` | std/mime.qma:L1-215；docs/03-stdlib.md:L45；1 个调用方 import（tests/t106_weblib.qma） | — | M | ⬜ |
+| A31 | A-ports | `std/multipart.qma`（172 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/multipart.qma --target elf -lib -o build/stdelf/multipart.bin` | std/multipart.qma:L1-172；docs/03-stdlib.md:L46；1 个调用方 import（tests/t111_multipart.qma） | — | S | ⬜ |
+| A32 | A-ports | `std/net.qma`（283 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net.qma --target elf -lib -o build/stdelf/net.bin` | std/net.qma:L1-283；docs/03-stdlib.md:L47；16 个调用方 import（examples/echo_concurrent.qma） | — | M | ⬜ |
+| A33 | A-ports | `std/net/addr.qma`（328 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/addr.qma --target elf -lib -o build/stdelf/net_addr.bin` | std/net/addr.qma:L1-328；docs/03-stdlib.md:L48；2 个调用方 import（tests/t140_net6.qma） | — | M | ⬜ |
+| A34 | A-ports | `std/net/core.qma`（319 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/core.qma --target elf -lib -o build/stdelf/net_core.bin` | std/net/core.qma:L1-319；docs/03-stdlib.md:L49；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
+| A35 | A-ports | `std/net/dns.qma`（410 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/dns.qma --target elf -lib -o build/stdelf/net_dns.bin` | std/net/dns.qma:L1-410；docs/03-stdlib.md:L50；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
+| A36 | A-ports | `std/net/reactor.qma`（387 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/reactor.qma --target elf -lib -o build/stdelf/net_reactor.bin` | std/net/reactor.qma:L1-387；docs/03-stdlib.md:L51；2 个调用方 import（examples/echo_reactor.qma） | PRE-A | M | ⬜ |
+| A37 | A-ports | `std/net/reactor_linux.qma`（263 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/reactor_linux.qma --target elf -lib -o build/stdelf/net_reactor_linux.bin` | std/net/reactor_linux.qma:L1-263；docs/03-stdlib.md:L52；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | M | ⬜ |
+| A38 | A-ports | `std/net/udp.qma`（53 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/udp.qma --target elf -lib -o build/stdelf/net_udp.bin` | std/net/udp.qma:L1-53；docs/03-stdlib.md:L53；2 个调用方 import（tests/t192_qlmc_udp_send.qma） | — | S | ⬜ |
+| A39 | A-ports | `std/net/udp6.qma`（60 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/net/udp6.qma --target elf -lib -o build/stdelf/net_udp6.bin` | std/net/udp6.qma:L1-60；docs/03-stdlib.md:L54；1 个调用方 import（tests/t173_udp6.qma） | — | S | ⬜ |
+| A40 | A-ports | `std/p256.qma`（680 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/p256.qma --target elf -lib -o build/stdelf/p256.bin` | std/p256.qma:L1-680；docs/03-stdlib.md:L55；1 个调用方 import（tests/t67_ecdsa.qma） | — | L | ⬜ |
+| A41 | A-ports | `std/p384.qma`（598 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/p384.qma --target elf -lib -o build/stdelf/p384.bin` | std/p384.qma:L1-598；docs/03-stdlib.md:L56；1 个调用方 import（tests/t160_p384.qma） | — | M | ⬜ |
+| A42 | A-ports | `std/park.qma`（69 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/park.qma --target elf -lib -o build/stdelf/park.bin` | std/park.qma:L1-69；docs/03-stdlib.md:L57；1 个调用方 import（tests/t170_wg_park.qma） | PRE-A | S | ⬜ |
+| A43 | A-ports | `std/park_linux.qma`（93 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/park_linux.qma --target elf -lib -o build/stdelf/park_linux.bin` | std/park_linux.qma:L1-93；docs/03-stdlib.md:L58；1 个调用方 import（tests/t172_park_linux.qma） | — | S | ⬜ |
+| A44 | A-ports | `std/path.qma`（156 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/path.qma --target elf -lib -o build/stdelf/path.bin` | std/path.qma:L1-156；docs/03-stdlib.md:L59；1 个调用方 import（tests/t114_path.qma） | — | S | ⬜ |
+| A45 | A-ports | `std/rand.qma`（75 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/rand.qma --target elf -lib -o build/stdelf/rand.bin` | std/rand.qma:L1-75；docs/03-stdlib.md:L60；3 个调用方 import（tests/t175_static_words.qma） | — | S | ⬜ |
+| A46 | A-ports | `std/rand_cs.qma`（51 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/rand_cs.qma --target elf -lib -o build/stdelf/rand_cs.bin` | std/rand_cs.qma:L1-51；docs/03-stdlib.md:L61；1 个调用方 import（tests/t175_rand_cs.qma） | PRE-A | S | ⬜ |
+| A47 | A-ports | `std/regex.qma`（721 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/regex.qma --target elf -lib -o build/stdelf/regex.bin` | std/regex.qma:L1-721；docs/03-stdlib.md:L62；1 个调用方 import（tests/t99_regex.qma） | — | L | ⬜ |
+| A48 | A-ports | `std/region.qma`（171 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/region.qma --target elf -lib -o build/stdelf/region.bin` | std/region.qma:L1-171；docs/03-stdlib.md:L63；1 个调用方 import（tests/selfhost/s105_arena_loop.qma） | — | S | ⬜ |
+| A49 | A-ports | `std/router.qma`（238 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/router.qma --target elf -lib -o build/stdelf/router.bin` | std/router.qma:L1-238；docs/03-stdlib.md:L64；2 个调用方 import（tests/t106_weblib.qma） | — | M | ⬜ |
+| A50 | A-ports | `std/rsa.qma`（401 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/rsa.qma --target elf -lib -o build/stdelf/rsa.bin` | std/rsa.qma:L1-401；docs/03-stdlib.md:L65；2 个调用方 import（tests/t71_rsa.qma） | — | M | ⬜ |
+| A51 | A-ports | `std/serialize.qma`（117 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/serialize.qma --target elf -lib -o build/stdelf/serialize.bin` | std/serialize.qma:L1-117；docs/03-stdlib.md:L66；无 tests/examples 调用方（qlmc_coverage BASELINE=72 覆盖编译） | — | S | ⬜ |
+| A52 | A-ports | `std/session.qma`（108 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/session.qma --target elf -lib -o build/stdelf/session.bin` | std/session.qma:L1-108；docs/03-stdlib.md:L67；1 个调用方 import（tests/t110_session.qma） | — | S | ⬜ |
+| A53 | A-ports | `std/set.qma`（176 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/set.qma --target elf -lib -o build/stdelf/set.bin` | std/set.qma:L1-176；docs/03-stdlib.md:L68；1 个调用方 import（tests/t74_set_deque.qma） | — | S | ⬜ |
+| A54 | A-ports | `std/sha1.qma`（176 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sha1.qma --target elf -lib -o build/stdelf/sha1.bin` | std/sha1.qma:L1-176；docs/03-stdlib.md:L69；2 个调用方 import（tests/t177_ws_sse.qma） | — | S | ⬜ |
+| A55 | A-ports | `std/sha256.qma`（751 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sha256.qma --target elf -lib -o build/stdelf/sha256.bin` | std/sha256.qma:L1-751；docs/03-stdlib.md:L70；1 个调用方 import（tests/t43_sha256.qma） | — | L | ⬜ |
+| A56 | A-ports | `std/sha512.qma`（426 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sha512.qma --target elf -lib -o build/stdelf/sha512.bin` | std/sha512.qma:L1-426；docs/03-stdlib.md:L71；1 个调用方 import（tests/t95_hash512.qma） | — | M | ⬜ |
+| A57 | A-ports | `std/sort.qma`（81 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sort.qma --target elf -lib -o build/stdelf/sort.bin` | std/sort.qma:L1-81；docs/03-stdlib.md:L72；1 个调用方 import（tests/t58_stdmin.qma） | — | S | ⬜ |
+| A58 | A-ports | `std/sse.qma`（265 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sse.qma --target elf -lib -o build/stdelf/sse.bin` | std/sse.qma:L1-265；docs/03-stdlib.md:L73；2 个调用方 import（examples/sse_demo.qma） | PRE-A | M | ⬜ |
+| A59 | A-ports | `std/staticfile.qma`（273 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/staticfile.qma --target elf -lib -o build/stdelf/staticfile.bin` | std/staticfile.qma:L1-273；docs/03-stdlib.md:L74；2 个调用方 import（tests/t107_staticfile.qma） | — | M | ⬜ |
+| A60 | A-ports | `std/str.qma`（579 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/str.qma --target elf -lib -o build/stdelf/str.bin` | std/str.qma:L1-579；docs/03-stdlib.md:L75；24 个调用方 import（examples/http_gzip.qma） | — | M | ⬜ |
+| A61 | A-ports | `std/sync.qma`（314 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/sync.qma --target elf -lib -o build/stdelf/sync.bin` | std/sync.qma:L1-314；docs/03-stdlib.md:L76；6 个调用方 import（tests/t121_syncmpmc.qma） | — | M | ⬜ |
+| A62 | A-ports | `std/time.qma`（16 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/time.qma --target elf -lib -o build/stdelf/time.bin` | std/time.qma:L1-16；docs/03-stdlib.md:L77；1 个调用方 import（tests/t70_times.qma） | — | S | ⬜ |
+| A63 | A-ports | `std/timer.qma`（264 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/timer.qma --target elf -lib -o build/stdelf/timer.bin` | std/timer.qma:L1-264；docs/03-stdlib.md:L78；2 个调用方 import（tests/t132_timer.qma） | — | M | ⬜ |
+| A64 | A-ports | `std/tls13.qma`（356 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/tls13.qma --target elf -lib -o build/stdelf/tls13.bin` | std/tls13.qma:L1-356；docs/03-stdlib.md:L79；4 个调用方 import（examples/https_get.qma） | — | M | ⬜ |
+| A65 | A-ports | `std/tls_client.qma`（506 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/tls_client.qma --target elf -lib -o build/stdelf/tls_client.bin` | std/tls_client.qma:L1-506；docs/03-stdlib.md:L80；4 个调用方 import（examples/https_get.qma） | — | M | ⬜ |
+| A66 | A-ports | `std/tls_net.qma`（193 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/tls_net.qma --target elf -lib -o build/stdelf/tls_net.bin` | std/tls_net.qma:L1-193；docs/03-stdlib.md:L81；3 个调用方 import（examples/https_get.qma） | PRE-A | S | ⬜ |
+| A67 | A-ports | `std/ucore.qma`（663 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/ucore.qma --target elf -lib -o build/stdelf/ucore.bin` | std/ucore.qma:L1-663；docs/03-stdlib.md:L82；1 个调用方 import（tests/t200_ucore.qma） | — | L | ⬜ |
+| A68 | A-ports | `std/url.qma`（501 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/url.qma --target elf -lib -o build/stdelf/url.bin` | std/url.qma:L1-501；docs/03-stdlib.md:L83；1 个调用方 import（tests/t45_url.qma） | — | M | ⬜ |
+| A69 | A-ports | `std/utf8.qma`（214 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/utf8.qma --target elf -lib -o build/stdelf/utf8.bin` | std/utf8.qma:L1-214；docs/03-stdlib.md:L84；1 个调用方 import（tests/t75_utf8.qma） | — | M | ⬜ |
+| A70 | A-ports | `std/uuid.qma`（120 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/uuid.qma --target elf -lib -o build/stdelf/uuid.bin` | std/uuid.qma:L1-120；docs/03-stdlib.md:L85；1 个调用方 import（tests/t115_uuid.qma） | — | S | ⬜ |
+| A71 | A-ports | `std/ws.qma`（605 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/ws.qma --target elf -lib -o build/stdelf/ws.bin` | std/ws.qma:L1-605；docs/03-stdlib.md:L86；2 个调用方 import（examples/ws_demo.qma） | PRE-A | L | ⬜ |
+| A72 | A-ports | `std/x25519.qma`（410 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/x25519.qma --target elf -lib -o build/stdelf/x25519.bin` | std/x25519.qma:L1-410；docs/03-stdlib.md:L87；1 个调用方 import（tests/t65_x25519.qma） | — | M | ⬜ |
+| A73 | A-ports | `std/x509.qma`（1009 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/x509.qma --target elf -lib -o build/stdelf/x509.bin` | std/x509.qma:L1-1009；docs/03-stdlib.md:L88；4 个调用方 import（examples/https_get.qma） | — | L | ⬜ |
+| A74 | A-ports | `std/x509roots.qma`（128 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/x509roots.qma --target elf -lib -o build/stdelf/x509roots.bin` | std/x509roots.qma:L1-128；docs/03-stdlib.md:L89；1 个调用方 import（tests/t159_roots.qma） | — | S | ⬜ |
+
+## 4. B-diff（200 项：147 直接 + 53 前置）
+
+### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判；`check_cases` 目前只覆盖 selfhost）
+
+| 覆盖状态 | 数量 | 判定依据 | 处置 |
+|---|---:|---|---|
+| 已注册（`CASES`） | 31 | `tests/qlmc_test.py` 的 `CASES` 精确命中 | 移出待办（已过时，§9） |
+| 已有夹具未注册 | 147 | 有 `tests/*.qma`，但不在 `CASES`；含零引用 29 个 | 本清单 B 项（直接） |
+| 无夹具 | 0 | B-diff 的对象就是夹具 | — |
+| 需平台 | 53 | 网络/线程/文件/时钟/`@ffi`/`syscall` 标记 | 本清单 B 项（前置 PRE-B） |
+| **合计** | **231** | | |
+
+> 反查命令：`python3 tools/dev/check_cases.py -v` 只覆盖 `tests/selfhost/`（`FIXTURE_DIR`），**根 `tests/*.qma` 它看不到**；B-diff 的注册状态由本脚本的 `enum_diff()`（或 `tools/dev/diff_sweep.py --dir tests --list`）核对。P0 修法第 6 条要求把这条覆盖缺口一并收掉。
+
+### 4.2 任务表
+
+判据统一为四格差分：`python3 tools/dev/diff_sweep.py tests/<name>.qma --qlmc build/qlmc.exe`；网络/超时类加 `--timeout 60`。
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| B001 | B-diff | `tests/array_bounds.qma`（6 行） | `python3 tools/dev/diff_sweep.py tests/array_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1032（stage-0 build） 等 2 处 | — | S | ⬜ |
+| B002 | B-diff | `tests/chan_close_fail.qma`（9 行） | `python3 tools/dev/diff_sweep.py tests/chan_close_fail.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1276（列表/循环引用） 等 3 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B003 | B-diff | `tests/chan_double_close.qma`（9 行） | `python3 tools/dev/diff_sweep.py tests/chan_double_close.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1277（列表/循环引用） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B004 | B-diff | `tests/dbg.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/dbg.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） | — | S | ⬜ |
+| B005 | B-diff | `tests/dbg2.qma`（10 行） | `python3 tools/dev/diff_sweep.py tests/dbg2.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B006 | B-diff | `tests/divmod.qma`（14 行） | `python3 tools/dev/diff_sweep.py tests/divmod.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处 | — | S | ⬜ |
+| B007 | B-diff | `tests/extern_decl.qma`（11 行） | `python3 tools/dev/diff_sweep.py tests/extern_decl.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L313（sh）；平台标记：@ffi/extern | PRE-B | S | ⬜ |
+| B008 | B-diff | `tests/kv_fixture.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/kv_fixture.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B009 | B-diff | `tests/log_streams.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/log_streams.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L967（stage-0 build） | — | S | ⬜ |
+| B010 | B-diff | `tests/map_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/map_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L233（sh） 等 2 处 | — | S | ⬜ |
+| B011 | B-diff | `tests/net_connect_linux.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/net_connect_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L367（sh）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B012 | B-diff | `tests/net_echo_linux.qma`（27 行） | `python3 tools/dev/diff_sweep.py tests/net_echo_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L339（sh）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B013 | B-diff | `tests/s_lcg_branch_sound.qma`（109 行） | `python3 tools/dev/diff_sweep.py tests/s_lcg_branch_sound.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B014 | B-diff | `tests/s_tail_ret0.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/s_tail_ret0.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B015 | B-diff | `tests/selftest.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/selftest.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B016 | B-diff | `tests/slice_bounds.qma`（8 行） | `python3 tools/dev/diff_sweep.py tests/slice_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L223（sh） | — | S | ⬜ |
+| B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处 | — | S | ⬜ |
+| B018 | B-diff | `tests/t1.qma`（4 行） | `python3 tools/dev/diff_sweep.py tests/t1.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） 等 3 处 | — | S | ⬜ |
+| B019 | B-diff | `tests/t10.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t10.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2240（case_selfcheck，仅 stage-0） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B020 | B-diff | `tests/t100_interp.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t100_interp.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2017（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B021 | B-diff | `tests/t101_bounds.qma`（132 行） | `python3 tools/dev/diff_sweep.py tests/t101_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2019（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B022 | B-diff | `tests/t102_generic_impl.qma`（127 行） | `python3 tools/dev/diff_sweep.py tests/t102_generic_impl.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2021（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B023 | B-diff | `tests/t103_generic_enum.qma`（134 行） | `python3 tools/dev/diff_sweep.py tests/t103_generic_enum.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2023（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B024 | B-diff | `tests/t104_generic_enum_impl.qma`（100 行） | `python3 tools/dev/diff_sweep.py tests/t104_generic_enum_impl.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2025（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B025 | B-diff | `tests/t105_strorder.qma`（102 行） | `python3 tools/dev/diff_sweep.py tests/t105_strorder.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2027（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B026 | B-diff | `tests/t106_weblib.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t106_weblib.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2029（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B027 | B-diff | `tests/t107_staticfile.qma`（75 行） | `python3 tools/dev/diff_sweep.py tests/t107_staticfile.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2031（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B028 | B-diff | `tests/t108_staticserve.qma`（75 行） | `python3 tools/dev/diff_sweep.py tests/t108_staticserve.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2033（case_selfcheck，仅 stage-0）；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B029 | B-diff | `tests/t109_cookie.qma`（58 行） | `python3 tools/dev/diff_sweep.py tests/t109_cookie.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2035（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B030 | B-diff | `tests/t11.qma`（50 行） | `python3 tools/dev/diff_sweep.py tests/t11.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 5 处 | — | S | ⬜ |
+| B031 | B-diff | `tests/t110_session.qma`（66 行） | `python3 tools/dev/diff_sweep.py tests/t110_session.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2049（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B032 | B-diff | `tests/t111_multipart.qma`（67 行） | `python3 tools/dev/diff_sweep.py tests/t111_multipart.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2051（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B033 | B-diff | `tests/t112_httpdate.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t112_httpdate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2053（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B034 | B-diff | `tests/t113_csv.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t113_csv.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2055（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B035 | B-diff | `tests/t114_path.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t114_path.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2057（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B036 | B-diff | `tests/t115_derive.qma`（143 行） | `python3 tools/dev/diff_sweep.py tests/t115_derive.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2037（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B037 | B-diff | `tests/t115_uuid.qma`（66 行） | `python3 tools/dev/diff_sweep.py tests/t115_uuid.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2074（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B038 | B-diff | `tests/t116_iface_multi.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t116_iface_multi.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1816（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
+| B039 | B-diff | `tests/t116_ownview.qma`（91 行） | `python3 tools/dev/diff_sweep.py tests/t116_ownview.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2076（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B040 | B-diff | `tests/t117_simdintdot.qma`（149 行） | `python3 tools/dev/diff_sweep.py tests/t117_simdintdot.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2014（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B041 | B-diff | `tests/t118_iface_own.qma`（105 行） | `python3 tools/dev/diff_sweep.py tests/t118_iface_own.qma --qlmc build/qlmc.exe` | tests/a64_iface_test.py:L55（列表/循环引用） | — | S | ⬜ |
+| B042 | B-diff | `tests/t119_doc.qma`（37 行） | `python3 tools/dev/diff_sweep.py tests/t119_doc.qma --qlmc build/qlmc.exe` | tests/doc_test.py:L137（引用） 等 6 处 | — | S | ⬜ |
+| B043 | B-diff | `tests/t119_drop.qma`（317 行） | `python3 tools/dev/diff_sweep.py tests/t119_drop.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1873（case_selfcheck，仅 stage-0） 等 2 处 | — | M | ⬜ |
+| B044 | B-diff | `tests/t12.qma`（118 行） | `python3 tools/dev/diff_sweep.py tests/t12.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1247（列表/循环引用） 等 2 处 | — | S | ⬜ |
+| B045 | B-diff | `tests/t120_ffi.qma`（97 行） | `python3 tools/dev/diff_sweep.py tests/t120_ffi.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1380（stage-0 build） 等 2 处；平台标记：@ffi/extern+时钟/定时器 | PRE-B | S | ⬜ |
+| B046 | B-diff | `tests/t121_syncmpmc.qma`（132 行） | `python3 tools/dev/diff_sweep.py tests/t121_syncmpmc.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1820（case_selfcheck，仅 stage-0）；平台标记：线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B047 | B-diff | `tests/t122_syncport.qma`（51 行） | `python3 tools/dev/diff_sweep.py tests/t122_syncport.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1824（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B048 | B-diff | `tests/t123_derive_enum.qma`（131 行） | `python3 tools/dev/diff_sweep.py tests/t123_derive_enum.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2043（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B049 | B-diff | `tests/t124_macro.qma`（99 行） | `python3 tools/dev/diff_sweep.py tests/t124_macro.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2045（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B050 | B-diff | `tests/t125_refl_dyn.qma`（57 行） | `python3 tools/dev/diff_sweep.py tests/t125_refl_dyn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2047（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B051 | B-diff | `tests/t126_closure.qma`（118 行） | `python3 tools/dev/diff_sweep.py tests/t126_closure.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1871（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B052 | B-diff | `tests/t127_kv.qma`（102 行） | `python3 tools/dev/diff_sweep.py tests/t127_kv.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2117（case_selfcheck，仅 stage-0） 等 2 处；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B053 | B-diff | `tests/t128_mainret.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t128_mainret.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2118（stage-0 case_output） | — | S | ⬜ |
+| B054 | B-diff | `tests/t13.qma`（114 行） | `python3 tools/dev/diff_sweep.py tests/t13.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B055 | B-diff | `tests/t130_router_dispatch.qma`（148 行） | `python3 tools/dev/diff_sweep.py tests/t130_router_dispatch.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B056 | B-diff | `tests/t131_log.qma`（198 行） | `python3 tools/dev/diff_sweep.py tests/t131_log.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2123（case_selfcheck，仅 stage-0）；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B057 | B-diff | `tests/t132_timer.qma`（109 行） | `python3 tools/dev/diff_sweep.py tests/t132_timer.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1857（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B058 | B-diff | `tests/t13_spawn.qma`（56 行） | `python3 tools/dev/diff_sweep.py tests/t13_spawn.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1005（引用） 等 6 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B059 | B-diff | `tests/t14.qma`（80 行） | `python3 tools/dev/diff_sweep.py tests/t14.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B060 | B-diff | `tests/t140_net6.qma`（123 行） | `python3 tools/dev/diff_sweep.py tests/t140_net6.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B061 | B-diff | `tests/t141_vecindex.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t141_vecindex.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1859（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B062 | B-diff | `tests/t142_exitcode.qma`（23 行） | `python3 tools/dev/diff_sweep.py tests/t142_exitcode.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1204（stage-0 build） | — | S | ⬜ |
+| B063 | B-diff | `tests/t143_parshard.qma`（116 行） | `python3 tools/dev/diff_sweep.py tests/t143_parshard.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1861（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B064 | B-diff | `tests/t144_licm_bytes.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t144_licm_bytes.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2060（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B065 | B-diff | `tests/t145_licm_multiedge.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t145_licm_multiedge.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2062（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B066 | B-diff | `tests/t146_const_div.qma`（65 行） | `python3 tools/dev/diff_sweep.py tests/t146_const_div.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2064（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B067 | B-diff | `tests/t147_itoa_magic.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t147_itoa_magic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2066（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B068 | B-diff | `tests/t148_f64_xmm.qma`（95 行） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2068（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B069 | B-diff | `tests/t149_store_back.qma`（124 行） | `python3 tools/dev/diff_sweep.py tests/t149_store_back.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2070（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B070 | B-diff | `tests/t150_flag_loop.qma`（104 行） | `python3 tools/dev/diff_sweep.py tests/t150_flag_loop.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2072（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B071 | B-diff | `tests/t151_interp_arith.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t151_interp_arith.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B072 | B-diff | `tests/t152_interp_control.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t152_interp_control.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B073 | B-diff | `tests/t153_interp_fn.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t153_interp_fn.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B074 | B-diff | `tests/t154_interp_vec.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t154_interp_vec.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B075 | B-diff | `tests/t155_interp_struct.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t155_interp_struct.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B076 | B-diff | `tests/t156_interp_enum.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t156_interp_enum.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B077 | B-diff | `tests/t157_interp_closure.qma`（47 行） | `python3 tools/dev/diff_sweep.py tests/t157_interp_closure.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B078 | B-diff | `tests/t158_chunk.qma`（129 行） | `python3 tools/dev/diff_sweep.py tests/t158_chunk.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2079（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B079 | B-diff | `tests/t159_roots.qma`（104 行） | `python3 tools/dev/diff_sweep.py tests/t159_roots.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2081（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B080 | B-diff | `tests/t15_chan.qma`（43 行） | `python3 tools/dev/diff_sweep.py tests/t15_chan.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2254（stage-0 case_output） 等 3 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B081 | B-diff | `tests/t160_p384.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t160_p384.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2083（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B082 | B-diff | `tests/t161_p384chain.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t161_p384chain.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2084（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B083 | B-diff | `tests/t163_recvbatch.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t163_recvbatch.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L793（case_selfcheck_to，仅 stage-0） 等 2 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B084 | B-diff | `tests/t164_sendall.qma`（65 行） | `python3 tools/dev/diff_sweep.py tests/t164_sendall.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L794（case_selfcheck_to，仅 stage-0） 等 2 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B085 | B-diff | `tests/t165_recvtimeout.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t165_recvtimeout.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L795（case_selfcheck_to，仅 stage-0） 等 2 处；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B086 | B-diff | `tests/t166_recvbulk.qma`（113 行） | `python3 tools/dev/diff_sweep.py tests/t166_recvbulk.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L796（case_selfcheck_to，仅 stage-0） 等 2 处；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B087 | B-diff | `tests/t168_httpc_bulk.qma`（212 行） | `python3 tools/dev/diff_sweep.py tests/t168_httpc_bulk.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2008（case_selfcheck_to，仅 stage-0）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | M | ⬜ |
+| B088 | B-diff | `tests/t169_spin_wait.qma`（108 行） | `python3 tools/dev/diff_sweep.py tests/t169_spin_wait.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L801（case_selfcheck_to，仅 stage-0）；平台标记：线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B089 | B-diff | `tests/t16_arrays.qma`（31 行） | `python3 tools/dev/diff_sweep.py tests/t16_arrays.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1722（stage-0 case_output） 等 3 处 | — | S | ⬜ |
+| B090 | B-diff | `tests/t170_wg_park.qma`（115 行） | `python3 tools/dev/diff_sweep.py tests/t170_wg_park.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L805（case_selfcheck_to，仅 stage-0）；平台标记：线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B091 | B-diff | `tests/t171_syscall.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t171_syscall.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L116（sh） 等 4 处；平台标记：syscall | PRE-B | S | ⬜ |
+| B092 | B-diff | `tests/t172_park_linux.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t172_park_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L128（sh）；平台标记：线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B093 | B-diff | `tests/t173_udp6.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t173_udp6.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2134（case_selfcheck_to，仅 stage-0）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B094 | B-diff | `tests/t174_peer_ip.qma`（177 行） | `python3 tools/dev/diff_sweep.py tests/t174_peer_ip.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2141（case_selfcheck_to，仅 stage-0）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B095 | B-diff | `tests/t175_rand_cs.qma`（32 行） | `python3 tools/dev/diff_sweep.py tests/t175_rand_cs.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1841（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B096 | B-diff | `tests/t175_static_words.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t175_static_words.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2147（case_selfcheck_to，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B097 | B-diff | `tests/t176_slot0_share.qma`（63 行） | `python3 tools/dev/diff_sweep.py tests/t176_slot0_share.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2154（case_selfcheck_to，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B098 | B-diff | `tests/t176_tls_policy.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t176_tls_policy.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1844（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B099 | B-diff | `tests/t177_tls_cv_gate.qma`（131 行） | `python3 tools/dev/diff_sweep.py tests/t177_tls_cv_gate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1845（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B100 | B-diff | `tests/t177_ws_sse.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t177_ws_sse.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2159（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B101 | B-diff | `tests/t178_phi_copy.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t178_phi_copy.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2164（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B102 | B-diff | `tests/t179_arg_types.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t179_arg_types.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2168（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B103 | B-diff | `tests/t17_result.qma`（61 行） | `python3 tools/dev/diff_sweep.py tests/t17_result.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2258（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
+| B104 | B-diff | `tests/t180_qlmc_builtins.qma`（83 行） | `python3 tools/dev/diff_sweep.py tests/t180_qlmc_builtins.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2179（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B105 | B-diff | `tests/t181_qlmc_lib.qma`（57 行） | `python3 tools/dev/diff_sweep.py tests/t181_qlmc_lib.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2180（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B106 | B-diff | `tests/t182_qlmc_memdiff.qma`（67 行） | `python3 tools/dev/diff_sweep.py tests/t182_qlmc_memdiff.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2182（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B107 | B-diff | `tests/t183_qlmc_vecpop.qma`（68 行） | `python3 tools/dev/diff_sweep.py tests/t183_qlmc_vecpop.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2184（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B108 | B-diff | `tests/t184_qlmc_strptr.qma`（54 行） | `python3 tools/dev/diff_sweep.py tests/t184_qlmc_strptr.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2186（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B109 | B-diff | `tests/t185_qlmc_winsock.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t185_qlmc_winsock.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2188（case_selfcheck_to，仅 stage-0）；平台标记：@ffi/extern | PRE-B | S | ⬜ |
+| B110 | B-diff | `tests/t186_qlmc_tcp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t186_qlmc_tcp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L396（引用）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B111 | B-diff | `tests/t187_qlmc_peer.qma`（35 行） | `python3 tools/dev/diff_sweep.py tests/t187_qlmc_peer.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B112 | B-diff | `tests/t188_qlmc_udp.qma`（31 行） | `python3 tools/dev/diff_sweep.py tests/t188_qlmc_udp.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B113 | B-diff | `tests/t189_qlmc_time.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t189_qlmc_time.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2214（case_selfcheck_to，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B114 | B-diff | `tests/t190_qlmc_intcall.qma`（43 行） | `python3 tools/dev/diff_sweep.py tests/t190_qlmc_intcall.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2216（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B115 | B-diff | `tests/t191_qlmc_fileio.qma`（31 行） | `python3 tools/dev/diff_sweep.py tests/t191_qlmc_fileio.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2218（case_selfcheck_to，仅 stage-0）；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B116 | B-diff | `tests/t192_qlmc_udp_send.qma`（39 行） | `python3 tools/dev/diff_sweep.py tests/t192_qlmc_udp_send.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B117 | B-diff | `tests/t193_qlmc_udp6_send.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/t193_qlmc_udp6_send.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B118 | B-diff | `tests/t198_qlmc_tcp_connect.qma`（106 行） | `python3 tools/dev/diff_sweep.py tests/t198_qlmc_tcp_connect.qma --qlmc build/qlmc.exe --timeout 60` | tests/tcp_connect_e2e_test.py:L20（引用）；平台标记：网络/socket | PRE-B | S | ⬜ |
+| B119 | B-diff | `tests/t19_option.qma`（46 行） | `python3 tools/dev/diff_sweep.py tests/t19_option.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2259（case_selfcheck，仅 stage-0） 等 4 处 | — | S | ⬜ |
+| B120 | B-diff | `tests/t2.qma`（8 行） | `python3 tools/dev/diff_sweep.py tests/t2.qma --qlmc build/qlmc.exe` | tests/qla_test.py:L84（引用） | — | S | ⬜ |
+| B121 | B-diff | `tests/t200_qlmc_args.qma`（23 行） | `python3 tools/dev/diff_sweep.py tests/t200_qlmc_args.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B122 | B-diff | `tests/t200_ucore.qma`（530 行） | `python3 tools/dev/diff_sweep.py tests/t200_ucore.qma --qlmc build/qlmc.exe --timeout 60` | 无任何门禁引用（全仓 grep 零命中）；平台标记：时钟/定时器 | PRE-B | M | ⬜ |
+| B123 | B-diff | `tests/t20_result_generic.qma`（93 行） | `python3 tools/dev/diff_sweep.py tests/t20_result_generic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2260（case_selfcheck，仅 stage-0） 等 6 处 | — | S | ⬜ |
+| B124 | B-diff | `tests/t21_slice.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t21_slice.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2261（case_selfcheck，仅 stage-0） 等 6 处 | — | S | ⬜ |
+| B125 | B-diff | `tests/t22_map.qma`（165 行） | `python3 tools/dev/diff_sweep.py tests/t22_map.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2262（case_selfcheck，仅 stage-0） 等 8 处 | — | S | ⬜ |
+| B126 | B-diff | `tests/t23_float.qma`（31 行） | `python3 tools/dev/diff_sweep.py tests/t23_float.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2263（case_selfcheck，仅 stage-0） 等 6 处 | — | S | ⬜ |
+| B127 | B-diff | `tests/t24_join_method.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t24_join_method.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2264（case_selfcheck，仅 stage-0） 等 6 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B128 | B-diff | `tests/t25_chan_close.qma`（58 行） | `python3 tools/dev/diff_sweep.py tests/t25_chan_close.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2255（case_selfcheck，仅 stage-0） 等 6 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B129 | B-diff | `tests/t26_select.qma`（57 行） | `python3 tools/dev/diff_sweep.py tests/t26_select.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2256（case_selfcheck，仅 stage-0） 等 6 处；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B130 | B-diff | `tests/t28_toint.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t28_toint.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1727（case_selfcheck，仅 stage-0） 等 7 处 | — | S | ⬜ |
+| B131 | B-diff | `tests/t29_args.qma`（18 行） | `python3 tools/dev/diff_sweep.py tests/t29_args.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1732（stage-0 build） 等 3 处 | — | S | ⬜ |
+| B132 | B-diff | `tests/t3.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/t3.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B133 | B-diff | `tests/t30_io.qma`（28 行） | `python3 tools/dev/diff_sweep.py tests/t30_io.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1766（stage-0 build）；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B134 | B-diff | `tests/t31_logic.qma`（56 行） | `python3 tools/dev/diff_sweep.py tests/t31_logic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1785（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B135 | B-diff | `tests/t32_bits.qma`（54 行） | `python3 tools/dev/diff_sweep.py tests/t32_bits.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1788（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B136 | B-diff | `tests/t33_subslice.qma`（67 行） | `python3 tools/dev/diff_sweep.py tests/t33_subslice.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1789（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B137 | B-diff | `tests/t35_iter.qma`（66 行） | `python3 tools/dev/diff_sweep.py tests/t35_iter.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1793（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B138 | B-diff | `tests/t36_arrparam.qma`（54 行） | `python3 tools/dev/diff_sweep.py tests/t36_arrparam.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1794（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B139 | B-diff | `tests/t37_vecagg.qma`（67 行） | `python3 tools/dev/diff_sweep.py tests/t37_vecagg.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1795（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B140 | B-diff | `tests/t38_callr.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t38_callr.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1798（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B141 | B-diff | `tests/t41_mem_lib.qma`（84 行） | `python3 tools/dev/diff_sweep.py tests/t41_mem_lib.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B142 | B-diff | `tests/t42_crypto.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t42_crypto.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B143 | B-diff | `tests/t43_sha256.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t43_sha256.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1801（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B144 | B-diff | `tests/t45_url.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t45_url.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1803（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B145 | B-diff | `tests/t47_gzip.qma`（56 行） | `python3 tools/dev/diff_sweep.py tests/t47_gzip.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1805（case_selfcheck，仅 stage-0） 等 2 处；平台标记：文件 I/O | PRE-B | S | ⬜ |
+| B146 | B-diff | `tests/t48_aes.qma`（125 行） | `python3 tools/dev/diff_sweep.py tests/t48_aes.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1806（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B147 | B-diff | `tests/t5.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/t5.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B148 | B-diff | `tests/t50_simd.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t50_simd.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1810（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B149 | B-diff | `tests/t51_rc.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t51_rc.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1811（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B150 | B-diff | `tests/t52_iface.qma`（47 行） | `python3 tools/dev/diff_sweep.py tests/t52_iface.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1812（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B151 | B-diff | `tests/t53_regress.qma`（93 行） | `python3 tools/dev/diff_sweep.py tests/t53_regress.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1813（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B152 | B-diff | `tests/t54_iface_dyn.qma`（105 行） | `python3 tools/dev/diff_sweep.py tests/t54_iface_dyn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1814（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B153 | B-diff | `tests/t55_sync.qma`（120 行） | `python3 tools/dev/diff_sweep.py tests/t55_sync.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1818（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
+| B154 | B-diff | `tests/t56_generic.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t56_generic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1825（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B155 | B-diff | `tests/t57_vecnest.qma`（58 行） | `python3 tools/dev/diff_sweep.py tests/t57_vecnest.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1826（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B156 | B-diff | `tests/t58_stdmin.qma`（88 行） | `python3 tools/dev/diff_sweep.py tests/t58_stdmin.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1827（case_selfcheck，仅 stage-0）；平台标记：文件 I/O+时钟/定时器 | PRE-B | S | ⬜ |
+| B157 | B-diff | `tests/t59_simdf64.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t59_simdf64.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1828（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B158 | B-diff | `tests/t6.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/t6.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B159 | B-diff | `tests/t61_udp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t61_udp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1830（case_selfcheck，仅 stage-0）；平台标记：网络/socket+时钟/定时器 | PRE-B | S | ⬜ |
+| B160 | B-diff | `tests/t62_pool_log.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/t62_pool_log.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1831（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B161 | B-diff | `tests/t63_inflate.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t63_inflate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1832（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B162 | B-diff | `tests/t64_math.qma`（85 行） | `python3 tools/dev/diff_sweep.py tests/t64_math.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1833（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
+| B163 | B-diff | `tests/t65_x25519.qma`（71 行） | `python3 tools/dev/diff_sweep.py tests/t65_x25519.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1834（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B164 | B-diff | `tests/t66_tls13.qma`（151 行） | `python3 tools/dev/diff_sweep.py tests/t66_tls13.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1835（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B165 | B-diff | `tests/t67_ecdsa.qma`（63 行） | `python3 tools/dev/diff_sweep.py tests/t67_ecdsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1836（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B166 | B-diff | `tests/t68_x509.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t68_x509.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1837（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B167 | B-diff | `tests/t69_tls_client.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t69_tls_client.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1838（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B168 | B-diff | `tests/t7.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/t7.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B169 | B-diff | `tests/t70_times.qma`（19 行） | `python3 tools/dev/diff_sweep.py tests/t70_times.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1846（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B170 | B-diff | `tests/t71_rsa.qma`（38 行） | `python3 tools/dev/diff_sweep.py tests/t71_rsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1847（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B171 | B-diff | `tests/t72_rsa2048.qma`（12 行） | `python3 tools/dev/diff_sweep.py tests/t72_rsa2048.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1848（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B172 | B-diff | `tests/t73_ghash.qma`（32 行） | `python3 tools/dev/diff_sweep.py tests/t73_ghash.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1849（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B173 | B-diff | `tests/t74_set_deque.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t74_set_deque.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1850（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B174 | B-diff | `tests/t76_codec.qma`（79 行） | `python3 tools/dev/diff_sweep.py tests/t76_codec.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1852（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B175 | B-diff | `tests/t77_cli.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t77_cli.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1748（stage-0 build） | — | S | ⬜ |
+| B176 | B-diff | `tests/t78_lru.qma`（94 行） | `python3 tools/dev/diff_sweep.py tests/t78_lru.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1853（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B177 | B-diff | `tests/t79_sse.qma`（141 行） | `python3 tools/dev/diff_sweep.py tests/t79_sse.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1862（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B178 | B-diff | `tests/t8.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t8.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处 | — | S | ⬜ |
+| B179 | B-diff | `tests/t80_md5.qma`（28 行） | `python3 tools/dev/diff_sweep.py tests/t80_md5.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1863（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B180 | B-diff | `tests/t81_generic_infer.qma`（120 行） | `python3 tools/dev/diff_sweep.py tests/t81_generic_infer.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1864（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B181 | B-diff | `tests/t82_vecmap.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t82_vecmap.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1865（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B182 | B-diff | `tests/t83_resagg.qma`（106 行） | `python3 tools/dev/diff_sweep.py tests/t83_resagg.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1866（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B183 | B-diff | `tests/t84_structnest.qma`（79 行） | `python3 tools/dev/diff_sweep.py tests/t84_structnest.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1867（case_selfcheck，仅 stage-0）；平台标记：网络/socket+线程/通道 | PRE-B | S | ⬜ |
+| B184 | B-diff | `tests/t86_mapstruct.qma`（84 行） | `python3 tools/dev/diff_sweep.py tests/t86_mapstruct.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1869（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B185 | B-diff | `tests/t87_callrelax.qma`（81 行） | `python3 tools/dev/diff_sweep.py tests/t87_callrelax.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1870（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B186 | B-diff | `tests/t9.qma`（45 行） | `python3 tools/dev/diff_sweep.py tests/t9.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 5 处 | — | S | ⬜ |
+| B187 | B-diff | `tests/t90_mathfn.qma`（176 行） | `python3 tools/dev/diff_sweep.py tests/t90_mathfn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2002（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B188 | B-diff | `tests/t91_defer.qma`（256 行） | `python3 tools/dev/diff_sweep.py tests/t91_defer.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1872（case_selfcheck，仅 stage-0） 等 2 处 | — | M | ⬜ |
+| B189 | B-diff | `tests/t92_httpc.qma`（147 行） | `python3 tools/dev/diff_sweep.py tests/t92_httpc.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2004（case_selfcheck，仅 stage-0）；平台标记：网络/socket+线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
+| B190 | B-diff | `tests/t93_f64print.qma`（47 行） | `python3 tools/dev/diff_sweep.py tests/t93_f64print.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2003（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B191 | B-diff | `tests/t94_slice_narrow.qma`（91 行） | `python3 tools/dev/diff_sweep.py tests/t94_slice_narrow.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2009（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B192 | B-diff | `tests/t95_hash512.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t95_hash512.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2010（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B193 | B-diff | `tests/t96_simddot.qma`（97 行） | `python3 tools/dev/diff_sweep.py tests/t96_simddot.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2012（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
+| B194 | B-diff | `tests/t97_a64atomic.qma`（50 行） | `python3 tools/dev/diff_sweep.py tests/t97_a64atomic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1822（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B195 | B-diff | `tests/t97_blake2b.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t97_blake2b.qma --qlmc build/qlmc.exe` | 无任何门禁引用（全仓 grep 零命中） | — | S | ⬜ |
+| B196 | B-diff | `tests/t98_constfn.qma`（117 行） | `python3 tools/dev/diff_sweep.py tests/t98_constfn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2015（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B197 | B-diff | `tests/t99_generic_struct.qma`（103 行） | `python3 tools/dev/diff_sweep.py tests/t99_generic_struct.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2016（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B198 | B-diff | `tests/t99_regex.qma`（97 行） | `python3 tools/dev/diff_sweep.py tests/t99_regex.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2077（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B199 | B-diff | `tests/win_assert.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/win_assert.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1220（stage-0 build） | — | S | ⬜ |
+| B200 | B-diff | `tests/win_utf8.qma`（11 行） | `python3 tools/dev/diff_sweep.py tests/win_utf8.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1714（stage-0 case_output） | — | S | ⬜ |
+
+## 5. C-builtin（106 项：43 直接 + 63 前置）
+
+判据：先建 `tests/builtin/<name>.qma`，五格（合法边界 / 错误输入 / 大值 / 负数 / 空输入）都要有断言，再跑 diff_sweep 两侧逐字节比。纯标量/字符串/内存类可直接做；网络/文件/线程/SIMD/epoll 类等 PRE-B。
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| C001 | C-builtin | `_qlm_argc`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_argc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21865（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；无专用夹具 | — | S | ⬜ |
+| C002 | C-builtin | `_qlm_argv_at`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_argv_at.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21872（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；无专用夹具 | — | S | ⬜ |
+| C003 | C-builtin | `_qlm_interp_str`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_interp_str.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21862（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；无专用夹具 | — | S | ⬜ |
+| C004 | C-builtin | `aesenc`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22948（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C005 | C-builtin | `aesenclast`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenclast.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22951（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C006 | C-builtin | `args`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/args.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21879（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/selfhost/s52_rtelf.qma | — | S | ⬜ |
+| C007 | C-builtin | `atomic_add`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/atomic_add.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22448（_lower_builtin）；arity 表 L21661；夹具 tests/t55_sync.qma | — | S | ⬜ |
+| C008 | C-builtin | `atomic_cas`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/atomic_cas.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22460（_lower_builtin）；arity 表 L21666；夹具 tests/t122_syncport.qma | — | S | ⬜ |
+| C009 | C-builtin | `chr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/chr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22122（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C010 | C-builtin | `cores`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/cores.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22199（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/selfhost/s85_cores.qma | PRE-B | S | ⬜ |
+| C011 | C-builtin | `cpu_aes`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_aes.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22984（_lower_simd_extra）；arity 表 L21650；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C012 | C-builtin | `cpu_pclmul`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_pclmul.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22987（_lower_simd_extra）；arity 表 L21651；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C013 | C-builtin | `cstr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/cstr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22113（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C014 | C-builtin | `epoll_create1`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_create1.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27492（_lower_epoll_elf）；arity 表 L21673；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C015 | C-builtin | `epoll_ctl`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ctl.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27492（_lower_epoll_elf）；arity 表 L21678；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C016 | C-builtin | `epoll_ev_data`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_data.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27493（_lower_epoll_elf）；arity 表 L21674；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C017 | C-builtin | `epoll_ev_events`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_events.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27493（_lower_epoll_elf）；arity 表 L21674；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C018 | C-builtin | `epoll_wait`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_wait.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27492（_lower_epoll_elf）；arity 表 L21677；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C019 | C-builtin | `eprint`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/eprint.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21810（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C020 | C-builtin | `eventfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27494（_lower_epoll_elf）；arity 表 L21674；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C021 | C-builtin | `eventfd_post`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_post.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27494（_lower_epoll_elf）；arity 表 L21675；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C022 | C-builtin | `eventfd_read`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_read.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27494（_lower_epoll_elf）；arity 表 L21676；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C023 | C-builtin | `file_exists`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/file_exists.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22229（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s20_mem.qma | PRE-B | M | ⬜ |
+| C024 | C-builtin | `file_size`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/file_size.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22350（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s51_fs.qma | PRE-B | M | ⬜ |
+| C025 | C-builtin | `fs_mkdir`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/fs_mkdir.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22345（_lower_builtin）；arity 表 L21655；夹具 tests/selfhost/s51_fs.qma | PRE-B | M | ⬜ |
+| C026 | C-builtin | `fs_remove`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/fs_remove.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22345（_lower_builtin）；arity 表 L21656；夹具 tests/selfhost/s51_fs.qma | PRE-B | M | ⬜ |
+| C027 | C-builtin | `heap_limit_mb`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/heap_limit_mb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22623（_lower_builtin）；arity 表 L21653；夹具 tests/selfhost/s106_heapcfg.qma | — | S | ⬜ |
+| C028 | C-builtin | `heap_reserved_mb`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/heap_reserved_mb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22626（_lower_builtin）；arity 表 L21653；夹具 tests/selfhost/s106_heapcfg.qma | — | S | ⬜ |
+| C029 | C-builtin | `heap_set_limit_mb`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/heap_set_limit_mb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22629（_lower_builtin）；arity 表 L21659；夹具 tests/selfhost/s106_heapcfg.qma | — | S | ⬜ |
+| C030 | C-builtin | `heap_used`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/heap_used.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22617（_lower_builtin）；arity 表 L21653；夹具 tests/selfhost/s105_arena_loop.qma | — | S | ⬜ |
+| C031 | C-builtin | `heap_used_mb`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/heap_used_mb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22620（_lower_builtin）；arity 表 L21653；夹具 tests/selfhost/s106_heapcfg.qma | — | S | ⬜ |
+| C032 | C-builtin | `mem_alloc`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_alloc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21912（_lower_builtin）；arity 表 L21656；夹具 tests/selfhost/s106_heapcfg.qma | — | S | ⬜ |
+| C033 | C-builtin | `mem_chr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_chr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22658（_lower_builtin）；arity 表 L21666；夹具 tests/t181_qlmc_lib.qma | — | S | ⬜ |
+| C034 | C-builtin | `mem_cmp`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_cmp.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22100（_lower_builtin）；arity 表 L21666；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C035 | C-builtin | `mem_copy`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_copy.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21995（_lower_builtin）；arity 表 L21666；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C036 | C-builtin | `mem_diff`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_diff.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22634（_lower_builtin）；arity 表 L21666；夹具 tests/t182_qlmc_memdiff.qma | — | S | ⬜ |
+| C037 | C-builtin | `mem_free`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_free.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21920（_lower_builtin）；arity 表 L21661；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C038 | C-builtin | `mem_load32`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_load32.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22680（_lower_builtin）；arity 表 L21661；夹具 tests/t180_qlmc_builtins.qma | — | S | ⬜ |
+| C039 | C-builtin | `mem_load64`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_load64.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21923（_lower_builtin）；arity 表 L21661；夹具 tests/selfhost/s105_arena_loop.qma | — | S | ⬜ |
+| C040 | C-builtin | `mem_load8`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_load8.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21971（_lower_builtin）；arity 表 L21661；夹具 tests/selfhost/s105_arena_loop.qma | — | S | ⬜ |
+| C041 | C-builtin | `mem_load_acq`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_load_acq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22414（_lower_builtin）；arity 表 L21656；无专用夹具 | — | S | ⬜ |
+| C042 | C-builtin | `mem_move`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_move.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22081（_lower_builtin）；arity 表 L21666；夹具 tests/selfhost/s49_memmove.qma | — | S | ⬜ |
+| C043 | C-builtin | `mem_ptr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_ptr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22731（_lower_builtin）；arity 表 L21661；夹具 tests/selfhost/s49_memmove.qma | — | S | ⬜ |
+| C044 | C-builtin | `mem_store64`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_store64.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21943（_lower_builtin）；arity 表 L21667；夹具 tests/selfhost/s105_arena_loop.qma | — | S | ⬜ |
+| C045 | C-builtin | `mem_store8`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_store8.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21982（_lower_builtin）；arity 表 L21667；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C046 | C-builtin | `mem_store_rel`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_store_rel.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22421（_lower_builtin）；arity 表 L21662；夹具 tests/t122_syncport.qma | — | S | ⬜ |
+| C047 | C-builtin | `mem_str`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_str.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22283（_lower_builtin）；arity 表 L21662；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C048 | C-builtin | `mem_xchg`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_xchg.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22647（_lower_builtin）；arity 表 L21662；夹具 tests/t122_syncport.qma | — | S | ⬜ |
+| C049 | C-builtin | `mem_zero`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_zero.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22091（_lower_builtin）；arity 表 L21662；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C050 | C-builtin | `net_config`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/net_config.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22364（_lower_builtin）；arity 表 L21656；无专用夹具 | PRE-B | M | ⬜ |
+| C051 | C-builtin | `now_ns`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/now_ns.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22273（_lower_builtin）；arity 表 L21650；夹具 tests/selfhost/s20_mem.qma | PRE-B | S | ⬜ |
+| C052 | C-builtin | `pand`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pand.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22939（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C053 | C-builtin | `pclmulqdq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pclmulqdq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22954（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C054 | C-builtin | `por`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/por.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22942（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C055 | C-builtin | `pshufb`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pshufb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22945（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C056 | C-builtin | `pslldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pslldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22977（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C057 | C-builtin | `psllq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22974（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C058 | C-builtin | `psllw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22968（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C059 | C-builtin | `psrldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22980（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C060 | C-builtin | `psrlq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22971（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C061 | C-builtin | `psrlw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22965（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C062 | C-builtin | `read_text`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/read_text.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22346（_lower_builtin）；arity 表 L21656；夹具 tests/selfhost/s100_read_text_fail.qma | PRE-B | M | ⬜ |
+| C063 | C-builtin | `sleep_ms`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/sleep_ms.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22394（_lower_builtin）；arity 表 L21656；夹具 tests/selfhost/s52_rtelf.qma | PRE-B | S | ⬜ |
+| C064 | C-builtin | `spin_hint`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/spin_hint.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22435（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t169_spin_wait.qma | PRE-B | S | ⬜ |
+| C065 | C-builtin | `static_word`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/static_word.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22746（_lower_builtin）；arity 表 L21657；夹具 tests/selfhost/s109_gen_oob.qma | — | S | ⬜ |
+| C066 | C-builtin | `str_alloc`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/str_alloc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22698（_lower_builtin）；arity 表 L21657；夹具 tests/t180_qlmc_builtins.qma | — | S | ⬜ |
+| C067 | C-builtin | `str_from_bytes`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/str_from_bytes.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22794（_lower_builtin）；arity 表 L21657；夹具 tests/t164_sendall.qma | — | S | ⬜ |
+| C068 | C-builtin | `str_from_mem`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/str_from_mem.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22673（_lower_builtin）；arity 表 L21662；无专用夹具 | — | S | ⬜ |
+| C069 | C-builtin | `str_ptr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/str_ptr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22583（_lower_builtin）；arity 表 L21657；夹具 tests/selfhost/s108_tcp_loopback.qma | — | S | ⬜ |
+| C070 | C-builtin | `substr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/substr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22155（_lower_builtin）；arity 表 L21667；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
+| C071 | C-builtin | `syscall`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/syscall.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22013（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | S | ⬜ |
+| C072 | C-builtin | `target_arch`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/target_arch.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22593（_lower_builtin）；arity 表 L21651；夹具 tests/t184_qlmc_strptr.qma | — | S | ⬜ |
+| C073 | C-builtin | `target_os`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/target_os.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22611（_lower_builtin）；arity 表 L21651；夹具 tests/selfhost/s85_cores.qma | — | S | ⬜ |
+| C074 | C-builtin | `tcp_accept`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_accept.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22306（_lower_builtin）；arity 表 L21657；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C075 | C-builtin | `tcp_close`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_close.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22302（_lower_builtin）；arity 表 L21657；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C076 | C-builtin | `tcp_connect`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_connect.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22481（_lower_builtin）；arity 表 L21662；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C077 | C-builtin | `tcp_listen`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_listen.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22298（_lower_builtin）；arity 表 L21658；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C078 | C-builtin | `tcp_listen6`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_listen6.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22568（_lower_builtin）；arity 表 L21658；无专用夹具 | PRE-B | M | ⬜ |
+| C079 | C-builtin | `tcp_peer_raw`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_peer_raw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22335（_lower_builtin）；arity 表 L21658；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C080 | C-builtin | `tcp_recv`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_recv.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22331（_lower_builtin）；arity 表 L21663；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C081 | C-builtin | `tcp_recv_to`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_recv_to.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22314（_lower_builtin）；arity 表 L21667；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C082 | C-builtin | `tcp_send`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_send.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22310（_lower_builtin）；arity 表 L21663；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C083 | C-builtin | `tcp_send_n`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_send_n.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22327（_lower_builtin）；arity 表 L21667；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C084 | C-builtin | `tcp_send_n_to`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_send_n_to.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22320（_lower_builtin）；arity 表 L21670；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
+| C085 | C-builtin | `thread_start`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/thread_start.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22493（_lower_builtin）；arity 表 L21663；夹具 tests/selfhost/s67_thread_elf.qma | PRE-B | S | ⬜ |
+| C086 | C-builtin | `thread_yield`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/thread_yield.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22210（_lower_builtin）；arity 表 L21650；夹具 tests/selfhost/s52_rtelf.qma | PRE-B | S | ⬜ |
+| C087 | C-builtin | `timerfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27495（_lower_epoll_elf）；arity 表 L21674；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C088 | C-builtin | `timerfd_settime`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_settime.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L27495（_lower_epoll_elf）；arity 表 L21677；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C089 | C-builtin | `to_f64`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_f64.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22163（_lower_builtin）；arity 表 L21658；无专用夹具 | — | S | ⬜ |
+| C090 | C-builtin | `to_float`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_float.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22163（_lower_builtin）；arity 表 L21658；夹具 tests/selfhost/s21_f64.qma | — | S | ⬜ |
+| C091 | C-builtin | `to_int`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_int.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22170（_lower_builtin）；arity 表 L21658；夹具 tests/selfhost/s103_f64_field_cmp.qma | — | S | ⬜ |
+| C092 | C-builtin | `udp_bind`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_bind.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22572（_lower_builtin）；arity 表 L21663；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | M | ⬜ |
+| C093 | C-builtin | `udp_open`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_open.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22520（_lower_builtin）；arity 表 L21650；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | M | ⬜ |
+| C094 | C-builtin | `udp_open6`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_open6.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22526（_lower_builtin）；arity 表 L21650；夹具 tests/t173_udp6.qma | PRE-B | M | ⬜ |
+| C095 | C-builtin | `udp_recvfrom`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_recvfrom.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22533（_lower_builtin）；arity 表 L21663；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | M | ⬜ |
+| C096 | C-builtin | `udp_recvfrom6`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_recvfrom6.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22541（_lower_builtin）；arity 表 L21663；无专用夹具 | PRE-B | M | ⬜ |
+| C097 | C-builtin | `udp_recvfrom6_to`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_recvfrom6_to.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22558（_lower_builtin）；arity 表 L21667；夹具 tests/t193_qlmc_udp6_send.qma | PRE-B | M | ⬜ |
+| C098 | C-builtin | `udp_recvfrom_to`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_recvfrom_to.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22549（_lower_builtin）；arity 表 L21668；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | M | ⬜ |
+| C099 | C-builtin | `udp_sendto`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_sendto.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22498（_lower_builtin）；arity 表 L21670；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | M | ⬜ |
+| C100 | C-builtin | `udp_sendto6`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/udp_sendto6.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22509（_lower_builtin）；arity 表 L21670；夹具 tests/t192_qlmc_udp_send.qma | PRE-B | M | ⬜ |
+| C101 | C-builtin | `wall_ms`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/wall_ms.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22226（_lower_builtin）；arity 表 L21650；夹具 tests/selfhost/s107_udp_loopback.qma | PRE-B | S | ⬜ |
+| C102 | C-builtin | `write_text`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/write_text.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L22345（_lower_builtin）；arity 表 L21664；夹具 tests/selfhost/s101_write_text_fail.qma | PRE-B | M | ⬜ |
+| C103 | C-builtin | `xmm_load`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/xmm_load.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21828（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C104 | C-builtin | `xmm_mov`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/xmm_mov.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21834（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C105 | C-builtin | `xmm_pxor`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/xmm_pxor.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21839（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C106 | C-builtin | `xmm_store`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/xmm_store.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L21831（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+
+## 6. D-gaps（7 项：6 直接 + 1 前置）
+
+只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 59 节、明确不修的 2 节、太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”。
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| D01 | D-gaps | `docs/07-gaps.md §7.25`：`tools/stage0/` 的 `eprint(<含 sret 聚合调用>)` 寄存器分配 | `printf 'fn main() {\n    let x =\n}\n' > build/bad_syntax.qma && python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_stage1.exe && build/qlmc_stage1.exe build build/bad_syntax.qma`（期望 rc=2，不是 139） | docs/07-gaps.md:L1711（已定性（v2.37）：stage-0 的 codegen 缺陷 —— stage-1 报…） | — | M | ⬜ |
+| D02 | D-gaps | `docs/07-gaps.md §7.50`：`now_ns` 缺陷 B：qlmc ELF 后端时钟/堆路径 | `python3 tools/dev/diff_sweep.py --dir tests --only now_ns --only s91_now_ns_heap --qlmc build/qlmc.exe` | docs/07-gaps.md:L3717（ 部分已修（v3.97）：qlmc ELF 后端 now_ns 相关的两个缺陷…） | — | M | ⬜ |
+| D03 | D-gaps | `docs/07-gaps.md §7.52`：`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]` | `python3 tools/dev/diff_sweep.py --dir tests --only args --qlmc build/qlmc.exe` | docs/07-gaps.md:L3914（ 待修（v4.250 登记）：args() 的返回类型两侧不一致…） | — | S | ⬜ |
+| D04 | D-gaps | `docs/07-gaps.md §7.60`：`to_int("-9223372036854775808")`：两侧都拒 INT64_MIN | `python3 tools/dev/diff_sweep.py --dir tests --only to_int --qlmc build/qlmc.exe` | docs/07-gaps.md:L4416（ 待修（v4.256 登记）：两侧都拒合法的 INT64_MIN 十进制写法…） | — | S | ⬜ |
+| D05 | D-gaps | `docs/07-gaps.md §7.63`：顶层函数重复定义：两侧诊断不一致 | `printf 'fn f() {}\nfn f() {}\nfn main() {}\n' > build/dup.qma && build/qlmc.exe build build/dup.qma --target pe`（两侧同 rc/同诊断） | docs/07-gaps.md:L4580（ 新发现（v4.305）：顶层函数重复定义两侧不一致…） | — | S | ⬜ |
+| D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ⬜ |
+| D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（ 新发现（v5.3 epoll 验收登记，本版不修）：空体函数被当成"无体声明"，直接调…） | — | M | ⬜ |
+
+## 7. E-gate（16 项：8 直接 + 8 前置；已完成 5）
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| E01 | E-gate | `tools/dev/check_docs.py` | `python3 tools/dev/check_docs.py --self-test && python3 tools/dev/check_docs.py` | tools/dev/check_docs.py；`--self-test`；✅ f138a23 | — | S | ✅ |
+| E02 | E-gate | `tools/dev/check_names.py` | `python3 tools/dev/check_names.py --self-test && python3 tools/dev/check_names.py` | tools/dev/check_names.py；`--self-test`；✅ 6c99223 | — | S | ✅ |
+| E03 | E-gate | `tools/dev/check_origin.py` | `python3 tools/dev/check_origin.py --self-test && python3 tools/dev/check_origin.py` | tools/dev/check_origin.py；`--self-test`；✅ 3c8abfb | — | S | ✅ |
+| E04 | E-gate | `tools/dev/check_cases.py` | `python3 tools/dev/check_cases.py --self-test && python3 tools/dev/check_cases.py` | tools/dev/check_cases.py；`--self-test`；✅ e6174c7 | — | S | ✅ |
+| E05 | E-gate | `tools/dev/check_bad.py` | `python3 tools/dev/check_bad.py --self-test && python3 tools/dev/check_bad.py`（先补 `--self-test`） | tools/dev/check_bad.py；**尚无** `--self-test` | — | S | ⬜ |
+| E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py`（先补 `--self-test`） | tools/dev/check_static_words.py；**尚无** `--self-test` | — | S | ⬜ |
+| E07 | E-gate | `tools/dev/check_status_doc.py` | `python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py` | tools/dev/check_status_doc.py；`--self-test`；✅ 574f425 | — | S | ✅ |
+| E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py`（先补 `--self-test`） | tools/dev/check_type_annot.py；**尚无** `--self-test` | — | S | ⬜ |
+| E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py`（需要 PRE-C 产物 / wine） | tests/irdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 PRE-C 产物 / wine） | tests/bodydiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+
+## 8. P0：`check_cases` 把 stage-0 自检记成了差分（第四个门禁盲区）
+
+**结论：成立，且比审计写的更严重。**
+
+`tools/dev/check_cases.py` 的 `DIFF_GATES` 包含 `tests/run_win_tests.py`（L70），于是只要夹具出现在该文件里就记“差分档”。但该文件里根 `tests/*.qma` 的绝大多数引用走 `case_selfcheck()`（L200-210）或 `case_selfcheck_to()`（L247-258）：它们调用 `build()`（L68）→ `qlm_pe.transpile_win`，**只编 stage-0，从未调用 qlmc**。
+
+实测（本仓库当前快照，旧 140 项 B-diff）：
+- 按 `run_win_tests.py` 单文件口径：**48 项**只走 `case_selfcheck`、
+  **22 项**只走 `case_selfcheck_to`，合计 **70 项**；
+- 按“全仓唯一引用”口径（再排除同时出现在 `run_native_tests.sh` / `run_tests.sh` 的）：35 + 18 = **53 项**；
+- 审计写的“66 个”介于两种口径之间，说明其计数口径没写清；无论取哪个口径，**结构性结论不变**：`--strict` 全绿只证明“夹具被某个档引用”，不证明 stage-0 vs qlmc 的差分覆盖。
+
+| 门禁盲区 | 症状 | 现状 |
+|---|---|---|
+| `check_bad` 只跑 stage-0 | v5.6 前只证明“stage-0 拒绝” | ✅ v5.6 已升级为两侧拒绝 |
+| CI 绿 ≠ 产物对 | CI 只跑登记用例，未登记的不跑 | ⚠️ 仍在（`cases_cover.py` 只报告不阻断） |
+| `qlmc_test` 只验 stdout | 早期只比 stdout，诊断分叉看不见 | ✅ 已加 stderr 归一化 + rc |
+| **`check_cases` 差分档混入 stage-0 自检** | 109/109 全绿，实际差分覆盖远低于此 | ❌ **本轮新增，P0** |
+
+### 8.1 修法（P0 项）
+
+1. `DIFF_GATES` 只保留真正把两侧放在一起比的文件：`tests/qlmc_test.py`、`tests/elf_diff.py`；把 `tests/run_win_tests.py` 移出。
+2. 新增 `STAGE0_REF_GATES`：解析 `run_win_tests.py` 的调用点，只有出现在 `case_selfcheck`/`case_selfcheck_to` 实参里的夹具算 stage-0 档；出现在真正的 qlmc 对比函数（`case_qlmc_*`）里的才算差分。
+3. `judge()` 增加第 4 档“已引用但未差分”，`--strict` 下判 WARN→FAIL；汇总行从 `差分档覆盖：109/109` 改成真实分子/分母。
+4. `--self-test` 增加伪造回归：`run_win_tests.py` 里只有 `case_selfcheck("x", ...)` 时，`x` 必须判“未差分”而不是“差分”；删掉该伪造引用后才允许绿。
+5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。
+6. **覆盖范围**：`check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，根 `tests/*.qma` 的 200 项它根本看不到。修口径时要么把根目录纳入，要么明确由 `backlog_gen.enum_diff()` / `diff_sweep.py` 接管 B-diff 的注册判定（本清单 §4.1 已用后者）。否则“前两档由 `check_cases` 自动判”对 B-diff 不成立。
+
+完成判据：`python3 tools/dev/check_cases.py --self-test` 覆盖上述伪造回归；`--strict -v` 的“差分档覆盖”数与 `tests/qlmc_test.py` 的 `CASES` + `tests/elf_diff.py` 实际引用一致。
+
+| # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
+|---|---|---|---|---|---|---|---|
+| P0 | P0 | `tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；`tests/run_win_tests.py` 的 `case_selfcheck` | `python3 tools/dev/check_cases.py --self-test`（新增伪造档：仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py --strict -v`（差分档计数必须与真实差分一致） | `tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` 列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc | — | S | ⬜ |
+
+## 9. 已删除项及原因（489 项）
+
+旧表 800 项 = 保留 311 + 删除 489。删除不是静默的：按原因给出旧编号与数量，模板族逐族说明为什么无法验收。
+
+| 原因 | 类别 | 旧编号 | 数量 | 判据/说明 |
+|---|---|---|---:|---|
+| 不可执行（模板） | F-doc | 395–466 | 72 | “第 N 片”没有定义：无切片脚本、无章节/行号边界、无验收命令；9 份文档 × 8 片是模板×序号。 |
+| 不可执行（模板） | G-flow | 467–545 | 79 | 79 行正文逐字相同，只改序号；版本流程已在 `08-handoff.md` §5.1，无独立产出。 |
+| 不可执行（模板） | H-audit | 546–800 | 255 | “第 N 批”没有定义；8 目标 × 32 批是循环生成，`std/kv` 缺第 32 批正好暴露了填充本质。 |
+| 不可执行（不修） | D-gaps 7.68 | 373 | 1 | 07-gaps 明确“登记，不修”。 |
+| 已过时（已注册） | B-diff | 86、87、89、90、91、92、93、94、96、97、98、99、100、140、174、206、207、208、209、211 | 20 | 已在 `tests/qlmc_test.py` 的 `CASES`，差分门禁已覆盖。 |
+| 已过时（已修/已定档） | D-gaps | 59 节（明细见 §9.1，不压缩成假区间） | 59 | 07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |
+| 已过时（已有自测） | E-gate | 382、383 | 2 | `check_builtin_arity` / `check_op_names` 已有 `--self-test`。 |
+| 太大（需拆分） | D-gaps 7.31 | 333 | 1 | `bench/speed` 三个独立瓶颈方向，拆成可独立验收的子项后才允许重入。 |
+| **合计** | | | **489** | |
+
+### 9.1 逐项证据（不要静默删除）
+
+**模板族**：
+
+- F-doc 395–466：9 份文档 × 8 片；仓库里没有定义“片”的脚本/文档，`check_docs.py` 已有过期断言黑名单，人工再“找”一遍只会重复。
+- G-flow 467–545：79 行逐字相同；`08-handoff.md` §5.1 已有版本流程清单，仓库历史已演练数百次。
+- H-audit 546–800：8 目标 × 32 批；没有“批”的清单/脚本能回答“第 17 批含哪些文件”。
+
+**B-diff 已注册（20 个，旧编号 86、87、89、90、91、92、93、94、96、97、98、99、100、140、174、206、207、208、209、211）**：
+
+`s_inline.qma`、`s_inline_gen.qma`、`s_load_endpoints.qma`、`s_load_hoist.qma`、`s_loop_induct_sound.qma`、`s_nonneg_sound.qma`、`s_pow2_mod.qma`、`s_ref.qma`、`s_tail_self.qma`、`s_temp_end_rebuild.qma`、`s_thread_arg.qma`、`s_unsigned_mod.qma`、`s_unsigned_scope.qma`、`t129_ds.qma`、`t167_sendtimeout.qma`、`t194_qlmc_syntax.qma`、`t195_qlmc_strlen.qma`、`t196_qlmc_strslice.qma`、`t197_qlmc_thread.qma`、`t199_qlmc_mapiter.qma`
+
+另有 **11 个**旧清单从未枚举、但实测已注册的夹具（不在 800 内，直接移出候选）：
+
+`t201_qlmc_mapnew.qma`、`t202_qlmc_simd.qma`、`t203_qlmc_aes.qma`、`t27_str.qma`、`t34_vec.qma`、`t40_mem.qma`、`t44_str.qma`、`t46_json.qma`、`t49_width.qma`、`t75_utf8.qma`、`t85_narrowstore.qma`
+
+**D-gaps 已过时/不修/太大（62 节，含旧清单之后新增的 7.70）**：
+
+| 节 | 行 | 处置 | 理由 |
+|---|---:|---|---|
+| 7.1 | 900 | 已过时 | 07-gaps 历史记录（已修/已定档，无开放状态标记） |
+| 7.2 | 914 | 已过时 | 07-gaps 历史记录（已修/已定档，无开放状态标记） |
+| 7.3 | 924 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.4 | 935 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.5 | 992 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.6 | 1070 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.7 | 1113 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.8 | 1132 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.9 | 1177 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.10 | 1194 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.11 | 1223 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.12 | 1269 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.13 | 1297 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.14 | 1389 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.15 | 1437 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.16 | 1449 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.17 | 1463 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.18 | 1506 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.19 | 1583 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.21 | 1611 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.22 | 1636 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.23 | 1680 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.24 | 1695 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.26 | 1740 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.27 | 1769 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.28 | 1820 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.29 | 1892 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.30 | 1921 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.31 | 1953 | 太大 | 太大：`bench/speed` 三个独立瓶颈方向，需拆分后重入 |
+| 7.32 | 2323 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.33 | 2447 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.34 | 2496 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.35 | 2526 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.36 | 2554 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.37 | 2634 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.38 | 2669 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.39 | 2699 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.40 | 2724 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.41 | 2741 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.42 | 2785 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.43 | 2834 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.44 | 3481 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.45 | 3609 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.46 | 3677 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.47 | 3834 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.48 | 3774 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.49 | 3820 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.51 | 3871 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.53 | 3977 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.54 | 4017 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.55 | 4239 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.56 | 4258 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.57 | 4271 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.58 | 4292 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.59 | 4337 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.61 | 4442 | 已过时 | 已过时：15 行分叉表全部已修或为平台差异（原审计误判“太大”） |
+| 7.62 | 4490 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.65 | 4648 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.66 | 4796 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.67 | 4840 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.68 | 4905 | 不修 | 07-gaps 明确“登记，不修”，无可验收产出 |
+| 7.70 | 4977 | 不修 | 07-gaps 明确“不修”：根因是类型推断本体，超出单项范围 |
+
+**E-gate 382 / 383**：两个门禁都已有 `--self-test`，旧项“加一条它能抓的假想回归”已经完成，移出。
+
+## 10. 复核
+
+```bash
+# 1) 重新枚举，必须与本文逐字节一致（对象变了就该重生成）
+python3 tools/dev/backlog_gen.py --check
+
+# 2) 结构 / 五元组 / 总数 / ✅ commit / 去重
+python3 tools/dev/backlog_status.py --self-test
+python3 tools/dev/backlog_status.py
+
+# 3) 文本门禁
+python3 tools/dev/check_docs.py
+python3 tools/dev/check_names.py
+python3 tools/dev/check_origin.py
+python3 tools/dev/check_cases.py --strict
+```
+
+各项总数由 `<!-- BACKLOG-META -->` 声明，`backlog_status.py` 同时校验“声明值 == 实际行数 == 分类小计”；声明值与实际不一致就红，防止有人只改表头数字。
+
