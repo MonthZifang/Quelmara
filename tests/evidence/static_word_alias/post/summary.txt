@@ -1,5 +1,5 @@
-# static_word 槽位别名 —— 症状实测（qlmc = /root/Quelmara/wt-staticw/build/impl/qlmc_new.exe）
-# 采集时间: 2026-12-13T13:37:21Z
+# static_word 槽位别名 —— 症状实测（qlmc = /root/Quelmara/wt-staticw/build/impl/qlmc_merged.exe）
+# 采集时间: 2026-12-13T14:06:53Z
 # qlmc sha256: c5405ef89b4af738b31767acd3c2ab2349dafde9e941193c28df3b7e06388da7
 
 [1] trace/gen: --trace 输出 [trace] 行数 = 38（原始 stderr: trace_gen.stderr）

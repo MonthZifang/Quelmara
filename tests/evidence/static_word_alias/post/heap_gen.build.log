@@ -1,1 +1,1 @@
-[qlmc] /root/Quelmara/wt-staticw/tests/evidence/static_word_alias/prog_gen_heap.qma -> /root/Quelmara/wt-staticw/tests/evidence/static_word_alias/post/exe/ev_gen_heap.exe  (6144 字节, 子集 S12)  编译 1762 us（进程内）  后端 321 us  -j1
+[qlmc] /root/Quelmara/wt-staticw/tests/evidence/static_word_alias/prog_gen_heap.qma -> /root/Quelmara/wt-staticw/tests/evidence/static_word_alias/post/exe/ev_gen_heap.exe  (6144 字节, 子集 S12)  编译 1787 us（进程内）  后端 390 us  -j1
