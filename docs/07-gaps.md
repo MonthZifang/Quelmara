@@ -4924,7 +4924,7 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
-### 7.69 🟡 已知缺口（v5.8 登记，不修）：`_ty_of_expr` 的五类漏项
+### 7.70 🟡 已知缺口（v5.8 登记，不修）：`_ty_of_expr` 的五类漏项
 
 v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
 `_check_type_annot` + stage-0 的 `Lower._check_type_annot`）。审计时确认：
@@ -4936,11 +4936,11 @@ v5.8 让 `let x: T = init` 的**类型注解检查**在两侧生效（`qlmc` 的
 
 | # | 形态 | `_ty_of_expr` 结果 | 实际 | 直接比类型码会误报的写法 |
 |---|---|---|---|---|
-| 7.69.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `bool` | `let ok: bool = a < b` |
-| 7.69.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `str` | `let s: str = "a" + b` |
-| 7.69.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（`_ty_of_expr` 没有 `E_NUM` 分支） | `bool` | `let b: bool = true` |
-| 7.69.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 元素实际类型 | `let a: [2]f64 = [1.0, 2.0]` |
-| 7.69.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | 接口类型 | `let i: Iface = make()`（stage-0 侧） |
+| 7.70.1 | `E_BIN` 比较 / 逻辑（`==`/`!=`/`<`/`<=`/`>`/`>=`/`&&`/`\|\|`） | `TY_INT`（v2.38 注释写明"比较仍返回 int"） | `bool` | `let ok: bool = a < b` |
+| 7.70.2 | `E_BIN` 字符串拼接（`"a" + s` / `s + "a"`） | `TY_INT` | `str` | `let s: str = "a" + b` |
+| 7.70.3 | `E_NUM` 的 `true`/`false`（`ty=TY_BOOL`） | `TY_INT`（`_ty_of_expr` 没有 `E_NUM` 分支） | `bool` | `let b: bool = true` |
+| 7.70.4 | `E_ARRLIT` 元素类型 | **硬编码** `TY_ARRAY + (len << 8) + TY_INT` | 元素实际类型 | `let a: [2]f64 = [1.0, 2.0]` |
+| 7.70.5 | `E_STRUCTLIT` 对接口注解（隐式装箱） | 具体 struct（`TY_STRUCT + idx`） | 接口类型 | `let i: Iface = make()`（stage-0 侧） |
 
 同一张审计表还记了一例（同属保守放行）：**`E_METHOD` 的 str 接收者**
 （`s.substr(...)` 等）只处理 `vec`/`map` 接收者，其余落 `TY_INT`；实际是方法

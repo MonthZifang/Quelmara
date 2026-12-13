@@ -7,7 +7,7 @@
 - 影响面：`tools/stage0/qlm.py`、`tools/stage0/qlm_native.py`、
   `bootstrap/qlmc/qlmc.qma`、`tests/bad/type_annot_mismatch.qma`（新）、
   `tests/qlmc_test.py`、`tools/dev/check_type_annot.py`（新，collector）、
-  `docs/07-gaps.md`（§7.69 登记漏项）、`docs/README.md`（补 BACKLOG 索引）
+  `docs/07-gaps.md`（§7.70 登记漏项）、`docs/README.md`（补 BACKLOG 索引）
 - 合并：源分支 `v4328`（`ef41df0`，基于 v5.2）。合入时主线已占用
   v5.3–v5.7，本版改号为 **v5.8**，`VERSION` / `tools/stage0/qlm_cli.py`
   同步升到 **5.8.0**（源分支未动版本号，按它的约定在合并步骤统一升级）。
@@ -63,7 +63,7 @@ v5.8 审计确认（这些形态会让"直接 `_ty_of_expr == 注解`"产生假�
 未知字段/下标）返回 `-1` 放行。**宁可漏报，不能误报**（与 v3.31
 `_check_arg_types` 同取向）。
 
-> 这五类漏项**已登记**在 `docs/07-gaps.md` **§7.69**（本版只报不修；
+> 这五类漏项**已登记**在 `docs/07-gaps.md` **§7.70**（本版只报不修；
 > 修它们是另一条根因，改动面完全不同）。
 
 ## 五、放行表（两侧同表）
