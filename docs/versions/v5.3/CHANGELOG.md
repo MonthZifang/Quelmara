@@ -83,6 +83,42 @@ stage-0 的检查**只打印不失败**（一个文件吐出全部违例，不�
 不需要修任何存量代码。`bootstrap/qlmc/qlmc.qma` 自举源也是 0
 （只有 `let code/labs/rd: vec[int] = ctx.x` 这类字段装载）。
 
-## 七、验收
+## 七、验收（实测）
 
-（见文末实测表。）
+冷编（`QLM_NO_CACHE=1`，391.8 s）：`build/impl/qlmc.exe` **8 131 072 B**，
+md5 **`72989b0ce7c5434d71791c00b00c4993`**。
+
+| 判据 | 结果 |
+|---|---|
+| `qlmc_test.py --qlmc build/impl/qlmc.exe` | **PASS=322 FAIL=0**（基线 317；新增 2 条断言：两侧都拒绝且消息体逐字相同 / 合法注解两侧都接受） |
+| `std -lib` | **72/72**（73 模块，`park_linux` 平台排除） |
+| `bootstrap_test.py --strict` | **[2] 103/103**（1 组 `s50_syscall` 平台跳过）+ **[3] 不动点 PASS 9.2 s** |
+| `tests/bad` 门禁（`check_bad.py`） | **79/79** 全部按预期编不过（+`type_annot_mismatch`） |
+| collector（`check_type_annot.py`） | 586 个 `.qma` **会红 0 处** |
+| **改前必红** | 旧 qlmc（v5.2 产物）编 `tests/bad/type_annot_mismatch.qma` → **rc=0，运行打印 `hello`**；新 stage-0 → rc=1、新 qlmc → rc=2，消息逐字相同 |
+
+**改前必红存档**：
+```
+# 旧编译器（wt-v4327 的 v5.2 qlmc.exe）：通过
+[qlmc] tests/bad/type_annot_mismatch.qma -> /tmp/old_annot.exe  (6144 字节, 子集 S12)
+$ wine /tmp/old_annot.exe
+hello
+# 新编译器（stage-0）：rc=1
+[qlm] 编译错误：error: line 4: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）
+# 新编译器（qlmc）：rc=2
+error: line 4: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）
+```
+
+**两侧同文抽检**（`tests/bad/type_annot_mismatch.qma` 之外的临时探针，两侧一致）：
+`let y: str = 42` → `注解为 str，实际为 int`；`let z: bool = "no"` →
+`注解为 bool，实际为 str`；`let w: int = 1.5` → `注解为 int，实际为 f64`；
+`let p: int = vec[int].new(1)` → `注解为 int，实际为 vec`；
+正向探针（bool 比较/`true`/str 拼接/int→f64/u8 截断/`[2]f64` 字面量/`vec.get`）
+两侧都编过且输出逐字节相同。
+
+> **版本号**：按任务硬约束，本分支**未动** `VERSION` 与 `tools/stage0/qlm_cli.py`
+> 的 VERSION 常量（发版/合并时统一升级）。因此 `tools/dev/check_docs.py`
+> 会因 `docs/versions/v5.3/` 期待 `5.3` 而报 1 处 —— 这是版本号升级步骤
+> 之前的预期状态，不是本版代码问题。
+
+
