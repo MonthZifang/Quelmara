@@ -130,3 +130,107 @@ stage-0 与 qlmc 两个编译器各编一遍并实跑 **PASS**（输出 `t175_ra
   → 全 PASS（冷编 qlmc `6160117e…`）；
 - `stage0 qlm_cli.py build <module> --target win --lib` → 全 PASS。
   （TLS 网络路径只在 Windows 后端，两个编译器在 PE 后端口径一致。）
+
+---
+
+## 2. commit 2：默认证书链验证（fail-closed）+ `cv` 参与判定
+
+### 2.1 缺陷
+- 默认**完全不验证**：`tls_connect` 只看握手成功；`std/tls_client.qma:462-467`
+  设置 `r.ok = 1` 的条件只有服务器 Finished（`fin_ok`），**`cv`
+  （CertificateVerify）只存字段、不参与判定** ⇒ 连"服务器持有证书私钥"都不校验；
+- 验链机制存在但不接线：`std/x509.qma:874 x509_verify_chain`、
+  `std/x509roots.qma:101 x509_verify_stored` 只有测试在用；
+  `std/tls_client.qma:475 fn tls_verify_chain` 是私有函数；
+- 产品路径 `std/httpc_net.qma:479-501` https 分支直接 `tls_connect` → 零验证。
+- 联网实测（修前）：`example.com` / `www.cloudflare.com` 都能握手成功
+  （`ok=1`），而同一条链 `x509_verify_stored = 0` —— **接受自己验不过的证书链**。
+
+### 2.2 修法
+1. `std/tls_net.qma` 新增 **`pub fn tls_policy_err(r, host) -> str`**（默认信任策略）：
+   - `r.ok != 1` → `"not-handshaked"`
+   - **`r.cv != 1` → `"cert-cv"`**（cv 必须通过；-1 算法不支持也拒绝）
+   - 证书数 < 1 → `"cert-none"`
+   - `x509_verify_stored(leaf, inters, host, wall_ms()/1000) != 1` → `"cert-verify"`
+     （链验到 `std/x509roots` 内置 12 根 + 主机名 + 有效期）
+   - `""` = 通过。**fail-closed**：验不过就失败，绝不做假验证。
+2. `tls_connect(host, port)` 改为 `tls_connect_mode(host, port, verify=1)`：
+   握手成功后先跑策略，**验不过不发 client_finished、不进入应用数据阶段**，
+   返回 `ok=0` 且 `err` 为上述错误码。
+3. 新增 **`tls_connect_insecure(host, port)`**（显式逃生口）：**命名即风险**；
+   每次调用**打一行 stderr 警告** `warning: TLS certificate verification disabled`
+   （不验证证书的 HTTPS 与正常连接看起来完全一样，只有日志能留痕）。
+4. `std/httpc_net.qma`：`httpc_get`/`httpc_get_tls` 走默认安全连接；新增显式
+   `httpc_get_tls_insecure(url)`（同样打警告）。
+5. `std/tls_client.qma` 头注释澄清：**本层不做证书策略**（策略在 tls_net），
+   `r.ok=1` 不等于证书可信；`r.cv` 语义写明。
+6. `examples/https_get.qma` 改为默认安全连接（host 换成可验的 `pypi.org`），
+   验不过就打印 `err` 并退出 —— 不给"看起来成功"的示例。
+7. 新增测试：
+   - `tests/t176_tls_policy.qma`：策略单元判据（not-handshaked / **cert-cv** /
+     cert-none 三条都拒绝）；
+   - `tests/t177_tls_cv_gate.qma`：**"改前接受 / 改后拒绝"的封闭证据** ——
+     用 RFC 8448 §3 真实向量解密服务器 flight，翻转 CertificateVerify 签名
+     最后一字节，再用篡改后 transcript 重算 Finished 并重新加密；此时
+     `tls_client_handshake` 仍返回 `ok=1`（Finished 合法）但 `cv=0`：
+     **v4.312 前 tls_connect 会接受（它只看 ok）**；v4.312 策略返回
+     `"cert-cv"`、`trusted=0`（拒绝）。
+     同时断言 RFC 测试证书（不在 12 根表）→ `"cert-verify"`（链验不假通过）。
+   - 两者注册进 `run_win_tests.py` 自检档。
+
+### 2.3 验证（"改前 / 改后"对照，全部实测）
+`tools/dev/tls_state` 探针（打印 ok/cv/err + 手工 `x509_verify_stored`）：
+
+| 目标 | 改前（HEAD 产物） | 改后 `tls_connect`（默认安全） | 改后 `tls_connect_insecure` |
+|---|---|---|---|
+| `pypi.org` | ok=1 cv=1 chain_stored=1 | **ok=1**（策略通过） | — |
+| `example.com` | **ok=1**，chain_stored=**0**（接受不可验证链） | **ok=0 err=cert-verify** | ok=1 + stderr `warning: TLS certificate verification disabled` |
+| `www.cloudflare.com` | **ok=1**，chain_stored=**0** | **ok=0 err=cert-verify** | ok=1 + 警告 |
+
+- **cv=0 封闭证据**：`tests/t177_tls_cv_gate` 在 **stage-0 与 qlmc 两个编译器
+  产物上都 PASS**（`t177_tls_cv_gate ok`）：篡改 CV 的向量 → `rb.ok=1, rb.cv=0`
+  （改前接受）、`tls_policy_err="cert-cv"`（改后拒绝）。
+- `tests/t176_tls_policy` 两个编译器产物都 PASS（`t176_tls_policy ok`）。
+- **真实 HTTPS GET 端到端**：`examples/https_get`（改为 pypi.org）用
+  **stage-0 产物与 qlmc 产物分别跑真实网络**，两边都：
+  `handshake ok (cv=1)` → `cert chain=2 host_ok=1 time_ok=1` →
+  `sent 75 bytes` → `got 1378 bytes` → `HTTP/1.1 200 OK`。
+- 回归：`t66_tls13` / `t69_tls_client` 自检 PASS；`std -lib` 全量
+  **PASS=71 FAIL=1**（唯一 FAIL 是平台排除的 `std/park_linux`；分母 72 模块，
+  含新增 `rand_cs`）= **71/71**（基线 70 是下限，现已高于下限）；
+  stage-0 `--lib` 编 `rand_cs/tls_net/tls_client/httpc_net/rand/x509roots` 全 PASS。
+
+---
+
+## 3. 降级面（不改代码，现状已最小）
+- `std/tls_client.qma:235` supported_versions **只发 TLS 1.3（0x0304）**；
+  `:243` cipher suites **只发 0x1301（AES-128-GCM-SHA256）**；
+  `:286-289` 校验 ServerHello `suite == 0x1301`；`:311-321` 校验服务器选中
+  版本必须 0x0304 ⇒ **结构上无法降级到 TLS1.0/1.1/1.2，也没有弱套件可谈**
+  （TLS1.3 只允许 AEAD）。本版不改代码，只把口径写进文档。
+
+## 4. 残余风险（如实登记，不要为了让文档好看而少写）
+1. **内置根只有 12 个**（演示级信任集，非完整 Mozilla bundle）：
+   `example.com` / `www.cloudflare.com` 这类桥锚不在表内的链**会被默认策略
+   拒绝**（有意 fail-closed）。扩大根库是后续工作，不是本版能顺手收的。
+2. **无 OCSP/CRL 吊销检查**：证书被吊销仍会验过（`07-gaps §2 TLS` 已登记）。
+3. **验不动的算法**：SHA-1 证书签名、Ed25519/Ed448（CertificateVerify 只实现
+   ECDSA P-256/P-384 与 RSA-PSS）；此类服务器会被 `cert-cv` 拒绝（fail-closed，
+   不是假通过）。
+4. **Windows-only**：`tcp_connect` 依赖 getaddrinfo，Linux 侧 TLS 网络未实现；
+   CSPRNG 因此也只在 Windows 落地（Linux 将来另建 `std/rand_cs_linux`，getrandom）。
+5. **`tls_connect_insecure` / `httpc_get_tls_insecure` 逃生口存在**：显式命名 +
+   每次 stderr 警告，但代码仍可能误用 —— 代码评审与日志是唯一防线。
+6. **会话票据/PSK/0-RTT 未实现**（TLS1.3 只用 1-RTT ECDHE+证书），因此不存在
+   票据恢复的前向保密问题；但也没有 OCSP stapling 处理。
+7. `cv` 的算法支持面窄（Ed25519 服务器会被拒），这是"fail-closed 而不是静默
+   接受"的取舍。
+
+## 5. 不变量 / 交付清单
+- `VERSION`、`tools/stage0/qlm_cli.py` 的 VERSION 常量：**未动**（主树合入时 bump）。
+- `bootstrap/qlmc/qlmc.qma`：**未改**；验证使用 HEAD 冷编产物
+  `build/impl/qlmc.exe`（md5 `6160117e129d01219c0f1e31a6445ffe`）。
+- 本版两个 commit：CSPRNG（`70584b3`，前半）+ 证书链默认验证（本 commit）。
+- 新增 std 模块 `std/rand_cs` 后按门禁要求重生成 `docs/03-stdlib.md`
+  （`tools/dev/gen_stdlib_doc.py` 的 DESC 表补一条；`check_docs.py` 只剩
+  "VERSION 未对齐" 一项 —— 那是本分支分工内由主树合入时统一 bump）。

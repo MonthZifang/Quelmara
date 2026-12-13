@@ -488,12 +488,32 @@ pub fn httpc_get(url: str) -> HttpResponse {
 }
 
 /// HTTPS GET（Windows，TLS 1.3）。seq 从 0 起逐条 +1。
+/// **v4.312 起默认验证证书链**（`tls_connect` 内的策略：cv + 内置根 + 主机名 +
+/// 有效期，fail-closed）—— 验不过返回 `httpc_bad_response()`。
 pub fn httpc_get_tls(url: str) -> HttpResponse {
     let u = httpc_split_url(url)
     if u.ok == 0 {
         return httpc_bad_response()
     }
     let r0 = tls_connect(u.host, u.port)
+    if r0.ok == 0 {
+        return httpc_bad_response()
+    }
+    let req = httpc_build_request("GET", url, vec[str].new(2), "")
+    tls_send_app(r0, 0, req)
+    let r = _recv_loop(r0.fd, 1, r0)
+    tcp_close(r0.fd)
+    return r
+}
+
+/// HTTPS GET，**跳过证书验证**（显式逃生口；每次调用打 stderr 警告）。
+/// 只在调试 / 已知自签环境用；生产代码请用 `httpc_get_tls` / `httpc_get`。
+pub fn httpc_get_tls_insecure(url: str) -> HttpResponse {
+    let u = httpc_split_url(url)
+    if u.ok == 0 {
+        return httpc_bad_response()
+    }
+    let r0 = tls_connect_insecure(u.host, u.port)
     if r0.ok == 0 {
         return httpc_bad_response()
     }

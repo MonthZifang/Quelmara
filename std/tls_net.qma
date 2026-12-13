@@ -1,18 +1,28 @@
-// std/tls_net.qma —— TLS 1.3 网络层（TCP + 握手 + 应用数据）—— v1.25
+// std/tls_net.qma —— TLS 1.3 网络层（TCP + 握手 + 应用数据）—— v1.25 / v4.312
 //
 // 把 std/tls_client 的纯计算接到 std/net 的 TCP 上：
-//   tls_connect(host, port)      建连 + 完成握手（返回 TlsClientResult，fd 有效）
-//   tls_send_app(r, seq, data)   发一条应用数据记录（返回发送字节数）
-//   tls_read_app(r, seq)         收一条应用数据（跳过 NewSessionTicket 等握手消息）
+//   tls_connect(host, port)          建连 + 握手 + **默认验证证书链**（v4.312 起）
+//   tls_connect_insecure(host, port) 同上但**跳过证书验证**（每次调用打 stderr 警告）
+//   tls_send_app(r, seq, data)       发一条应用数据记录（返回发送字节数）
+//   tls_read_app(r, seq)             收一条应用数据（跳过 NewSessionTicket 等握手消息）
+//   tls_policy_err(r, host)          默认信任策略检查："" = 通过，否则错误码
+//   tls_result_trusted(r, host)      1 = 通过默认策略 / 0 = 拒绝
 //
-// 边界：
-//   * 只在 Windows 可用（tcp_connect 依赖 getaddrinfo；Linux 尚未实现）
-//   * seq 由调用方维护；tls_read_app 内部会跳过握手消息，调用方拿不到跳过条数，
-//     因此适合"一次请求/一次响应"的场景。多轮读写需要把 seq 放进连接对象（下一步）。
-//   * 不校验证书链/有效期/域名（见 std/x509 与 07-gaps）
+// 安全口径（v4.312）：
+//   * **默认策略 fail-closed**：CertificateVerify 必须通过（`r.cv == 1`）+
+//     证书链必须验到 `std/x509roots` 内置根表（含主机名/有效期，见
+//     `x509_verify_stored`）。验不过 → `ok=0`，绝不"看起来成功"。
+//   * `tls_connect_insecure` 是显式逃生口（命名即风险）：每次调用**打一行
+//     stderr 警告** `warning: TLS certificate verification disabled` ——
+//     不验证证书的 HTTPS 与正常连接看起来完全一样，只有日志能留痕。
+//   * 会话随机 = `std/rand_cs`（OS CSPRNG），不用 `std/rand`（xorshift）。
+//   * 边界（如实登记）：内置根是 12 个"演示级信任集"，不是完整 Mozilla
+//     bundle；无 OCSP/CRL 吊销检查；SHA-1/Ed25519 证书验不动；仅 Windows
+//     （`tcp_connect` 依赖 getaddrinfo）。见 `07-gaps.md` §2 TLS 行。
 
 import std.net
 import std.rand_cs
+import std.x509roots
 import std.tls13
 import std.tls_client
 import std.x25519
@@ -40,8 +50,59 @@ fn tls_recv_exact(fd: int, n: int) -> str {
     return out
 }
 
-/// 建连并完成握手；成功后 fd 有效，client_finished 已发送。
+/// 默认信任策略检查（v4.312）：CertificateVerify + 证书链 + 主机名 + 有效期。
+/// 返回 "" = 通过；否则错误码：
+///   "not-handshaked"（握手未成功）/ "cert-cv"（CertificateVerify 未通过）/
+///   "cert-none"（服务器没给证书）/ "cert-verify"（链验不过内置根表）。
+/// **fail-closed**：任何一项不满足都拒绝；不做"假验证"。
+pub fn tls_policy_err(r: TlsClientResult, host: str) -> str {
+    if r.ok != 1 {
+        return "not-handshaked"
+    }
+    if r.cv != 1 {
+        return "cert-cv"
+    }
+    let n = tls_cert_count(r)
+    if n < 1 {
+        return "cert-none"
+    }
+    let leaf = tls_cert(r, 0)
+    let inter = vec[str].new(n)
+    let mut i = 1
+    while i < n {
+        inter.push(tls_cert(r, i))
+        i = i + 1
+    }
+    let now = wall_ms() / 1000
+    if x509_verify_stored(leaf, inter, host, now) != 1 {
+        return "cert-verify"
+    }
+    return ""
+}
+
+/// 1 = 该握手结果通过默认信任策略；0 = 拒绝（见 tls_policy_err）。
+pub fn tls_result_trusted(r: TlsClientResult, host: str) -> int {
+    if len(tls_policy_err(r, host)) == 0 {
+        return 1
+    }
+    return 0
+}
+
+/// 建连并完成握手 + **默认证书验证**；成功后 fd 有效，client_finished 已发送。
+/// 验证失败时返回 ok=0，err="cert-cv" / "cert-none" / "cert-verify"。
 pub fn tls_connect(host: str, port: int) -> TlsClientResult {
+    return tls_connect_mode(host, port, 1)
+}
+
+/// **不验证证书**的连接（显式逃生口）。每次调用打一行 stderr 警告。
+/// 只在调试 / 已知自签环境用；生产代码不要调用。
+pub fn tls_connect_insecure(host: str, port: int) -> TlsClientResult {
+    eprint("warning: TLS certificate verification disabled")
+    return tls_connect_mode(host, port, 0)
+}
+
+/// 内部：verify=1 时在握手成功后跑默认信任策略，失败则不发 client_finished。
+fn tls_connect_mode(host: str, port: int, verify: int) -> TlsClientResult {
     let rnd = tls_random(64)
     let priv = substr(rnd, 0, 32)
     let crnd = substr(rnd, 32, 32)
@@ -72,6 +133,16 @@ pub fn tls_connect(host: str, port: int) -> TlsClientResult {
         buf = buf + hdr + body
         r = tls_client_handshake(priv, ch, buf)
         if r.ok == 1 {
+            if verify == 1 {
+                let perr = tls_policy_err(r, host)
+                if len(perr) != 0 {
+                    // 验不过就不发 client_finished、不进入应用数据阶段
+                    r.ok = 0
+                    r.err = perr
+                    r.fd = fd
+                    return r
+                }
+            }
             r.fd = fd
             tcp_send(fd, r.client_finished)
             return r
