@@ -742,6 +742,7 @@ def case_static_word_oob():
     以前越界是静默的：`static_word(120)` 写到静态区之外，
     踩别的全局数据或直接崩，编译器一句话都不说。
     v3.22 的测试夹具就这么崩过一次，所以这里锁住"必须报错"。
+    v5.4：槽位 64 → 128（编译器私有槽搬到 64..127），越界探针跟着改成 128。
     """
     src = os.path.join(ROOT, "build", "_oob_probe.qma")
     with open(src, "w", encoding="utf-8") as f:

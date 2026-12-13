@@ -662,6 +662,16 @@ CASES = [
     # `s21_f64` 一直绿是因为它只比较 f64 **变量**（住 XMM6-15，不经 scratch），
     # 从不比较两个**字段** —— **必须是差分用例**：不崩不报错，只有逐字节比对能抓。
     ("f64_field_cmp", "tests/selfhost/s103_f64_field_cmp.qma"),
+    # v5.4（P0，**永久回归**）：**static_word 槽位别名** —— 源码里只要有
+    # 1 个泛型模板，qlmc 就静默关掉 str 下标的越界检查。根因见 s109 头部：
+    # 64 槽时代 `SW_GT_BASE = 8` 的模板表前 4 个槽正好是 `SW_HEAPMB=8` /
+    # `SW_NOBOUNDS=9` / `SW_TRACE=10` / `SW_LOOPALIGN=11`；`_gt_add` 在
+    # parse 期覆盖它们，lowering 期 `_no_bounds()` 读到的就不再是 0。
+    # v5.4 的 CHANGELOG 记了改前实测，但**没有夹具**钉住它 —— 本条补上。
+    # 改前：qlmc rc=0（静默打印越界字节），stage-0 rc=1 + 诊断。
+    # **必须是差分用例**：越界字节随串池布局变（实测 52），判据只能是
+    # rc=1 + `index out of bounds` 诊断。
+    ("gen_oob", "tests/selfhost/s109_gen_oob.qma"),
 ]
 
 
@@ -1573,7 +1583,7 @@ def main():
     _CB_IR = [
         # tag, 夹具, main 里 @ffi 槽 → 实参个数, 回调名, 回调形参个数
         ("s109", "s112_cb_thread", {38: 6, 39: 2, 40: 1}, "worker", 1),
-        ("s110", "s113_cb_wait", {38: 4, 39: 6, 40: 1, 41: 2, 42: 1, 43: 1},
+        ("s110", "s113_cb_wait", {38: 4, 39: 6, 40: 1, 41: 1, 42: 2, 43: 1},
          "wait_cb", 2),
         ("s111", "s114_cb_timer", {38: 0, 39: 7, 40: 2}, "timer_cb", 2),
     ]

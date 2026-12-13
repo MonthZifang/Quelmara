@@ -53,7 +53,9 @@ v3.23 复查时发现**四处真实抢槽**，其中一处会让 `std/log` + `st
   运行时槽），64..127 是**编译器私有**；越界跨段 → FAIL；
 * 74..121 是泛型模板表（SW_GT_BASE + GT_MAX*GT_STRIDE），任何具名常量
   落进这个区间 → FAIL；
-* QLMC_SLOT_NAMES 与源码双向一致（登记表过期/归属不符）→ FAIL。
+* QLMC_SLOT_NAMES 与源码双向一致（登记表过期/归属不符）→ FAIL；
+* `STATIC_SLOTS` **三处一致**（本文件 `SLOTS` / `qlmc.qma` / stage-0
+  `qlm_native.py`）—— 三份常量各写各的正是这次缺陷的历史土壤。
 
 用法：
     python tools/dev/check_static_words.py          # 判定
@@ -71,7 +73,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STD = os.path.join(ROOT, "std")
 QLMC = os.path.join(ROOT, "bootstrap", "qlmc", "qlmc.qma")
-SLOTS = 128  # 与 qlm_native.py / qlmc.qma 的 STATIC_SLOTS 一致（v5.3）
+STAGE0_NATIVE = os.path.join(ROOT, "tools", "stage0", "qlm_native.py")
+SLOTS = 128  # 与 qlm_native.py / qlmc.qma 的 STATIC_SLOTS 一致（v5.3，v5.4 起由门禁强制）
 
 # 0..63 = 目标程序 ABI（std + heap 运行时槽），64..127 = qlmc 编译器私有。
 # 这两段**不许复用同一个槽号**；60/61 是目标程序的 heap 运行时槽。
@@ -411,7 +414,38 @@ def check_qlmc():
                 and base <= consts["SW_GT_EXPANDING"] < end:
             fails.append("模板表冲突：SW_GT_EXPANDING 落在泛型模板表区间内")
 
+    # ---- 5. STATIC_SLOTS 三处一致 ----
+    fails.extend(check_slots_sync(consts))
+
     return fails, defs
+
+
+def check_slots_sync(consts):
+    """`STATIC_SLOTS` 三处必须一致：本文件 `SLOTS` / `qlmc.qma` / stage-0。
+
+    为什么必须门禁：这个数**存在三份**（Python 后端的常量、qlmc 源码里的
+    const、本文件的 SLOTS）。v3.23 的 32→64 与 v5.4 的 64→128 都是"记得改
+    两边"的人工约定；只要有一处漏改，静态区尺寸（bss）与编译期越界判据
+    就会分叉 —— 那是"编译时接受、运行时踩到静态区外"的静默内存错误，
+    比槽号别名更难查（后者至少只是丢状态）。所以让门禁直接盯住这个数。
+    """
+    fails = []
+    q = consts.get("STATIC_SLOTS")
+    if q != SLOTS:
+        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
+                     f"qlmc.qma STATIC_SLOTS={q}")
+    s0 = None
+    try:
+        with open(STAGE0_NATIVE, encoding="utf-8") as f:
+            m = re.search(r"^STATIC_SLOTS\s*=\s*(\d+)", f.read(), re.M)
+        s0 = int(m.group(1)) if m else None
+    except OSError:
+        fails.append(f"找不到 stage-0 后端 {STAGE0_NATIVE}"
+                     f"（无法校验 STATIC_SLOTS 三处一致）")
+    if s0 != SLOTS:
+        fails.append(f"STATIC_SLOTS 不一致：本文件 SLOTS={SLOTS}，"
+                     f"stage-0 qlm_native.py STATIC_SLOTS={s0}")
+    return fails
 
 
 def main():
