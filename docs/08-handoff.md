@@ -96,8 +96,8 @@ wine build/qlmc.exe build /tmp/g.qma --target elf -o /tmp/g && /tmp/g
 
 ### 4.1 帧槽 416 上限
 
-`_lower_builtin` 的带局部变量分支体已经抽成 `_bi_lower_*`，主函数只剩零局部
-分派链；`_emit_ir`、`build_rdata`、`main` 仍**贴着 416 槽上限**。往这些函数里
+`_lower_builtin` 的带局部变量分支体已经抽成 `_bi_lower_*`，主函数只剩
+`bn`/`tcpelf`/`epep`/`simd` 四个分派变量；`_emit_ir`、`build_rdata`、`main` 仍**贴着 416 槽上限**。往这些函数里
 加任何代码，都可能让自举 stage-2 编不过自己。
 
 **规则**：新增内建/逻辑按 `_lower_builtin` 现在的形状 —— 处理代码放独立函数，
