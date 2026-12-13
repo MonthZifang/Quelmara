@@ -13,8 +13,8 @@
 
 ## 关键结论
 
-- 阶段 0 已有 `--target arm64`（805 行发射器）与独立 A64 编码器/165 B `ET_DYN` 静态 PIE hello；AArch64 裸 syscall 在 qemu 下已跑通。**真正缺口是 qlmc 的 A64 发射层与 Android 真机验证，不是指令编码从零开始。**
-- 推荐 **A（aarch64 裸 syscall）**：A0 真机 go/no-go 4–7 人日；qlmc A64 子集 15–22 人日；全量 + JNI 另计。B（NDK/C）最快但违背 `00-convention.md` §0，只做 CI 对拍。C（动态 Bionic）仅在“必须 APK/JNI”时考虑。
+- 阶段 0 已有 `--target arm64`（805 行发射器）与独立 A64 编码器/165 B `ET_DYN` 静态 PIE hello；AArch64 裸 syscall 在 qemu 下已跑通；并发轨的 88 行 PoC 已证明旧后端可迁 PIE，27 程序 stdout 逐字节一致。**真正缺口是 qlmc 的 A64 发射层与 Android 真机验证，不是指令编码从零开始。**
+- 推荐 **A（aarch64 裸 syscall）**：A0 真机 go/no-go 5–8 人日（含 88 行 PIE PoC + 42 行模拟器补丁）；qlmc A64 子集 15–22 人日；全量 + JNI 另计。B（NDK/C）最快但违背 `00-convention.md` §0，只做 CI 对拍。C（动态 Bionic）仅在“必须 APK/JNI”时考虑。
 - 纠正三处 syscall 常见误读：aarch64 的 22 是 `epoll_pwait`（非 `epoll_wait`）；没有 `poll`（用 `ppoll=73`）；没有 `mkdir/unlink/access`（用 `mkdirat=34`/`unlinkat=35`/`faccessat=48`，且参数顺序不同）。
 
 ## 验证
