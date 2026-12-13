@@ -946,8 +946,11 @@ def main():
     # 3) 运行期除零：两侧 rc=1 + 同一条 stderr（与 stage-0 的 __div0_fail 对齐）
     _EXPECT_DIV0 = b"quelmara: integer division by zero (fail-fast)\n"
     for opname, op in (("div", "/"), ("mod", "%")):
+        # 除数必须是**运行期才知道**的值：`let z = 0` 这种会被 qlmc 的常量
+        # 传播在编译期折掉（v4.307 的 `_fold_bin` 会直接拒绝），走不到运行期守卫。
         src = _write_snip("v4307_rt_" + opname,
-                          "fn main() {\n    let z = 0\n    print(10 " + op + " z)\n}\n")
+                          "fn dz(z: int) -> int {\n    return 10 " + op + " z\n}\n"
+                          "fn main() {\n    print(dz(len(args())))\n}\n")
         o0 = os.path.join(BUILD, "v4307_rt0.exe")
         o1 = os.path.join(BUILD, "v4307_rt1.exe")
         rc0, se0, ok0 = _try_build("s0", src, o0)
