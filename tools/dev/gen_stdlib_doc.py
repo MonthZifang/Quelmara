@@ -56,6 +56,7 @@ DESC = {
     "std/multipart.qma": "multipart/form-data 解析（boundary 提取 / 表单字段与文件部分 / 头字段大小写不敏感）",
     "std/path.qma": "路径处理（join / clean / dir / base / ext / stem；'/' 与 '\\' 都认）",
     "std/uuid.qma": "UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学）",
+    "std/rand_cs.qma": "密码学安全随机（Windows advapi32!SystemFunction036 / RtlGenRandom；TLS 私钥/会话随专用，API 失败 fail-fast）",
     "std/fs.qma": "文件读写（open/read/write/seek/size/sync/close/rename；Windows PE，@ffi 直调 kernel32）",
     "std/kv.qma": "持久化键值存储（追加日志 + 内存索引；重开重放 / 撕裂尾恢复 / 压缩；Windows PE）",
     "std/regex.qma": "正则引擎（回溯 VM）：字面/./字符类/转义类/量词 *+?{n,m}/交替/分组(?:)/锚点 ^$；compile+match/full/exec/find/replace[_all]，步数上限防病态回溯",

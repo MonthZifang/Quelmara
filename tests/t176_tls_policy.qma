@@ -1,0 +1,34 @@
+// t176_tls_policy.qma —— v4.312 默认 TLS 信任策略的单元判据
+//
+// 修前：tls_connect 只看 r.ok（服务器 Finished），CertificateVerify 的 cv 只是
+// 存字段、证书链完全不验；甚至 cv=0（无法证明服务器持有证书私钥）也会被接受。
+// 修后：std/tls_net.tls_policy_err 是默认策略（cv==1 + 验到内置根 + 主机名），
+// 任何一项不满足都拒绝（fail-closed）。
+module t176
+
+import std.tls_client
+import std.tls_net
+
+fn main() {
+    // 1) 没握手成功 → 拒绝
+    let r0 = tls_client_err("x")
+    assert(tls_policy_err(r0, "example.com") == "not-handshaked", "code not-handshaked")
+    assert(tls_result_trusted(r0, "example.com") == 0, "reject not handshaked")
+
+    // 2) **cv=0**：Finished 过了但 CertificateVerify 失败（= 无法证明服务器
+    //    持有证书私钥）→ 拒绝。这是 v4.312 前被端到端接受的形状。
+    let mut r1 = tls_client_err("")
+    r1.ok = 1
+    r1.cv = 0
+    assert(tls_policy_err(r1, "example.com") == "cert-cv", "code cert-cv")
+    assert(tls_result_trusted(r1, "example.com") == 0, "reject cv=0")
+
+    // 3) 握手+cv 都过、但没有证书 → 拒绝
+    let mut r2 = tls_client_err("")
+    r2.ok = 1
+    r2.cv = 1
+    assert(tls_policy_err(r2, "example.com") == "cert-none", "code cert-none")
+    assert(tls_result_trusted(r2, "example.com") == 0, "reject no cert")
+
+    print("t176_tls_policy ok")
+}

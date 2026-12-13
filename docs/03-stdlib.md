@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-71 个模块，**657 个公开函数**（另有 548 个内部函数）
+72 个模块，**663 个公开函数**（另有 550 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -32,7 +32,7 @@
 | `std/http` | HTTP/1.1 服务端（keep-alive / 流水线 / 压缩协商 / chunked 请求体 v2.95） | 39 / 55 |
 | `std/http_chunk` | Transfer-Encoding: chunked 的扫描与就地解包（纯内存，零 socket 依赖；v2.95） | 2 / 2 |
 | `std/httpc` | HTTP/1.1 客户端核心：URL 拆分 / 请求构造 / 响应解析（content-length / chunked）/ 重定向判定（纯函数，零 socket 依赖） | 8 / 16 |
-| `std/httpc_net` | HTTP 客户端传输层：httpc_get / httpc_get_tls / httpc_get_follow（Windows；TLS 走 std/tls_net） | 3 / 19 |
+| `std/httpc_net` | HTTP 客户端传输层：httpc_get / httpc_get_tls / httpc_get_follow（Windows；TLS 走 std/tls_net） | 4 / 20 |
 | `std/httpdate` | HTTP 日期（RFC 7231 IMF-fixdate）格式化与解析 + If-Modified-Since 判定 | 3 / 13 |
 | `std/json` | DOM 式 JSON 解析与 builder | 32 / 85 |
 | `std/kv` | 持久化键值存储（追加日志 + 内存索引；重开重放 / 撕裂尾恢复 / 压缩；Windows PE） | 11 / 16 |
@@ -57,6 +57,7 @@
 | `std/park_linux` | 线程 park 原语：futex(2)（仅 Linux；与 std/park 同一组 API，由 std/sync 注入使用） | 4 / 6 |
 | `std/path` | 路径处理（join / clean / dir / base / ext / stem；'/' 与 '\' 都认） | 7 / 9 |
 | `std/rand` | xorshift64* 伪随机 | 4 / 5 |
+| `std/rand_cs` | 密码学安全随机（Windows advapi32!SystemFunction036 / RtlGenRandom；TLS 私钥/会话随专用，API 失败 fail-fast） | 2 / 3 |
 | `std/regex` | 正则引擎（回溯 VM）：字面/./字符类/转义类/量词 *+?{n,m}/交替/分组(?:)/锚点 ^$；compile+match/full/exec/find/replace[_all]，步数上限防病态回溯 | 7 / 24 |
 | `std/router` | 路径模板匹配（/users/:id、尾部 * 通配、query/尾斜杠归一化、方法白名单） | 11 / 14 |
 | `std/rsa` | RSA PKCS#1 v1.5 / PSS 验签（SHA-256，证书链与 TLS 用） | 3 / 14 |
@@ -75,7 +76,7 @@
 | `std/timer` | 轮询式定时器（mem 块上的二叉最小堆；无后台线程 / 无回调，主循环 poll） | 5 / 9 |
 | `std/tls13` | TLS 1.3 密钥调度（HKDF-Expand-Label）+ AEAD 记录层 | 23 / 29 |
 | `std/tls_client` | TLS 1.3 客户端握手核心 + 证书链入口（RFC 8448 逐字节） | 7 / 13 |
-| `std/tls_net` | TLS 1.3 网络层：TCP 建连 + 握手 + 应用数据（Windows） | 3 / 5 |
+| `std/tls_net` | TLS 1.3 网络层：TCP 建连 + 握手 + 应用数据（Windows） | 6 / 9 |
 | `std/ucore` | 统一核心：用户只调一个入口，运行时把全部核当成一个核用（动态领块 + 每 worker 独立归约槽） | 21 / 23 |
 | `std/url` | URL 解析 / query 取值 / 编码解码 | 12 / 19 |
 | `std/utf8` | UTF-8 解码/编码/严格校验（RFC 3629） | 7 / 8 |
@@ -650,7 +651,12 @@ HTTP 客户端传输层：httpc_get / httpc_get_tls / httpc_get_follow（Windows
 /// 明文 HTTP GET（Windows）。http:// 走 TCP；https:// 转 httpc_get_tls。
 fn httpc_get(url: str) -> HttpResponse
 /// HTTPS GET（Windows，TLS 1.3）。seq 从 0 起逐条 +1。
+/// **v4.312 起默认验证证书链**（`tls_connect` 内的策略：cv + 内置根 + 主机名 +
+/// 有效期，fail-closed）—— 验不过返回 `httpc_bad_response()`。
 fn httpc_get_tls(url: str) -> HttpResponse
+/// HTTPS GET，**跳过证书验证**（显式逃生口；每次调用打 stderr 警告）。
+/// 只在调试 / 已知自签环境用；生产代码请用 `httpc_get_tls` / `httpc_get`。
+fn httpc_get_tls_insecure(url: str) -> HttpResponse
 /// 跟随重定向的 GET：最多 max_hops 跳（超出返回最后一个 3xx 响应）。
 fn httpc_get_follow(url: str, max_hops: int) -> HttpResponse
 ```
@@ -1467,6 +1473,18 @@ fn rand_below(n: int) -> int
 fn rand_range(lo: int, hi: int) -> int
 ```
 
+### `std/rand_cs.qma`
+
+密码学安全随机（Windows advapi32!SystemFunction036 / RtlGenRandom；TLS 私钥/会话随专用，API 失败 fail-fast）
+
+```quelmara
+/// rand_cs_bytes(n) -> str：n 字节 CSPRNG 输出（长度前缀 ABI 的 str）。
+/// n <= 0 返回空串；OS CSPRNG 失败 → 写 stderr 并 exit(1)。
+fn rand_cs_bytes(n: int) -> str
+/// rand_cs_int() -> int：64 位 CSPRNG（nonce / 非安全标识也可用，但不要当 UUID 用）。
+fn rand_cs_int() -> int
+```
+
 ### `std/regex.qma`
 
 正则引擎（回溯 VM）：字面/./字符类/转义类/量词 *+?{n,m}/交替/分组(?:)/锚点 ^$；compile+match/full/exec/find/replace[_all]，步数上限防病态回溯
@@ -2019,8 +2037,20 @@ fn tls_cert(r: TlsClientResult, i: int) -> str
 TLS 1.3 网络层：TCP 建连 + 握手 + 应用数据（Windows）
 
 ```quelmara
-/// 建连并完成握手；成功后 fd 有效，client_finished 已发送。
+/// 默认信任策略检查（v4.312）：CertificateVerify + 证书链 + 主机名 + 有效期。
+/// 返回 "" = 通过；否则错误码：
+///   "not-handshaked"（握手未成功）/ "cert-cv"（CertificateVerify 未通过）/
+///   "cert-none"（服务器没给证书）/ "cert-verify"（链验不过内置根表）。
+/// **fail-closed**：任何一项不满足都拒绝；不做"假验证"。
+fn tls_policy_err(r: TlsClientResult, host: str) -> str
+/// 1 = 该握手结果通过默认信任策略；0 = 拒绝（见 tls_policy_err）。
+fn tls_result_trusted(r: TlsClientResult, host: str) -> int
+/// 建连并完成握手 + **默认证书验证**；成功后 fd 有效，client_finished 已发送。
+/// 验证失败时返回 ok=0，err="cert-cv" / "cert-none" / "cert-verify"。
 fn tls_connect(host: str, port: int) -> TlsClientResult
+/// **不验证证书**的连接（显式逃生口）。每次调用打一行 stderr 警告。
+/// 只在调试 / 已知自签环境用；生产代码不要调用。
+fn tls_connect_insecure(host: str, port: int) -> TlsClientResult
 /// 发一条应用数据记录（seq 从 0 开始）
 fn tls_send_app(r: TlsClientResult, seq: int, data: str) -> int
 /// 收一条应用数据（跳过 NewSessionTicket / KeyUpdate 等握手消息）。

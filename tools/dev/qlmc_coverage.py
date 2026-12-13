@@ -86,7 +86,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "stage0"))
 #              **70/70 = 分母全绿**，std/ 下每个模块 qlmc 都编得过。
 #              注意"编得过"只是必要条件：真实可用性由差分夹具
 #              tests/selfhost/s40_generic.qma 保证（逐字节对照 stage-0））
-BASELINE = 70
+BASELINE = 71
 
 QLMC_SRC = "bootstrap/qlmc/qlmc.qma"
 QLMC_EXE = os.path.join("build", "_qlmc_cov.exe")
