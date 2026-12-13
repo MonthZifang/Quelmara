@@ -337,6 +337,12 @@ reactor_post` 在 IOCP 版**并不存在**（那是任务书的假想形状）�
 | `check_cases.py --strict` | PASS | 109 个 selfhost 夹具，差分档覆盖 105/105 |
 | `check_docs` / `check_names` / `check_origin` / `check_static_words` / `check_op_names` | PASS | — |
 
+**packed 12 字节步长的实证**（单独跑的一次手工探针，不在 s110 里 ——
+s110 每次只有一个 fd 就绪，验不到跨事件步长）：3 个 eventfd 都 post 之后
+一次 `epoll_wait` 返回 **3**，`epoll_ev_data` 依次读到 **222 / 333 / 111**
+（就绪顺序，非注册顺序），三条的 `events & EPOLLIN` 都是 1 —— 若按 16 字节
+步长解，第 2/3 条的 data 会整体错位成垃圾。
+
 **IR 层（irdump --target elf）**：`CALLIAT=0`，SYSCALL 号集合含
 `{0, 232, 233, 283, 286, 290, 291}`（read / epoll_wait / epoll_ctl /
 timerfd_create / timerfd_settime / eventfd2 / epoll_create1）—— 探针要扫
