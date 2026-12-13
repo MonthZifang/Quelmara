@@ -85,6 +85,49 @@ def want(out, needle, why):
         bad(f"{why}（未找到 {needle!r}）")
 
 
+def check_dbg_info_loops():
+    """v5.23 回归：--dbg-info 下 for / foreach / @simd for 不得崩。
+
+    `qlm_dbinfo` 给每条语句追加 `("__line__", n)`；三个降低函数曾是**定长
+    解包**（`_, var, coll_e, body = s` / `_, var, lo, hi, body = s`），带行号
+    元素直接 `ValueError: too many values to unpack`。消费端已改索引访问，
+    这里编译一个同时含三种循环的程序，只要求 rc=0（运行期由既有 dbg 用例覆盖）。
+    """
+    src = os.path.join(ROOT, "build", "dbg_info_loops.qma")
+    exe = os.path.join(ROOT, "build", "dbg_info_loops.exe")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write("fn sum4(a: [4]int) -> int {\n"
+                "    let mut acc = 0\n"
+                "    @simd for i in 0..4 {\n"
+                "        acc = acc + a[i]\n"
+                "    }\n"
+                "    return acc\n"
+                "}\n"
+                "fn main() {\n"
+                "    let mut s = 0\n"
+                "    for i in 0..3 {\n"
+                "        s = s + i\n"
+                "    }\n"
+                "    let v = vec[int].new(4)\n"
+                "    v.push(1)\n"
+                "    v.push(2)\n"
+                "    for x in v {\n"
+                "        s = s + x\n"
+                "    }\n"
+                "    let a = [1, 2, 3, 4]\n"
+                "    print(s + sum4(a))\n"
+                "}\n")
+    r = subprocess.run([sys.executable, CLI, "build", src, "--target", "win",
+                        "--dbg-info", "-o", exe],
+                       cwd=ROOT, capture_output=True, text=True)
+    if r.returncode == 0 and os.path.isfile(exe):
+        ok("--dbg-info：for / foreach / @simd for 编译不崩（v5.23）")
+    else:
+        bad("--dbg-info 循环回归失败："
+            f"rc={r.returncode} out={(r.stdout or '')[-200:]!r} "
+            f"err={(r.stderr or '')[-300:]!r}")
+
+
 def main():
     exe = os.path.join(ROOT, "build", "dbg_e2e.exe")
     r = subprocess.run([sys.executable, CLI, "build", SRC, "--target", "win",
@@ -94,6 +137,7 @@ def main():
         bad(f"构建失败: {r.stdout[-300:]} {r.stderr[-600:]}")
         return 1
     ok("--dbg-info 构建成功")
+    check_dbg_info_loops()
 
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
                                      encoding="utf-8") as f:

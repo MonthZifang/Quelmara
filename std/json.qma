@@ -58,6 +58,19 @@ const JDOM_KCAP = 14
 const JDOM_PBUF = 15
 const JDOM_PCAP = 16
 
+// v5.23：句柄字段的**显式类型转换**。
+//
+// json 句柄是 `mem_alloc` 出来的裸指针，字段里存的 vec/str 句柄在运行期
+// 就是一个 8 字节整数。以前 `_buf`/`_src`/`_out`/`_stack` 直接
+// `return mem_load64(...)` 却声明返回 `vec[int]`/`str` —— 那是**真的把 int
+// 当容器/字符串搬运**，返回类型检查会（正确地）拒绝。放行 `mem_load64`
+// 会永久削弱检查，所以改访问器：先包进一个单字段 struct 再读字段。
+//
+// 这是零拷贝的：读写仍是同一条 8 字节 load，类型标签来自字段声明（vec/str
+// 字段读出来会按字段类型重挂标记）。struct 只占一个帧槽，不复制缓冲区。
+struct JsonVecRef { v: vec[int] }
+struct JsonStrRef { s: str }
+
 // ---------------------------------------------------------------------------
 // 文档与节点原语
 // ---------------------------------------------------------------------------
@@ -71,7 +84,7 @@ fn _pcap(d: int) -> int {
 }
 
 fn _buf(d: int) -> vec[int] {
-    return mem_load64(d, JDOM_BUF)
+    return JsonVecRef { v: mem_load64(d, JDOM_BUF) }.v
 }
 
 fn _kbuf(d: int) -> int {
@@ -92,7 +105,7 @@ fn _setcur(d: int, v: int) -> int {
 }
 
 fn _src(d: int) -> str {
-    return mem_load64(d, JDOM_SRC)
+    return JsonStrRef { s: mem_load64(d, JDOM_SRC) }.s
 }
 
 fn _slen(d: int) -> int {
@@ -900,11 +913,11 @@ pub fn json_new(cap: int) -> int {
 }
 
 fn _out(h: int) -> vec[int] {
-    return mem_load64(h, 0)
+    return JsonVecRef { v: mem_load64(h, 0) }.v
 }
 
 fn _stack(h: int) -> vec[int] {
-    return mem_load64(h, 1)
+    return JsonVecRef { v: mem_load64(h, 1) }.v
 }
 
 fn _depth(h: int) -> int {

@@ -69,6 +69,14 @@ STAGE0 = os.path.join(ROOT, "tools", "stage0")
 SKIP_DIRS = ("archive", "build", ".git", "__pycache__")
 # 负向夹具本来就该编不过；与 check_type_annot.py 同口径不参与统计。
 SKIP_PREFIXES = ("tests/bad/",)
+# v5.23：**单列排除 qlmc 专用的 RET0 夹具**（不是 tests/bad/ 那种通用负向夹具）。
+# 文件第一行自己写着 "qlmc-specific RET0 semantics; stage-0 has a pre-existing
+# bare-return mismatch"：qlmc 对纯单 int 自递归函数把裸/隐式返回重写成"返回
+# 累加器"（04-compiler.md §6.6），而 stage-0 没有这套变换。`tests/test_qlmc_tail.py`
+# 明确要求 **stage-0 不编译也不校验** 它，qlmc 则必须继续编译（RET0 语义回归）。
+# 所以它既不是"该修的真实缺陷"，也不能当"两侧都该拒绝"的负向夹具 —— 从
+# collector 的分母里拿掉，避免用一条错误的判据去逼编译器删掉 qlmc 的优化。
+SKIP_FILES = {"tests/s_tail_ret0.qma"}
 # 自举源默认不扫（冷编量级），与 check_type_annot.py 同口径。
 SELF_SRC = "bootstrap/qlmc/qlmc.qma"
 
@@ -95,6 +103,8 @@ def collect(include_self=False, only=None, include_bad=False):
                 continue
             relp = os.path.relpath(os.path.join(dirpath, fn), ROOT).replace(os.sep, "/")
             if not include_bad and any(relp.startswith(p) for p in SKIP_PREFIXES):
+                continue
+            if relp in SKIP_FILES:
                 continue
             if not include_self and relp == SELF_SRC:
                 continue
@@ -228,14 +238,6 @@ _W = {"qn": None, "qd": None, "rec": [], "cnt": {}, "unres": []}
 MAX_UNRES = 50          # 只留前 N 个"拿不到类型"的样本，够报告用
 
 
-def _strip_line(s):
-    """去掉语句尾部 ("__line__", n)（只给解包是定长的降级函数用）。"""
-    if (isinstance(s, tuple) and s and isinstance(s[-1], tuple)
-            and len(s[-1]) == 2 and s[-1][0] == "__line__"):
-        return s[:-1]
-    return s
-
-
 def _bump(fname, value=0, bare=0):
     """按函数名累计"检查了多少处 return"（覆盖率的分子）。"""
     n = _W["cnt"].get(fname, (0, 0))
@@ -245,28 +247,22 @@ def _bump(fname, value=0, bare=0):
 def _install_patch(qn):
     """包一层 Lower._stmt / Lower.eval：拿到每个 return 表达式的降级值。
 
-    另外补一处**只在 collector 进程内**的兼容：`load_program_dbg` 给每个
-    语句追加 `("__line__", n)`，而 stage-0 有三处降级函数是**定长解包**
-    （`_, var, coll_e, body = s` / `_, var, lo, hi, body = s`）——
-    `lower_foreach`(6802) / `lower_simd_for`(6905) / `lower_for`(6997)。
-    带行号元素会 ValueError。这里把尾部行号去掉再交给原函数；不改编译器
-    源码（这是 stage-0 自身 `--dbg-info` 路径上的既有缺陷，本文件只是绕过，
-    已在报告里单列）。
+    v5.23：编译器两侧都落地了 `_check_return_ty` / `_check_missing_return`
+    （失配即 SyntaxError，编译失败）。collector 的职责恰恰是**在编译失败之前
+    把清单报出来**（含伪造样本自测），所以这里把这两个方法在**本进程内**
+    替换成 no-op，再由 `stmt_` 用同一张放行表自己判定 —— 判据仍与编译器
+    同源（`_annot_kind_of` / `_actual_annot_kind` / `_annot_compatible`），
+    但失败方式是"记录"而不是"中止"。
+
+    早期版本在这里绕过 `lower_foreach` / `lower_simd_for` / `lower_for` 的
+    定长解包缺陷；v5.23 编译器已把消费端改成索引访问，绕过层删除，让
+    collector 直接跑真实路径（`--dbg-info` 回归见 tests/dbg_test.py）。
     """
     orig_stmt = qn.Lower._stmt
     orig_eval = qn.Lower.eval
-    orig_foreach = qn.Lower.lower_foreach
-    orig_simd = qn.Lower.lower_simd_for
-    orig_for = qn.Lower.lower_for
-
-    def lower_foreach_(self, s, fn, env):
-        return orig_foreach(self, _strip_line(s), fn, env)
-
-    def lower_simd_for_(self, s, fn, env):
-        return orig_simd(self, _strip_line(s), fn, env)
-
-    def lower_for_(self, s, fn, env, parallel=False):
-        return orig_for(self, _strip_line(s), fn, env, parallel=parallel)
+    # 编译器检查 -> no-op（只在本进程；不改源码）
+    qn.Lower._check_return_ty = lambda self, *a, **k: None
+    qn.Lower._check_missing_return = lambda self, *a, **k: None
 
     def eval_(self, e, fn, env):
         v = orig_eval(self, e, fn, env)
@@ -310,9 +306,6 @@ def _install_patch(qn):
 
     qn.Lower.eval = eval_
     qn.Lower._stmt = stmt_
-    qn.Lower.lower_foreach = lower_foreach_
-    qn.Lower.lower_simd_for = lower_simd_for_
-    qn.Lower.lower_for = lower_for_
 
 
 def _worker_init():
@@ -448,7 +441,8 @@ def _print_report(results, as_json=None, top=10):
     n_bare_seen = sum(st[1] for *_x, st in results)
     unresolved = [(relp, fn, ln) for relp, _r, _f, _n, st in results
                   for fn, ln in st[2]]
-    print(f"扫描 {len(results)} 个 .qma（排除 archive/ build/ tests/bad/"
+    print(f"扫描 {len(results)} 个 .qma（排除 archive/ build/ tests/bad/ "
+          f"{', '.join(sorted(SKIP_FILES))}"
           + ("" if any(r == SELF_SRC for r, *_ in results) else " " + SELF_SRC)
           + f"）；成功降级 {len(results) - len(skips)} 个")
     print(f"共检查 {n_val} 处 `return expr` + {n_bare_seen} 处 `return;`"
@@ -571,6 +565,19 @@ def self_test():
            _terminates([wb]))
     expect("std 分桶", bucket_of("std/vec.qma") == "std/", bucket_of("std/vec.qma"))
     expect("顶层文件归其他", bucket_of("foo.qma") == "其他", bucket_of("foo.qma"))
+
+    # v5.23：collector 的判据必须与**编译器**里那份同源（不是"看起来一样"）。
+    # 编译器现在直接 import `qlm._ret_terminates`；这里逐形状比一遍，
+    # 将来只改一侧会当场红。
+    qn = _W["qn"]
+    shapes = [("单 return", [ret]), ("if 无 else", [if_only]),
+              ("if/else", [if_else]), ("match 全臂", [mstmt]),
+              ("match 空臂", [mstmt2]), ("while true", [wt]),
+              ("while true + break", [wb]), ("空体", [])]
+    drift = [nm for nm, sh in shapes
+             if bool(_terminates(sh)) != bool(qn._ret_terminates(sh))]
+    expect("collector 与编译器缺返回判据逐形状一致",
+           not drift, f"drift={drift}")
 
     cases = [
         # (标签, 源码, 期望 mismatch 数, 期望 bare 数, 期望 fallthrough 数)
