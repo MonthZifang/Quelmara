@@ -1,0 +1,31 @@
+// parfor_capture —— `parfor` 体内**只读引用外部局部变量**必须编译期拒绝（v4.317）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+//
+// 背景：worker 是独立函数。stage-0 的 `env2 = dict(env)` 只把**归约变量**
+// 换成本地累加器，其余外部名字保留的是**父函数的 vreg 号** —— worker 帧上
+// 对应的槽从未初始化。实测（修前，stage-0 → PE）：
+//
+//   let base = 7
+//   parfor i in 0..10 { s += base }
+//   print(s)  ==  `55`      （应为 70）
+//
+// 无诊断，又是一条**静默错值**。qlmc 一直拒绝这个形状（worker 是解析期
+// 合成的真函数，结构上看不到外层局部变量），本版让 stage-0 对齐：
+// 判据用 `env`（父函数局部变量表），const 已在 parse 期内联、函数名/内建
+// 不在 env 里，所以 `parfor i in 0..n { total += heavy(i) }` 这类合法写法
+// 不会被误伤。
+//
+// 判据（tests/qlmc_test.py 的「parfor 多归约」段）：两侧都 rc != 0，
+// 且剥掉 CLI 前缀后的消息体逐字相同（与 qlmc 既有的
+// `_parfor_check_captures` 同文）。
+module parfor_capture
+
+fn main() {
+    let mut s = 0
+    let base = 7
+    parfor i in 0..10 {
+        s += base
+    }
+    print(s)
+}

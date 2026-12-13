@@ -158,6 +158,22 @@ def const_mul_chain(c, max_steps=6, max_frontier=8000):
 
 STACK_SZ = 512 * 1024          # clone() 工作线程栈
 CLONE_FLAGS = 0x511            # CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD（parfor，靠 wait4 回收）
+# v4.317：parfor 的两条**编译期拒绝**消息。
+#
+# 为什么必须放在这里：`tests/qlmc_test.py` 的「parfor 多归约」段与
+# `tests/bad/parfor_multi_red.qma` 会剥掉 CLI 前缀（`[qlm] 编译错误：line N: `
+# vs `qlmc: line N: `）之后**逐字比较消息体**。所以这两条正文必须与
+# `bootstrap/qlmc/qlmc.qma` 的 `_parfor_check_multi_red` / `_parfor_check_captures`
+# 里的字符串**逐字相同**；改一边必须同步改另一边。
+PARFOR_MULTI_RED_MSG = (
+    "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量"
+    "（多变量并行归约需要真正的并行归约语义支持）")
+PARFOR_CAPTURE_MSG = (
+    "parfor 的循环体不能引用外部变量 `%s`：并行 worker 是独立函数，"
+    "看不到外层的局部变量。改写方式：把该值先拷进循环体能自己算出来的"
+    "形式（例如用 `for` 串行），或把整个计算包成一个顶层函数、用 "
+    "`parfor` 之外的 `spawn` 手动分块。")
+
 # v4.253：thread_start 的语义是「起线程」，而 CLONE_FLAGS(0x511) 造的是**子进程**：
 # 带 SIGCHLD 又没有 CLONE_THREAD，于是每个 thread_start 都在内核里留下一个独立进程
 # 体，没人 wait4 时退出即变僵尸。thread_start **从不 join**（对比 parfor 走 wait4
@@ -6610,6 +6626,36 @@ class Lower:
                 raise SyntaxError(f"parfor 外部变量 {r} 仅支持 += 归约")
         if not reds:
             raise SyntaxError("parfor v0.1 需要至少一个 += 归约变量")
+        # v4.317：**多个归约变量必须响亮拒绝**（原来静默错值）。
+        #
+        # 原实现的共享输出数组 `out_gid = intern_array(T)` 只有 T 个槽
+        # （每线程一个），**没有"归约变量"这一维**：worker 回写是
+        # `for r in reds { store out[tid] = accs[r] }` —— 所有归约变量挤同
+        # 一个槽，`sorted(reds)` 里**最后一个**活下来；父侧再把这个值加进
+        # **每一个**归约变量。实测 `parfor i in 0..100 { s += i  t += 1 }`
+        # 打出 s=100 / t=100（应为 4950/100），无任何诊断；变量名改成
+        # z/b 时赢家是 z（字典序最后），证明是 sorted 序、不是语句序。
+        #
+        # 多个累加器要的是真正的并行归约语义，不是本阶段能做的 —— 所以
+        # 与 qlmc 同口径**编译期拒绝**（消息体逐字相同，见文件头
+        # `PARFOR_MULTI_RED_MSG` 的注释）。
+        if len(reds) > 1:
+            raise SyntaxError(PARFOR_MULTI_RED_MSG)
+        # v4.317：**只读外部捕获同样响亮拒绝**（另一条静默错值）。
+        #
+        # worker 是独立 Fn：`env2 = dict(env)` 只把归约变量换成本地累加器，
+        # 其余外部名字保留的是**父函数的 vreg 号** —— worker 帧上读到的槽
+        # 从未初始化。实测 `let base = 7; parfor i in 0..10 { s += base }`
+        # 打出 55（应为 70），无诊断。qlmc 一直拒绝这个形状（它的 worker 是
+        # 解析期合成的真函数，结构上看不到外层局部变量），本版让 stage-0 对齐。
+        #
+        # 判据用 `env`（父函数局部变量表）而不是 `referenced` 全集：
+        # const 在 parse 期已内联成字面量，函数名 / 内建不在 env 里，所以
+        # 不会误伤 `parfor i in 0..n { total += heavy(i) }` 这类合法写法。
+        frees = sorted(n for n in (referenced - declared - set(reds))
+                       if n != var and n in env)
+        if frees:
+            raise SyntaxError(PARFOR_CAPTURE_MSG % frees[0])
 
         T = int(self.cfg["core"]["threads"]) or (os.cpu_count() or 1)
         out_gid = self.intern_array(T)
