@@ -180,13 +180,13 @@ hello, pie-a64 / bss0=0 / val=5 / data=7 / blr=1 / ok      rc=0
 
 `X28` 当前在 `POOL_A64`（L39）和 `CALLEE_A64`（L40）里。要拿它常驻 bias
 必须从池里摘出来 → 少一个可用寄存器 → 波及分配器与全部已有产物（x86 也共享
-分配器接口）。收益却是省掉那 5 条指令。**不值得**。
+分配器接口）。收益却只是省掉十几条启动期指令。**不值得**。
 
 ### 为什么不用 `R_AARCH64_RELATIVE` + `.dynamic`
 
 无 `PT_INTERP` 时内核**不处理**重定位；静态 PIE 的重定位是**启动代码自己**应用的
 （glibc/bionic 的 `_dl_relocate_static_pie`）。要做得先有动态段、再有自应用循环，
-比 5 条指令的自搬移贵一个数量级，且对当前「无节头、无动态段」的产物是倒退。
+比十几个指令的启动期修正贵一个数量级，且对当前「无节头、无动态段」的产物是倒退。
 
 ### 顺带收益
 
@@ -195,11 +195,15 @@ fib −272B、t54 −2,232B、t118 −3,408B。
 
 ### 分阶段落地（如果按版本切）
 
-- **P1（1 版）**：②③ + ET_DYN 开关，A1/A2 全 PC 相对；A3 暂缺 → **带接口的程序会崩**。
-  用 `tests/a64_iface_test.py` 当红线。
-- **P2（1 版）**：④ 启动期 vtable 修正；接口程序恢复。
-- **P3（可选）**：`p_align=0x4000`（16KB 页）、`a64_emu` 补 ADR/ADRP（见 §6）、
-  文档三处（`docs/04-compiler.md` §6.3）同步。
+- **P1（1 版）**：②③ + `e_type=3`，A1/A2 全 PC 相对；**同版必须补 `a64_emu`**
+  （ADR/ADRP/LDR-literal + loader 读 `e_entry`/零填 BSS/随机 bias，+42 行），
+  否则 CI 里所有 a64 产物第一条就是 ADRP、全红（见 §6）。
+  A3 暂缺 → `t54_iface_dyn` 这类**真动态分发**会 SIGSEGV；
+  红线用 `tools/dev/pie_sweep.py`（12 程序，ET_EXEC vs ET_DYN 差分）而不是
+  `a64_iface_test.py`（它固定基址，A3 在它下面**假绿**）。
+- **P2（1 版）**：④ 启动期 vtable 修正；`t54/t118/iface_rc` 恢复。
+- **P3（可选）**：`p_align=0x4000`（16KB 页）、`docs/04-compiler.md` §6.3 三处同步、
+  `QEMU` 进 CI（真 loader 冒烟）。
 
 ---
 
