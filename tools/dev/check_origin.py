@@ -157,8 +157,9 @@ def self_test():
             bad += 1
             print(f"  [FAIL] {tag}：没抓到（伪造回归漏过）{detail}")
 
-    base = tempfile.mkdtemp(prefix="origin_selftest_",
-                            dir=os.path.join(ROOT, "build"))
+    build_dir = os.path.join(ROOT, "build")
+    os.makedirs(build_dir, exist_ok=True)
+    base = tempfile.mkdtemp(prefix="origin_selftest_", dir=build_dir)
     try:
         def write(name, text):
             path = os.path.join(base, name)

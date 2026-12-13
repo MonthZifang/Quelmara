@@ -65,8 +65,9 @@ def self_test():
             bad += 1
             print(f"  [FAIL] {tag}：{detail}")
 
-    base = tempfile.mkdtemp(prefix="status_selftest_",
-                            dir=os.path.join(ROOT, "build", "dev"))
+    dev_dir = os.path.join(ROOT, "build", "dev")
+    os.makedirs(dev_dir, exist_ok=True)
+    base = tempfile.mkdtemp(prefix="status_selftest_", dir=dev_dir)
     try:
         with open(RESULTS, encoding="utf-8") as f:
             data = json.load(f)
