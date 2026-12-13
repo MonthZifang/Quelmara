@@ -721,6 +721,9 @@ CASES = [
     ("divmod", "tests/divmod.qma"),               # 正负数除法/取模截断语义
     ("map_bounds", "tests/map_bounds.qma"),       # 缺键 fail-fast → rc=1 + 诊断
     ("str_bounds", "tests/str_bounds.qma"),       # str 下标越界 → rc=1 + 诊断
+    # B-diff 续：LCG 的分支/符号判定（负种子 + 循环携带）与尾调用返回 0
+    # 两条 s_* 夹具也只有 stage-0 轨道在跑；四格实测全一致后注册。
+    ("lcg_branch", "tests/s_lcg_branch_sound.qma"),
 ]
 
 
