@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-73 个模块，**669 个公开函数**（另有 550 个内部函数）
+74 个模块，**681 个公开函数**（另有 552 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -49,6 +49,7 @@
 | `std/net/core` | 连接槽位层（IOCP reactor 的底座） | 22 / 22 |
 | `std/net/dns` | 自研 DNS 解析器（RFC 1035 最小子集：A 记录 / 压缩指针 / resolv.conf） | 8 / 9 |
 | `std/net/reactor` | 高并发 reactor：IOCP 事件循环（Quelmara 实现，仅 Windows PE） | 2 / 22 |
+| `std/net/reactor_linux` | 高并发 reactor：epoll 事件循环（与 IOCP 版同名同语义，仅 Linux ELF） | 12 / 14 |
 | `std/net/udp` | UDP 封装与地址解析 | 2 / 3 |
 | `std/net/udp6` | UDP over IPv6：文本地址转换 + 便捷发送（udp_open6/udp_bind6 内建） | 4 / 4 |
 | `std/p256` | NIST P-256 域运算 + ECDSA 验签（TLS 证书签名） | 2 / 45 |
@@ -1352,6 +1353,54 @@ fn dns_resolve_ex(name: str, ms_per_ns: int) -> str
 fn net_serve(port: int, backlog: int, on_connect: int, on_data: int, on_close: int) -> int
 /// `net_serve` 的同义入口（`import std.net.reactor` 后可直接 `serve(...)`，
 /// 与 `std/net.qma` 的过程式 API 并列）。
+fn serve(port: int, backlog: int, on_connect: int, on_data: int, on_close: int) -> int
+```
+
+### `std/net/reactor_linux.qma`
+
+高并发 reactor：epoll 事件循环（与 IOCP 版同名同语义，仅 Linux ELF）
+
+```quelmara
+/// 新建 epoll 实例（`epoll_create1(0)`）。失败返回 -errno（**不退出进程**，
+/// 让上层决定怎么报 —— 与 TCP 内建的 fail-fast 不同）。
+fn reactor_new() -> int
+/// 把 fd 注册进 epfd：`events` 是 EPOLLIN / EPOLLOUT 的位或；
+/// `data` 是内核原样回传的 8 字节标记（reactor 用 fd 本身，监听 fd 用 0）。
+/// 返回 0 或 -errno（`EBADF` / `EEXIST` / `ENOENT` …）。
+fn reactor_add(epfd: int, fd: int, events: int, data: int) -> int
+/// 改已注册 fd 的关注事件（`EPOLL_CTL_MOD`）。
+fn reactor_mod(epfd: int, fd: int, events: int, data: int) -> int
+/// 注销 fd（`EPOLL_CTL_DEL`）。**关闭 fd 之前必须调**：Linux 上 close 过的
+/// fd 号会被复用，残留的注册会让下一轮事件指向新 fd（静默错乱）。
+fn reactor_del(epfd: int, fd: int) -> int
+/// 等事件：`> 0` 条数、**`0` = 超时**（不是错误）、`< 0` = -errno。
+/// `buf` 必须至少 `maxev * 16` 字节（`reactor_buf`）。
+fn reactor_wait(epfd: int, buf: int, maxev: int, timeout_ms: int) -> int
+/// 第 i 条事件的 events 位。
+fn reactor_events(buf: int, i: int) -> int
+/// 第 i 条事件的 data 标记。
+fn reactor_data(buf: int, i: int) -> int
+/// 分配事件缓冲：`maxev * 16` 字节（每条事件实际用 12 字节）。
+fn reactor_buf(maxev: int) -> int
+/// 唤醒 epoll 循环：往 eventfd 里写 `val`（等价 IOCP 的"投一个完成包"）。
+/// 成功返回 8（写入字节数），失败返回 -errno。
+fn reactor_post(efd: int, val: int) -> int
+/// 读走 eventfd / timerfd 的计数（**必须读**，否则水平触发会让
+/// `epoll_wait` 立刻再次返回同一条事件 → 空转）。返回计数值或 -errno。
+fn reactor_consume(efd: int) -> int
+/// 高并发 reactor（epoll）：`net_serve(port, backlog, on_connect, on_data,
+/// on_close)`，阻塞运行到进程结束。语义与 `std/net/reactor.qma` 的同名函数
+/// 逐条对齐：
+///   * `on_data` 返回 1 继续收、0 关闭（关闭路径统一：DEL → close → on_close）；
+///   * 对端关闭（recv 0 字节）走关闭路径；
+///   * `on_data == 0` 表示"不回调"，连接保持（IOCP 版不做这个判空，会在
+///     这里解引用 0 —— 本版有意补上）；
+///   * 超 `[net] max_conns` 的新连接 **accept 后立即关闭**（fail-fast 拒绝，
+///     不静默膨胀，与 IOCP 版同口径）；
+///   * epoll 自身失败（create/ctl/wait 返回负）→ stderr + exit(1)。
+/// `backlog` 本版不透传（见文件末的已知差异）。
+fn net_serve(port: int, backlog: int, on_connect: int, on_data: int, on_close: int) -> int
+/// `net_serve` 的同义入口（与 `std/net/reactor.qma` 的 `serve` 同名）。
 fn serve(port: int, backlog: int, on_connect: int, on_data: int, on_close: int) -> int
 ```
 

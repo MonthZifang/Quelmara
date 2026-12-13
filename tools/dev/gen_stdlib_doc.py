@@ -95,6 +95,7 @@ DESC = {
     "std/tls_net.qma": "TLS 1.3 网络层：TCP 建连 + 握手 + 应用数据（Windows）",
     "std/net/core.qma": "连接槽位层（IOCP reactor 的底座）",
     "std/net/reactor.qma": "高并发 reactor：IOCP 事件循环（Quelmara 实现，仅 Windows PE）",
+    "std/net/reactor_linux.qma": "高并发 reactor：epoll 事件循环（与 IOCP 版同名同语义，仅 Linux ELF）",
     "std/net/addr.qma": "地址文本层：IPv4/IPv6 字面量解析与 RFC 5952 格式化 + fd 对端地址",
     "std/net/udp.qma": "UDP 封装与地址解析",
     "std/net/udp6.qma": "UDP over IPv6：文本地址转换 + 便捷发送（udp_open6/udp_bind6 内建）",
