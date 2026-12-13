@@ -79,7 +79,7 @@
 | 平台 | 状态 | 前置 |
 |---|---|---|
 | Windows PE32+ | ✅ 主平台 | — |
-| **qlmc → ELF64** | ✅ **v3.94** | qlmc 以前**只能产 PE**，所以 CI 的 ubuntu job 里 `quelmara` 列一直是空的（只能跑 `quelmara0` = stage-0）。v3.94 加了自研 ELF64 后端（`build_elf` + 6 个 syscall 版运行库例程），`qlmc build x.qma --target elf` 产出可直接 `execve` 的静态可执行文件。**边界**：~~`spawn`/`join` 仍走 `CreateThread`~~ ✅ **v4.252** 起 `spawn`/`join` 与 `thread_start` 在 ELF 上走原生 `clone(CLONE_THREAD)` + futex 蹦床（`RT_SPAWN_ELF`），不再撞 v4.236 的 IAT 门禁；`@ffi`/文件/网络仍是 Windows API —— I/O 类待补 |
+| **qlmc → ELF64** | ✅ **v3.94** | qlmc 以前**只能产 PE**，所以 CI 的 ubuntu job 里 `quelmara` 列一直是空的（只能跑 `quelmara0` = stage-0）。v3.94 加了自研 ELF64 后端（`build_elf` + 6 个 syscall 版运行库例程），`qlmc build x.qma --target elf` 产出可直接 `execve` 的静态可执行文件。**边界**：~~`spawn`/`join` 仍走 `CreateThread`~~ ✅ **v4.252** 起 `spawn`/`join` 与 `thread_start` 在 ELF 上走原生 `clone(CLONE_THREAD)` + futex 蹦床（`RT_SPAWN_ELF`），不再撞 v4.236 的 IAT 门禁；~~网络仍是 Windows API~~ ✅ **v4.322 UDP / v4.323 TCP**：`udp_*`（IPv4）与 `tcp_listen/listen6/connect/accept/send/send_n/send_n_to/recv/recv_to/peer_raw/close` 全部走 x86-64 Linux 裸 syscall（`CALLIAT=0` 是门禁断言）。**仍然的边界**：ELF 的 `tcp_connect` 只收 IPv4 点分字面量（域名显式 exit(2)），`udp_*6`/v6 连接仍是编译期明确拒绝；`@ffi`/文件的部分能力仍走 Windows API —— I/O 类待补 |
 | Linux ELF64 | ✅ 构建级（CI 执行） | ~~**`tcp_*` 内建没有 Linux 实现**~~ ✅ **v2.92**：`tcp_listen/accept/send/recv/close` 本来就有 raw syscall 路径，缺的只有 `tcp_connect`（派发里一句无条件的 windows 检查 + 运行库里一个提前 `return` 跳过了后续生成器）。现在 Linux 上 `listen/accept/send/recv/connect` 全链路可用，`tests/run_native_tests.sh [24]` 有真 socket 自环。**边界**：只支持 IPv4 点分字面量，域名显式 fail-fast（Linux resolver 要 dlopen nsswitch 插件，与"无 libc"定位冲突）；`tcp_listen6` 仍 Windows-only。**v3.15 曾把 `std/sync` 钉死在 PE**（`WaitOnAddress` 的 `@ffi` 直接写进模块），**v3.16 已恢复**：park 搬到 `std/park`（只编 PE），`std/sync` 回到零 `@ffi` + 注入式，native/arm64 重新可编、CI 的 `[7]` 段（`t122_syncport` 跑 A64 模拟器）恢复绿。**v3.18 补上 `syscall(n,...)` 用户内建**（`02-language.md` 内建表），Linux 侧终于能自己发系统调用；真做 futex 只剩"编号架构相关 + 无条件编译"这一条障碍（§5） |
 | Linux io_uring | ✅ | 5.1+ 内核 |
 | AArch64 | 🟡 模拟器执行级 | 需补 chan/map/spawn/SHA（**atomic/acquire-release 已接**，v1.98）；~~vtable~~ ✅ v1.97（`tests/a64_iface_test.py` 执行级 7 用例） |
@@ -4475,8 +4475,16 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
   所以这是平台差异不是编译器分叉。
 - `file_size(目录)`：PE `-1`、ELF `INT64_MAX`（ext4 的 `lseek` 行为）。
   两个编译器各自一致 → 平台差异。
-- qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
-  而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。
+- ~~qlmc **完全没有 ELF 网络能力**（`tcp_*`/`udp_*` 撞 v4.236 IAT 门禁），
+  而 stage-0→ELF 可用。属第三阶段"Linux 网络运行时"的范围。~~
+  ✅ **v4.322 + v4.323 已补**：qlmc→ELF 的 IPv4 UDP 与 TCP 全部走裸 syscall
+  （`tcp_loopback`/`udp_loopback` 四格逐字节一致、`CALLIAT=0` 是门禁断言）。
+  **仍存的能力边界**（都是"明确拒绝"不是静默）：ELF 的 `tcp_connect` 不收
+  域名/IPv6 字面量（`exit(2)` + 点名消息），`udp_sendto6`/`udp_recvfrom6`
+  仍是编译期拒绝；`tcp_listen6` 只做双栈监听（连进来的 v4 映射可用）。
+  另：**stage-0 native 的 `tcp_peer_raw` 仍是 winapi `getpeername`**
+  （`qlm_native.py:9186` 无 POSIX 分支）→ 那条内建的四格差分放不进夹具，
+  由 qlmc ELF 的专项探针单独钉。
 
 ### 7.62 ✅ 已修（v4.305）：qlmc 的 `mem_free` 尺寸类空闲链（was: bump 分配器**不回收**）
 

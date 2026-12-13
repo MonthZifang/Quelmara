@@ -381,6 +381,17 @@ const SID_WRITE_TEXT_FAIL = 11
 /// `0xC0000094`（div by zero 异常）、ELF 上 SIGFPE，**零输出**。
 /// 违反项目"fail-fast 要响亮"的原则（v4.262 起）。
 const SID_DIV_FAIL = 12
+/// 第 **13** 条保留串（v4.323，末尾 push —— 前面的 SID 一个都不位移）。
+///
+/// ELF 目标上的 `tcp_connect` **只支持 IPv4 点分十进制字面量**：静态 ELF
+/// 没有 libc / 动态链接器，`getaddrinfo` 要走 nsswitch → dlopen 插件 →
+/// `/etc/resolv.conf` 状态机，搬进后端等于把 glibc 的 resolver 抄一遍。
+/// 域名/非法字面量在这里**明确报错并 exit(2)**，不做"猜成本地"的静默假成功
+/// （v4.306 的两条"编过但跑不对"就是这类静默成功的教训）。
+///
+/// 注意与 `SID_TCP_CONNECT_FAIL` 分开：那条是"连接失败"（与 stage-0 的
+/// `__net_fail_connect` 同消息、同 exit(1)），这条是"这个后端不会解析域名"。
+const SID_TCP_DNS_FAIL = 13
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1964,6 +1975,9 @@ fn _seed_reserved_strs(strs: vec[str]) {
     strs.push("quelmara: write_text() failed (fail-fast)")
     // v4.307：整数除零（对齐 stage-0 的 `__div0_fail`，末尾 push）。
     strs.push("quelmara: integer division by zero (fail-fast)")
+    // v4.323：ELF 目标的 `tcp_connect` 不会解析域名（末尾 push）。
+    // 与上一条同规矩：加在**末尾**，前面的 SID 一个都不位移。
+    strs.push("quelmara: tcp_connect() on ELF requires an IPv4 dotted-decimal literal (DNS not supported)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -4931,6 +4945,14 @@ const SYS_SENDTO = 44
 const SYS_RECVFROM = 45
 const SYS_BIND = 49
 const SYS_SETSOCKOPT = 54
+// v4.323：TCP 这一批（同样只给 ELF 用；PE 走 ws2_32 的 IAT）。
+// `accept` 不传 peer 缓冲（addr/addrlen = NULL），`getpeername` 单独补。
+const SYS_CLOSE = 3
+const SYS_POLL = 7
+const SYS_CONNECT = 42
+const SYS_ACCEPT = 43
+const SYS_LISTEN = 50
+const SYS_GETPEERNAME = 52
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -21074,6 +21096,16 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // **必须在读 nd.b/nd.c 之前**：少给实参时那些字段是 -1，
     // 直接 `_lower_expr(fc, -1)` 会让编译器自己崩在 vec 越界。
     _check_builtin_arity(fc, nd, bn)
+    // v4.323：**ELF 目标上的 TCP 内建**统一委托给独立函数。
+    //
+    // 与 v3.59 的 SIMD 那批同一个理由：`_lower_builtin` 贴着
+    // `SLOT_TEMP = 416` 的上限，11 个 tcp 内建各自展开会把帧顶穿、
+    // 自举 stage-2 编不过自己。返回值 -2 = "不归我管"（PE 目标 /
+    // 非 TCP 内建），继续走下面的原有路径 —— **PE 侧调用行一行未动**。
+    let tcpelf = _lower_tcp_elf(fc, nd, bn)
+    if tcpelf != -2 {
+        return tcpelf
+    }
     // ---- 诊断 ----
     if bn == "eprint" {
         let a = _lower_expr(fc, nd.b)
@@ -25698,6 +25730,758 @@ fn _bi_udp_recvfrom_to_elf(fc: FnCtx, fd: int, cap: int, ms: int) -> int {
     fc.vty.set(out, TY_STR)
     _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
     return out
+}
+
+// ===========================================================================
+// v4.323：ELF 后端的 TCP（x86-64 Linux 裸 syscall）
+//
+// 参考实现是 stage-0 `qlm_native.py` 的 `uses_net` 块 POSIX 分支；与 UDP
+// （v4.322）同一套约定：
+//   * 失败判据是**任意负数**（`_net_fail_if_neg_elf`，Linux 返回 -errno，
+//     不是 Win32 的统一 -1）；
+//   * sockaddr_in 复用 `_bi_udp_sin_in`（16B，端口整字写 —— v3.49 的反转坑）；
+//   * **PE 侧一行未动**：这些函数只被 `_lower_tcp_elf` 在 `_cur_target()==1`
+//     时调用，PE 的 `_bi_tcp_*` 原样保留。
+//
+// 两处刻意与 PE 不同（都是 ELF 的正确做法，不是偷懒）：
+//   * `tcp_send_n_to` 用 `poll(POLLOUT, ms)` 等可写（Linux 的 poll 直接吃
+//     毫秒；stage-0 的 POSIX 分支同款）；
+//   * `tcp_peer_raw` 把 Linux 的 AF_INET6(10) **归一化成 23**，与
+//     PE/stage-0 的 20 字节视图约定一致（`std/net/addr.qma` 按 2/23 解）。
+// ===========================================================================
+
+/// v4.323：打一条保留消息到 stderr 然后 `exit(code)`。
+///
+/// 与 `_bounds_fail_ir` 同形，但**退出码可配**：`tcp_connect` 的连接失败要
+/// 与 stage-0 / qlmc PE 的 `exit(1)` 对齐（s83 的差分判据就是 rc=1），
+/// 而"域名/非法字面量"这种 ELF 能力边界用 `exit(2)`（与编译期拒绝同码）。
+fn _elf_fail_msg(fc: FnCtx, sid: int, code: int) {
+    let msgv = _vnew(fc)
+    fc.vty.set(msgv, TY_STR)
+    _ir_emit(fc, OP_LEA, msgv, 0, 0, sid)
+    // 实参走 `OP_ARG`；`RT_EPRINT` 自己补换行（与 `_bounds_fail_ir` 同）。
+    _ir_emit(fc, OP_ARG, 0, msgv, 0, 0)
+    _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
+    let cv = _const_v(fc, code)
+    _ir_emit(fc, OP_EXIT, 0, cv, 0, 0)
+}
+
+/// v4.323：`v < 0` 时走 `_elf_fail_msg`（ELF 的 syscall 失败是 -errno）。
+fn _elf_fail_if_neg_msg(fc: FnCtx, v: int, sid: int, code: int) {
+    let lok = _newlab(fc.labs)
+    let z = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, v, z, lok)      // v >= 0 → 正常
+    _elf_fail_msg(fc, sid, code)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// v4.323：`w0 = family | htons(port) << 16` —— sockaddr_in / sockaddr_in6
+/// 共用的头 4 字节。**端口整字写、不拆字节**（PE 侧 v3.49 的教训：拆字节
+/// 会把端口反转，bind/sendto 照样"成功"但发去不存在的端口）。
+fn _bi_net_fam_port_elf(fc: FnCtx, family: int, port: int) -> int {
+    let fp = _pin(fc, family)
+    let pp = _pin(fc, port)
+    let m255 = _const_v(fc, 255)
+    let eight = _const_v(fc, 8)
+    let s16 = _const_v(fc, 16)
+    let lo = _vnew(fc)
+    fc.vty.set(lo, TY_INT)
+    _ir_emit(fc, OP_AND, lo, pp, m255, 0)
+    let lo8 = _vnew(fc)
+    fc.vty.set(lo8, TY_INT)
+    _ir_emit(fc, OP_SHL, lo8, lo, eight, 0)
+    let hi = _vnew(fc)
+    fc.vty.set(hi, TY_INT)
+    _ir_emit(fc, OP_SHR, hi, pp, eight, 0)
+    let hi2 = _vnew(fc)
+    fc.vty.set(hi2, TY_INT)
+    _ir_emit(fc, OP_AND, hi2, hi, m255, 0)
+    let hbe = _vnew(fc)
+    fc.vty.set(hbe, TY_INT)
+    _ir_emit(fc, OP_OR, hbe, lo8, hi2, 0)
+    let sh = _vnew(fc)
+    fc.vty.set(sh, TY_INT)
+    _ir_emit(fc, OP_SHL, sh, hbe, s16, 0)
+    let w = _vnew(fc)
+    fc.vty.set(w, TY_INT)
+    _ir_emit(fc, OP_OR, w, sh, fp, 0)
+    return w
+}
+
+/// v4.323：把 IPv4 点分十进制字面量解析成"**小端存下去正好是网络序**"的 u32
+/// （`127.0.0.1` → `0x0100007F`，与 `udp_parse_ip` 的表示一致）。
+///
+/// 失败（域名 / 非法字面量）→ `SID_TCP_DNS_FAIL` + `exit(2)`。
+/// **这是诚实的能力边界**：静态 ELF 没有 getaddrinfo，不做"猜成本地"的
+/// 静默假成功（那正是 v4.306 两条"编过但跑不对"的性质）。
+///
+/// 解析规则与 stage-0 的 POSIX 分支同口径：恰好 4 段、每段 1..3 位数字、
+/// 每段 0..255；不认前导 `+`/空格/方括号。
+fn _bi_tcp_parse_ipv4_elf(fc: FnCtx, host: int) -> int {
+    let hp = _pin(fc, host)
+    let z = _const_v(fc, 0)
+    let one = _const_v(fc, 1)
+    let ten = _const_v(fc, 10)
+    let m255 = _const_v(fc, 255)
+    let three = _const_v(fc, 3)
+    let c48 = _const_v(fc, 48)
+    let c58 = _const_v(fc, 58)
+    let cdot = _const_v(fc, 46)
+    let c24 = _const_v(fc, 24)
+    let lenv = _vnew(fc)
+    fc.vty.set(lenv, TY_INT)
+    _ir_emit(fc, OP_LEN, lenv, hp, 0, 0)
+    // i = 下标；ip = 已收好的段（第一段在最低字节）；oct = 当前段值；
+    // nseg = 已完成的段数；hd = 当前段是否已经有数字（拦 "1..2.3.4"）。
+    let i = _new_var(fc, -1, TY_INT)
+    let ip = _new_var(fc, -1, TY_INT)
+    let oct = _new_var(fc, -1, TY_INT)
+    let nseg = _new_var(fc, -1, TY_INT)
+    let hd = _new_var(fc, -1, TY_INT)
+    _ir_emit(fc, OP_MOV, i, z, 0, 0)
+    _ir_emit(fc, OP_MOV, ip, z, 0, 0)
+    _ir_emit(fc, OP_MOV, oct, z, 0, 0)
+    _ir_emit(fc, OP_MOV, nseg, z, 0, 0)
+    _ir_emit(fc, OP_MOV, hd, z, 0, 0)
+    let lloop = _newlab(fc.labs)
+    let ldot = _newlab(fc.labs)
+    let lnext = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    let lbad = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lloop)
+    _ir_emit(fc, OP_JCMP, 0x8D, i, lenv, ldone)      // i >= len → 扫完
+    let ap = _vnew(fc)
+    fc.vty.set(ap, TY_INT)
+    _ir_emit(fc, OP_ADD, ap, hp, i, 0)
+    let ch = _vnew(fc)
+    fc.vty.set(ch, TY_INT)
+    _ir_emit(fc, OP_LOAD8, ch, ap, 0, 0)
+    _ir_emit(fc, OP_JCMP, 0x84, ch, cdot, ldot)      // ch == '.' → 收段
+    // 数字判定用无符号区间 [48, 58)
+    _ir_emit(fc, OP_JCMP, 0x8C, ch, c48, lbad)       // < '0'
+    _ir_emit(fc, OP_JCMP, 0x8D, ch, c58, lbad)       // >= ':'
+    let t10 = _vnew(fc)
+    fc.vty.set(t10, TY_INT)
+    _ir_emit(fc, OP_MUL, t10, oct, ten, 0)
+    let dv = _vnew(fc)
+    fc.vty.set(dv, TY_INT)
+    _ir_emit(fc, OP_SUB, dv, ch, c48, 0)
+    let ov = _vnew(fc)
+    fc.vty.set(ov, TY_INT)
+    _ir_emit(fc, OP_ADD, ov, t10, dv, 0)
+    _ir_emit(fc, OP_MOV, oct, ov, 0, 0)
+    _ir_emit(fc, OP_JCMP, 0x8F, oct, m255, lbad)     // oct > 255
+    _ir_emit(fc, OP_MOV, hd, one, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lnext)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldot)
+    // 空段（'..' / 前导点）或第 4 个点 → 非法
+    _ir_emit(fc, OP_JCMP, 0x84, hd, z, lbad)
+    _ir_emit(fc, OP_JCMP, 0x8D, nseg, three, lbad)
+    let shv = _vnew(fc)
+    fc.vty.set(shv, TY_INT)
+    _ir_emit(fc, OP_SHL, shv, nseg, three, 0)        // nseg * 8
+    let part = _vnew(fc)
+    fc.vty.set(part, TY_INT)
+    _ir_emit(fc, OP_SHL, part, oct, shv, 0)
+    let ip2 = _vnew(fc)
+    fc.vty.set(ip2, TY_INT)
+    _ir_emit(fc, OP_OR, ip2, ip, part, 0)
+    _ir_emit(fc, OP_MOV, ip, ip2, 0, 0)
+    let ns2 = _vnew(fc)
+    fc.vty.set(ns2, TY_INT)
+    _ir_emit(fc, OP_ADD, ns2, nseg, one, 0)
+    _ir_emit(fc, OP_MOV, nseg, ns2, 0, 0)
+    _ir_emit(fc, OP_MOV, oct, z, 0, 0)
+    _ir_emit(fc, OP_MOV, hd, z, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lnext)
+    let i2 = _vnew(fc)
+    fc.vty.set(i2, TY_INT)
+    _ir_emit(fc, OP_ADD, i2, i, one, 0)
+    _ir_emit(fc, OP_MOV, i, i2, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lloop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    // 必须正好 3 个点（4 段），末段非空
+    _ir_emit(fc, OP_JCMP, 0x85, nseg, three, lbad)
+    _ir_emit(fc, OP_JCMP, 0x84, hd, z, lbad)
+    let p24 = _vnew(fc)
+    fc.vty.set(p24, TY_INT)
+    _ir_emit(fc, OP_SHL, p24, oct, c24, 0)
+    let ipf = _vnew(fc)
+    fc.vty.set(ipf, TY_INT)
+    _ir_emit(fc, OP_OR, ipf, ip, p24, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lbad)
+    _elf_fail_msg(fc, SID_TCP_DNS_FAIL, 2)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return ipf
+}
+
+/// v4.323：ELF 侧 `tcp_listen(port) -> fd`：socket(AF_INET, SOCK_STREAM, 0)
+/// → bind(0.0.0.0:port) → listen(backlog)。
+///
+/// 退出码与 qlmc PE 的 `_bi_tcp_listen` 逐条对齐（socket=2 / bind=3 /
+/// listen=4），避免制造 qlmc 自己 PE/ELF 的新错误码分叉。
+fn _bi_tcp_listen_elf(fc: FnCtx, port: int) -> int {
+    let portp = _pin(fc, port)
+    let af = _const_v(fc, 2)          // AF_INET
+    let ty = _const_v(fc, 1)          // SOCK_STREAM
+    let z = _const_v(fc, 0)
+    let s = _elf_syscall(fc, SYS_SOCKET, af, ty, z, z)
+    _net_fail_if_neg_elf(fc, s, 2)
+    let fdp = _pin(fc, s)
+    // sockaddr_in：0.0.0.0（服务端绑全地址，四格/多网卡都能连）
+    let z2 = _const_v(fc, 0)
+    let sin = _bi_udp_sin_in(fc, z2, portp)
+    let n16 = _const_v(fc, 16)
+    let z3 = _const_v(fc, 0)
+    let br = _elf_syscall(fc, SYS_BIND, fdp, sin, n16, z3)
+    _net_fail_if_neg_elf(fc, br, 3)
+    let backlog = _const_v(fc, 128)
+    let z4 = _const_v(fc, 0)
+    let lr = _elf_syscall(fc, SYS_LISTEN, fdp, backlog, z4, z4)
+    _net_fail_if_neg_elf(fc, lr, 4)
+    return fdp
+}
+
+/// v4.323：ELF 侧 `tcp_listen6(port) -> fd`（AF_INET6 + IPV6_V6ONLY=0）。
+///
+/// 为什么本版必须带上它（虽然任务只要求 IPv4）：`std/net.qma` 的
+/// `listen6()` 包装了 `tcp_listen6`，而 qlmc 会编译整个模块 —— 缺了它
+/// `import std.net` 在 ELF 上就整块编不过（用户拿不到 TCP 库）。
+///
+/// Linux 的 sockaddr_in6（28B）：family(u16)=10、port(u16,网络序)、
+/// flowinfo(u32)=0、addr(16B)=::、scope_id(u32)=0。
+fn _bi_tcp_listen6_elf(fc: FnCtx, port: int) -> int {
+    let portp = _pin(fc, port)
+    let af = _const_v(fc, 10)         // Linux AF_INET6（Windows 是 23）
+    let ty = _const_v(fc, 1)
+    let z = _const_v(fc, 0)
+    let s = _elf_syscall(fc, SYS_SOCKET, af, ty, z, z)
+    _net_fail_if_neg_elf(fc, s, 2)
+    let fdp = _pin(fc, s)
+    // IPV6_V6ONLY = 0：Linux 默认已是 0，但显式设一遍（与 PE 同语义：
+    // 同一端口同时接 v4 映射连接）。设失败不致命，继续（与 stage-0 同）。
+    let bsz = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, bsz, 0, 0)
+    let onebuf = _vnew(fc)
+    fc.vty.set(onebuf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, onebuf, 0, 0, RT_ALLOC)
+    let onebp = _pin(fc, onebuf)
+    // **optval = 0**（双栈）。写成 1 就变"只接 v6"，v4 客户端连不上 ——
+    // 这里踩过一次：v4 connect 直接 ECONNREFUSED。
+    let zero4 = _const_v(fc, 0)
+    _ir_emit(fc, OP_STORE, 0, onebp, zero4, 8)
+    let lvl = _const_v(fc, 41)        // IPPROTO_IPV6
+    let opt = _const_v(fc, 26)        // IPV6_V6ONLY
+    let n4 = _const_v(fc, 4)
+    let zz = _const_v(fc, 0)
+    let _sr = _elf_syscall6(fc, SYS_SETSOCKOPT, fdp, lvl, opt, onebp, n4, zz)
+    // sockaddr_in6：alloc(32) 清零，头 4 字节 = family | htons(port) << 16
+    let sz = _const_v(fc, 32)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let sin6 = _vnew(fc)
+    fc.vty.set(sin6, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sin6, 0, 0, RT_ALLOC)
+    let sin6p = _pin(fc, sin6)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let z3 = _const_v(fc, 0)
+    let z4 = _const_v(fc, 0)
+    let p0 = _vnew(fc)
+    fc.vty.set(p0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p0, sin6p, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, p0, z1, 8)
+    let p8 = _vnew(fc)
+    fc.vty.set(p8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p8, sin6p, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, p8, z2, 8)
+    let p16 = _vnew(fc)
+    fc.vty.set(p16, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p16, sin6p, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, p16, z3, 8)
+    let p24 = _vnew(fc)
+    fc.vty.set(p24, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p24, sin6p, 0, 24)
+    _ir_emit(fc, OP_STORE, 0, p24, z4, 8)
+    let fam = _const_v(fc, 10)
+    let w0 = _bi_net_fam_port_elf(fc, fam, portp)
+    let pw = _vnew(fc)
+    fc.vty.set(pw, TY_INT)
+    _ir_emit(fc, OP_ADDRF, pw, sin6p, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, pw, w0, 8)
+    let n28 = _const_v(fc, 28)
+    let zb = _const_v(fc, 0)
+    let br = _elf_syscall(fc, SYS_BIND, fdp, sin6p, n28, zb)
+    _net_fail_if_neg_elf(fc, br, 3)
+    let backlog = _const_v(fc, 128)
+    let zc = _const_v(fc, 0)
+    let lr = _elf_syscall(fc, SYS_LISTEN, fdp, backlog, zc, zc)
+    _net_fail_if_neg_elf(fc, lr, 4)
+    return fdp
+}
+
+/// v4.323：ELF 侧 `tcp_connect(host, port) -> fd`。
+///
+/// **只支持 IPv4 点分十进制字面量**（见 `_bi_tcp_parse_ipv4_elf`）。
+/// 连接失败 → close(fd) + `SID_TCP_CONNECT_FAIL` + `exit(1)` —— 与 stage-0
+/// 的 `__net_fail_connect`、qlmc PE 的 `_tcp_connect_fail_if` 同一条消息、
+/// 同一个退出码（s83 夹具的四格判据）。
+fn _bi_tcp_connect_elf(fc: FnCtx, host: int, port: int) -> int {
+    let hp = _pin(fc, host)
+    let pp = _pin(fc, port)
+    // 先解析：失败时还**没有** socket，不需要收尾。
+    let ipp = _pin(fc, _bi_tcp_parse_ipv4_elf(fc, hp))
+    let af = _const_v(fc, 2)
+    let ty = _const_v(fc, 1)
+    let z = _const_v(fc, 0)
+    let s = _elf_syscall(fc, SYS_SOCKET, af, ty, z, z)
+    _elf_fail_if_neg_msg(fc, s, SID_TCP_CONNECT_FAIL, 1)
+    let sp = _pin(fc, s)
+    let sin = _bi_udp_sin_in(fc, ipp, pp)
+    let n16 = _const_v(fc, 16)
+    let z2 = _const_v(fc, 0)
+    let cr = _elf_syscall(fc, SYS_CONNECT, sp, sin, n16, z2)
+    let lok = _newlab(fc.labs)
+    let z3 = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, cr, z3, lok)     // cr >= 0 → 连上
+    // 连不上：先关 fd（不泄漏），再打诊断退 1
+    let z4 = _const_v(fc, 0)
+    let z5 = _const_v(fc, 0)
+    let _cl = _elf_syscall(fc, SYS_CLOSE, sp, z4, z5, z5)
+    _elf_fail_msg(fc, SID_TCP_CONNECT_FAIL, 1)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return sp
+}
+
+/// v4.323：ELF 侧 `tcp_accept(fd) -> conn`（accept=43，阻塞；失败 exit(5)，
+/// 与 qlmc PE 的 `_bi_tcp_accept` 同码）。
+fn _bi_tcp_accept_elf(fc: FnCtx, fd: int) -> int {
+    let fdp = _pin(fc, fd)
+    let z = _const_v(fc, 0)
+    let c = _elf_syscall(fc, SYS_ACCEPT, fdp, z, z, z)
+    _net_fail_if_neg_elf(fc, c, 5)
+    return c
+}
+
+/// v4.323：ELF 侧 `tcp_send(fd, str) -> 发送字节数`。
+///
+/// 长度取 str 头 `[s-8]`（不是 strlen）；sendto 的 addr/addrlen 全 NULL
+/// （已连接 socket 的 send 语义）。失败 exit(7)，与 qlmc PE 同码。
+fn _bi_tcp_send_elf(fc: FnCtx, fd: int, sv: int) -> int {
+    let fdp = _pin(fc, fd)
+    let svp = _pin(fc, sv)
+    let eight = _const_v(fc, 8)
+    let lp = _vnew(fc)
+    fc.vty.set(lp, TY_INT)
+    _ir_emit(fc, OP_SUB, lp, svp, eight, 0)
+    let n = _vnew(fc)
+    fc.vty.set(n, TY_INT)
+    _ir_emit(fc, OP_LOAD, n, lp, 0, 8)
+    let z = _const_v(fc, 0)
+    let r = _elf_syscall6(fc, SYS_SENDTO, fdp, svp, n, z, z, z)
+    _net_fail_if_neg_elf(fc, r, 7)
+    return r
+}
+
+/// v4.323：ELF 侧 `tcp_send_n(fd, ptr, n) -> 发送字节数`（零拷贝）。
+/// 失败 exit(8)，与 qlmc PE 的 `_bi_tcp_send_n` 同码。
+fn _bi_tcp_send_n_elf(fc: FnCtx, fd: int, ptr: int, n: int) -> int {
+    let fdp = _pin(fc, fd)
+    let pp = _pin(fc, ptr)
+    let np = _pin(fc, n)
+    let z = _const_v(fc, 0)
+    let r = _elf_syscall6(fc, SYS_SENDTO, fdp, pp, np, z, z, z)
+    _net_fail_if_neg_elf(fc, r, 8)
+    return r
+}
+
+/// v4.323：ELF 侧 `tcp_recv(fd, cap) -> str`。
+///
+/// `tol == 1` 是**容忍模式**（`tcp_recv_to` 用）：超时/出错（负数）返回
+/// **空串**，不 fail-fast —— 调用方靠 `len == 0` 停循环（v4.286/v4.294
+/// 在 PE 侧定下的口径）。`tol == 0` 时按 qlmc PE 的 `_bi_tcp_recv`
+/// fail-fast（exit(6)）。
+///
+/// 对端正常关闭时 recvfrom 返回 0 → 长度头 0 → 空串（不是错误）。
+fn _bi_tcp_recv_elf(fc: FnCtx, fd: int, cap: int, tol: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    let nine = _const_v(fc, 9)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_ADD, sz, capp, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    let flags = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let got = _elf_syscall6(fc, SYS_RECVFROM, fdp, dpp, capp, flags, z1, z2)
+    let se = _vnew(fc)
+    fc.vty.set(se, TY_INT)
+    let z = _const_v(fc, 0)
+    if tol == 1 {
+        let lok = _newlab(fc.labs)
+        _ir_emit(fc, OP_JCMP, 0x8D, got, z, lok)     // got >= 0 → 保留
+        _ir_emit(fc, OP_MOV, got, z, 0, 0)           // 超时/出错 → 空串
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+        _ir_emit(fc, OP_MOV, se, got, 0, 0)
+    } else {
+        _net_fail_if_neg_elf(fc, got, 6)
+        _ir_emit(fc, OP_MOV, se, got, 0, 0)
+    }
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, hp, bufp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, hp, se, 8)
+    let ep = _vnew(fc)
+    fc.vty.set(ep, TY_INT)
+    _ir_emit(fc, OP_ADD, ep, dpp, se, 0)
+    _ir_emit(fc, OP_STORE8, 0, ep, z, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
+}
+
+/// v4.323：ELF 侧 `tcp_recv_to(fd, cap, ms) -> str`（接收超时）。
+///
+/// `setsockopt(SOL_SOCKET=1, SO_RCVTIMEO=20, timeval{sec, usec})` 再 recv。
+/// **超时/出错返回空串，不 fail-fast**（与 stage-0 的 `__tcp_recv_to`
+/// 逐字节同口径）。`ms = 0` 在 Linux 上等于"永远等"，不是非阻塞。
+fn _bi_tcp_recv_to_elf(fc: FnCtx, fd: int, cap: int, ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    let msp = _pin(fc, ms)
+    let tvsz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, tvsz, 0, 0)
+    let tv = _vnew(fc)
+    fc.vty.set(tv, TY_INT)
+    _ir_emit(fc, OP_CALLRT, tv, 0, 0, RT_ALLOC)
+    let tvp = _pin(fc, tv)
+    let thousand = _const_v(fc, 1000)
+    let sec = _vnew(fc)
+    fc.vty.set(sec, TY_INT)
+    _ir_emit(fc, OP_DIV, sec, msp, thousand, 0)
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_MOD, rem, msp, thousand, 0)
+    let usf = _const_v(fc, 1000)
+    let usec = _vnew(fc)
+    fc.vty.set(usec, TY_INT)
+    _ir_emit(fc, OP_MUL, usec, rem, usf, 0)
+    let s0 = _vnew(fc)
+    fc.vty.set(s0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s0, tvp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, s0, sec, 8)
+    let s8 = _vnew(fc)
+    fc.vty.set(s8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s8, tvp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, s8, usec, 8)
+    let lvl = _const_v(fc, 1)          // SOL_SOCKET
+    let opt = _const_v(fc, 20)         // SO_RCVTIMEO
+    let n16 = _const_v(fc, 16)
+    let zz = _const_v(fc, 0)
+    let _sr = _elf_syscall6(fc, SYS_SETSOCKOPT, fdp, lvl, opt, tvp, n16, zz)
+    // setsockopt 失败也继续（设不上就退化成阻塞收，不致命 —— 与 PE 同）
+    return _bi_tcp_recv_elf(fc, fdp, capp, 1)
+}
+
+/// v4.323：ELF 侧 `tcp_send_n_to(fd, ptr, n, ms) -> 已发字节数`。
+///
+/// **不能用 setsockopt(SO_SNDTIMEO)**：对"零窗口之后阻塞的 send"不生效
+/// （PE 侧 v3.54 的实测、stage-0 的注释都记着）。本函数与 stage-0 的
+/// POSIX 分支同一算法：
+///
+///   每轮 poll(fd, POLLOUT, ms)；`poll <= 0` → 返回已发 total；
+///   可写 → sendto(fd, ptr+total, n-total, 0)，返回值 `<= 0` → 返回 total；
+///   total += 写出的字节；total >= n → 返回 total。
+///
+/// 语义：**超时不是致命错误** —— 返回 0..n 的已发字节数（调用方靠长度
+/// 判断）；`ms <= 0` = 不限时（poll 的 timeout 传 -1）。
+fn _bi_tcp_send_n_to_elf(fc: FnCtx, fd: int, ptr: int, n: int, ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let ptp = _pin(fc, ptr)
+    let np = _pin(fc, n)
+    let msp = _pin(fc, ms)
+    let z = _const_v(fc, 0)
+    let total = _new_var(fc, -1, TY_INT)
+    _ir_emit(fc, OP_MOV, total, z, 0, 0)
+    // pollfd（8B）：低 4 字节 fd、接下来 2 字节 events=POLLOUT(4)
+    let wsz = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, wsz, 0, 0)
+    let ws = _vnew(fc)
+    fc.vty.set(ws, TY_INT)
+    _ir_emit(fc, OP_CALLRT, ws, 0, 0, RT_ALLOC)
+    let wsp = _pin(fc, ws)
+    let ev = _const_v(fc, 4)           // POLLOUT
+    let c32 = _const_v(fc, 32)
+    let evsh = _vnew(fc)
+    fc.vty.set(evsh, TY_INT)
+    _ir_emit(fc, OP_SHL, evsh, ev, c32, 0)
+    let pfd = _vnew(fc)
+    fc.vty.set(pfd, TY_INT)
+    _ir_emit(fc, OP_OR, pfd, fdp, evsh, 0)
+    // timeout = ms > 0 ? ms : -1
+    let tmo = _new_var(fc, -1, TY_INT)
+    let m1 = _const_v(fc, -1)
+    _ir_emit(fc, OP_MOV, tmo, m1, 0, 0)
+    let lpos = _newlab(fc.labs)
+    let lsel = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8F, msp, z, lpos)      // ms > 0
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lsel)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lpos)
+    _ir_emit(fc, OP_MOV, tmo, msp, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lsel)
+    let one = _const_v(fc, 1)
+    let lwait = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lwait)
+    _ir_emit(fc, OP_STORE, 0, wsp, pfd, 8)         // poll 会写 revents
+    let pr = _elf_syscall(fc, SYS_POLL, wsp, one, tmo, z)
+    _ir_emit(fc, OP_JCMP, 0x8E, pr, z, ldone)      // poll <= 0 → 超时/出错
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_ADD, off, ptp, total, 0)
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_SUB, rem, np, total, 0)
+    let z2 = _const_v(fc, 0)
+    let s = _elf_syscall6(fc, SYS_SENDTO, fdp, off, rem, z2, z2, z2)
+    _ir_emit(fc, OP_JCMP, 0x8E, s, z, ldone)       // 写不出去 → 返回 total
+    _ir_emit(fc, OP_ADD, total, total, s, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, total, np, ldone)  // total >= n → 完成
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lwait)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    return total
+}
+
+/// v4.323：ELF 侧 `tcp_peer_raw(fd) -> str`（对端地址的 20 字节原始视图）。
+///
+/// 布局与 PE / stage-0 **逐字节同构**（`std/net/addr.qma` 按这个解）：
+/// ```
+/// [0..1] 端口（网络序）  [2] family（2 = IPv4 / 23 = IPv6 / 0 = 未知）
+/// [3]    0               [4..19] 地址（v4 占前 4 字节，其余 0）
+/// ```
+/// **family 归一化**：Linux 的 AF_INET6 是 10，而这份视图的约定是 23
+/// （Windows 值）。不归一化的话 `std/net/addr.qma` 会把双栈连接当"未知"。
+///
+/// `getpeername` 失败（fd 已关）不开失败分支：name 缓冲保持全 0 → family 0、
+/// 地址全 0，库层按"未知"处理（与 PE 的 `_bi_tcp_peer_raw` 同口径）。
+fn _bi_tcp_peer_raw_elf(fc: FnCtx, fd: int) -> int {
+    let fdp = _pin(fc, fd)
+    let z = _const_v(fc, 0)
+    // ---- name 缓冲：alloc(32)，全 0（失败时 family 读出来就是 0）----
+    let n32 = _const_v(fc, 32)
+    _ir_emit(fc, OP_ARG, 0, n32, 0, 0)
+    let name = _vnew(fc)
+    fc.vty.set(name, TY_INT)
+    _ir_emit(fc, OP_CALLRT, name, 0, 0, RT_ALLOC)
+    let namep = _pin(fc, name)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let z3 = _const_v(fc, 0)
+    let z4 = _const_v(fc, 0)
+    let q0 = _vnew(fc)
+    fc.vty.set(q0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, q0, namep, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, q0, z1, 8)
+    let q8 = _vnew(fc)
+    fc.vty.set(q8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, q8, namep, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, q8, z2, 8)
+    let q16 = _vnew(fc)
+    fc.vty.set(q16, TY_INT)
+    _ir_emit(fc, OP_ADDRF, q16, namep, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, q16, z3, 8)
+    let q24 = _vnew(fc)
+    fc.vty.set(q24, TY_INT)
+    _ir_emit(fc, OP_ADDRF, q24, namep, 0, 24)
+    _ir_emit(fc, OP_STORE, 0, q24, z4, 8)
+    // ---- namelen：alloc(8)，初值 28 ----
+    let e8 = _const_v(fc, 8)
+    _ir_emit(fc, OP_ARG, 0, e8, 0, 0)
+    let lp = _vnew(fc)
+    fc.vty.set(lp, TY_INT)
+    _ir_emit(fc, OP_CALLRT, lp, 0, 0, RT_ALLOC)
+    let lpp = _pin(fc, lp)
+    let n28 = _const_v(fc, 28)
+    _ir_emit(fc, OP_STORE, 0, lpp, n28, 8)
+    // ---- getpeername(fd, name, &namelen) ---- 返回值故意忽略
+    let gz1 = _const_v(fc, 0)
+    let gz2 = _const_v(fc, 0)
+    let _gr = _elf_syscall6(fc, SYS_GETPEERNAME, fdp, namep, lpp, gz1, gz2, gz2)
+    // ---- raw 缓冲：alloc(32)，清零 ----
+    let r32 = _const_v(fc, 32)
+    _ir_emit(fc, OP_ARG, 0, r32, 0, 0)
+    let raw = _vnew(fc)
+    fc.vty.set(raw, TY_INT)
+    _ir_emit(fc, OP_CALLRT, raw, 0, 0, RT_ALLOC)
+    let rawp = _pin(fc, raw)
+    let r1 = _const_v(fc, 0)
+    let r2 = _const_v(fc, 0)
+    let r3 = _const_v(fc, 0)
+    let r4 = _const_v(fc, 0)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, rawp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, r1, 8)
+    let a8 = _vnew(fc)
+    fc.vty.set(a8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a8, rawp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, a8, r2, 8)
+    let a16 = _vnew(fc)
+    fc.vty.set(a16, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a16, rawp, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, a16, r3, 8)
+    let a24 = _vnew(fc)
+    fc.vty.set(a24, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a24, rawp, 0, 24)
+    _ir_emit(fc, OP_STORE, 0, a24, r4, 8)
+    // ---- raw[0..1] = name[2..3]（端口，网络序原样）----
+    let two = _const_v(fc, 2)
+    let three = _const_v(fc, 3)
+    let four = _const_v(fc, 4)
+    let eight = _const_v(fc, 8)
+    let one = _const_v(fc, 1)
+    let na2 = _vnew(fc)
+    fc.vty.set(na2, TY_INT)
+    _ir_emit(fc, OP_ADD, na2, namep, two, 0)
+    let b0 = _vnew(fc)
+    fc.vty.set(b0, TY_INT)
+    _ir_emit(fc, OP_LOAD8, b0, na2, 0, 0)
+    _ir_emit(fc, OP_STORE8, 0, rawp, b0, 0)
+    let na3 = _vnew(fc)
+    fc.vty.set(na3, TY_INT)
+    _ir_emit(fc, OP_ADD, na3, namep, three, 0)
+    let b1 = _vnew(fc)
+    fc.vty.set(b1, TY_INT)
+    _ir_emit(fc, OP_LOAD8, b1, na3, 0, 0)
+    let r1p = _vnew(fc)
+    fc.vty.set(r1p, TY_INT)
+    _ir_emit(fc, OP_ADD, r1p, rawp, one, 0)
+    _ir_emit(fc, OP_STORE8, 0, r1p, b1, 0)
+    // ---- family：name[0]；10（Linux AF_INET6）→ 23（视图约定）----
+    let fam = _vnew(fc)
+    fc.vty.set(fam, TY_INT)
+    _ir_emit(fc, OP_LOAD8, fam, namep, 0, 0)
+    let p10 = _const_v(fc, 10)
+    let p23 = _const_v(fc, 23)
+    let famn = _vnew(fc)
+    fc.vty.set(famn, TY_INT)
+    let lf6 = _newlab(fc.labs)
+    let lfd = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, fam, p10, lf6)
+    _ir_emit(fc, OP_MOV, famn, fam, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lfd)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lf6)
+    _ir_emit(fc, OP_MOV, famn, p23, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfd)
+    let r2p = _vnew(fc)
+    fc.vty.set(r2p, TY_INT)
+    _ir_emit(fc, OP_ADD, r2p, rawp, two, 0)
+    _ir_emit(fc, OP_STORE8, 0, r2p, famn, 0)
+    // ---- 地址：family == 23 → name+8 拷 16；否则 name+4 拷 4 ----
+    let lv6 = _newlab(fc.labs)
+    let lpd = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, famn, p23, lv6)
+    let rd4 = _vnew(fc)
+    fc.vty.set(rd4, TY_INT)
+    _ir_emit(fc, OP_ADD, rd4, rawp, four, 0)
+    let nd4 = _vnew(fc)
+    fc.vty.set(nd4, TY_INT)
+    _ir_emit(fc, OP_ADD, nd4, namep, four, 0)
+    _ir_emit(fc, OP_COPY, 0, rd4, nd4, 4)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lpd)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lv6)
+    let rd6 = _vnew(fc)
+    fc.vty.set(rd6, TY_INT)
+    _ir_emit(fc, OP_ADD, rd6, rawp, four, 0)
+    let nd6 = _vnew(fc)
+    fc.vty.set(nd6, TY_INT)
+    _ir_emit(fc, OP_ADD, nd6, namep, eight, 0)
+    _ir_emit(fc, OP_COPY, 0, rd6, nd6, 16)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lpd)
+    let n20 = _const_v(fc, 20)
+    return _bi_mem_str(fc, rawp, n20)
+}
+
+/// v4.323：ELF 侧 `tcp_close(fd) -> 0`（close=3；返回值故意忽略，
+/// 与 qlmc PE 的 `_bi_tcp_close` 一样"关不掉也不报"）。
+fn _bi_tcp_close_elf(fc: FnCtx, fd: int) -> int {
+    let fdp = _pin(fc, fd)
+    let z = _const_v(fc, 0)
+    let _r = _elf_syscall(fc, SYS_CLOSE, fdp, z, z, z)
+    return _const_v(fc, 0)
+}
+
+/// v4.323：**ELF 目标上的 TCP 内建**统一分派（`_lower_builtin` 的唯一入口）。
+///
+/// 返回值 -2 = "不归我管"（PE 目标 / 非 TCP 内建），调用方继续走原有路径；
+/// 其余 = 已经生成好的 dst vreg。**PE 侧的调用行因此一行未动**。
+///
+/// 为什么整批委托：`_lower_builtin` 贴着 `SLOT_TEMP = 416` 的上限
+/// （v3.42 / v3.45 / v3.49 / v3.55 / v3.59 都因此抽过函数），11 个内建
+/// 各自就地展开会把帧顶穿、自举 stage-2 编不过自己。
+///
+/// 实参的 reduce 顺序与 PE 侧逐条一致（b, c, n, slot）—— 两侧对有副作用
+/// 的实参求值顺序相同。
+fn _lower_tcp_elf(fc: FnCtx, nd: Node, bn: str) -> int {
+    if _cur_target() != 1 {
+        return -2
+    }
+    if bn == "tcp_listen" {
+        return _bi_tcp_listen_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "tcp_listen6" {
+        return _bi_tcp_listen6_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "tcp_connect" {
+        return _bi_tcp_connect_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c))
+    }
+    if bn == "tcp_accept" {
+        return _bi_tcp_accept_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "tcp_send" {
+        return _bi_tcp_send_elf(fc, _lower_expr(fc, nd.b),
+                                _lower_expr(fc, nd.c))
+    }
+    if bn == "tcp_send_n" {
+        return _bi_tcp_send_n_elf(fc, _lower_expr(fc, nd.b),
+                                  _lower_expr(fc, nd.c),
+                                  _lower_expr(fc, nd.n))
+    }
+    if bn == "tcp_send_n_to" {
+        return _bi_tcp_send_n_to_elf(fc, _lower_expr(fc, nd.b),
+                                     _lower_expr(fc, nd.c),
+                                     _lower_expr(fc, nd.n),
+                                     _lower_expr(fc, nd.slot))
+    }
+    if bn == "tcp_recv" {
+        return _bi_tcp_recv_elf(fc, _lower_expr(fc, nd.b),
+                                _lower_expr(fc, nd.c), 0)
+    }
+    if bn == "tcp_recv_to" {
+        return _bi_tcp_recv_to_elf(fc, _lower_expr(fc, nd.b),
+                                   _lower_expr(fc, nd.c),
+                                   _lower_expr(fc, nd.n))
+    }
+    if bn == "tcp_peer_raw" {
+        return _bi_tcp_peer_raw_elf(fc, _lower_expr(fc, nd.b))
+    }
+    if bn == "tcp_close" {
+        return _bi_tcp_close_elf(fc, _lower_expr(fc, nd.b))
+    }
+    return -2
 }
 
 /// udp_bind(fd, port) -> 0：把 UDP socket 绑到 `0.0.0.0:port`。

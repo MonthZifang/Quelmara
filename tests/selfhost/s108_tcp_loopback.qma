@@ -1,0 +1,58 @@
+// s108_tcp_loopback —— v4.323：ELF 后端的 IPv4 TCP 裸 syscall（四格必须一致）
+//
+// 修前 qlmc ELF 没有 tcp_* 内建，撞 v4.236 的 IAT 发射期门禁编不过；本版补了
+// socket=41 / connect=42 / accept=43 / sendto=44 / recvfrom=45 / bind=49 /
+// listen=50 / getpeername=52 / close=3 / poll=7 / setsockopt=54（x86-64 Linux
+// 裸 syscall）。PE 侧走原 IAT 路径（本版一行未动），ELF 侧走新 syscall 路径。
+//
+// 判据（确定性，无外部依赖）：同一进程内 listen + connect + accept 会合，
+// 然后双向往返、零拷贝收发、带超时的收/发、关闭。所有输出都是确定性值，
+// PE/ELF 两侧 stdout 必须逐字节相同 —— 只有"真的把字节发出去又收回来"
+// 才能打出 ping/pong/abc/wxyz。
+//
+// **tcp_peer_raw 故意不在本夹具里**：stage-0 的 native 后端把
+// `tcp_peer_raw` 降成 winapi `getpeername`（Linux 上直接编不出，
+// qlm_native.py:9186），四格无法对齐。那一条由 qlmc 的 ELF 专项探针
+// 单独钉（见 docs/versions/v4.323/CHANGELOG.md 的实测记录）。
+//
+// 关闭顺序：**先关客户端**。主动关方才会落 TIME_WAIT；这样监听端口
+// 不落 TIME_WAIT，四格连续跑（同一端口）不会撞 EADDRINUSE。
+fn main() {
+    let port = 46317
+    let l = tcp_listen(port)
+    print(l >= 0)                          // true：监听 fd 有效
+    let c = tcp_connect("127.0.0.1", port)
+    print(c >= 0)                          // true：客户端 fd 有效
+    let s = tcp_accept(l)
+    print(s >= 0)                          // true：accept 拿到连接
+
+    // 客户端 -> 服务端
+    print(tcp_send(c, "ping"))             // 4：真发出去 4 字节
+    print(tcp_recv(s, 64))                 // ping：真收到
+    // 服务端 -> 客户端
+    print(tcp_send(s, "pong"))             // 4
+    print(tcp_recv(c, 64))                 // pong
+
+    // recv_to：对端没数据 -> 空串（不 fail-fast），且真的等到 ~150ms
+    let t0 = wall_ms()
+    let r = tcp_recv_to(s, 64, 150)
+    let d = wall_ms() - t0
+    print(len(r))                          // 0
+    print(d >= 100)                        // true（不是立即假成功）
+    print(d <= 3000)                       // true（没有挂死）
+
+    // 零拷贝：tcp_send_n + str_ptr/len
+    let n3 = tcp_send_n(c, str_ptr("abc"), 3)
+    print(n3)                              // 3
+    print(tcp_recv(s, 64))                 // abc
+
+    // 带超时的零拷贝发送：对端在读 -> 必须发全（EOF 前发完）
+    let n4 = tcp_send_n_to(c, str_ptr("wxyz"), 4, 1000)
+    print(n4)                              // 4
+    print(tcp_recv(s, 64))                 // wxyz
+
+    print(tcp_close(c))                    // 0：先关客户端
+    print(tcp_close(s))                    // 0
+    print(tcp_close(l))                    // 0
+    print("ok")
+}
