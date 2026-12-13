@@ -4629,7 +4629,13 @@ class Lower:
                 fn.emit("callr", d, callee, args)
                 return d
             raise SyntaxError(f"未定义函数 {name}")
+        # v4.307：**用户函数实参个数校验**（与 qlmc v4.267 同口径，消息体逐字节一致）。
+        # 以前 stage-0 静默忽略多余实参 / 缺的传 0，而 qlmc 编译期拒绝 ——
+        # 同一份源码两侧一个编过、一个编不过（10 / 0 同批的静默类缺口）。
         params = self.fns_ast[name]["params"]
+        if len(e[2]) != len(params):
+            raise SyntaxError(
+                f"函数 {name} 需要 {len(params)} 个实参，给了 {len(e[2])} 个")
         args = []
         for i, a in enumerate(e[2]):
             if i < len(params) and params[i][1][0] == "ref":

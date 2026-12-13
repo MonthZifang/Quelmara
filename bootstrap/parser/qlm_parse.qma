@@ -1147,7 +1147,7 @@ fn parse_stmt(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
             k.set("noslit", 1)
             let cond = parse_expr(src, n, k, ks)
             if skip_on(k) { return "" }
-            let body = parse_brace(src, n, k)
+            let body = parse_brace(src, n, k, ks)
             if skip_on(k) { return "" }
             return "(while " + cond + " " + body + ")"
         }
@@ -1167,11 +1167,11 @@ fn parse_stmt(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
                 cur_set(k, cur_get(k) + 2)
                 let hi = parse_expr(src, n, k, ks)
                 if skip_on(k) { return "" }
-                let body = parse_brace(src, n, k)
+                let body = parse_brace(src, n, k, ks)
                 if skip_on(k) { return "" }
                 return "(for " + v + " " + lo + " " + hi + " " + body + ")"
             }
-            let body = parse_brace(src, n, k)
+            let body = parse_brace(src, n, k, ks)
             if skip_on(k) { return "" }
             return "(foreach " + v + " " + lo + " " + body + ")"
         }
@@ -1253,7 +1253,7 @@ fn parse_if(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
     k.set("noslit", 1)
     let cond = parse_expr(src, n, k, ks)
     if skip_on(k) { return "" }
-    let then = parse_brace(src, n, k)
+    let then = parse_brace(src, n, k, ks)
     if skip_on(k) { return "" }
     skip_ws(src, n, k)
     let saved2 = cur_get(k)
@@ -1265,7 +1265,7 @@ fn parse_if(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
             if skip_on(k) { return "" }
             return "(if " + cond + " " + then + " | " + ei + ")"
         }
-        let els = parse_brace(src, n, k)
+        let els = parse_brace(src, n, k, ks)
         if skip_on(k) { return "" }
         return "(if " + cond + " " + then + " | " + els + ")"
     }
@@ -1514,7 +1514,7 @@ fn parse_add(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
 
 fn parse_mul(src: str, n: int, k: map[str]int, ks: map[str]str) -> str {
     if skip_on(k) { return "" }
-    let lhs = parse_unary(src, n, k)
+    let lhs = parse_unary(src, n, k, ks)
     if skip_on(k) { return "" }
     let mut out = lhs
     let mut go = 1

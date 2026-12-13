@@ -1,0 +1,72 @@
+# v4.307 — 整数除零 fail-fast（两侧）+ stage-0 用户函数实参个数检查
+
+- 日期：2026-12-13
+- 任务：**统一核心**（运行时诊断类缺口）。
+- 影响面：
+  - `bootstrap/qlmc/qlmc.qma`（常量除零编译期拒绝 + 运行期 IR 守卫 + `SID_DIV_FAIL=12`）
+  - `tools/stage0/qlm_native.py`（常量除零编译期拒绝 + `gen_bin` 运行期守卫 + `__div0_fail` + 用户函数 arity 检查）
+  - `bootstrap/parser/qlm_parse.qma`（6 处少传 `ks` 修正）
+  - `tests/qlmc_test.py`（6 条新判据：常量除零 / arity / 运行期除零）
+  - `docs/08-handoff.md` §5.4（登记 s52_rtelf 时间敏感 flake）
+- **未改 VERSION/`qlm_cli.py`**：按 Lead 约定由合并方统一 bump。
+
+## 一、`10 / 0` 从"静默崩"改成"响亮 fail-fast"（两侧）
+
+### 改前
+
+| | 行为 |
+|---|---|
+| stage-0 | 硬件 `idiv` → PE `0xC0000094` / ELF SIGFPE，**零输出** |
+| qlmc | 同上（`_emit_ir` 的 `_cqo`+`_idiv` 无任何检查） |
+
+### 改后（三层）
+
+1. **字面量常量除零 → 编译期拒绝**（两侧）：
+   - qlmc：`_lower_expr` 的 E_BIN 用 `_node_const_zero` 判断右操作数（含 `-0`）；
+   - stage-0：`arith` 入口判断除数是否为 `("imm", 0)`。
+   - 消息体两侧逐字节一致：`integer division by zero`
+     （CLI 前缀各自保留：`qlmc: ` / `[qlm] 编译错误：` —— 强行统一前缀会制造新分叉）。
+2. **优化器能看见的常量除零 → 编译期拒绝**（qlmc `_fold_bin`）：
+   字面量之外的"常量传播后才变成 0"的 `x / 0`，只要 x/y 都被折成常量就走这里。
+   stage-0 的常量折叠在 `arith` 内完成，同一入口已拦。
+3. **运行期除零 → 诊断 + `exit(1)`**（两侧）：
+   - qlmc：在 lowering 发 `OP_JCMP je` 守卫 + `_bounds_fail_ir(SID_DIV_FAIL)`；
+     **不碰 `_emit_ir`**（贴 416 槽，v3.91/v4.256 的教训），并抽 `_lower_divmod`
+     独立函数保护 `_lower_expr` 帧。
+   - stage-0：`arith` 里 `fn.emit("jz", ...)` + 新运行库 `__div0_fail`
+     （照 `__bounds_fail`：写 stderr + exit 1）。
+   - 两侧消息：`quelmara: integer division by zero (fail-fast)`。
+   - `%` 与 `/` 同路径。
+   - 常量非零除数走强度削减/魔数路径，不加守卫；运行期除数的守卫是
+     `cmp`+`jz` 两条指令。
+
+## 二、stage-0 用户函数实参个数检查（补齐 v4.267）
+
+qlmc 在 v4.267 有内建 arity 门禁 + 用户函数实参检查；stage-0 一直没有用户函数检查
+（`add(1,2,3)` 静默忽略多余实参、`add(1)` 缺的传 0）。本版在
+`qlm_native.py::lower_call` 的用户函数分支加上与 qlmc **同一条消息**：
+
+```
+函数 add 需要 2 个实参，给了 4 个
+```
+
+**预扫结果**：全仓 632 个 `.qma` 里只有 **6 处**会红，全部在
+`bootstrap/parser/qlm_parse.qma`（5 处 `parse_brace` + 1 处 `parse_unary`
+少传第 4 个实参 `ks`）；std/tests/examples/bench 零处。已机械修复（补传 `ks`），
+`tests/parsediff.py` 修复后 PASS=354 FAIL=0。
+
+> **教训（Lead 要求记一句）**：`qlm_parse.qma` 少传第 4 个实参 `ks` 而从未被发现 ——
+> 说明 qlmc 的 arity 检查（v4.267）**只覆盖产品链路**，而 `bootstrap/parser/`
+> 这个门禁脚本用的解析器**一直没被它检查过**。
+> **"检查加了但覆盖不到自己"** 是这次发现的形状。
+
+## 三、验证
+
+TBD_VERIFY
+
+## 四、已知未做
+
+- **空指针静默 SIGSEGV**（`mem_load64(0,0)` 两侧都 page fault）—— 与除零同属
+  "运行时诊断"类，本版未做，登记待办（Lead 已记录）。
+- `INT64_MIN / -1` 仍会 #DE（硬件溢出异常）：优化器注释里已登记，本版只收
+  除零这一条；同类但不同根因，留独立一版。
