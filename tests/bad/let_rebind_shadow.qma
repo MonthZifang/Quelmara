@@ -1,0 +1,14 @@
+// 负向夹具：qlmc 的绑定是**函数级**的（`vmap` 不随块弹出），
+// 所以内层 `let x` 在块结束后仍然覆盖外层 `let mut x`。
+// v5.6 的 stage-0 检查必须照抄这个语义，否则两侧分叉。
+module let_rebind_shadow
+
+fn main() {
+    let mut x = 1
+    if true {
+        let x = 5
+        print(x)
+    }
+    x = 7
+    print(x)
+}

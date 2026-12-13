@@ -1,0 +1,9 @@
+// 负向夹具：复合赋值 `x += ...` 也是重绑定（v5.6）
+// parse 期会展开成 `x = x + ...`，与 qlmc 的 S_ASSIGN 同口径。
+module let_rebind_compound
+
+fn main() {
+    let x = 1
+    x += 2
+    print(x)
+}

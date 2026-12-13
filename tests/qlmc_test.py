@@ -676,6 +676,32 @@ CASES = [
 KNOWN_DIAG_DIFF = {}
 
 
+# v5.6：**每一条新增的语言级检查，都必须有一条“两侧都拒绝”的断言。**
+#
+# 为什么单独建表：差分夹具（CASES）只能发现“两侧行为不同”，发现不了
+# “两侧都错”或“只有一侧被修”。v5.0 的 `let` 不可变检查就是这么漏的——
+# qlmc 侧做了、stage-0 侧没做，而当时没有任何门禁要求“两侧都拒绝”，
+# 于是在 v5.0 之后重新制造了一个分叉。以后新增语言级拒绝，都在这里
+# 追加一行；判据固定为：
+#   * stage-0 rc=1（CLI 的 SyntaxError 惯例）
+#   * qlmc    rc=2（qlmc 编译期错误惯例）
+#   * 去掉 CLI 前缀后的消息体**逐字节相同**（含 `line N:`）
+# 最后一项是 (相对仓库根的源码, stage0_rc, qlmc_rc, 期望正文)。
+NEGATIVE_BOTH_SIDES = [
+    ("let_rebind", "tests/bad/let_rebind.qma", 1, 2,
+     "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    ("let_rebind_compound", "tests/bad/let_rebind_compound.qma", 1, 2,
+     "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    ("let_rebind_defer", "tests/bad/let_rebind_defer.qma", 1, 2,
+     "line 8: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+    # 这条锁的是 qlmc 的**函数级绑定**语义（vmap 不随块弹出）：
+    # 内层 `let x` 在块结束后仍覆盖外层 `let mut x`，所以 `x = 7` 必须拒绝。
+    # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
+    ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
+     "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+]
+
+
 npass = 0
 nfail = 0
 
@@ -723,6 +749,16 @@ def parfor_msg_body(text):
         if i >= 0:
             return line[i:].rstrip()
     return ""
+
+
+def immut_msg_body(text):
+    """v5.6：截出 `line N: 不可变绑定 ...` 的消息体（去掉 CLI 前缀）。
+
+    两侧前缀不同（stage-0 `[qlm] 编译错误：` / qlmc `error: `），但
+    `line N:` 之后必须逐字节相同。返回空串表示没匹配到这条诊断。
+    """
+    m = re.search(r"line \d+: 不可变绑定 [^\n]*", text or "")
+    return m.group(0).rstrip() if m else ""
 
 
 def main():
@@ -905,6 +941,86 @@ def main():
     else:
         bad(f"parfor 嵌套单归约应该两边都接受：stage0 rc={r0.returncode} "
             f"qlmc rc={r1.returncode}")
+
+    # v5.6：`let` 不可变绑定 —— **两侧都必须拒绝**（语言级检查的通用机制）。
+    #
+    # 背景：v5.0 只在 qlmc 侧实现了这条检查，stage-0 侧漏做，于是
+    # `let x = 1; x = 2` 在 qlmc 上 rc=2、在 stage-0 上 rc=0 且打印 2。
+    # 差分夹具抓不到“只有一侧被修”这种分叉，所以这里用 NEGATIVE_BOTH_SIDES
+    # 表逐条钉：两侧 rc 各自符合惯例，且消息正文（含 line N）逐字相同。
+    print("== let 不可变绑定（两侧都拒绝、消息体逐字相同，v5.6） ==")
+    for name, rel, want0, want1, want_msg in NEGATIVE_BOTH_SIDES:
+        src = os.path.join(ROOT, rel)
+        r0 = subprocess.run(
+            [PY, CLI, "build", src, "--target", "win",
+             "-o", os.path.join(BUILD, f"neg_{name}_stage0.exe")],
+            capture_output=True, text=True)
+        r1 = subprocess.run(
+            _exe_runner(QLMC) + ["build", src, "-o",
+                                 os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
+            capture_output=True, text=True)
+        m0 = immut_msg_body((r0.stdout or "") + (r0.stderr or ""))
+        m1 = immut_msg_body((r1.stdout or "") + (r1.stderr or ""))
+        if r0.returncode == want0 and r1.returncode == want1 \
+                and m0 == want_msg and m1 == want_msg:
+            ok(f"{name}：两侧都拒绝（stage0 rc={want0} / qlmc rc={want1}），"
+               f"消息体逐字相同")
+        else:
+            bad(f"{name}：期望 stage0 rc={want0}、qlmc rc={want1}、正文={want_msg!r}\n"
+                f"      stage0 rc={r0.returncode} msg={m0!r}\n"
+                f"      qlmc   rc={r1.returncode} msg={m1!r}")
+
+    # 正向对照：上面这些**不能误伤**合法写法（let mut / 形参 / 循环变量 /
+    # 字段写 / 下标写 / 闭包内自己的 let mut / 函数级可变量的块内遮蔽）。
+    print("== let 不可变检查：合法写法不误伤（v5.6） ==")
+    ok_let = os.path.join(BUILD, "ok_let_immutable_shapes.qma")
+    with open(ok_let, "w", encoding="utf-8") as f:
+        f.write("struct P { x: int }\n"
+                "fn bump(x: int) -> int {\n"
+                "    x = x + 1\n"
+                "    return x\n"
+                "}\n"
+                "fn main() {\n"
+                "    let mut a = 1\n"
+                "    a = 2\n"
+                "    let p = P { x: 1 }\n"
+                "    p.x = 3\n"
+                "    let arr = [1, 2, 3]\n"
+                "    arr[0] = 9\n"
+                "    for i in 0..2 {\n"
+                "        i = i + 1\n"
+                "    }\n"
+                "    let mut b = 1\n"
+                "    if true {\n"
+                "        let mut b = 5\n"
+                "        b = 6\n"
+                "    }\n"
+                "    b = 7\n"
+                "    let mut m = 1\n"
+                "    defer m = 9\n"
+                "    let c = fn() -> int {\n"
+                "        let mut y = 1\n"
+                "        y = y + 1\n"
+                "        return y\n"
+                "    }\n"
+                "    print(a + p.x + arr[0] + bump(1) + b + c() + m)\n"
+                "}\n")
+    r0 = subprocess.run(
+        [PY, CLI, "build", ok_let, "--target", "win",
+         "-o", os.path.join(BUILD, "ok_let_immutable_stage0.exe")],
+        capture_output=True, text=True)
+    r1 = subprocess.run(
+        _exe_runner(QLMC) + ["build", ok_let, "-o",
+                             os.path.join(BUILD, "ok_let_immutable_qlmc.exe")],
+        capture_output=True, text=True)
+    if r0.returncode == 0 and r1.returncode == 0:
+        ok("let mut / 形参 / 循环变量 / 字段写 / 下标写 / 闭包局部 / "
+           "函数级可变遮蔽：两个编译器都接受")
+    else:
+        bad("let 不可变检查误伤合法写法："
+            f"stage0 rc={r0.returncode} qlmc rc={r1.returncode}\n"
+            f"      stage0={(r0.stdout or '')[-200:]!r} {(r0.stderr or '')[-200:]!r}\n"
+            f"      qlmc  ={(r1.stdout or '')[-200:]!r} {(r1.stderr or '')[-200:]!r}")
 
     # v4.267：**内建实参个数**必须编译期干净报错，而不是让编译器自己崩。
     #

@@ -1,0 +1,9 @@
+// 负向夹具：`let` 绑定的变量不可重新赋值（v5.6）
+// qlmc 与 stage-0 必须给出**逐字相同**的诊断正文；rc 各按既有惯例（2 / 1）。
+module let_rebind
+
+fn main() {
+    let x = 1
+    x = 2
+    print(x)
+}

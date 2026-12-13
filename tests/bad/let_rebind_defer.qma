@@ -1,0 +1,10 @@
+// 负向夹具：`defer x = ...` 里的赋值同样受不可变约束（v5.6）
+// qlmc 在块尾 `_emit_defers` 降级 S_ASSIGN 时检查；stage-0 也把检查
+// 推迟到块尾（LIFO），两侧连诊断行号都必须一致。
+module let_rebind_defer
+
+fn main() {
+    let x = 1
+    defer x = 2
+    print(x)
+}
