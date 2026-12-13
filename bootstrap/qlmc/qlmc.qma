@@ -371,6 +371,16 @@ const SID_TCP_CONNECT_FAIL = 9
 /// v4.301 把这两条一起对齐（与 v4.262 的 `tcp_connect` 同一批）。
 const SID_READ_TEXT_FAIL = 10
 const SID_WRITE_TEXT_FAIL = 11
+/// **整数除零**的运行时诊断消息（v4.307）。
+///
+/// 第 **12** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// 的 `__div0_fail`：`"quelmara: integer division by zero (fail-fast)\n"`，
+/// 去掉末尾换行（`RT_EPRINT` 会自己补）。
+///
+/// **为什么必须有**：`10 / 0` 以前直接落硬件 `idiv` → PE 上静默
+/// `0xC0000094`（div by zero 异常）、ELF 上 SIGFPE，**零输出**。
+/// 违反项目"fail-fast 要响亮"的原则（v4.262 起）。
+const SID_DIV_FAIL = 12
 /// "true"/"false 已占位" 标志（见 `parse` 的 prologue）。
 ///
 /// **槽位 58**：`0..10` 与 `11..55`（`SW_LOOPALIGN` + 泛型模板表）、
@@ -1175,8 +1185,15 @@ const SW_GT_EXPANDING = 63   // 必须在模板表区间之外（8 + 12*4 = 56�
 // 为什么用 static_word 而不是 P 的字段：`P` 是按值传的热点结构，
 // 加一个字段 = 每个收 `P` 的函数帧 +1 槽（§4.7 的教训，`parse`/`_stmt`
 // 帧本来就紧）。parse 是**单线程**的（泛型展开也在 parse 期完成），
-// 所以这个"当前语句"状态天然是进程级单值。槽 60：58/59/62 已占，
-// 60/61 空（改槽位前先看 `SW_SLOTLIM` 注释里那张占用表）。
+// 所以这个"当前语句"状态天然是进程级单值。
+//
+// 槽 60：v5.0 分支原注释写"58/59/62 已占，60/61 空"，但合并 v4.306 后
+// **60/61 已被 SW_HEAPSET/SW_HEAPRES 占用**（64 槽全满，见 §8.4 合并记录）。
+// 保留 60 = **有意的别名**：两者不会同时活跃 —— qlmc 自己从不调用
+// `heap_set_limit_mb` / `heap_reserved_mb`（只有被编译的用户程序会调用，
+// 那是输出程序自己的 static word 区），所以 qlmc 进程内 60 号槽从始至终
+// 只承载"当前语句行号"。若将来 qlmc 运行期要用 heap 内建，必须先把槽
+// 扩到 65+ 或另找槽位。
 const SW_STMTLINE = 60
 
 fn _gt_bind() -> int {
@@ -1979,6 +1996,8 @@ fn _seed_reserved_strs(strs: vec[str]) {
     // `__read_fail` / `__write_fail`）。同样在末尾 push。
     strs.push("quelmara: read_text() failed (fail-fast)")
     strs.push("quelmara: write_text() failed (fail-fast)")
+    // v4.307：整数除零（对齐 stage-0 的 `__div0_fail`，末尾 push）。
+    strs.push("quelmara: integer division by zero (fail-fast)")
 }
 
 fn _str_id(p: P, s: str) -> int {
@@ -4909,6 +4928,11 @@ const XMM3 = 3
 // XMM4/XMM5 既不在临时池（XMM0-3）也不在变量池（XMM6-15）→ **恒空闲**，
 // 用来当"不会与任何值撞车"的专用临时（别名处理、比较的左操作数）。
 const XMM_SCR = 4
+// v4.320（§7.64）：**第二个**恒空闲 scratch。需要同时用两个 scratch 的
+// 发射点（`FBIN` 的 dst 不在 XMM、而 b 又要从 GPR/帧槽搬进 XMM）用 XMM5。
+// **不能借 XMM1/XMM2** —— 它们在临时寄存器池里，可能正持有活跃的 f64 值；
+// 这正是 §7.64 那类"scratch 踩着活跃值"的错值来源。
+const XMM_SCR2 = 5
 
 // PE 常量（与 qlm_pe.py 同源，改一处必须改另一处）
 const IMAGE_BASE = 0x140000000
@@ -4962,6 +4986,14 @@ const SYS_MMAP = 9
 const SYS_MUNMAP = 11
 const SYS_CLONE = 56
 const SYS_FUTEX = 202
+// v4.322：ELF 网络内建用的 socket 系调用号（x86-64 Linux）。
+// 与 `SYS_WRITE` 等同一张表；**rcx 被 syscall 指令占用**，第 4 参是 r10
+// （由 `_emit_syscall` 的槽序 0..5 = rdi/rsi/rdx/r10/r8/r9 保证）。
+const SYS_SOCKET = 41
+const SYS_SENDTO = 44
+const SYS_RECVFROM = 45
+const SYS_BIND = 49
+const SYS_SETSOCKOPT = 54
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -6174,7 +6206,11 @@ const RT_STRCMP = 36
 /// 与 `RT_ALLOC` 共用 bss+8 的自旋锁；空闲链表头放 bss 末尾的
 /// `FREE_CLASSES` 个 8 字节槽（`FREE_HEADS_OFF`）。
 const RT_FREE = 37
-const RT_COUNT = 38      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v4.306：**堆上限耗尽诊断**（gated：只有用过 heap_* 内建或 mem_free 的程序才发）。
+/// 消息与退出码**与 stage-0 完全一致**（`quelmara: heap_limit_mb exceeded (fail-fast)\n`，
+/// exit 1），这样四格夹具能钉住两侧行为。
+const RT_OOM = 38
+const RT_COUNT = 39      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -7399,10 +7435,24 @@ fn _emit_call_free(fc: FnCtx, stk: int) {
 }
 
 /// 两个操作数已经求好，把 `l <op> r` 发进 dst，返回结果类型
-/// 这个表达式**可能**是 f64 吗？（只认字面量 / 变量 / 一元 / 二元，绝不 fail-fast）
+/// 这个表达式**可能**是 f64 吗？（**绝不 fail-fast**）
 ///
-/// 为什么不直接用 `_ty_of_expr`：它内部会走 `_var_id`，变量还没登记时是**硬失败**。
-/// 类型推断（`let x = a + b`）会在各种时机被调用，不能因为"还没登记"就退出。
+/// 手工白名单只覆盖"肯定是 f64"的形态（字面量 / 变量 / 一元 / 二元），
+/// 其余交给 `_ty_of_expr` 兜底 —— **v4.320：最后这一步是必须的**。
+///
+/// 历史：v3.73 之前 `_ty_of_expr` 的 E_VAR 分支会调 `_var_id`（未登记变量
+/// 硬失败），所以这里只能手写白名单。v3.73 已把 E_VAR 改成
+/// `_try_var` / `_let_ty`（见那里的注释），`_ty_of_expr` 不再 fail-fast，
+/// 兜底是安全的 —— 但白名单一直没补，于是 **E_FIELD / E_INDEX / E_SLICE /
+/// E_CALL / E_METHOD 全部被当成 int**，造成 §7.64 的两类静默错值：
+///
+///   * `let d = v.x + v.y`（结构体 f64 字段的算术）→ d 被推断成 int，
+///     实测 `print(d)` / `to_int(d)` 都是 **3**（应为 4）——
+///     正是 §7.64 里"像按截断后的整数相加"的现象；
+///   * `if v.x < v.y`（字段在条件里比较）→ `_lower_cond` 拿不到 f64 信号，
+///     走**整数 `OP_JCMP`**（比的是 XMM 槽 / 垃圾）→ 结果随机。
+///
+/// 兜底用 `== TY_F64` 判定，不改变"可能"语义的保守性（不知道就还是 false）。
 fn _ty_maybe_f64(fc: FnCtx, nid: int) -> bool {
     if nid < 0 {
         return false
@@ -7428,7 +7478,9 @@ fn _ty_maybe_f64(fc: FnCtx, nid: int) -> bool {
             }
         }
     }
-    return false
+    // v4.320：兜底（E_FIELD / E_INDEX / E_SLICE / E_CALL / E_METHOD / …）。
+    // 递归只往下走、不会回到同一节点，所以没有循环风险。
+    return _ty_of_expr(fc, nid) == TY_F64
 }
 
 /// 比较运算符 -> f64 用的 setcc 操作码（0 = 不是比较）
@@ -7949,6 +8001,52 @@ fn _arr_check(fc: FnCtx, i: int, n: int) {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
 }
 
+/// 右操作数是否是**编译期常量 0**（含 `-0`）。v4.307。
+///
+/// 只用于"常量除零在编译期拒绝"。不追求识别所有常量表达式：
+/// 优化器折出来的 `x / 0`（两边都是常量）由 `_fold_bin` 报，其余运行期守卫兜。
+fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
+    if nid < 0 || nid >= len(nodes) {
+        return 0
+    }
+    let nd = nodes.get(nid)
+    if nd.op == E_NUM && nd.a == 0 {
+        return 1
+    }
+    if nd.op == E_UN && nd.a == P_MINUS {
+        let c = nodes.get(nd.b)
+        if c.op == E_NUM && c.a == 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+/// 除法/取模的**运行期零除数守卫**（v4.307）。
+///
+/// 在真正发 `OP_DIV/OP_MOD` 之前插一次 `cmp r, 0` + `je <fail>`；命中就走
+/// `_bounds_fail_ir(SID_DIV_FAIL)`（诊断 + exit(1)，与 stage-0 同消息）。
+///
+/// **为什么抽独立函数**：`_lower_expr` 是大函数，这里要 5 个局部量
+/// （d/z/lf/lok/t），就地写有 416 槽风险（v4.256 `_bi_substr` 的同一教训）。
+///
+/// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
+/// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
+/// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
+fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int) -> int {
+    let z = _map_const(fc, 0)
+    let lf = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, r, z, lf)      // je：除数为 0 → fail
+    let t = _emit_bin(fc, opnd, d, l, r)
+    fc.vty.set(d, t)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lf)
+    _bounds_fail_ir(fc, SID_DIV_FAIL)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    return d
+}
+
 fn _lower_expr(fc: FnCtx, nid: int) -> int {
     let nd = fc.nodes.get(nid)
     if nd.op == E_NUM {
@@ -8467,10 +8565,27 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
         }
-        // 求值序：先右后左（v2.15 的差分口径，别改）
+        // 求值序：先右后左（v2.15 的差分口径，别改）。
+        //
+        // **vreg 分配顺序也别改**：`d` 必须在求值 r/l **之前**分配 ——
+        // v4.307 首版把它挪到求值之后，导致整程序的 vreg 编号整体位移，
+        // 触发了 f64 结构体字段相加的静默错值（s21_f64 的 4→3），
+        // 那是既有寄存器分配器在特定编号下的潜伏缺陷，不能靠改编号去碰它。
         let d = _vnew(fc)
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
+        // v4.307：**整数**除法/取模：常量零编译期拒绝 + 运行期守卫。
+        // f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C/stage-0 同口径），
+        // **绝不能**套整数零守卫。
+        if nd.a == P_SLASH || nd.a == P_PERCENT {
+            if fc.vty.get(l) != TY_F64 && fc.vty.get(r) != TY_F64 {
+                if _node_const_zero(fc.nodes, nd.c) == 1 {
+                    eprint("qlmc: integer division by zero")
+                    exit(2)
+                }
+                return _lower_divmod(fc, nd.a, d, l, r)
+            }
+        }
         let t = _emit_bin(fc, nd.a, d, l, r)
         fc.vty.set(d, t)
         return d
@@ -8977,14 +9092,20 @@ fn _ty_of_expr(fc: FnCtx, nid: int) -> int {
         // `_qlm_args_impl`（预置注入的）。所以 `_fn_index(args)` 是 -1，
         // 类型推断会掉到"未知"分支 —— `len(args())` 因此报
         // "len() 只支持 str 与 vec"。这里特判一下。
+        //
+        // v4.302（§7.52）：**与 stage-0 同口径返回切片 `[]str`**（不是可增长的
+        // vec —— 命令行参数本来就不可增长）。元素类型直接编码在
+        // `TY_SLICE + TY_STR` 里，不需要 `_vtypes_str` 的 parse 期预登记。
         if nd.a >= 0 && nd.a < len(fc.names) && fc.names.get(nd.a) == "args" {
-            return TY_VEC + _vtypes_str(fc.stt)
+            return TY_SLICE + TY_STR
         }
     }
     if nd.op == E_BIN {
         // v2.38：算术里有一边是 f64 就整体是 f64（比较仍返回 int）。
         // 只加这一条，不动原有的 int/str 口径（避免波及既有行为）。
-        // 用 `_ty_maybe_f64` 而不是 `_ty_of_expr`：后者对未登记的变量是硬失败。
+        // v4.320：`_ty_maybe_f64` 现在已经**自己**兜底 `_ty_of_expr`（见那里的
+        // 注释），E_FIELD / E_INDEX / E_CALL 等 f64 形态也能被认出来了 ——
+        // 这里不需要再改。
         if nd.a != P_AND && nd.a != P_OR {
             if _fcmp_cc(nd.a) == 0 {
                 if _ty_maybe_f64(fc, nd.b) || _ty_maybe_f64(fc, nd.c) {
@@ -10268,6 +10389,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
     if op == OP_DIV {
         // 除以 0 留着让运行期 idiv 抛（口径不变）；-1 也跳过：INT64_MIN/-1 会 #DE，
         // 编译器自己算也会溢出，两边都不该"折"。
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x / y)
             return 1
@@ -10275,6 +10402,12 @@ fn _fold_bin(op: int, x: int, y: int, out: vec[int]) -> int {
         return 0
     }
     if op == OP_MOD {
+        // v4.307：**常量除零 → 编译期拒绝**（字面量已在 lowering 拦；
+        // 这里覆盖常量传播后才变成 0 的除数：x、y 都是常量时才进 `_fold_bin`）。
+        if y == 0 {
+            eprint("qlmc: integer division by zero")
+            exit(2)
+        }
         if y != 0 && y != -1 {
             out.set(0, x % y)
             return 1
@@ -15669,8 +15802,10 @@ fn _emit_f64(fc: FnCtx, i: int) {
     let op = ins.op
     if op == OP_ITOF {
         // v2.55：dst(f64) = (f64)a(int)。dst 若在 XMM 里就直接写进去（一条指令）。
+        // v4.320（§7.64 同族）：dst 不在 XMM 时**借恒空闲的 XMM_SCR，不能用
+        // XMM0** —— XMM0 是可分配的 f64 临时寄存器，可能正持有活跃值。
         let dloc = fc.vloc.get(ins.dst)
-        let mut x = XMM0
+        let mut x = XMM_SCR
         if dloc >= XLOC {
             x = dloc - XLOC
         }
@@ -15694,12 +15829,21 @@ fn _emit_f64(fc: FnCtx, i: int) {
     }
     if op == OP_FTOI {
         // v2.55：dst(int) = (int)a(f64)。a 住 XMM 时是纯寄存器运算。
-        _to_xmm(fc, XMM0, ins.a)
-        _b(code, 0xF2)                         // cvttsd2si rax, xmm0
-        _rex2(code, 1, RAX, XMM0)
+        // v4.320（§7.64 同族）：**不能先把 a 搬进 XMM0** —— XMM0 可分配、
+        // 可能正持有活跃的 f64 临时值。a 已在 XMM 就直接当操作数（还省一条
+        // movaps）；否则借恒空闲的 XMM_SCR。
+        let aloc = fc.vloc.get(ins.a)
+        let mut ax = XMM_SCR
+        if aloc >= XLOC {
+            ax = aloc - XLOC
+        } else {
+            _to_xmm(fc, XMM_SCR, ins.a)
+        }
+        _b(code, 0xF2)                         // cvttsd2si rax, ax
+        _rex2(code, 1, RAX, ax)
         _b(code, 0x0F)
         _b(code, 0x2C)
-        _modrm(code, 3, RAX, XMM0)
+        _modrm(code, 3, RAX, ax)
         _store_rax(fc, fc.vloc.get(ins.dst))
         return
     }
@@ -15719,7 +15863,10 @@ fn _emit_f64(fc: FnCtx, i: int) {
             opc = 0x5E                         // divsd
         }
         let dloc = fc.vloc.get(ins.dst)
-        let mut x = XMM0
+        // v4.320（§7.64 同族）：dst 不在 XMM 时用恒空闲的 **XMM_SCR**，
+        // 不能用 XMM0（可分配、可能持有活跃 f64 值；`addsd` 算在活跃值上
+        // 会静默错值）。
+        let mut x = XMM_SCR
         if dloc >= XLOC {
             x = dloc - XLOC
         }
@@ -15737,12 +15884,11 @@ fn _emit_f64(fc: FnCtx, i: int) {
             // b 已经在某个 XMM 里 → 直接当第二操作数，别再搬一次
             _sse_rr(code, 1, opc, x, bloc - XLOC)
         } else {
-            let mut y = XMM1
-            if x == XMM1 {
-                y = XMM2
-            }
-            _to_xmm(fc, y, ins.b)
-            _sse_rr(code, 1, opc, x, y)
+            // v4.320（§7.64 同族）：b 从帧槽/GPR 搬进 XMM 的 scratch 用
+            // 恒空闲的 **XMM_SCR2(5)**，不能借 XMM1/XMM2（可分配临时寄存器，
+            // 可能正持有活跃 f64 值），也不能用 x 已经占着的 XMM_SCR。
+            _to_xmm(fc, XMM_SCR2, ins.b)
+            _sse_rr(code, 1, opc, x, XMM_SCR2)
         }
         // 结果在 x 里：dst 不是那个 XMM 时（dst 在槽/通用寄存器，或者上面
         // 因为别名把 x 换成了 XMM_SCR）要搬回去。
@@ -15757,27 +15903,38 @@ fn _emit_f64(fc: FnCtx, i: int) {
     }
     if op == OP_F64IMM {
         // v2.56：编译期算好的 f64 位模式 → `movabs rax, bits` + `movq xmm, rax`
+        // v4.320（§7.64 同族）：dst 不在 XMM 时借 XMM_SCR，**不用 XMM0**
+        // （可分配、可能持有活跃 f64 值）。
         let dloc = fc.vloc.get(ins.dst)
         _mov_imm(code, RAX, ins.imm)
         if dloc >= XLOC {
             _movq_x_from_r(code, dloc - XLOC, RAX)
         } else {
-            _movq_x_from_r(code, XMM0, RAX)
-            _from_xmm(fc, XMM0, ins.dst)
+            _movq_x_from_r(code, XMM_SCR, RAX)
+            _from_xmm(fc, XMM_SCR, ins.dst)
         }
         return
     }
     if op == OP_FNEG {
         // dst = -a：翻符号位（`btc rax, 63`），不再走运行库调用。
-        _to_xmm(fc, XMM0, ins.a)
-        _movq_r_from_x(code, RAX, XMM0)
+        // v4.320（§7.64 同族）：dst 在 XMM 时直接拿它当工作寄存器，
+        // 否则借 XMM_SCR —— **不能用 XMM0**（可分配、可能持有活跃值）。
+        let dloc = fc.vloc.get(ins.dst)
+        let mut x = XMM_SCR
+        if dloc >= XLOC {
+            x = dloc - XLOC
+        }
+        _to_xmm(fc, x, ins.a)
+        _movq_r_from_x(code, RAX, x)
         _b(code, 0x48)                         // btc rax, 63
         _b(code, 0x0F)
         _b(code, 0xBA)
         _b(code, 0xF8)
         _b(code, 63)
-        _movq_x_from_r(code, XMM0, RAX)
-        _from_xmm(fc, XMM0, ins.dst)
+        _movq_x_from_r(code, x, RAX)
+        if dloc < XLOC {
+            _from_xmm(fc, x, ins.dst)
+        }
         return
     }
     if op == OP_FCMP {
@@ -15793,8 +15950,11 @@ fn _emit_f64(fc: FnCtx, i: int) {
         } else if bloc >= XLOC {
             _sse_rr(code, 0, 0x2E, XMM_SCR, bloc - XLOC)
         } else {
-            _to_xmm(fc, XMM1, ins.b)
-            _sse_rr(code, 0, 0x2E, XMM_SCR, XMM1)
+            // v4.320（§7.64）：b 从 GPR/帧槽搬进 XMM 的 scratch 用恒空闲的
+            // XMM_SCR2(5) —— 原来借 XMM1，而 XMM1 在临时寄存器池里、可能
+            // 正持有活跃 f64 值。
+            _to_xmm(fc, XMM_SCR2, ins.b)
+            _sse_rr(code, 0, 0x2E, XMM_SCR, XMM_SCR2)
         }
         _b(code, 0x0F)                         // setcc al
         _b(code, ins.imm)
@@ -16646,8 +16806,15 @@ fn _emit_ir(fc: FnCtx, i: int) {
         let dloc = fc.vloc.get(ins.dst)
         // v2.55：任一侧是 XMM 时走 movsd/movq。位模式复制，语义与 mov 相同。
         if dloc >= XLOC || fc.vloc.get(ins.a) >= XLOC {
-            _to_xmm(fc, XMM0, ins.a)
-            _from_xmm(fc, XMM0, ins.dst)
+            // v4.320（§7.64 同族）：**不用 XMM0 中转**（它可分配、可能持有
+            // 活跃 f64 值，中转就会踩）。目的在 XMM → 直接搬进去（源可以是
+            // XMM / GPR / 帧槽，`_to_xmm` 三种都覆盖）；否则源在 XMM →
+            // 直接从源搬出来。
+            if dloc >= XLOC {
+                _to_xmm(fc, dloc - XLOC, ins.a)
+            } else {
+                _from_xmm(fc, fc.vloc.get(ins.a) - XLOC, ins.dst)
+            }
             return
         }
         if dloc > 0 {
@@ -16963,8 +17130,21 @@ fn _emit_ir(fc: FnCtx, i: int) {
         let dloc = fc.vloc.get(ins.dst)
         // v2.55：读 f64（结构体字段 / 数组元素 / vec 元素 / 字面量槽）
         if fc.vty.get(ins.dst) == TY_F64 {
-            _sse_mem0(code, 1, 0x10, XMM0, RAX)    // movsd xmm0, [rax]
-            _from_xmm(fc, XMM0, ins.dst)
+            // v4.320（§7.64 的根因）：**scratch 不能用 XMM0**。
+            //
+            // XMM0 在 f64 临时寄存器池里（XMM0-3），可能正持有活跃的 f64 值：
+            // `v.x < v.y` 的右操作数装载分配在 XMM0、活到 FCMP，而左操作数
+            // 这次装载又 `movsd xmm0,[rax]` 把它踩掉 → FCMP 拿同一个值自比
+            // （实测 `v.x < v.y` 得 false、`v.x == v.y` 得 true）。
+            //
+            // dst 本身就在 XMM 时直接装进 dst（一条指令、无 scratch）；
+            // 否则借恒空闲的 XMM_SCR(4)。
+            if dloc >= XLOC {
+                _sse_mem0(code, 1, 0x10, dloc - XLOC, RAX)   // movsd xmm_dst, [rax]
+                return
+            }
+            _sse_mem0(code, 1, 0x10, XMM_SCR, RAX)           // movsd xmm4, [rax]
+            _from_xmm(fc, XMM_SCR, ins.dst)
             return
         }
         // v3.36：按 imm 给的宽度分派。以前无条件发 8 字节 mov，
@@ -16988,10 +17168,16 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     if op == OP_STORE {
         _to_reg(fc, RAX, ins.a)
-        // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm0`
+        // v2.55：f64 值是 8 字节位模式，住 XMM —— `movsd [rax], xmm`
         if fc.vty.get(ins.b) == TY_F64 {
-            _to_xmm(fc, XMM0, ins.b)
-            _sse_mem0(code, 1, 0x11, XMM0, RAX)
+            // v4.320（§7.64 同族）：**scratch 不能用 XMM0**（可分配、可能
+            // 持有活跃 f64 值）。源在 XMM → 直接从源存；否则借 XMM_SCR。
+            if fc.vloc.get(ins.b) >= XLOC {
+                _sse_mem0(code, 1, 0x11, fc.vloc.get(ins.b) - XLOC, RAX)
+                return
+            }
+            _to_xmm(fc, XMM_SCR, ins.b)
+            _sse_mem0(code, 1, 0x11, XMM_SCR, RAX)
             return
         }
         _to_reg(fc, RCX, ins.b)
@@ -19359,6 +19545,13 @@ const FREE_HEADS_BYTES = FREE_CLASSES * 8    // 256
 /// 一个只读的进程级标志用静态字最省。槽 62 在现有占用（0..11、58、63）之外。
 const SW_USESFREE = 62
 
+/// v4.306：`heap_set_limit_mb(n)` 的**运行时请求**（MB，0 = 未设置）。
+/// 程序可能在第一次分配之前调用它，所以先记账、由 `__alloc` 初始化时应用。
+const SW_HEAPSET = 60
+/// v4.306：预留量（MB，首次初始化后写入）。`heap_reserved_mb()` 读它；
+/// 运行期只能把 limit 调到**不超过**它（要更大预留必须重编译 `--heap-mb`）。
+const SW_HEAPRES = 61
+
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
                   names: vec[str],
                   strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
@@ -20890,11 +21083,14 @@ fn _builtin_arity(bn: str) -> int {
     // 0 参（stage-0 也拒绝多余实参）
     if bn == "now_ns" || bn == "thread_yield" || bn == "udp_open" || bn == "udp_open6" || bn == "wall_ms" || bn == "cpu_aes" { return 0 }
     if bn == "cpu_pclmul" || bn == "target_arch" || bn == "target_os" { return 0 }
+    // v4.306：堆上限观测（0 参）
+    if bn == "heap_used" || bn == "heap_used_mb" || bn == "heap_limit_mb" || bn == "heap_reserved_mb" { return 0 }
     // 1 参
     if bn == "chr" || bn == "cstr" || bn == "eprint" || bn == "file_exists" || bn == "file_size" || bn == "fs_mkdir" { return 1 }
     if bn == "fs_remove" || bn == "mem_alloc" || bn == "mem_load_acq" || bn == "net_config" || bn == "read_text" || bn == "sleep_ms" { return 1 }
     if bn == "static_word" || bn == "str_alloc" || bn == "str_from_bytes" || bn == "str_ptr" || bn == "tcp_accept" || bn == "tcp_close" { return 1 }
     if bn == "tcp_listen" || bn == "tcp_listen6" || bn == "tcp_peer_raw" || bn == "to_f64" || bn == "to_float" || bn == "to_int" { return 1 }
+    if bn == "heap_set_limit_mb" { return 1 }
     // 2 参
     if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
     if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
@@ -20967,6 +21163,48 @@ fn _lower_mem_free(fc: FnCtx, nd: Node) -> int {
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
     _ir_emit(fc, OP_CONST, d, 0, 0, 0)
+    return d
+}
+
+/// `args()` 内建的降级（v4.302，收 §7.52）。
+///
+/// 与 stage-0 同口径返回**切片 `[]str`**（不是可增长的 `vec[str]` ——
+/// 命令行参数本来就不可增长；越界消息也随之走切片的 `index out of bounds`）。
+///
+/// 切片是 **2 字聚合**，所以调用必须走与普通「聚合返回调用」相同的
+/// **sret 路径**（照抄 `_lower_expr` 里 E_CALL 的通用做法）：
+///   ① 先给结果开一块 2 槽区域，地址 pin 住（实参求值里可能有调用会冲掉它）；
+///   ② 把它作为**隐藏第 0 个实参**（RCX）在最后发 `OP_ARG`；
+///   ③ `call` 完返回区域地址（Quelmara 的聚合值 = 区域地址）。
+///
+/// **为什么单独抽成函数**：`_lower_builtin` 贴着 `SLOT_TEMP(416)` 上限
+/// （`08-handoff.md` §4.1；v4.256 的 `_bi_substr` 就是为这个抽出去的）。
+/// 在它体内加 ~8 个局部变量会让自举 stage-2 编不过自己。
+fn _bi_args(fc: FnCtx, fi: int) -> int {
+    let fret = fc.fns.get(fi).ret_t
+    let mut argbase = 0
+    let mut sret = 0
+    if _ty_is_agg(fret) {
+        let tmp = _new_var(fc, -1, fret)
+        let sa = _vnew(fc)
+        fc.vty.set(sa, TY_INT)
+        _ir_emit(fc, OP_ADDRV, sa, 0, 0, -fc.vloc.get(tmp) - 1)
+        sret = _pin(fc, sa)
+        argbase = 1
+    }
+    let noargs = vec[int].new(2)
+    let stk = _emit_call_args(fc, noargs, argbase)
+    if sret != 0 {
+        _ir_emit(fc, OP_ARG, 0, sret, 0, 0)
+    }
+    let d = _vnew(fc)
+    fc.vty.set(d, fret)
+    _ir_emit(fc, OP_CALL, d, 0, 0, fi)
+    _emit_call_free(fc, stk)
+    if _ty_is_agg(fret) {
+        fc.vty.set(sret, fret)
+        return sret
+    }
     return d
 }
 
@@ -21074,13 +21312,9 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
             eprint("qlmc: 内部错误：args 预置实现未注册为函数")
             _die(2)
         }
-        let d = _vnew(fc)
-        // v3.65：`args()` 返回 `vec[str]`。`TY_STR` 的元素下标由
-        // `_vtypes_str()` 在 parse 期预登记（见那里的说明）——
-        // lowering 期只读，不写 `stt`。
-        fc.vty.set(d, TY_VEC + _vtypes_str(fc.stt))
-        _ir_emit(fc, OP_CALL, d, 0, 0, fi)
-        return d
+        // v4.302（§7.52）：走 `_bi_args`（单独函数，理由见那里：
+        // `_lower_builtin` 贴着 416 槽上限，不能在这里加局部变量）。
+        return _bi_args(fc, fi)
     }
     // ---- 内存 ----
     if bn == "mem_alloc" {
@@ -21674,9 +21908,16 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let s1 = _lower_expr(fc, nd.c)
         let s2 = _lower_expr(fc, nd.n)
         let s3 = _lower_expr(fc, nd.slot)
+        // v4.322：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
+        if _cur_target() == 1 {
+            return _bi_udp_sendto_elf(fc, s0, s1, s2, s3)
+        }
         return _bi_udp_sendto(fc, s0, s1, s2, s3, 0)
     }
     if bn == "udp_sendto6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         let t0 = _lower_expr(fc, nd.b)
         let t1 = _lower_expr(fc, nd.c)
         let t2 = _lower_expr(fc, nd.n)
@@ -21685,17 +21926,30 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // v3.44：UDP 三个内建（解 std/net/udp、udp6、dns 三个模块）
     if bn == "udp_open" {
+        if _cur_target() == 1 {
+            return _bi_udp_open_elf(fc)
+        }
         return _bi_udp_open(fc, 2)          // AF_INET
     }
     if bn == "udp_open6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         return _bi_udp_open(fc, 23)         // AF_INET6
     }
     // udp_recvfrom(fd, cap) -> str（单 datagram；源地址丢弃，与 stage-0 同口径）
     if bn == "udp_recvfrom" {
+        if _cur_target() == 1 {
+            return _bi_udp_recvfrom_elf(fc, _lower_expr(fc, nd.b),
+                                        _lower_expr(fc, nd.c))
+        }
         return _bi_udp_recvfrom(fc, _lower_expr(fc, nd.b),
                                 _lower_expr(fc, nd.c), 0)
     }
     if bn == "udp_recvfrom6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         return _bi_udp_recvfrom(fc, _lower_expr(fc, nd.b),
                                 _lower_expr(fc, nd.c), 1)
     }
@@ -21704,9 +21958,15 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let r0 = _pin(fc, _lower_expr(fc, nd.b))
         let r1 = _pin(fc, _lower_expr(fc, nd.c))
         let r2 = _pin(fc, _lower_expr(fc, nd.n))
+        if _cur_target() == 1 {
+            return _bi_udp_recvfrom_to_elf(fc, r0, r1, r2)
+        }
         return _bi_udp_recvfrom_to(fc, r0, r1, r2, 0)
     }
     if bn == "udp_recvfrom6_to" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         let q0 = _pin(fc, _lower_expr(fc, nd.b))
         let q1 = _pin(fc, _lower_expr(fc, nd.c))
         let q2 = _pin(fc, _lower_expr(fc, nd.n))
@@ -21718,6 +21978,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // v3.44：udp_bind(fd, port) -> 0（绑 0.0.0.0:port）
     if bn == "udp_bind" {
+        if _cur_target() == 1 {
+            return _bi_udp_bind_elf(fc, _lower_expr(fc, nd.b),
+                                    _lower_expr(fc, nd.c))
+        }
         return _bi_udp_bind(fc, _lower_expr(fc, nd.b),
                             _lower_expr(fc, nd.c))
     }
@@ -21754,6 +22018,25 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // stage-0 侧 v3.19 就有了，qlmc 一直缺 —— 本版补齐，**两侧语义一致**。
     if bn == "target_os" {
         return _bi_target_os(fc)
+    }
+    // v4.306：可配置堆上限 + 水位观测（**与 stage-0 同语义**，两侧都实现了；
+    // 差异由四格差分夹具钉住）。全部 inline IR：不发运行库、不加 IAT、
+    // 不动 bss 布局，所以没调用它们的程序机器码逐字节不变。
+    if bn == "heap_used" {
+        return _bi_heap_used(fc)
+    }
+    if bn == "heap_used_mb" {
+        return _bi_heap_used_mb(fc)
+    }
+    if bn == "heap_limit_mb" {
+        return _bi_heap_limit_mb(fc)
+    }
+    if bn == "heap_reserved_mb" {
+        return _bi_heap_reserved_mb(fc)
+    }
+    if bn == "heap_set_limit_mb" {
+        let nv = _lower_expr(fc, nd.b)
+        return _bi_heap_set_limit_mb(fc, nv)
     }
     // v3.38：mem_diff(p1, p2, n) -> int（首个不同字节的下标，全等返回 n）
     if bn == "mem_diff" {
@@ -24657,6 +24940,156 @@ fn _bi_target_os(fc: FnCtx) -> int {
     return d
 }
 
+/// v4.306：`heap_*` 内建共用的 bss 读（`d = [bss+off]`）。
+fn _bi_bss_word(fc: FnCtx, off: int) -> int {
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, a, 0, 0, off)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_LOAD, d, a, 0, 0)
+    return d
+}
+
+/// v4.306：`[bss+off] = v`。
+fn _bi_bss_word_store(fc: FnCtx, off: int, v: int) {
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    _ir_emit(fc, OP_BSSADDR, a, 0, 0, off)
+    _ir_emit(fc, OP_STORE, 0, a, v, 8)
+}
+
+/// v4.306：`heap_used()` —— 已用字节数 = bump 游标 − 堆基址（首次分配前 0）。
+fn _bi_heap_used(fc: FnCtx) -> int {
+    let cur = _bi_bss_word(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SUB, d, cur, base, 0)
+    return d
+}
+
+/// v4.306：`heap_used_mb()` —— 已用 MB（向下取整）。
+fn _bi_heap_used_mb(fc: FnCtx) -> int {
+    let used = _bi_heap_used(fc)
+    let c20 = _const_v(fc, 20)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SHR, d, used, c20, 0)
+    return d
+}
+
+/// v4.306：`heap_limit_mb()` —— **当前生效**的上限（MB）。
+///
+/// 首次分配前 bss 还没初始化 → 返回编译期默认（`--heap-mb` / HEAP_SIZE）。
+fn _bi_heap_limit_mb(fc: FnCtx) -> int {
+    let zero = _const_v(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let lim = _bi_bss_word(fc, 24)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let ldef = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, base, zero, ldef)   // je base,0 → 未初始化
+    let e = _vnew(fc)
+    fc.vty.set(e, TY_INT)
+    _ir_emit(fc, OP_SUB, e, lim, base, 0)
+    let c20 = _const_v(fc, 20)
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_SHR, m, e, c20, 0)
+    _ir_emit(fc, OP_MOV, d, m, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldef)
+    let defmb = _const_v(fc, _heap_bytes() / 1048576)
+    _ir_emit(fc, OP_MOV, d, defmb, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
+/// v4.306：`heap_reserved_mb()` —— 编译期预留的总量（MB）。
+///
+/// 运行期 `heap_set_limit_mb` 只能把上限压到它以下；要更大预留必须重编译
+/// `--heap-mb`（这是"运行时调上限"的边界，文档里写明）。
+fn _bi_heap_reserved_mb(fc: FnCtx) -> int {
+    let zero = _const_v(fc, 0)
+    let res = _bi_bss_word(fc, STATICW_BSS_OFF + SW_HEAPRES * 8)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let luse = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x85, res, zero, luse)   // jne res,0 → 已写入
+    let defmb = _const_v(fc, _heap_bytes() / 1048576)
+    _ir_emit(fc, OP_MOV, d, defmb, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, luse)
+    _ir_emit(fc, OP_MOV, d, res, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
+/// v4.306：`heap_set_limit_mb(n)` —— 运行期把生效上限改成 n MB（返回实际生效值）。
+///
+/// 语义：
+///   * 未初始化（首次分配前）→ 只记进静态字 `SW_HEAPSET`，由 `__alloc`
+///     初始化时应用；
+///   * 已初始化 → 立刻改 bss+24（分配器的越界判据）；`n <= 0` = 恢复到预留量；
+///   * **clamp 到 `heap_reserved_mb()`**：运行期只能收紧、不能超出编译期预留。
+fn _bi_heap_set_limit_mb(fc: FnCtx, nv: int) -> int {
+    let off_set = STATICW_BSS_OFF + SW_HEAPSET * 8
+    let off_res = STATICW_BSS_OFF + SW_HEAPRES * 8
+    _bi_bss_word_store(fc, off_set, nv)
+    let zero = _const_v(fc, 0)
+    let base = _bi_bss_word(fc, 16)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    let lret = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    let lhave = _newlab(fc.labs)
+    let lclamp = _newlab(fc.labs)
+    let lapp = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x84, base, zero, lret)    // 未初始化：只记账
+    // res = SW_HEAPRES；若为 0 → 用 (lim-base)>>20 并写回
+    let res = _bi_bss_word(fc, off_res)
+    _ir_emit(fc, OP_JCMP, 0x85, res, zero, lhave)
+    let lim = _bi_bss_word(fc, 24)
+    let e = _vnew(fc)
+    fc.vty.set(e, TY_INT)
+    _ir_emit(fc, OP_SUB, e, lim, base, 0)
+    let c20 = _const_v(fc, 20)
+    let r2 = _vnew(fc)
+    fc.vty.set(r2, TY_INT)
+    _ir_emit(fc, OP_SHR, r2, e, c20, 0)
+    _bi_bss_word_store(fc, off_res, r2)
+    _ir_emit(fc, OP_MOV, res, r2, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lhave)
+    // app = nv；若 nv<=0 或 nv>res → app = res
+    let app = _vnew(fc)
+    fc.vty.set(app, TY_INT)
+    _ir_emit(fc, OP_JCMP, 0x8E, nv, zero, lclamp)    // jle nv,0
+    _ir_emit(fc, OP_JCMP, 0x8F, nv, res, lclamp)     // jg nv,res
+    _ir_emit(fc, OP_MOV, app, nv, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lapp)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lclamp)
+    _ir_emit(fc, OP_MOV, app, res, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lapp)
+    // newlim = base + app*1MB
+    let mb = _const_v(fc, 1048576)
+    let bytes = _vnew(fc)
+    fc.vty.set(bytes, TY_INT)
+    _ir_emit(fc, OP_MUL, bytes, app, mb, 0)
+    let nl = _vnew(fc)
+    fc.vty.set(nl, TY_INT)
+    _ir_emit(fc, OP_ADD, nl, base, bytes, 0)
+    _bi_bss_word_store(fc, 24, nl)
+    _ir_emit(fc, OP_MOV, d, app, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lret)
+    _ir_emit(fc, OP_MOV, d, nv, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return d
+}
+
 /// v4.233：文件系统四内建的分派入口（`fs_mkdir` / `fs_remove` /
 /// `write_text` / `read_text`）。
 ///
@@ -25105,6 +25538,306 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     fc.vty.set(d, TY_INT)
     _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
     return d
+}
+
+/// v4.322：**6 参**裸 syscall（x86-64 Linux）。
+///
+/// 现有 `_elf_syscall` 只占 4 个参数槽（write/openat 够用），而 UDP 的
+/// `sendto`/`recvfrom` 是 6 参：
+///   sendto(fd, buf, len, flags, addr, addrlen)
+///   recvfrom(fd, buf, len, flags, addr, &addrlen)
+///
+/// Linux x86-64 的 syscall ABI 是 **rdi/rsi/rdx/r10/r8/r9** —— 第 4 参是
+/// **r10 不是 rcx**（rcx 被 `syscall` 指令本身用来存返回地址）。
+/// `_emit_syscall` 的槽序 0..5 正好按这个顺序装载（见那边的注释），
+/// 所以这里只要发 6 条 `OP_SYSARG` 即可。
+///
+/// **先 `_pin` 再占暂存槽**：6 个实参可能是同一批临时值，`_pin` 把它们
+/// 钉进变量后再统一装寄存器 —— 与 `_elf_syscall` 的调用约定一致
+/// （v4.233 的 `openat` 顺序坑就是没先固定实参）。
+fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
+                 a3: int, a4: int, a5: int) -> int {
+    let p0 = _pin(fc, a0)
+    let p1 = _pin(fc, a1)
+    let p2 = _pin(fc, a2)
+    let p3 = _pin(fc, a3)
+    let p4 = _pin(fc, a4)
+    let p5 = _pin(fc, a5)
+    let spill = _st_units(fc, 6)
+    _ir_emit(fc, OP_SYSARG, 0, p0, 0, (spill << 16) | 0)
+    _ir_emit(fc, OP_SYSARG, 0, p1, 0, (spill << 16) | 1)
+    _ir_emit(fc, OP_SYSARG, 0, p2, 0, (spill << 16) | 2)
+    _ir_emit(fc, OP_SYSARG, 0, p3, 0, (spill << 16) | 3)
+    _ir_emit(fc, OP_SYSARG, 0, p4, 0, (spill << 16) | 4)
+    _ir_emit(fc, OP_SYSARG, 0, p5, 0, (spill << 16) | 5)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    return d
+}
+
+/// v4.322：ELF 侧系统调用失败判据 —— **任意负数**（`-errno`），不是只有 -1。
+///
+/// PE 用 `_net_fail_if_neg1`（Win32 的失败统一是 -1）；Linux 的 syscall
+/// 失败返回 `-errno`（`-EACCES=-13`、`-EADDRINUSE=-98`…），所以必须判 `< 0`。
+///
+/// 退出码**沿用 qlmc PE 侧的同一套数字**（socket/bind=2、sendto=3、
+/// recvfrom=4），避免制造 qlmc 自己 PE/ELF 的新错误码分叉；与 stage-0 的
+/// 统一 `exit(1)+消息` 差异属已登记的网络错误码批次（v4.301 CHANGELOG 边界）。
+fn _net_fail_if_neg_elf(fc: FnCtx, v: int, code: int) {
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let z = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, v, z, lok)     // v >= 0 → 正常
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    let cd = _const_v(fc, code)
+    _ir_emit(fc, OP_EXIT, 0, cd, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// v4.322：ELF 目标上的 IPv6 UDP **编译期拒绝**。
+///
+/// 本版只补 IPv4 UDP（sendto/recvfrom 的 sockaddr_in 16B）；IPv6 的
+/// `sockaddr_in6`（28B）+ `AF_INET6`（Linux=10，Windows=23）是下一块。
+/// **明确拒绝而不是留个运行期坑**：v4.306 刚堵掉两条"编过但不跑"的
+/// 静默成功（macho / Darwin native），这里不重蹈。
+fn _fail_udp6_elf() -> int {
+    eprint("qlmc: udp_*6 系列尚未实现 ELF 后端（v4.322 只补了 IPv4 UDP）")
+    eprint("       ELF 目标请暂用 IPv4 UDP，或改用 --target pe；")
+    eprint("       这是编译期明确拒绝，不做成\"编过但运行期崩\"。")
+    exit(2)
+    return 0
+}
+
+/// v4.322：构造 IPv4 `sockaddr_in`（16B，堆上）—— ELF 的 bind/sendto 共用。
+///
+/// 布局（小端内存，与 PE 侧逐字节同构）：
+///   [0..1] family = AF_INET(2)   [2..3] port（网络序）
+///   [4..7] addr（网络序）        [8..15] 填充（必须是 0）
+///
+/// `ip` 是 `udp_parse_ip` 的产物（"按小端存下去正好是大端字节序"的 u32）；
+/// `port` 是主机序整数。**端口整字写、不拆字节**（PE 侧 v3.49 的教训：
+/// 拆字节会把端口反转，sendto 照样返回成功但包发去不存在的端口）。
+fn _bi_udp_sin_in(fc: FnCtx, ip: int, port: int) -> int {
+    let ipp = _pin(fc, ip)
+    let ptp = _pin(fc, port)
+    let sz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let sin = _vnew(fc)
+    fc.vty.set(sin, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sin, 0, 0, RT_ALLOC)
+    let sinp = _pin(fc, sin)
+    // 16B 清零（两个 8 字节 store）
+    let z0 = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let b0 = _vnew(fc)
+    fc.vty.set(b0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b0, sinp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, b0, z0, 8)
+    let b8 = _vnew(fc)
+    fc.vty.set(b8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b8, sinp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, b8, z1, 8)
+    // w0 = AF_INET(2) | htons(port) << 16
+    let m255 = _const_v(fc, 255)
+    let eight = _const_v(fc, 8)
+    let s16 = _const_v(fc, 16)
+    let lo = _vnew(fc)
+    fc.vty.set(lo, TY_INT)
+    _ir_emit(fc, OP_AND, lo, ptp, m255, 0)
+    let lo8 = _vnew(fc)
+    fc.vty.set(lo8, TY_INT)
+    _ir_emit(fc, OP_SHL, lo8, lo, eight, 0)
+    let hi = _vnew(fc)
+    fc.vty.set(hi, TY_INT)
+    _ir_emit(fc, OP_SHR, hi, ptp, eight, 0)
+    let hi2 = _vnew(fc)
+    fc.vty.set(hi2, TY_INT)
+    _ir_emit(fc, OP_AND, hi2, hi, m255, 0)
+    let hbe = _vnew(fc)
+    fc.vty.set(hbe, TY_INT)
+    _ir_emit(fc, OP_OR, hbe, lo8, hi2, 0)
+    let sh16 = _vnew(fc)
+    fc.vty.set(sh16, TY_INT)
+    _ir_emit(fc, OP_SHL, sh16, hbe, s16, 0)
+    let two = _const_v(fc, 2)
+    let w0 = _vnew(fc)
+    fc.vty.set(w0, TY_INT)
+    _ir_emit(fc, OP_OR, w0, sh16, two, 0)
+    let p0 = _vnew(fc)
+    fc.vty.set(p0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p0, sinp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, p0, w0, 8)
+    // addr：**按值**写到 offset 4（不能把 ip 当指针 —— v3.44 的坑）
+    let pa = _vnew(fc)
+    fc.vty.set(pa, TY_INT)
+    _ir_emit(fc, OP_ADDRF, pa, sinp, 0, 4)
+    _ir_emit(fc, OP_STORE, 0, pa, ipp, 8)
+    return sinp
+}
+
+/// v4.322：ELF 侧 `udp_open() -> fd`（`socket(AF_INET, SOCK_DGRAM, 0)`）。
+fn _bi_udp_open_elf(fc: FnCtx) -> int {
+    let af = _const_v(fc, 2)          // AF_INET
+    let ty = _const_v(fc, 2)          // SOCK_DGRAM
+    let z = _const_v(fc, 0)
+    let s = _elf_syscall(fc, SYS_SOCKET, af, ty, z, z)
+    _net_fail_if_neg_elf(fc, s, 2)
+    return s
+}
+
+/// v4.322：ELF 侧 `udp_bind(fd, port) -> 0`。
+fn _bi_udp_bind_elf(fc: FnCtx, fd: int, port: int) -> int {
+    let fdp = _pin(fc, fd)
+    let z = _const_v(fc, 0)
+    let sin = _bi_udp_sin_in(fc, z, port)     // 0.0.0.0
+    let n16 = _const_v(fc, 16)
+    let z2 = _const_v(fc, 0)
+    let r = _elf_syscall(fc, SYS_BIND, fdp, sin, n16, z2)
+    _net_fail_if_neg_elf(fc, r, 2)
+    let d = _const_v(fc, 0)
+    return d
+}
+
+/// v4.322：ELF 侧 `udp_sendto(fd, ip, port, data) -> 发送字节数`。
+fn _bi_udp_sendto_elf(fc: FnCtx, fd: int, ip: int, port: int,
+                      data: int) -> int {
+    let fdp = _pin(fc, fd)
+    let datap = _pin(fc, data)
+    let sin = _bi_udp_sin_in(fc, ip, port)
+    let dn = _vnew(fc)
+    fc.vty.set(dn, TY_INT)
+    _ir_emit(fc, OP_LEN, dn, datap, 0, 0)
+    let flags = _const_v(fc, 0)
+    let n16 = _const_v(fc, 16)
+    let r = _elf_syscall6(fc, SYS_SENDTO, fdp, datap, dn, flags, sin, n16)
+    _net_fail_if_neg_elf(fc, r, 3)
+    return r
+}
+
+/// v4.322：ELF 侧 `udp_recvfrom(fd, cap) -> str`（单 datagram，源地址丢弃）。
+///
+/// `recvfrom(fd, buf, cap, 0, NULL, NULL)`：Linux 允许 addr/addrlen 都为
+/// NULL（源地址不需要），比 stage-0 再分配 32B 源地址缓冲更简单，语义一致。
+fn _bi_udp_recvfrom_elf(fc: FnCtx, fd: int, cap: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    // 缓冲 cap + 9：8 字节长度头 + cap 数据 + NUL
+    let nine = _const_v(fc, 9)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_ADD, sz, capp, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    let flags = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let got = _elf_syscall6(fc, SYS_RECVFROM, fdp, dpp, capp, flags, z1, z2)
+    _net_fail_if_neg_elf(fc, got, 4)
+    // 长度头 + 末尾 NUL
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, hp, bufp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, hp, got, 8)
+    let z = _const_v(fc, 0)
+    let ep = _vnew(fc)
+    fc.vty.set(ep, TY_INT)
+    _ir_emit(fc, OP_ADD, ep, dpp, got, 0)
+    _ir_emit(fc, OP_STORE8, 0, ep, z, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
+}
+
+/// v4.322：ELF 侧 `udp_recvfrom_to(fd, cap, ms) -> str`（带接收超时）。
+///
+/// 做法与 stage-0 POSIX 完全同构：`setsockopt(SOL_SOCKET=1, SO_RCVTIMEO=20)`
+/// 写 `struct timeval{ms/1000, (ms%1000)*1000}`，再 `recvfrom`。
+/// `ms = 0` = 不限时（Linux 的 SO_RCVTIMEO 0 就是等到底，不是非阻塞）。
+/// **超时/出错返回空串，不 fail-fast** —— `std/net/dns` 靠它跳过无响应的
+/// nameserver（与 PE 侧 `_bi_udp_recvfrom_to` 同口径）。
+fn _bi_udp_recvfrom_to_elf(fc: FnCtx, fd: int, cap: int, ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    let msp = _pin(fc, ms)
+    // timeval（16B）
+    let tvsz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, tvsz, 0, 0)
+    let tv = _vnew(fc)
+    fc.vty.set(tv, TY_INT)
+    _ir_emit(fc, OP_CALLRT, tv, 0, 0, RT_ALLOC)
+    let tvp = _pin(fc, tv)
+    let thousand = _const_v(fc, 1000)
+    let sec = _vnew(fc)
+    fc.vty.set(sec, TY_INT)
+    _ir_emit(fc, OP_DIV, sec, msp, thousand, 0)
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_MOD, rem, msp, thousand, 0)
+    let usfactor = _const_v(fc, 1000)
+    let usec = _vnew(fc)
+    fc.vty.set(usec, TY_INT)
+    _ir_emit(fc, OP_MUL, usec, rem, usfactor, 0)
+    let s0 = _vnew(fc)
+    fc.vty.set(s0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s0, tvp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, s0, sec, 8)
+    let s8 = _vnew(fc)
+    fc.vty.set(s8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s8, tvp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, s8, usec, 8)
+    // setsockopt(fd, SOL_SOCKET=1, SO_RCVTIMEO=20, tv, 16)
+    let lvl = _const_v(fc, 1)
+    let opt = _const_v(fc, 20)
+    let n16 = _const_v(fc, 16)
+    let zzz = _const_v(fc, 0)
+    let _sr = _elf_syscall6(fc, SYS_SETSOCKOPT, fdp, lvl, opt, tvp, n16, zzz)
+    // 失败也继续（设不上就退化成阻塞收，不致命 —— 与 PE 侧同）
+    let nine = _const_v(fc, 9)
+    let bsz = _vnew(fc)
+    fc.vty.set(bsz, TY_INT)
+    _ir_emit(fc, OP_ADD, bsz, capp, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, bsz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    let flags = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let got = _elf_syscall6(fc, SYS_RECVFROM, fdp, dpp, capp, flags, z1, z2)
+    // 失败/超时（负数）→ got = 0（空串），不 fail-fast
+    let z = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, got, z, lok)     // got >= 0 → 正常
+    _ir_emit(fc, OP_MOV, got, z, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, hp, bufp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, hp, got, 8)
+    let ep = _vnew(fc)
+    fc.vty.set(ep, TY_INT)
+    _ir_emit(fc, OP_ADD, ep, dpp, got, 0)
+    _ir_emit(fc, OP_STORE8, 0, ep, z, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
 }
 
 /// udp_bind(fd, port) -> 0：把 UDP socket 绑到 `0.0.0.0:port`。
@@ -27034,12 +27767,47 @@ fn _ast_uses_free(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
     return 0
 }
 
+/// v4.306：程序是否用过 `heap_*` 观测/调参内建。
+///
+/// 用途只有两个：
+///   ① 决定要不要发射 `RT_OOM`（堆上限耗尽诊断）与 allocator 的 init 夹取；
+///   ② 保持"没碰内存管理的程序机器码逐字节不变"。
+/// 用户自己定义了同名函数时那个名字不算（内建不参与）。
+fn _fn_named(fns: vec[Fn], names: vec[str], nm: str) -> int {
+    let mut i = 0
+    while i < len(fns) {
+        if names.get(fns.get(i).name) == nm {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn _ast_uses_heapcfg(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
+    let mut i = 0
+    while i < len(nodes) {
+        let nd = nodes.get(i)
+        if nd.op == E_CALL && nd.a > 0 && nd.a < len(names) {
+            let nm = names.get(nd.a)
+            let hit = nm == "heap_used" || nm == "heap_used_mb" ||
+                      nm == "heap_limit_mb" || nm == "heap_reserved_mb" ||
+                      nm == "heap_set_limit_mb"
+            if hit == 1 && _fn_named(fns, names, nm) == 0 {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 /// v4.305：lowering 期读"程序用过 mem_free"（main 在发射运行库前写好的静态字）。
 fn _uses_free_now() -> int {
     return mem_load64(static_word(SW_USESFREE), 0)
 }
 
-fn _gen_alloc(ctx: Ctx, with_free: int) {
+fn _gen_alloc(ctx: Ctx, with_free: int, heapcfg: int, with_oom: int) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_ALLOC, len(code))
@@ -27160,6 +27928,17 @@ fn _gen_alloc(ctx: Ctx, with_free: int) {
     let p9 = _jcc(code, 0x86)              // jbe .ok
     _addfix(ctx.fixes, p9, lok, 1)
     _setlab(labs, code, loom)
+    if with_oom == 1 {
+        // v4.306：带诊断地失败（消息+exit1，与 stage-0 一致）。
+        //
+        // **栈对齐**：`__alloc` 在 OOM 点 rsp ≡ 8（入口 8，无 push），直接
+        // `call` 会让被调方入口 ≡ 0 —— 而 RT_OOM 内部的 WriteFile 调用要求
+        // "call 那一刻 rsp ≡ 0"，于是整条链错位 8（实测 unhandled exception）。
+        // 先 `sub rsp,8` 把调用点的 rsp 抬到 ≡ 0，被调方入口就回到常规的 ≡ 8。
+        _sub_rsp(code, 8)
+        _call_rt(ctx, RT_OOM)
+        // 理论上不可达；保留原来的裸 exit 作为兜底。
+    }
     if ctx.target == 1 {
         // ELF：直接 exit_group(3)，不经过 IAT
         _mov_imm(code, RAX, 3)
@@ -27309,6 +28088,36 @@ fn _gen_alloc(ctx: Ctx, with_free: int) {
     let f8 = len(code)
     _w32(code, 0)
     _addfix(ctx.fixes, f8, 24, 4)
+    if heapcfg == 1 {
+        // v4.306：记录**预留量**（MB）—— `heap_reserved_mb()` 的运行时来源。
+        //
+        // **这一块只能用 R10/R11，绝不能用 RAX/RCX**：`.have` 路径把
+        // RAX 当"bump 游标（初始 = 堆基址）"、RCX 当"请求字节数"。
+        // 第一版在这里写了 `mov rax, heap_mb`，于是初始化后第一次分配
+        // 的游标变成 256（MB 数字）→ 堆被写坏（实测 page fault）。
+        _mov_imm(code, R11, _heap_bytes() / 1048576)
+        _store_bss(ctx, R11, STATICW_BSS_OFF + SW_HEAPRES * 8)
+        // 若程序在首次分配前调过 `heap_set_limit_mb(n)` → 现在应用：
+        //   req = SW_HEAPSET(MB)，夹到预留量，再写回 bss+24 = base + req*1MB。
+        _load_bss(ctx, R10, STATICW_BSS_OFF + SW_HEAPSET * 8)
+        _test_rr(code, R10, R10)
+        let lnoset = _newlab(labs)
+        let pn = _jcc(code, 0x84)          // jz → 没有请求
+        _addfix(ctx.fixes, pn, lnoset, 1)
+        _mov_imm(code, R11, _heap_bytes() / 1048576)
+        // cmp r10, r11；jbe .okc（req <= 预留量，保留 req）
+        _alu_rr(code, 0x39, R10, R11)
+        let lokc = _newlab(labs)
+        let pj = _jcc(code, 0x86)
+        _addfix(ctx.fixes, pj, lokc, 1)
+        _mov_rr(code, R10, R11)            // req = 预留量（clamp）
+        _setlab(labs, code, lokc)
+        _shl_imm(code, R10, 20)            // MB → bytes
+        _load_bss(ctx, R11, 16)            // 堆基址
+        _alu_rr(code, 0x01, R10, R11)      // req_bytes += base
+        _store_bss(ctx, R10, 24)           // 生效上限
+        _setlab(labs, code, lnoset)
+    }
     let p7 = _jmp(code)                    // jmp .have
     _addfix(ctx.fixes, p7, lhave, 1)
 }
@@ -27376,6 +28185,77 @@ fn _gen_free(ctx: Ctx) {
     _setlab(labs, code, ldone)
     _mov_imm(code, RAX, 0)
     _ret(code)
+}
+
+/// v4.306：**堆上限耗尽诊断**（RT_OOM，gated）。
+///
+/// 消息与退出码跟 stage-0 **逐字节一致**：
+///   `quelmara: heap_limit_mb exceeded (fail-fast)\n`，exit **1**
+/// （stage-0 的 `gid_oom` 写 46 字节 + `emit_exit(imm 1)`；见
+/// `tools/stage0/qlm_native.py` 的 `__alloc` OOM 路径）。两侧一致才能用
+/// 四格夹具把"超限行为"钉住（以前 qlmc 是**静默** ExitProcess(3)）。
+///
+/// **消息字节直接内联在 .text 里**（不发字符串表、不依赖 `strs` 下标）：
+/// 第一版用 `FK_STR` 引用 intern 串，但 `strs`/`strpos` 的预分配时机
+/// （`strpos` 在 main 里按"当时的 len(strs)+1"预分配）让运行期再 push 的
+/// 串下标不可靠 —— 实测打印出了相邻的格式化串 `%I64d`。
+/// 内联 + 手工算 rip 位移（`_patch32`）最省事，且与 `__alloc` 的发射顺序无关。
+fn _gen_oom(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_OOM, len(code))
+    let msg = "quelmara: heap_limit_mb exceeded (fail-fast)\n"
+    let mut nbytes = 0
+    while nbytes < len(msg) {
+        nbytes = nbytes + 1
+    }
+    // stage-0 的 `emit_write(f, 2, oom0, imm 46)` 把串尾的 NUL 也写出去（45+1），
+    // 这里同样写 `nbytes + 1` 并在 msg 后补一个 0，保证 stderr **逐字节**一致。
+    let nwrite = nbytes + 1
+    let lea_at = len(code)
+    if ctx.target == 1 {
+        _b(code, 0x56)                     // push rsi
+        _b(code, 0x57)                     // push rdi
+        _sub_rsp(code, 0x28)
+        let lea_pos = len(code)
+        _lea_rip(code, RSI, 0)             // disp 在 lea_pos+3，指令长 7
+        let disp_at = lea_pos + 3
+        _mov_imm(code, RDX, nwrite)
+        _mov_imm(code, RDI, 2)             // fd = stderr
+        _mov_imm(code, RAX, SYS_WRITE)
+        _syscall(code)
+        _add_rsp(code, 0x28)
+        _b(code, 0x5F)                     // pop rdi
+        _b(code, 0x5E)                     // pop rsi
+        _mov_imm(code, RAX, SYS_EXIT_GROUP)
+        _mov_imm(code, RDI, 1)             // exit code = 1（与 stage-0 一致）
+        _syscall(code)
+        let msg_at = len(code)
+        _bytes(code, msg)
+        _b(code, 0)
+        _patch32(code, disp_at, msg_at - (lea_pos + 7))
+        return
+    }
+    _sub_rsp(code, 0x68)
+    _mov_imm(code, RCX, -12)               // GetStdHandle(STD_ERROR_HANDLE)
+    let c1 = _call_rip(code)
+    _addfix(ctx.fixes, c1, I_GETSTD, 3)
+    _mov_rr(code, RCX, RAX)
+    let lea_pos = len(code)
+    _lea_rip(code, RDX, 0)
+    let disp_at = lea_pos + 3
+    _mov_imm(code, R8, nwrite)
+    _lea_rsp(code, R9, 0x20)               // &written（在影子空间里）
+    _mov_rsp_imm32(code, 0x20, 0)
+    let c2 = _call_rip(code)
+    _addfix(ctx.fixes, c2, I_WRITE, 3)
+    _mov_imm(code, RCX, 1)                 // ExitProcess(1)
+    let c3 = _call_rip(code)
+    _addfix(ctx.fixes, c3, I_EXIT, 3)
+    _ret(code)
+    let msg_at2 = len(code)
+    _bytes(code, msg)
+    _b(code, 0)
+    _patch32(code, disp_at, msg_at2 - (lea_pos + 7))
 }
 
 /// 入口：sub rsp,0x28 -> call main -> ExitProcess(rax)
@@ -28540,7 +29420,7 @@ fn _is_blank(c: int) -> bool {
 /// `args` 这个名字要留给"识别触发点"：用户写 `args()` 时，
 /// `_lower_builtin` 把它改写成对 `_qlm_args_impl()` 的调用。这样用户自己
 /// 定义 `fn args()` 也不撞（那时 `_fn_index` 能找到，走用户函数）。
-const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> vec[str] {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out\n}\n"
+const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdline() -> int\nfn _qlm_is_blank(c: int) -> bool {\n    if c == 32 { return true }\n    if c == 9 { return true }\n    return false\n}\nfn _qlm_strlen_c(p: int) -> int {\n    let mut i = 0\n    while mem_load8(p, i) != 0 {\n        i = i + 1\n    }\n    return i\n}\nfn _qlm_args_impl() -> []str {\n    let p = _qlm_cmdline()\n    let n = _qlm_strlen_c(p)\n    let out = vec[str].new(8)\n    let buf = mem_alloc(n + 1)\n    let mut i = 0\n    while i < n {\n        if _qlm_is_blank(mem_load8(p, i)) {\n            break\n        }\n        i = i + 1\n    }\n    while i < n {\n        while i < n {\n            if !_qlm_is_blank(mem_load8(p, i)) {\n                break\n            }\n            i = i + 1\n        }\n        if i >= n {\n            break\n        }\n        let mut blen = 0\n        let mut q = 0\n        while i < n {\n            let c = mem_load8(p, i)\n            if c == 34 {\n                q = 1 - q\n                i = i + 1\n                continue\n            }\n            if q == 0 && _qlm_is_blank(c) {\n                break\n            }\n            mem_store8(buf, blen, c)\n            blen = blen + 1\n            i = i + 1\n        }\n        if blen > 0 {\n            out.push(mem_str(buf, blen))\n        }\n    }\n    return out[0..len(out)]\n}\n"
 
 /// ELF 侧的 `args()` 预置实现（v4.235）。
 ///
@@ -28558,7 +29438,7 @@ const ARGS_PRELUDE = "@ffi(\"kernel32.dll\", \"GetCommandLineA\")\nfn _qlm_cmdli
 /// 直接读 bss：`.bss` 的地址只有 `OP_BSSADDR` 能算，而那是编译器内部
 /// opcode，用户源码写不出来。做成内建正好 —— 它们不是给用户用的，
 /// 名字带 `_qlm_` 前缀，也不在 `docs/02-language.md` 的内建表里。
-const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> vec[str] {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out\n}\n"
+const ARGS_PRELUDE_ELF = "fn _qlm_args_elf() -> []str {\n    let n = _qlm_argc()\n    let out = vec[str].new(8)\n    let mut i = 1\n    while i < n {\n        let p = _qlm_argv_at(i)\n        let mut ln = 0\n        while mem_load8(p, ln) != 0 {\n            ln = ln + 1\n        }\n        out.push(mem_str(p, ln))\n        i = i + 1\n    }\n    return out[0..len(out)]\n}\n"
 
 /// 把预置源码 lex 出来的 token **前置**拼进目标流（v3.56）。
 ///
@@ -28794,14 +29674,14 @@ fn main() {
         }
         i = i + 1
     }
-    // v4.287：自检模式**强制单线程**（放在参数循环之后，避免 `-j N` 在
-    // `--check-opt` 之后再覆盖）。-j>1 下自检会与并行 worker 的执行交错
-    // （实测 sse_demo 20 次里 4 次出现计数/内部状态异常，-j1 下 40/40 稳定）；
-    // 自检是 debug 工具，确定性优先于速度。
-    if _optcheck_on() == 1 {
-        want = 1
-        eprint("qlmc: --check-opt 自检模式，强制 -j1")
-    }
+    // v4.287 曾在这里**强制单线程**（`want = 1`）：当时观测到 `-j>1` 下
+    // 自检会出现计数/内部状态异常（sse_demo 20 次里 4 次）。
+    //
+    // v4.302 复核：那个不稳定的真因是 v4.289 登记、**v4.291 修复的 P0** ——
+    // `_gen_alloc` 把 `mov r8,1` 编成 `mov rax,1`，并行 worker 的自旋锁
+    // 失效 → bump 分配器重叠 → IR/arena 被写脏。P0 修好后 `--check-opt -j4`
+    // 连跑 60 次稳定（v4.302 CHANGELOG 有压测数字），因此**不再强制 -j1**，
+    // 让自检也覆盖并行路径；确需单线程时调用方自己传 `-j1`。
     // 把 target 发布到全局，让 `_new_fc`（深在编译线程里）能读到。
     // 与 `_set_mod` 同一手法：编译期单值，parse/lower 都是单线程写。
     _set_target(tgt)
@@ -29063,6 +29943,14 @@ fn main() {
     // 静态字 SW_USESFREE 供 lowering 期（worker 线程里）读，避免给 FnCtx 加字段。
     let uses_free = _ast_uses_free(nodes, names, fns)
     mem_store64(static_word(SW_USESFREE), 0, uses_free)
+    // v4.306：堆上限观测/调参内建的使用情况（决定 OOM 诊断与 init 夹取是否发射）。
+    let uses_heapcfg = _ast_uses_heapcfg(nodes, names, fns)
+    // OOM 诊断：与 stage-0 的 `gid_oom` **逐字节一致**（46 B 消息 + exit 1）。
+    // 消息字节由 `_gen_oom` 直接内联进 .text（不占字符串表下标）。
+    let mut with_oom = 0
+    if uses_free == 1 || uses_heapcfg == 1 {
+        with_oom = 1
+    }
     let mut bss_sz = BSS_SIZE
     if uses_free == 1 {
         bss_sz = BSS_SIZE + FREE_HEADS_BYTES
@@ -29098,7 +29986,10 @@ fn main() {
     }
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)
-    _gen_alloc(ctx, uses_free)
+    _gen_alloc(ctx, uses_free, uses_heapcfg, with_oom)
+    if with_oom == 1 {
+        _gen_oom(ctx)                        // v4.306：堆上限耗尽诊断（gated）
+    }
     if uses_free == 1 {
         _gen_free(ctx)                       // v4.305：尺寸类空闲链回收
     }

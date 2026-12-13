@@ -818,6 +818,8 @@ _BUILTIN_SCALAR_RET = {
     "len": "int", "str_len": "int", "str_to_int": "int", "abs": "int",
     "now_ns": "int", "now_ms": "int", "wall_ms": "int", "rdtsc": "int",
     "mem_alloc": "int", "mem_ptr": "int", "str_find": "int",
+    "heap_used": "int", "heap_used_mb": "int", "heap_limit_mb": "int",
+    "heap_reserved_mb": "int", "heap_set_limit_mb": "int",
     "str_find_from": "int", "str_cmp": "int", "mem_load8": "int",
     "mem_load16": "int", "mem_load32": "int", "mem_load64": "int",
     "mem_diff": "int", "mem_chr": "int", "atomic_add": "int",
@@ -922,6 +924,7 @@ class Lower:
         self.uses_arena = False
         self.uses_join = False
         self.uses_bounds = False
+        self.uses_div0 = False      # v4.307：整数除零 fail-fast helper
         self.uses_f64_str = False
         self.uses_str_to_int = False
         self.uses_args = False
@@ -982,6 +985,31 @@ class Lower:
         if getattr(self, "_static_gid", None) is None:
             self._static_gid = self._seed_gid("static", STATIC_SLOTS)
         return self._static_gid
+
+    def heap_sz_bytes(self):
+        """v4.306：配置的堆预留字节数（`[memory] heap_limit_mb`，默认 512 MB）。
+
+        与 qlmc 侧 `_heap_bytes()` 同口径；运行期 `heap_set_limit_mb(n)` 只能把
+        **生效上限**压到它以下（预留量本身要重编译/改配置）。
+        """
+        return int(self.cfg["memory"]["heap_limit_mb"] or 512) * 1024 * 1024
+
+    def bump_gid_ref(self):
+        """v4.306：已用偏移槽（`__alloc` 里首次创建；内建 lowering 可能更早引用）。"""
+        if getattr(self, "bump_gid", None) is None:
+            self.bump_gid = self.intern_array(1)
+        return self.bump_gid
+
+    def heap_gid_ref(self):
+        if getattr(self, "heap_gid", None) is None:
+            self.heap_gid = self.intern_array(1)
+        return self.heap_gid
+
+    def heapcap_gid(self):
+        """v4.306：运行期生效堆上限（字节，0 = 未设置 → 用 heap_sz_bytes()）。"""
+        if getattr(self, "heapcap", None) is None:
+            self.heapcap = self.intern_array(1)
+        return self.heapcap
 
     def free_list_gid(self):
         """尺寸类空闲链的表头数组（__alloc 与 __free 必须共用同一份）。"""
@@ -2344,6 +2372,12 @@ class Lower:
         return self._mark_float(fn, d, to_w) if to_w else d
 
     def arith(self, op, a, b, fn, env):
+        # v4.307：**整数**常量除零编译期拒绝（与 qlmc 同口径；消息体逐字节一致）。
+        # f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C 同口径），不套整数规则。
+        # 运行期零除数由 gen_bin 的守卫 + __div0_fail 兜底。
+        if (op in ("/", "%") and isinstance(b, tuple) and b[0] == "imm" and b[1] == 0
+                and self._float_of(fn, a) is None and self._float_of(fn, b) is None):
+            raise SyntaxError("integer division by zero")
         if op in ("&&", "||"):
             return self._mark_bool(fn, self.lower_logic(op, a, b, fn, env))
         wa, wb = self._float_of(fn, a), self._float_of(fn, b)
@@ -2549,6 +2583,21 @@ class Lower:
         if (op == "mod" and isinstance(b, tuple) and b[0] == "imm" and b[1] > 0
                 and self._is_nonneg(fn, a)):
             self._mark_nonneg(fn, d, b[1] - 1)             # 模非负（仅非负被除数）
+        if op in ("/", "%") and not (isinstance(b, tuple) and b[0] == "imm"):
+            # v4.307：**运行期零除数守卫**（诊断 + exit(1)，与 qlmc SID_DIV_FAIL 同消息）。
+            # 只对"除数不是编译期常量"的形态发；常量非零已由上面的强度削减/
+            # 魔数路径处理，常量 0 已在 arith 入口编译期拒绝。
+            self.uses_div0 = True
+            kind = "div" if op == "/" else "mod"
+            l_dz = fn.label("div0f")
+            l_ok = fn.label("div0o")
+            fn.emit("jz", b, l_dz)
+            fn.emit("bin", kind, d, a, b)
+            fn.emit("jmp", l_ok)
+            fn.emit("label", l_dz)
+            fn.emit("call", None, "__div0_fail", [])
+            fn.emit("label", l_ok)
+            return d
         if op not in ("add", "sub", "mul", "div", "mod", "and", "or", "xor", "shl", "shr", "sar"):
             opmap = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod",
                      "&": "and", "|": "or", "^": "xor",
@@ -3343,6 +3392,74 @@ class Lower:
             d = fn.new_v()
             fn.emit("call", d, "__free", [p, n])
             return d
+        if name == "heap_used" and name not in self.fns_ast:
+            # v4.306：已用字节数（bump 偏移；首次分配前 0）。与 qlmc 的
+            # （游标 − 堆基址）同值。
+            if len(e[2]) != 0:
+                raise SyntaxError("heap_used() 不需要实参")
+            d = fn.new_v()
+            fn.emit("load", d, ("ga", self.bump_gid_ref()), ("imm", 0))
+            return d
+        if name == "heap_used_mb" and name not in self.fns_ast:
+            if len(e[2]) != 0:
+                raise SyntaxError("heap_used_mb() 不需要实参")
+            d = fn.new_v()
+            fn.emit("load", d, ("ga", self.bump_gid_ref()), ("imm", 0))
+            m = fn.new_v()
+            fn.emit("bin", "shr", m, d, ("imm", 20))
+            return m
+        if name == "heap_reserved_mb" and name not in self.fns_ast:
+            # 预留量 = 配置的 heap_limit_mb（编译期常量）
+            if len(e[2]) != 0:
+                raise SyntaxError("heap_reserved_mb() 不需要实参")
+            d = fn.new_v()
+            fn.emit("mov", d, ("imm", self.heap_sz_bytes() >> 20))
+            return d
+        if name == "heap_limit_mb" and name not in self.fns_ast:
+            # 生效上限：heapcap（字节，0 = 未设置）→ 否则配置值
+            if len(e[2]) != 0:
+                raise SyntaxError("heap_limit_mb() 不需要实参")
+            d = fn.new_v()
+            cap = fn.new_v()
+            fn.emit("load", cap, ("ga", self.heapcap_gid()), ("imm", 0))
+            l_def = fn.label("hlmdef")
+            l_end = fn.label("hlmend")
+            fn.emit("jz", cap, l_def)
+            fn.emit("mov", d, cap)
+            fn.emit("jmp", l_end)
+            fn.emit("label", l_def)
+            fn.emit("mov", d, ("imm", self.heap_sz_bytes()))
+            fn.emit("label", l_end)
+            m = fn.new_v()
+            fn.emit("bin", "shr", m, d, ("imm", 20))
+            return m
+        if name == "heap_set_limit_mb" and name not in self.fns_ast:
+            # 运行期把生效上限改成 n MB（返回实际生效的 MB）。
+            # n <= 0 = 恢复预留量；否则 clamp 到预留量。
+            if len(e[2]) != 1:
+                raise SyntaxError("heap_set_limit_mb(n) 需要一个实参")
+            n = self.eval(e[2][0], fn, env)
+            res = self.heap_sz_bytes()
+            d = fn.new_v()
+            l_reset = fn.label("hslr")
+            l_okc = fn.label("hslc")
+            l_after = fn.label("hsla")
+            fn.emit("jcc", "le", n, ("imm", 0), l_reset)
+            cand = fn.new_v()
+            fn.emit("bin", "shl", cand, n, ("imm", 20))
+            fn.emit("jcc", "le", cand, ("imm", res), l_okc)
+            fn.emit("mov", cand, ("imm", res))
+            fn.emit("label", l_okc)
+            fn.emit("store", ("ga", self.heapcap_gid()), ("imm", 0), cand)
+            fn.emit("mov", d, cand)
+            fn.emit("jmp", l_after)
+            fn.emit("label", l_reset)
+            fn.emit("store", ("ga", self.heapcap_gid()), ("imm", 0), ("imm", 0))
+            fn.emit("mov", d, ("imm", res))
+            fn.emit("label", l_after)
+            m = fn.new_v()
+            fn.emit("bin", "shr", m, d, ("imm", 20))
+            return m
         if name == "mem_load_acq" and name not in self.fns_ast:
             # mem_load_acq(addr) -> int：acquire 读（v1.98）。
             # x86_64 的普通 mov 本身就是 acquire（TSO：读不会被提前），
@@ -4625,7 +4742,13 @@ class Lower:
                 fn.emit("callr", d, callee, args)
                 return d
             raise SyntaxError(f"未定义函数 {name}")
+        # v4.307：**用户函数实参个数校验**（与 qlmc v4.267 同口径，消息体逐字节一致）。
+        # 以前 stage-0 静默忽略多余实参 / 缺的传 0，而 qlmc 编译期拒绝 ——
+        # 同一份源码两侧一个编过、一个编不过（10 / 0 同批的静默类缺口）。
         params = self.fns_ast[name]["params"]
+        if len(e[2]) != len(params):
+            raise SyntaxError(
+                f"函数 {name} 需要 {len(params)} 个实参，给了 {len(e[2])} 个")
         args = []
         for i, a in enumerate(e[2]):
             if i < len(params) and params[i][1][0] == "ref":
@@ -7037,11 +7160,11 @@ class Lower:
 
         # ---- 字符串运行库（v0.2）：bump 分配器 + 拼接 + itoa ----
         # 内存策略跟 Quelmara.toml [memory] heap_limit_mb 走：超限 fail-fast。
-        heap_sz = int(self.cfg["memory"]["heap_limit_mb"] or 512) * 1024 * 1024
+        heap_sz = self.heap_sz_bytes()
         gid_oom = self.intern_str("quelmara: heap_limit_mb exceeded (fail-fast)\n")
         gid_zero = self.intern_array(1)
-        self.heap_gid = self.intern_array(1)       # 堆基址
-        self.bump_gid = self.intern_array(1)       # 已用偏移
+        self.heap_gid = self.heap_gid_ref()       # 堆基址
+        self.bump_gid = self.bump_gid_ref()       # 已用偏移
 
         # __alloc(n) -> ptr   自举 bump 分配器（惰性 mmap / VirtualAlloc + 上限检查）
         f = Fn("__alloc")
@@ -7116,7 +7239,17 @@ class Lower:
         newoff = f.new_v()
         f.emit("bin", "add", newoff, off, n)
         l_ok = f.label("aok")
+        # v4.306：上限判断先看运行期 heapcap（0 = 未设置 → 退回配置值）。
+        cap = f.new_v()
+        f.emit("load", cap, ("ga", self.heapcap_gid()), ("imm", 0))
+        l_capimm = f.label("acapimm")
+        l_oom = f.label("aoom")
+        f.emit("jz", cap, l_capimm)
+        f.emit("jcc", "le", newoff, cap, l_ok)
+        f.emit("jmp", l_oom)
+        f.emit("label", l_capimm)
         f.emit("jcc", "le", newoff, ("imm", heap_sz), l_ok)
+        f.emit("label", l_oom)
         oom = f.new_v()
         f.emit("movaddr", oom, gid_oom)
         self.emit_write(f, 2, oom, ("imm", 46))
@@ -7161,6 +7294,20 @@ class Lower:
             f.emit("args", [])
             bp = f.new_v()
             f.emit("movaddr", bp, gid_b)
+            self.emit_write(f, 2, bp, ("imm", len(msg.encode("utf-8"))))
+            self.emit_exit(f, ("imm", 1))
+            f.emit("ret", ("imm", 0))
+            self.out.append(f)
+
+        if self.uses_div0:
+            # v4.307：整数除零（与 qlmc 的 SID_DIV_FAIL 同一条消息）。
+            msg = "quelmara: integer division by zero (fail-fast)\n"
+            gid_dz = self.intern_str(msg)
+            f = Fn("__div0_fail")
+            f.no_inline = True
+            f.emit("args", [])
+            bp = f.new_v()
+            f.emit("movaddr", bp, gid_dz)
             self.emit_write(f, 2, bp, ("imm", len(msg.encode("utf-8"))))
             self.emit_exit(f, ("imm", 1))
             f.emit("ret", ("imm", 0))
