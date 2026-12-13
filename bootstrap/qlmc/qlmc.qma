@@ -19141,6 +19141,24 @@ fn _emit_ir_case_rtaddr(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+fn _emit_ir_case_retagg(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+    let sv = fc.cells.get(C_SRET)
+    // v2.51：运行库的指针实参改成 r8/r9（rsi/rdi 已是变量寄存器）。
+    // **必须先落到 RAX/RDX 再搬** —— 它们发射器保留、永不持有 vreg，
+    // 否则"某个操作数本来就在 r8/r9 里"会被提前踩掉。
+    _to_reg(fc, RAX, sv)
+    _to_reg(fc, RDX, ins.a)
+    _mov_rr(code, R8, RAX)
+    _mov_rr(code, R9, RDX)
+    _mov_imm(code, RCX, ins.imm)
+    let p = _call_rel(code)
+    _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
+    _to_reg(fc, RAX, sv)
+    let p2 = _jmp(code)
+    _addfix(fc.fixes, p2, fc.cells.get(C_EP), FK_LAB)
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -19718,21 +19736,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_RETAGG {
-        let sv = fc.cells.get(C_SRET)
-        // v2.51：运行库的指针实参改成 r8/r9（rsi/rdi 已是变量寄存器）。
-        // **必须先落到 RAX/RDX 再搬** —— 它们发射器保留、永不持有 vreg，
-        // 否则"某个操作数本来就在 r8/r9 里"会被提前踩掉。
-        _to_reg(fc, RAX, sv)
-        _to_reg(fc, RDX, ins.a)
-        _mov_rr(code, R8, RAX)
-        _mov_rr(code, R9, RDX)
-        _mov_imm(code, RCX, ins.imm)
-        let p = _call_rel(code)
-        _addfix(fc.fixes, p, RT_MEMCPY, FK_RT)
-        _to_reg(fc, RAX, sv)
-        let p2 = _jmp(code)
-        _addfix(fc.fixes, p2, fc.cells.get(C_EP), FK_LAB)
-        return
+        return _emit_ir_case_retagg(fc, ins, code, op)
     }
     if op == OP_RETSRET {
         _to_reg(fc, RAX, fc.cells.get(C_SRET))
