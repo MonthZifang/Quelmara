@@ -4819,6 +4819,14 @@ const SYS_MMAP = 9
 const SYS_MUNMAP = 11
 const SYS_CLONE = 56
 const SYS_FUTEX = 202
+// v4.320：ELF 网络内建用的 socket 系调用号（x86-64 Linux）。
+// 与 `SYS_WRITE` 等同一张表；**rcx 被 syscall 指令占用**，第 4 参是 r10
+// （由 `_emit_syscall` 的槽序 0..5 = rdi/rsi/rdx/r10/r8/r9 保证）。
+const SYS_SOCKET = 41
+const SYS_SENDTO = 44
+const SYS_RECVFROM = 45
+const SYS_BIND = 49
+const SYS_SETSOCKOPT = 54
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -21391,9 +21399,16 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let s1 = _lower_expr(fc, nd.c)
         let s2 = _lower_expr(fc, nd.n)
         let s3 = _lower_expr(fc, nd.slot)
+        // v4.320：ELF 走裸 syscall（sendto=44）；PE 路径一行未动
+        if _cur_target() == 1 {
+            return _bi_udp_sendto_elf(fc, s0, s1, s2, s3)
+        }
         return _bi_udp_sendto(fc, s0, s1, s2, s3, 0)
     }
     if bn == "udp_sendto6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         let t0 = _lower_expr(fc, nd.b)
         let t1 = _lower_expr(fc, nd.c)
         let t2 = _lower_expr(fc, nd.n)
@@ -21402,17 +21417,30 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // v3.44：UDP 三个内建（解 std/net/udp、udp6、dns 三个模块）
     if bn == "udp_open" {
+        if _cur_target() == 1 {
+            return _bi_udp_open_elf(fc)
+        }
         return _bi_udp_open(fc, 2)          // AF_INET
     }
     if bn == "udp_open6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         return _bi_udp_open(fc, 23)         // AF_INET6
     }
     // udp_recvfrom(fd, cap) -> str（单 datagram；源地址丢弃，与 stage-0 同口径）
     if bn == "udp_recvfrom" {
+        if _cur_target() == 1 {
+            return _bi_udp_recvfrom_elf(fc, _lower_expr(fc, nd.b),
+                                        _lower_expr(fc, nd.c))
+        }
         return _bi_udp_recvfrom(fc, _lower_expr(fc, nd.b),
                                 _lower_expr(fc, nd.c), 0)
     }
     if bn == "udp_recvfrom6" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         return _bi_udp_recvfrom(fc, _lower_expr(fc, nd.b),
                                 _lower_expr(fc, nd.c), 1)
     }
@@ -21421,9 +21449,15 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
         let r0 = _pin(fc, _lower_expr(fc, nd.b))
         let r1 = _pin(fc, _lower_expr(fc, nd.c))
         let r2 = _pin(fc, _lower_expr(fc, nd.n))
+        if _cur_target() == 1 {
+            return _bi_udp_recvfrom_to_elf(fc, r0, r1, r2)
+        }
         return _bi_udp_recvfrom_to(fc, r0, r1, r2, 0)
     }
     if bn == "udp_recvfrom6_to" {
+        if _cur_target() == 1 {
+            return _fail_udp6_elf()
+        }
         let q0 = _pin(fc, _lower_expr(fc, nd.b))
         let q1 = _pin(fc, _lower_expr(fc, nd.c))
         let q2 = _pin(fc, _lower_expr(fc, nd.n))
@@ -21435,6 +21469,10 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     }
     // v3.44：udp_bind(fd, port) -> 0（绑 0.0.0.0:port）
     if bn == "udp_bind" {
+        if _cur_target() == 1 {
+            return _bi_udp_bind_elf(fc, _lower_expr(fc, nd.b),
+                                    _lower_expr(fc, nd.c))
+        }
         return _bi_udp_bind(fc, _lower_expr(fc, nd.b),
                             _lower_expr(fc, nd.c))
     }
@@ -24822,6 +24860,306 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     fc.vty.set(d, TY_INT)
     _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
     return d
+}
+
+/// v4.320：**6 参**裸 syscall（x86-64 Linux）。
+///
+/// 现有 `_elf_syscall` 只占 4 个参数槽（write/openat 够用），而 UDP 的
+/// `sendto`/`recvfrom` 是 6 参：
+///   sendto(fd, buf, len, flags, addr, addrlen)
+///   recvfrom(fd, buf, len, flags, addr, &addrlen)
+///
+/// Linux x86-64 的 syscall ABI 是 **rdi/rsi/rdx/r10/r8/r9** —— 第 4 参是
+/// **r10 不是 rcx**（rcx 被 `syscall` 指令本身用来存返回地址）。
+/// `_emit_syscall` 的槽序 0..5 正好按这个顺序装载（见那边的注释），
+/// 所以这里只要发 6 条 `OP_SYSARG` 即可。
+///
+/// **先 `_pin` 再占暂存槽**：6 个实参可能是同一批临时值，`_pin` 把它们
+/// 钉进变量后再统一装寄存器 —— 与 `_elf_syscall` 的调用约定一致
+/// （v4.233 的 `openat` 顺序坑就是没先固定实参）。
+fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
+                 a3: int, a4: int, a5: int) -> int {
+    let p0 = _pin(fc, a0)
+    let p1 = _pin(fc, a1)
+    let p2 = _pin(fc, a2)
+    let p3 = _pin(fc, a3)
+    let p4 = _pin(fc, a4)
+    let p5 = _pin(fc, a5)
+    let spill = _st_units(fc, 6)
+    _ir_emit(fc, OP_SYSARG, 0, p0, 0, (spill << 16) | 0)
+    _ir_emit(fc, OP_SYSARG, 0, p1, 0, (spill << 16) | 1)
+    _ir_emit(fc, OP_SYSARG, 0, p2, 0, (spill << 16) | 2)
+    _ir_emit(fc, OP_SYSARG, 0, p3, 0, (spill << 16) | 3)
+    _ir_emit(fc, OP_SYSARG, 0, p4, 0, (spill << 16) | 4)
+    _ir_emit(fc, OP_SYSARG, 0, p5, 0, (spill << 16) | 5)
+    let d = _vnew(fc)
+    fc.vty.set(d, TY_INT)
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    return d
+}
+
+/// v4.320：ELF 侧系统调用失败判据 —— **任意负数**（`-errno`），不是只有 -1。
+///
+/// PE 用 `_net_fail_if_neg1`（Win32 的失败统一是 -1）；Linux 的 syscall
+/// 失败返回 `-errno`（`-EACCES=-13`、`-EADDRINUSE=-98`…），所以必须判 `< 0`。
+///
+/// 退出码**沿用 qlmc PE 侧的同一套数字**（socket/bind=2、sendto=3、
+/// recvfrom=4），避免制造 qlmc 自己 PE/ELF 的新错误码分叉；与 stage-0 的
+/// 统一 `exit(1)+消息` 差异属已登记的网络错误码批次（v4.301 CHANGELOG 边界）。
+fn _net_fail_if_neg_elf(fc: FnCtx, v: int, code: int) {
+    let lfail = _newlab(fc.labs)
+    let lok = _newlab(fc.labs)
+    let z = _const_v(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, v, z, lok)     // v >= 0 → 正常
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lfail)
+    let cd = _const_v(fc, code)
+    _ir_emit(fc, OP_EXIT, 0, cd, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+}
+
+/// v4.320：ELF 目标上的 IPv6 UDP **编译期拒绝**。
+///
+/// 本版只补 IPv4 UDP（sendto/recvfrom 的 sockaddr_in 16B）；IPv6 的
+/// `sockaddr_in6`（28B）+ `AF_INET6`（Linux=10，Windows=23）是下一块。
+/// **明确拒绝而不是留个运行期坑**：v4.306 刚堵掉两条"编过但不跑"的
+/// 静默成功（macho / Darwin native），这里不重蹈。
+fn _fail_udp6_elf() -> int {
+    eprint("qlmc: udp_*6 系列尚未实现 ELF 后端（v4.320 只补了 IPv4 UDP）")
+    eprint("       ELF 目标请暂用 IPv4 UDP，或改用 --target pe；")
+    eprint("       这是编译期明确拒绝，不做成\"编过但运行期崩\"。")
+    exit(2)
+    return 0
+}
+
+/// v4.320：构造 IPv4 `sockaddr_in`（16B，堆上）—— ELF 的 bind/sendto 共用。
+///
+/// 布局（小端内存，与 PE 侧逐字节同构）：
+///   [0..1] family = AF_INET(2)   [2..3] port（网络序）
+///   [4..7] addr（网络序）        [8..15] 填充（必须是 0）
+///
+/// `ip` 是 `udp_parse_ip` 的产物（"按小端存下去正好是大端字节序"的 u32）；
+/// `port` 是主机序整数。**端口整字写、不拆字节**（PE 侧 v3.49 的教训：
+/// 拆字节会把端口反转，sendto 照样返回成功但包发去不存在的端口）。
+fn _bi_udp_sin_in(fc: FnCtx, ip: int, port: int) -> int {
+    let ipp = _pin(fc, ip)
+    let ptp = _pin(fc, port)
+    let sz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let sin = _vnew(fc)
+    fc.vty.set(sin, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sin, 0, 0, RT_ALLOC)
+    let sinp = _pin(fc, sin)
+    // 16B 清零（两个 8 字节 store）
+    let z0 = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let b0 = _vnew(fc)
+    fc.vty.set(b0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b0, sinp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, b0, z0, 8)
+    let b8 = _vnew(fc)
+    fc.vty.set(b8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, b8, sinp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, b8, z1, 8)
+    // w0 = AF_INET(2) | htons(port) << 16
+    let m255 = _const_v(fc, 255)
+    let eight = _const_v(fc, 8)
+    let s16 = _const_v(fc, 16)
+    let lo = _vnew(fc)
+    fc.vty.set(lo, TY_INT)
+    _ir_emit(fc, OP_AND, lo, ptp, m255, 0)
+    let lo8 = _vnew(fc)
+    fc.vty.set(lo8, TY_INT)
+    _ir_emit(fc, OP_SHL, lo8, lo, eight, 0)
+    let hi = _vnew(fc)
+    fc.vty.set(hi, TY_INT)
+    _ir_emit(fc, OP_SHR, hi, ptp, eight, 0)
+    let hi2 = _vnew(fc)
+    fc.vty.set(hi2, TY_INT)
+    _ir_emit(fc, OP_AND, hi2, hi, m255, 0)
+    let hbe = _vnew(fc)
+    fc.vty.set(hbe, TY_INT)
+    _ir_emit(fc, OP_OR, hbe, lo8, hi2, 0)
+    let sh16 = _vnew(fc)
+    fc.vty.set(sh16, TY_INT)
+    _ir_emit(fc, OP_SHL, sh16, hbe, s16, 0)
+    let two = _const_v(fc, 2)
+    let w0 = _vnew(fc)
+    fc.vty.set(w0, TY_INT)
+    _ir_emit(fc, OP_OR, w0, sh16, two, 0)
+    let p0 = _vnew(fc)
+    fc.vty.set(p0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, p0, sinp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, p0, w0, 8)
+    // addr：**按值**写到 offset 4（不能把 ip 当指针 —— v3.44 的坑）
+    let pa = _vnew(fc)
+    fc.vty.set(pa, TY_INT)
+    _ir_emit(fc, OP_ADDRF, pa, sinp, 0, 4)
+    _ir_emit(fc, OP_STORE, 0, pa, ipp, 8)
+    return sinp
+}
+
+/// v4.320：ELF 侧 `udp_open() -> fd`（`socket(AF_INET, SOCK_DGRAM, 0)`）。
+fn _bi_udp_open_elf(fc: FnCtx) -> int {
+    let af = _const_v(fc, 2)          // AF_INET
+    let ty = _const_v(fc, 2)          // SOCK_DGRAM
+    let z = _const_v(fc, 0)
+    let s = _elf_syscall(fc, SYS_SOCKET, af, ty, z, z)
+    _net_fail_if_neg_elf(fc, s, 2)
+    return s
+}
+
+/// v4.320：ELF 侧 `udp_bind(fd, port) -> 0`。
+fn _bi_udp_bind_elf(fc: FnCtx, fd: int, port: int) -> int {
+    let fdp = _pin(fc, fd)
+    let z = _const_v(fc, 0)
+    let sin = _bi_udp_sin_in(fc, z, port)     // 0.0.0.0
+    let n16 = _const_v(fc, 16)
+    let z2 = _const_v(fc, 0)
+    let r = _elf_syscall(fc, SYS_BIND, fdp, sin, n16, z2)
+    _net_fail_if_neg_elf(fc, r, 2)
+    let d = _const_v(fc, 0)
+    return d
+}
+
+/// v4.320：ELF 侧 `udp_sendto(fd, ip, port, data) -> 发送字节数`。
+fn _bi_udp_sendto_elf(fc: FnCtx, fd: int, ip: int, port: int,
+                      data: int) -> int {
+    let fdp = _pin(fc, fd)
+    let datap = _pin(fc, data)
+    let sin = _bi_udp_sin_in(fc, ip, port)
+    let dn = _vnew(fc)
+    fc.vty.set(dn, TY_INT)
+    _ir_emit(fc, OP_LEN, dn, datap, 0, 0)
+    let flags = _const_v(fc, 0)
+    let n16 = _const_v(fc, 16)
+    let r = _elf_syscall6(fc, SYS_SENDTO, fdp, datap, dn, flags, sin, n16)
+    _net_fail_if_neg_elf(fc, r, 3)
+    return r
+}
+
+/// v4.320：ELF 侧 `udp_recvfrom(fd, cap) -> str`（单 datagram，源地址丢弃）。
+///
+/// `recvfrom(fd, buf, cap, 0, NULL, NULL)`：Linux 允许 addr/addrlen 都为
+/// NULL（源地址不需要），比 stage-0 再分配 32B 源地址缓冲更简单，语义一致。
+fn _bi_udp_recvfrom_elf(fc: FnCtx, fd: int, cap: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    // 缓冲 cap + 9：8 字节长度头 + cap 数据 + NUL
+    let nine = _const_v(fc, 9)
+    let sz = _vnew(fc)
+    fc.vty.set(sz, TY_INT)
+    _ir_emit(fc, OP_ADD, sz, capp, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, sz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    let flags = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let got = _elf_syscall6(fc, SYS_RECVFROM, fdp, dpp, capp, flags, z1, z2)
+    _net_fail_if_neg_elf(fc, got, 4)
+    // 长度头 + 末尾 NUL
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, hp, bufp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, hp, got, 8)
+    let z = _const_v(fc, 0)
+    let ep = _vnew(fc)
+    fc.vty.set(ep, TY_INT)
+    _ir_emit(fc, OP_ADD, ep, dpp, got, 0)
+    _ir_emit(fc, OP_STORE8, 0, ep, z, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
+}
+
+/// v4.320：ELF 侧 `udp_recvfrom_to(fd, cap, ms) -> str`（带接收超时）。
+///
+/// 做法与 stage-0 POSIX 完全同构：`setsockopt(SOL_SOCKET=1, SO_RCVTIMEO=20)`
+/// 写 `struct timeval{ms/1000, (ms%1000)*1000}`，再 `recvfrom`。
+/// `ms = 0` = 不限时（Linux 的 SO_RCVTIMEO 0 就是等到底，不是非阻塞）。
+/// **超时/出错返回空串，不 fail-fast** —— `std/net/dns` 靠它跳过无响应的
+/// nameserver（与 PE 侧 `_bi_udp_recvfrom_to` 同口径）。
+fn _bi_udp_recvfrom_to_elf(fc: FnCtx, fd: int, cap: int, ms: int) -> int {
+    let fdp = _pin(fc, fd)
+    let capp = _pin(fc, cap)
+    let msp = _pin(fc, ms)
+    // timeval（16B）
+    let tvsz = _const_v(fc, 16)
+    _ir_emit(fc, OP_ARG, 0, tvsz, 0, 0)
+    let tv = _vnew(fc)
+    fc.vty.set(tv, TY_INT)
+    _ir_emit(fc, OP_CALLRT, tv, 0, 0, RT_ALLOC)
+    let tvp = _pin(fc, tv)
+    let thousand = _const_v(fc, 1000)
+    let sec = _vnew(fc)
+    fc.vty.set(sec, TY_INT)
+    _ir_emit(fc, OP_DIV, sec, msp, thousand, 0)
+    let rem = _vnew(fc)
+    fc.vty.set(rem, TY_INT)
+    _ir_emit(fc, OP_MOD, rem, msp, thousand, 0)
+    let usfactor = _const_v(fc, 1000)
+    let usec = _vnew(fc)
+    fc.vty.set(usec, TY_INT)
+    _ir_emit(fc, OP_MUL, usec, rem, usfactor, 0)
+    let s0 = _vnew(fc)
+    fc.vty.set(s0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s0, tvp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, s0, sec, 8)
+    let s8 = _vnew(fc)
+    fc.vty.set(s8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, s8, tvp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, s8, usec, 8)
+    // setsockopt(fd, SOL_SOCKET=1, SO_RCVTIMEO=20, tv, 16)
+    let lvl = _const_v(fc, 1)
+    let opt = _const_v(fc, 20)
+    let n16 = _const_v(fc, 16)
+    let zzz = _const_v(fc, 0)
+    let _sr = _elf_syscall6(fc, SYS_SETSOCKOPT, fdp, lvl, opt, tvp, n16, zzz)
+    // 失败也继续（设不上就退化成阻塞收，不致命 —— 与 PE 侧同）
+    let nine = _const_v(fc, 9)
+    let bsz = _vnew(fc)
+    fc.vty.set(bsz, TY_INT)
+    _ir_emit(fc, OP_ADD, bsz, capp, nine, 0)
+    _ir_emit(fc, OP_ARG, 0, bsz, 0, 0)
+    let buf = _vnew(fc)
+    fc.vty.set(buf, TY_INT)
+    _ir_emit(fc, OP_CALLRT, buf, 0, 0, RT_ALLOC)
+    let bufp = _pin(fc, buf)
+    let eight = _const_v(fc, 8)
+    let dp = _vnew(fc)
+    fc.vty.set(dp, TY_INT)
+    _ir_emit(fc, OP_ADD, dp, bufp, eight, 0)
+    let dpp = _pin(fc, dp)
+    let flags = _const_v(fc, 0)
+    let z1 = _const_v(fc, 0)
+    let z2 = _const_v(fc, 0)
+    let got = _elf_syscall6(fc, SYS_RECVFROM, fdp, dpp, capp, flags, z1, z2)
+    // 失败/超时（负数）→ got = 0（空串），不 fail-fast
+    let z = _const_v(fc, 0)
+    let lok = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, got, z, lok)     // got >= 0 → 正常
+    _ir_emit(fc, OP_MOV, got, z, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_ADDRF, hp, bufp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, hp, got, 8)
+    let ep = _vnew(fc)
+    fc.vty.set(ep, TY_INT)
+    _ir_emit(fc, OP_ADD, ep, dpp, got, 0)
+    _ir_emit(fc, OP_STORE8, 0, ep, z, 0)
+    let out = _vnew(fc)
+    fc.vty.set(out, TY_STR)
+    _ir_emit(fc, OP_MOV, out, dpp, 0, 0)
+    return out
 }
 
 /// udp_bind(fd, port) -> 0：把 UDP socket 绑到 `0.0.0.0:port`。
