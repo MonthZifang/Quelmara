@@ -17274,6 +17274,71 @@ fn _fail_iat_on_elf(slot: int) {
     _die(2)
 }
 
+fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
+    // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
+    let sub = ins.b
+    let dloc = fc.vloc.get(ins.dst)
+    let mut d = RAX
+    if dloc > 0 {
+        d = dloc - 1
+        // v4.126：and r,0xffff → movzx / shl r,3 → lea，仅当源和目的都
+        // 在寄存器；不命中时 peephole 一条字节都不发，走下面的原路径。
+        // 实现放在独立函数里，`_emit_ir` 不新增局部变量（§4.1 帧上限）。
+        if _emit_bini_peephole(fc, ins, d) == 1 {
+            return
+        }
+    }
+    if sub == OP_MUL {
+        // 三操作数 imul：reg=dst、rm=源，源在寄存器时一条搞定
+        let aloc = fc.vloc.get(ins.a)
+        if aloc > 0 {
+            _imul_imm(code, d, aloc - 1, ins.imm)
+        } else {
+            _to_reg(fc, d, ins.a)
+            _imul_imm(code, d, d, ins.imm)
+        }
+    } else if sub == OP_SHL || sub == OP_SAR || sub == OP_SHR {
+        _to_reg(fc, d, ins.a)
+        let mut ext = 4                       // shl
+        if sub == OP_SHR {
+            ext = 5                           // shr（逻辑）
+        }
+        if sub == OP_SAR {
+            ext = 7                           // sar（算术）
+        }
+        _shift_imm(code, ext, d, ins.imm)
+    } else {
+        // **别用"默认 0 = add"的写法**：不认识的子操作会被静默当成加法。
+        // v2.46 就是这样把 `% 13` 变成 `+ 13` 的。这里逐个显式判。
+        let mut ext = -1
+        if sub == OP_ADD {
+            ext = 0
+        }
+        if sub == OP_OR {
+            ext = 1
+        }
+        if sub == OP_AND {
+            ext = 4
+        }
+        if sub == OP_SUB {
+            ext = 5
+        }
+        if sub == OP_XOR {
+            ext = 6
+        }
+        if ext < 0 {
+            eprint("qlmc: 内部错误：OP_BINI 的子操作码 " + sub.to_str() + " 不支持")
+            _die(2)
+        }
+        _to_reg(fc, d, ins.a)
+        _alu_imm(code, ext, d, ins.imm)
+    }
+    if dloc <= 0 {
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
+    }
+    return
+}
+
 fn _emit_ir(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -17294,68 +17359,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_BINI {
-        // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
-        let sub = ins.b
-        let dloc = fc.vloc.get(ins.dst)
-        let mut d = RAX
-        if dloc > 0 {
-            d = dloc - 1
-            // v4.126：and r,0xffff → movzx / shl r,3 → lea，仅当源和目的都
-            // 在寄存器；不命中时 peephole 一条字节都不发，走下面的原路径。
-            // 实现放在独立函数里，`_emit_ir` 不新增局部变量（§4.1 帧上限）。
-            if _emit_bini_peephole(fc, ins, d) == 1 {
-                return
-            }
-        }
-        if sub == OP_MUL {
-            // 三操作数 imul：reg=dst、rm=源，源在寄存器时一条搞定
-            let aloc = fc.vloc.get(ins.a)
-            if aloc > 0 {
-                _imul_imm(code, d, aloc - 1, ins.imm)
-            } else {
-                _to_reg(fc, d, ins.a)
-                _imul_imm(code, d, d, ins.imm)
-            }
-        } else if sub == OP_SHL || sub == OP_SAR || sub == OP_SHR {
-            _to_reg(fc, d, ins.a)
-            let mut ext = 4                       // shl
-            if sub == OP_SHR {
-                ext = 5                           // shr（逻辑）
-            }
-            if sub == OP_SAR {
-                ext = 7                           // sar（算术）
-            }
-            _shift_imm(code, ext, d, ins.imm)
-        } else {
-            // **别用"默认 0 = add"的写法**：不认识的子操作会被静默当成加法。
-            // v2.46 就是这样把 `% 13` 变成 `+ 13` 的。这里逐个显式判。
-            let mut ext = -1
-            if sub == OP_ADD {
-                ext = 0
-            }
-            if sub == OP_OR {
-                ext = 1
-            }
-            if sub == OP_AND {
-                ext = 4
-            }
-            if sub == OP_SUB {
-                ext = 5
-            }
-            if sub == OP_XOR {
-                ext = 6
-            }
-            if ext < 0 {
-                eprint("qlmc: 内部错误：OP_BINI 的子操作码 " + sub.to_str() + " 不支持")
-                _die(2)
-            }
-            _to_reg(fc, d, ins.a)
-            _alu_imm(code, ext, d, ins.imm)
-        }
-        if dloc <= 0 {
-            _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
-        }
-        return
+        return _emit_ir_case_bini(fc, i, ins, code, op)
     }
     if op == OP_CSUBNS {
         // 抽成独立函数：`_emit_ir` 的帧已经贴着 `SLOT_TEMP` 上限，
