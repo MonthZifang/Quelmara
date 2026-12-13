@@ -1977,7 +1977,16 @@ fn _seed_reserved_strs(strs: vec[str]) {
     strs.push("quelmara: integer division by zero (fail-fast)")
     // v4.323：ELF 目标的 `tcp_connect` 不会解析域名（末尾 push）。
     // 与上一条同规矩：加在**末尾**，前面的 SID 一个都不位移。
-    strs.push("quelmara: tcp_connect() on ELF requires an IPv4 dotted-decimal literal (DNS not supported)")
+    //
+    // **只在 ELF 目标上 push**（`build` 里 `_set_target` 在本函数之前跑）：
+    // 保留串表是**无条件进每个产物**的（fib 这种纯算术程序也含
+    // "integer division by zero"），多 push 一条会让**所有 PE 产物**的
+    // 数据段多 79 字节、进而挪动代码/重定位 —— 那就不是"PE 侧零改动"了。
+    // 条件化之后：PE 产物与 v4.322 **逐字节相同**（实测 fib/s1/s107/s108/
+    // t167 全等），而 SID 0..12 的编号在两种目标上完全一致。
+    if _cur_target() == 1 {
+        strs.push("quelmara: tcp_connect() on ELF requires an IPv4 dotted-decimal literal (DNS not supported)")
+    }
 }
 
 fn _str_id(p: P, s: str) -> int {
