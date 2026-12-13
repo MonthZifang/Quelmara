@@ -175,6 +175,15 @@ jobs:
       - name: ELF 运行时差分（stage-0 native vs qlmc ELF）
         run: python tests/elf_diff.py --allow-known-red
 
+      # v5.21（A64-0）：arch 轴的边界门禁。判据是「`--target arm64` 明确报
+      # 未实现 + rc=2 + 不产出任何文件」—— 最坏的失败模式不是编不过，而是
+      # 静默产出一个 x86-64 产物冒充 arm64（那样后续差分全绿、产品全错）。
+      # 复用本 job 已有的 wine + build/qlmc.exe，不额外建编译器。
+      - name: A64-0 arch 轴门禁（--target arm64 必须明确报未实现）
+        run: |
+          python tests/a64_arch_test.py --self-test
+          python tests/a64_arch_test.py --qlmc build/qlmc.exe
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
