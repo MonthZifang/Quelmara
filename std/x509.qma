@@ -303,7 +303,7 @@ fn _x509_int_pad(buf: str, t: vec[int], n: int) -> str {
     if x509_ok(t) == 0 || t.get(0) != X509_TAG_INTEGER {
         return ""
     }
-    let start = t.get(2)
+    let mut start = t.get(2)
     let mut ln = t.get(3)
     while ln > 0 && buf[start] == 0 {
         start = start + 1

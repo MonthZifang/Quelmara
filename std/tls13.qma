@@ -67,7 +67,7 @@ fn tls_hmac(key: str, msg: str) -> str {
 
 /// HKDF-Extract：PRK = HMAC(salt, IKM)。salt 为空时按 RFC 用全零 32 字节。
 pub fn hkdf_extract(salt: str, ikm: str) -> str {
-    let s = salt
+    let mut s = salt
     if len(s) == 0 {
         s = tls_zeros(TLS_HASH_LEN)
     }

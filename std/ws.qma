@@ -154,7 +154,7 @@ pub fn ws_last_op() -> int {
 }
 
 fn _wst() -> int {
-    let st = mem_load64(static_word(0), 0)
+    let mut st = mem_load64(static_word(0), 0)
     if st == 0 {
         // v3.26：起服务之前 `static_word(0)` 是 0，而所有统计函数都直接
         // 拿它去 `conn_*(st)` —— 那会解引用空指针，进程访问违例

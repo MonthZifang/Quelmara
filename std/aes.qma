@@ -19,7 +19,7 @@ const AES_TAB_W = 12          // static_word(12) = sbox/inv_sbox 表指针
 // ---------------------------------------------------------------------------
 
 fn _xtime(a: int) -> int {
-    let v = (a << 1) & 0xFF
+    let mut v = (a << 1) & 0xFF
     if (a & 0x80) != 0 {
         v = v ^ 0x1B
     }
