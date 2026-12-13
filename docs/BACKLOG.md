@@ -149,7 +149,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 ## 4. B-diff（200 项：147 直接 + 53 前置）
 
-### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判；`check_cases` 目前只覆盖 selfhost）
+### 4.1 按覆盖状态重排（注册档由 `CASES` 精确判）
 
 | 覆盖状态 | 数量 | 判定依据 | 处置 |
 |---|---:|---|---|
@@ -159,7 +159,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 需平台 | 53 | 网络/线程/文件/时钟/`@ffi`/`syscall` 标记 | 本清单 B 项（前置 PRE-B） |
 | **合计** | **231** | | |
 
-> 反查命令：`python3 tools/dev/check_cases.py -v` 只覆盖 `tests/selfhost/`（`FIXTURE_DIR`），**根 `tests/*.qma` 它看不到**；B-diff 的注册状态由本脚本的 `enum_diff()`（或 `tools/dev/diff_sweep.py --dir tests --list`）核对。P0 修法第 6 条要求把这条覆盖缺口一并收掉。
+> 反查命令（v6.0）：`python3 tools/dev/check_cases.py --report -v` 现在同时覆盖
+> `tests/selfhost/` 与根 `tests/*.qma`，输出本表的“已注册 / 已有夹具未注册 /
+> 零引用 / 需平台”分布；差分档只认 `CASES`，`run_win_tests.py` 的
+> `case_selfcheck*` 只算 stage-0 引用。零引用数的机器口径与 `enum_diff()` 的
+> 整行文本口径可能差几项（AST 能认出 `os.path.join` 拆路径，文本扫描认不出）；
+> 本表的 29 是 `enum_diff()` 口径，`check_cases` 报 22 个可执行零引用。
 
 ### 4.2 任务表
 
@@ -545,6 +550,17 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 6. **覆盖范围**：`check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，根 `tests/*.qma` 的 200 项它根本看不到。修口径时要么把根目录纳入，要么明确由 `backlog_gen.enum_diff()` / `diff_sweep.py` 接管 B-diff 的注册判定（本清单 §4.1 已用后者）。否则“前两档由 `check_cases` 自动判”对 B-diff 不成立。
 
 完成判据：`python3 tools/dev/check_cases.py --self-test` 覆盖上述伪造回归；`--strict -v` 的“差分档覆盖”数与 `tests/qlmc_test.py` 的 `CASES` + `tests/elf_diff.py` 实际引用一致。
+
+> **修复记录（v6.0，commit ce6129e）**：六步全部落地。
+> `DIFF_GATES` 只剩 `tests/qlmc_test.py`（`elf_diff.py` 派生）；
+> `run_win_tests.py` 的引用按函数体 AST 分 stage-0 / qlmc / both 轨；
+> `judge()` 出“已引用但未差分”档；`--self-test` 47 条断言（含
+> `case_selfcheck`-only 必须判红、精确路径 `t2` ≠ `t27_str`、注释/docstring
+> 不算引用）；扫描覆盖 selfhost 114 + 根 231；`--report` 只报不红，
+> `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 202` 棘轮。
+> 根目录新分布：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/
+> 无夹具 0；可执行真差分 137/339。P0 任务行的状态保持 ⬜ —— 它由
+> `backlog_status.py` 管，本记录只补证据，不动清单计数。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|

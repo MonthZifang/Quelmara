@@ -384,6 +384,25 @@ v4.260 第一版就是这么炸的：冷编 293 s **成功**，但 `bootstrap_te
   v4.254（`s51_fs` 从未注册）与 v4.255（`s57_parfor` 只在 stage-0 脚本里跑）
   连着两版翻车是同一个根因 —— **两版 CHANGELOG 都写了"值得加一个门禁"，
   一直没人加**。现在有了。**结论：凡是"值得加门禁"的结论，当版就加。**
+- **v6.0 差分口径修正（P0，第四个门禁盲区）**：初版把
+  `tests/run_win_tests.py` 列进 `DIFF_GATES`，但它的 `case_selfcheck` /
+  `case_selfcheck_to` / `case_output` 只走 `build()` →
+  `qlm_pe.transpile_win`，**只编 stage-0，从未调用 qlmc**。于是
+  `--strict` 的"差分档覆盖"把 stage-0 自检记成了差分。同一形状的第二个
+  盲区是扫描范围只到 `tests/selfhost/`，根 `tests/*.qma` 完全不可见。
+  现在：
+  * `DIFF_GATES` 只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py`
+    从它派生），`run_win_tests.py` 的引用按函数体分 stage-0 / qlmc 轨；
+  * 扫描范围 = `tests/selfhost/*.qma` + 根 `tests/*.qma`；
+  * 判据分四档：差分 / 已引用但未差分（仅 stage-0 / 仅 qlmc / 两侧引用
+    未对拍 / 仅其它脚本）/ 零引用 / 依赖模块；
+  * `--report` 只报不红；`--strict` 在**真实缺口**上红；CI 用
+    `--strict --max-gap <已知缺口数>` 做棘轮（只拦新增缺口，全量清单在
+    `--report` 里可见）；
+  * `--self-test` 用 AST 伪造的夹具注册状态覆盖
+    "case_selfcheck-only 必须判红"等回归，不再是只测常量表。
+  **教训：门禁的"档位"必须与它实际调用的编译器对齐 —— 一个文件出现在
+  某个脚本里，不等于被那个脚本两侧对拍过。**
 - **`diff_sweep.py`**：一个文件跑**四格**（stage-0/qlmc × PE/ELF），
   比 stdout 逐字节 + 退出码。`--only`/`--dir`/`-j` 都支持。
 

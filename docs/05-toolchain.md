@@ -1547,7 +1547,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 
 | 目录 | 内容 |
 |---|---|
-| `tests/*.qma` | 168 个顶层夹具（v2.95 口径，`ls tests/*.qma | wc -l`；另有 121 个子目录夹具（`tests/bad/` 负向 82 个 + selftest/lowheap 等执行级子套件）），多数用 `assert` 自校验（含 `t130_router_dispatch` / `t141_vecindex` / `t158_chunk`（chunked 解码，三后端同一份）/ `net_echo_linux` + `net_connect_linux`（POSIX 真 socket 自环）） |
+| `tests/*.qma` | 231 个顶层夹具（v6.0 口径，`ls tests/*.qma | wc -l`；另有 121 个子目录夹具（`tests/bad/` 负向 82 个 + selftest/lowheap 等执行级子套件）），多数用 `assert` 自校验（含 `t130_router_dispatch` / `t141_vecindex` / `t158_chunk`（chunked 解码，三后端同一份）/ `net_echo_linux` + `net_connect_linux`（POSIX 真 socket 自环））。**注册状态由 `tools/dev/check_cases.py` 逐项判**：真差分只认 `tests/qlmc_test.py` 的 `CASES`，其余计入“已引用但未差分”或“零引用” |
 | `tests/bad/*.qma` | 68 个负向夹具，**必须编译失败**（v2.12 新增 `net_serve_builtin`：reactor 搬进 std 后直接调内建 `net_serve` 必须给出迁移诊断） |
 | `examples/*.qma` | 19 个可运行示例 |
 | `bench/*.qma` | 32 个基准（v2.10 `http_router_bench`；v2.12 新增 `echo_bench`（无日志的 reactor echo 服务端）与 `net_cpu_bench`（handler 烧固定 CPU，用于多核标定）） |
@@ -1615,6 +1615,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/check_names.py` | 旧项目名残留、`.ros` 扩展名残留、C 运行时符号自洽 |  <!-- legacy-ok -->
 | `tools/dev/check_origin.py` | 只用标准库、无异语言运行时特征、无第三方目录 |
 | `tools/dev/check_docs.py` | 过期断言黑名单、文档索引完整性、版本目录完整性、数字单一来源、`VERSION` 与版本目录同源；并调用 `gen_status_doc.py --check` 做 06-status 区块的结构校验 |
+| `tools/dev/check_cases.py` | **夹具注册门禁（v4.256 新增，v6.0 修差分口径）**：差分档只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py` 从它派生）。`tests/run_win_tests.py` 的 `case_selfcheck*` / `case_output` / `build()` 只走 `qlm_pe.transpile_win`，**只编 stage-0，不算差分**；扫描范围同时覆盖 `tests/selfhost/*.qma` 与根 `tests/*.qma`。`--report` 只报不红，`--strict` 在“已引用但未差分 / 零引用”上红；CI 用 `--strict --max-gap <已知缺口数>` 做棘轮（只拦新增缺口）。`--self-test` 覆盖 case_selfcheck-only 必须判红等伪造回归 |
 | `tools/dev/check_status_doc.py` | **v4.313**：`06-status.md` 的机器生成区块 ↔ `docs/status-results.json` 是否一致（默认 < 0.1 s，不跑测试；`--run-fast` 重跑 fast 档约 40 s） |
 | `tools/dev/check_bad.py` | **v2.32**：`tests/bad/` 里每个文件都必须**编不过**。负向用例的价值全在"它失败"上——特性一旦落地（v1.96 的 enum 派生 / f64 派生 / 运行时反射），原本该失败的用例就变成"能编过"，而主回归只跑名单里的用例，**不会有任何东西变红**。这个门禁把整目录扫一遍（并行，约 36 s），列出失效清单 |
 | `tools/dev/fault_probe.py` | **v2.19**：让 exe 在调试器下跑，捕获访问违例并打印 RIP/RSP/RBP、AV 地址、rbp 链（支持 `PROBE_TRIES=n` 重试，因为这类崩溃常常是间歇的） |
@@ -1626,6 +1627,8 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 python tools/dev/check_names.py
 python tools/dev/check_origin.py
 python tools/dev/check_docs.py
+python tools/dev/check_cases.py --self-test  # 伪造注册状态，验证门禁自己
+python tools/dev/check_cases.py --report     # 全量分布：differences / 未差分 / 零引用
 python tools/dev/check_bad.py      # 负向用例必须仍然编不过（约 36 s，不放进主回归）
 python tools/stage0/qlm_cli.py doc std --missing          # 公开 API 面缺 /// 就失败
 python tools/dev/gen_stdlib_doc.py --check --require-doc  # 03-stdlib 与源码一致 + 覆盖
