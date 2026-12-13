@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=18
+direct=268 prereq=136 done=19
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -26,9 +26,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 0 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 12 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **18** |
+| **合计** | | **404** | **268** | **136** | **19** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -513,7 +513,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py --self-test && python3 tests/lexdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/lexdiff.py；`--self-test`（7 条伪造 token 差异：同 KIND 异文 / 行号 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ adcf3e3 | PRE-C | M | ✅ |
 | E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py --self-test && python3 tests/parsediff.py`（只需 stage-0，无需 qlmc/wine） | tests/parsediff.py；`--self-test`（8 条伪造声明差异：字段重排 / 声明换序 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ 1522c3c | PRE-C | M | ✅ |
 | E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py --self-test && python3 tests/irdiff.py` | tests/irdiff.py；`--self-test`（7 条伪造归一化/判定）；真仓库基线全绿（数字见 06-status/CI）；✅ 822afbd | PRE-C | M | ✅ |
-| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py --self-test && python3 tests/emitdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/emitdiff.py；`--self-test`（14 条伪造产物：哈希不同 / ELF 魔数·ELF32·入口 / PE 头·Machine·PE32+·kernel32·CRT）；真仓库基线全绿；✅ 6c61f59 | PRE-C | M | ✅ |
 | E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 PRE-C 产物 / wine） | tests/bodydiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
 
 ## 8. P0：`check_cases` 把 stage-0 自检记成了差分（第四个门禁盲区）
