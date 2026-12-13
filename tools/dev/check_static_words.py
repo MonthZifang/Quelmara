@@ -85,8 +85,11 @@ CALL = re.compile(r"static_word\(\s*([A-Za-z_0-9]\w*)\s*\)")
 CONST = re.compile(r"^\s*const\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*$", re.M)
 # 顶层函数：fn name(params) / pub fn name(params)
 FUNC = re.compile(r"^(?:pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)", re.M)
-# qlmc 的槽号定义（允许行尾 // 注释）
-QLMC_CONST = re.compile(r"^\s*const\s+(SW_[A-Za-z_0-9]+)\s*=\s*(\d+)\b", re.M)
+# qlmc 的槽号定义（允许行尾 // 注释；必须是**纯整数字面量**）
+QLMC_CONST = re.compile(r"^\s*const\s+(SW_[A-Za-z_0-9]+)\s*=\s*(\d+)[ \t]*$", re.M)
+# 任何 SW_* / GT_* 定义（含表达式）：槽号/表参数必须是字面量，否则门禁无法判重
+QLMC_CONST_ANY = re.compile(
+    r"^\s*const\s+((?:SW_|GT_)[A-Za-z_0-9]+)\s*=\s*(.+?)[ \t]*$", re.M)
 
 # ---------------------------------------------------------------------------
 # qlmc 编译器私有槽登记表：槽位 -> 常量名
@@ -321,10 +324,11 @@ def scan():
 
 
 def scan_qlmc():
-    """返回 ([(常量名, 槽号, 行号)], {常量名: 值})。
+    """返回 ([(常量名, 槽号, 行号)], {常量名: 值}, [非字面量定义])。
 
     只认 `const SW_* = <整数>`（允许行尾 `//` 注释），与 qlmc 源码里的
     槽号定义表一一对应。`GT_MAX` / `GT_STRIDE` 也一并解析，用于模板表区间。
+    槽号定义必须是整数字面量 —— 写成表达式会让门禁无法静态判重。
     """
     with open(QLMC, encoding="utf-8") as f:
         text = strip_comments(f.read())
@@ -332,16 +336,25 @@ def scan_qlmc():
     for m in QLMC_CONST.finditer(text):
         line = text[:m.start()].count("\n") + 1
         defs.append((m.group(1), int(m.group(2)), line))
-    return defs, module_consts(text)
+    bad_expr = []
+    for m in QLMC_CONST_ANY.finditer(text):
+        rhs = m.group(2).strip()
+        if not re.fullmatch(r"\d+", rhs):
+            line = text[:m.start()].count("\n") + 1
+            bad_expr.append((m.group(1), rhs, line))
+    return defs, module_consts(text), bad_expr
 
 
 def check_qlmc():
     """qlmc 槽号定义表的全部判据。返回 (fail 列表, defs)。"""
     fails = []
-    defs, consts = scan_qlmc()
+    defs, consts, bad_expr = scan_qlmc()
     by_slot = {}
     for name, slot, line in defs:
         by_slot.setdefault(slot, []).append((name, line))
+    for name, rhs, line in bad_expr:
+        fails.append(f"槽号定义必须是整数字面量：{name}(L{line}) = {rhs} "
+                     f"—— 表达式无法被门禁静态判重")
 
     # ---- 1. 别名槽：同一槽号两个名字（v4.306/v5.0 的定时炸弹）----
     for slot in sorted(by_slot):
@@ -411,7 +424,7 @@ def main():
     args = ap.parse_args()
 
     used, unresolved = scan()
-    qlmc_defs, _qlmc_consts = scan_qlmc()
+    qlmc_defs, _qlmc_consts, _bad_expr = scan_qlmc()
 
     if args.table or args.qlmc_table:
         if args.table:
