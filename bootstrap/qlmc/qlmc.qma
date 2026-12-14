@@ -22723,6 +22723,10 @@ fn _emit_ir_a64_callrt(fc: FnCtx, ins: Ir) {
     if rt == RT_STR2INT {
         ok = 1
     }
+    // 块 7：f64 十进制格式化（`print(f64)` / 插值串 / `.to_str()` 三条路径）。
+    if rt == RT_F64FMT {
+        ok = 1
+    }
     // 块 3 **不生成** 的例程（线程/原子/f64/网络…）一律编译期点名 ——
     // 免得产物里出现"bl 到 -1"这种运行期才暴露的东西。
     if ok == 0 {
@@ -23022,10 +23026,10 @@ fn _a64_unsupported_rt(rt: int) {
     // 块 3 起：**这张清单必须与 `_a64_rt_supported` 逐项一致**。
     eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
            + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
-           + "I64FMT(13)/STR2INT(14)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
-           + "（除 PINT/PSTR 外均按需发射）。")
-    eprint("      其余（f64 系(15-23)/线程(9,10)/"
-           + "memchr(24)/原子(27,28)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
+           + "I64FMT(13)/STR2INT(14)/F64FMT(23)/NCORES(33)/MEMMOVE(35)/"
+           + "STRCMP(36)/FREE(37)（除 PINT/PSTR 外均按需发射）。")
+    eprint("      其余（f64parse/fadd 系死码(15-22)/线程(9,10)/"
+           + "memchr(24)/原子(27,28)/网络…）属块 6/8 与 A64-3，尚未落地。")
     _die(2)
 }
 
@@ -23201,8 +23205,10 @@ fn _a64_unsupported(op: int) {
     eprint("      已放行（块 4）：PARAM/ARG 扩到 x0-x7、PARAMSTK/STKALLOC/"
            + "STKARG/STKFREE（>8 实参）、TRUNC（i8/i16/i32/u8/u16/u32）、ZERON（内联 8B）、"
            + "DIVC/CSUBNS/RETAGG/RETSRET、CALLV/CALLR、SYSCALL/SYSARG、PRINT(bool)")
-    eprint("      未放行：白名单外的运行库例程（RT_F64*/RT_JOIN/"
-           + "RT_SPAWN/RT_NOWN/… 属块 6/7/8）、f64（块 7）、SIMD（块 9）")
+    eprint("      已放行（块 7）：FBIN/FCMP/ITOF/FTOI/FNEG/F64IMM + f64 搬运/"
+           + "落点（MOV/STORE/LOAD/LOADD/LOADX/PARAMSTK/STKARG）+ RT_F64FMT")
+    eprint("      未放行：白名单外的运行库例程（RT_JOIN/RT_SPAWN/RT_NOWN/… 属块 6/8）、"
+           + "SIMD（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
     _die(2)
 }
@@ -23542,7 +23548,9 @@ fn _emit_ir_a64_paramstk(fc: FnCtx, ins: Ir) {
     if dloc == 0 {
         _a64_fail("PARAMSTK 的落点未分配（内部错误）")
     }
-    if dloc > 0 {
+    // **`dloc > 0` 必须排除 XLOC**：f64 形参的变量落点就是 `d0..d15`（>=64），
+    // 而 `_a64_reg_of` 只认 x86 GPR 编号 —— 不排除会把 78 当成"x86 寄存器 77"。
+    if dloc > 0 && dloc < XLOC {
         _a64_put(fc.code, _a64_ldr(_a64_reg_of(dloc - 1), A64_FP, off))
         return
     }
@@ -35323,6 +35331,312 @@ fn _a64_gen_i64_fmt_a64(ctx: Ctx) {
     _a64_put(code, _a64_ret(A64_LR))
 }
 
+/// `__f64_fmt(x0 = 缓冲, x1 = &f64 源槽) -> x0 = 文本长度`（块 7，唯一新写的运行库）。
+///
+/// 逐条移植 x86 `_gen_f64_fmt`（`:24484` 起 629 行）的**语义与分支结构**，
+/// 不重新设计格式化算法 —— 判据是"与 `--target elf` 逐字节相同"，不是
+/// "更正确的十进制"。包括 `999999999999.000064` 这种 `|x|*1e6+0.5` 在双精度
+/// 下丢精度的怪值：照抄同样的 `fmul/fadd/fcvtzs` 序列必然得到同样的字符串；
+/// 为"好看"改算法，差分立刻红。
+///
+/// 调用点三处（`print(f64)` / 插值串 / `.to_str()`）都先把 f64 落进帧槽再传
+/// **地址**，所以这里永远只面对内存槽（`ldr d0, [x1]`）。
+///
+/// ## 算法（与 x86 逐段对应）
+///
+///   ① `|bits| == 0`（含 -0.0）→ `"0"`；
+///   ② NaN → `"nan"`、Inf → `"inf"` / `"-inf"`（TileLang 无关，纯 IEEE）；
+///   ③ 负号：先把 '-' 写进 buf、pos=1，之后一律用 |x|；
+///   ④ `1e-6 <= |x| < 1e12` → **定点**：u = trunc(|x|*1e6+0.5)，exp=-9999；
+///      否则**科学计数**：|x| 归一到 [1,10) 同时数指数，u = trunc(norm*1e6+0.5)，
+///      若进位到 1e7 则回退到 1e6 并 exp++；
+///   ⑤ u 拆成 ip = u/1e6、fp = u%1e6；ip 交 `__i64_fmt` 打印（A64 版已有）；
+///   ⑥ fp != 0：写 '.' + 6 位小数（逐位除 10），再去掉尾零（含孤零零的 '.'）；
+///   ⑦ exp != -9999：写 'e' + 符号 + 指数（`__i64_fmt`）。
+///
+/// ## 寄存器纪律（§3.6）
+///
+/// 只碰 `x0-x14` 与 `d0-d3`；**不碰** x19-x28、d6-d15、d29/x30 的调用方版本。
+/// 跨 `bl __i64_fmt` 活着的状态（buf / pos / fp / exp）全在自己的 96B 栈帧里
+/// —— `__i64_fmt` 会用 x0-x11，寄存器里什么都留不住。`bl` 前已经存了 x30。
+///
+/// ## 栈帧（96B，16 对齐）
+///
+///     [sp+0]  x30          [sp+8]  buf
+///     [sp+16] pos          [sp+24] fp
+///     [sp+32] exp          [sp+40..95] 备用
+fn _a64_gen_f64_fmt_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    // 必须先覆盖 x86 `_gen_f64_fmt` 写下的 x86 偏移（§4.1 接线第 4 条）。
+    ctx.rt_pos.set(RT_F64FMT, len(code))
+    _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, 96, 0))   // 96B：16 对齐
+    _a64_put(code, _a64_str(A64_LR, A64_SP, 0))           // [sp+0] = x30
+    _a64_put(code, _a64_str(0, A64_SP, 8))                // [sp+8] = buf
+    _a64_put(code, _a64_movz(9, 0, 0))
+    _a64_put(code, _a64_str(9, A64_SP, 16))               // [sp+16] = pos = 0
+    _a64_put(code, _a64_ldr_d(0, 1, 0))                   // d0 = x
+    _a64_put(code, _a64_fmov_x_d(2, 0))                   // x2 = bits(x)
+    _a64_put(code, _a64_lsl_i(16, 2, 1))
+    _a64_put(code, _a64_lsr_i(16, 16, 1))                 // x16 = |bits|
+    let pnz = len(code)
+    _a64_put(code, _a64_cbz(16))                          // cbz |bits| → .zero
+    _a64_put(code, _a64_fcmp(0, 0))
+    let pnan = len(code)
+    _a64_put(code, _a64_bcond_ph(6))                      // b.vs → .nan
+    _a64_mov_imm(code, A64_SCR, 0x7FEFFFFFFFFFFFFF)       // DBL_MAX
+    _a64_put(code, _a64_cmp(16, A64_SCR, 0))
+    let pinf = len(code)
+    _a64_put(code, _a64_bcond_ph(8))                      // b.hi → .inf
+    _a64_put(code, _a64_cmp_imm(2, 0, 0))                 // cmp x2, #0（符号位）
+    let psign = len(code)
+    _a64_put(code, _a64_bcond_ph(10))                     // b.ge → .signok
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))                // x9 = buf
+    _a64_put(code, _a64_movz(10, 45, 0))                  // '-'
+    _a64_put(code, _a64_strb_reg(10, 9, 31))              // buf[0] = '-'
+    _a64_put(code, _a64_movz(11, 1, 0))
+    _a64_put(code, _a64_str(11, A64_SP, 16))              // pos = 1
+    let lsign = len(code)
+    _a64_put(code, _a64_fmov_d_x(1, 16))                  // d1 = |x|
+    _a64_mov_imm(code, A64_SCR, 0x3EB0C6F7A0B5ED8D)       // 1e-6
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fcmp(1, 2))
+    let psci1 = len(code)
+    _a64_put(code, _a64_bcond_ph(4))                      // b.mi → .sci（|x|<1e-6）
+    _a64_mov_imm(code, A64_SCR, 0x426D1A94A2000000)       // 1e12
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fcmp(1, 2))
+    let psci2 = len(code)
+    _a64_put(code, _a64_bcond_ph(10))                     // b.ge → .sci（|x|>=1e12）
+    // ---- 定点：u = trunc(|x|*1e6 + 0.5)，exp = -9999 ----
+    _a64_mov_imm(code, A64_SCR, 0x412E848000000000)       // 1e6
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fmul(1, 1, 2))
+    _a64_mov_imm(code, A64_SCR, 0x3FE0000000000000)       // 0.5
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fadd(1, 1, 2))
+    _a64_put(code, _a64_fcvtzs(3, 1))                     // x3 = u
+    _a64_mov_imm(code, A64_SCR, -9999)
+    _a64_put(code, _a64_str(A64_SCR, A64_SP, 32))         // exp = -9999
+    let pjmp = len(code)
+    _a64_put(code, 0x14000000)                            // b .emit
+    // ---- 科学计数：归一 |x| 到 [1,10)，同时数指数 ----
+    let lsci = len(code)
+    _a64_put(code, _a64_movz(4, 0, 0))                    // x4 = exp = 0
+    _a64_mov_imm(code, A64_SCR, 0x4024000000000000)       // 10.0
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    let lhi = len(code)
+    _a64_put(code, _a64_fcmp(1, 2))
+    let plo = len(code)
+    _a64_put(code, _a64_bcond_ph(4))                      // b.mi → .lo
+    _a64_put(code, _a64_fdiv(1, 1, 2))
+    _a64_put(code, _a64_add_imm(4, 4, 1, 0))              // exp++
+    let pbhi = len(code)
+    _a64_put(code, 0x14000000)                            // b .hi
+    let llo = len(code)
+    _a64_mov_imm(code, A64_SCR, 0x3FF0000000000000)       // 1.0
+    _a64_put(code, _a64_fmov_d_x(3, A64_SCR))
+    let llo2 = len(code)
+    _a64_put(code, _a64_fcmp(1, 3))
+    let pnorm = len(code)
+    _a64_put(code, _a64_bcond_ph(10))                     // b.ge → .norm
+    _a64_put(code, _a64_fmul(1, 1, 2))
+    _a64_put(code, _a64_sub_imm(4, 4, 1, 0))              // exp--
+    let pblo = len(code)
+    _a64_put(code, 0x14000000)                            // b .lo2
+    let lnorm = len(code)
+    _a64_mov_imm(code, A64_SCR, 0x412E848000000000)       // 1e6
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fmul(1, 1, 2))
+    _a64_mov_imm(code, A64_SCR, 0x3FE0000000000000)       // 0.5
+    _a64_put(code, _a64_fmov_d_x(2, A64_SCR))
+    _a64_put(code, _a64_fadd(1, 1, 2))
+    _a64_put(code, _a64_fcvtzs(3, 1))
+    _a64_mov_imm(code, A64_SCR, 10000000)
+    _a64_put(code, _a64_cmp(3, A64_SCR, 0))               // cmp u, 1e7
+    let pmn = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                      // b.ne → .mn
+    _a64_mov_imm(code, 3, 1000000)                        // 进位回退一位
+    _a64_put(code, _a64_add_imm(4, 4, 1, 0))              // exp++
+    let lmn = len(code)
+    _a64_put(code, _a64_str(4, A64_SP, 32))               // exp
+    // ---- 汇合：ip = u / 1e6、fp = u % 1e6 ----
+    let lemit = len(code)
+    _a64_mov_imm(code, 5, 1000000)
+    _a64_put(code, _a64_udiv(6, 3, 5))                    // x6 = ip
+    _a64_put(code, _a64_msub(7, 6, 5, 3))                 // x7 = fp
+    _a64_put(code, _a64_str(7, A64_SP, 24))               // [sp+24] = fp
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))                // buf
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))              // pos
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_mov(0, 9))                        // x0 = buf + pos
+    _a64_put(code, _a64_mov(1, 6))                        // x1 = ip
+    _a64_bl_rt(ctx, RT_I64FMT)
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(10, 10, 0, 0))            // pos += len（x0）
+    _a64_put(code, _a64_str(10, A64_SP, 16))
+    _a64_put(code, _a64_ldr(7, A64_SP, 24))               // x7 = fp
+    let pnofrac = len(code)
+    _a64_put(code, _a64_cbz(7))                           // cbz fp → .nofrac
+    // ---- '.' + 6 位小数 ----
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_movz(11, 46, 0))                  // '.'
+    _a64_put(code, _a64_strb_reg(11, 9, 31))
+    _a64_put(code, _a64_add_imm(10, 10, 1, 0))
+    _a64_put(code, _a64_str(10, A64_SP, 16))              // pos += 1
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_add_imm(9, 9, 6, 0))              // x9 = buf+pos+6
+    _a64_put(code, _a64_movz(11, 6, 0))                   // 6 位
+    _a64_mov_imm(code, 12, 10)
+    let ldl = len(code)
+    _a64_put(code, _a64_udiv(13, 7, 12))                  // x13 = fp / 10
+    _a64_put(code, _a64_msub(14, 13, 12, 7))              // x14 = fp % 10
+    _a64_put(code, _a64_mov(7, 13))
+    _a64_put(code, _a64_add_imm(14, 14, 48, 0))           // '0' + 余数
+    _a64_put(code, _a64_sub_imm(9, 9, 1, 0))
+    _a64_put(code, _a64_strb_reg(14, 9, 31))
+    _a64_put(code, _a64_sub_imm(11, 11, 1, 0))
+    let pdl = len(code)
+    _a64_put(code, _a64_cbnz(11))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_imm(10, 10, 6, 0))
+    _a64_put(code, _a64_str(10, A64_SP, 16))              // pos += 6
+    // ---- 去尾零（含孤零零的 '.'）----
+    let ltr = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))                // buf
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_sub_imm(9, 9, 1, 0))              // &buf[pos-1]
+    _a64_put(code, _a64_ldrb_reg(11, 9, 31))
+    _a64_put(code, _a64_cmp_imm(11, 48, 0))               // == '0' ?
+    let ptrp = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                      // b.ne → .trp
+    _a64_put(code, _a64_sub_imm(10, 10, 1, 0))
+    let pbtr = len(code)
+    _a64_put(code, 0x14000000)                            // b .tr
+    let ltrp = len(code)
+    _a64_put(code, _a64_ldrb_reg(11, 9, 31))              // 仍是首尾那个字节
+    _a64_put(code, _a64_cmp_imm(11, 46, 0))               // == '.' ?
+    let ptrd = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                      // b.ne → .trd
+    _a64_put(code, _a64_sub_imm(10, 10, 1, 0))
+    let ltrd = len(code)
+    _a64_put(code, _a64_str(10, A64_SP, 16))              // pos = 去尾零后的长度
+    // ---- 指数（定点分支 exp = -9999，跳过）----
+    let lnofrac = len(code)
+    _a64_put(code, _a64_ldr(4, A64_SP, 32))               // x4 = exp
+    _a64_mov_imm(code, A64_SCR2, -9999)
+    _a64_put(code, _a64_cmp(4, A64_SCR2, 0))
+    let pfin = len(code)
+    _a64_put(code, _a64_bcond_ph(0))                      // b.eq → .fin
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_movz(11, 101, 0))                 // 'e'
+    _a64_put(code, _a64_strb_reg(11, 9, 31))
+    _a64_put(code, _a64_add_imm(10, 10, 1, 0))
+    _a64_put(code, _a64_str(10, A64_SP, 16))              // pos += 1
+    _a64_put(code, _a64_cmp_imm(4, 0, 0))                 // test exp
+    let pepos = len(code)
+    _a64_put(code, _a64_bcond_ph(10))                     // b.ge → .epos
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_movz(11, 45, 0))                  // '-'
+    _a64_put(code, _a64_strb_reg(11, 9, 31))
+    _a64_put(code, _a64_add_imm(10, 10, 1, 0))
+    _a64_put(code, _a64_str(10, A64_SP, 16))
+    _a64_put(code, _a64_sub_reg(4, 31, 4, 0))             // exp = -exp
+    let peoutb = len(code)
+    _a64_put(code, 0x14000000)                            // b .eout
+    let lepos = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_movz(11, 43, 0))                  // '+'
+    _a64_put(code, _a64_strb_reg(11, 9, 31))
+    _a64_put(code, _a64_add_imm(10, 10, 1, 0))
+    _a64_put(code, _a64_str(10, A64_SP, 16))
+    let leout = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(9, 9, 10, 0))
+    _a64_put(code, _a64_mov(0, 9))                        // x0 = buf + pos
+    _a64_put(code, _a64_mov(1, 4))                        // x1 = exp
+    _a64_bl_rt(ctx, RT_I64FMT)
+    _a64_put(code, _a64_ldr(10, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(10, 10, 0, 0))            // pos += len
+    _a64_put(code, _a64_str(10, A64_SP, 16))
+    let lfin = len(code)
+    _a64_put(code, _a64_ldr(0, A64_SP, 16))               // x0 = pos
+    let pdone1 = len(code)
+    _a64_put(code, 0x14000000)                            // b .done
+    // ---- 特殊值 ----
+    let lzero = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_movz(10, 48, 0))                  // '0'
+    _a64_put(code, _a64_strb_reg(10, 9, 31))
+    _a64_put(code, _a64_movz(0, 1, 0))
+    let pdone2 = len(code)
+    _a64_put(code, 0x14000000)                            // b .done
+    let lnan = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_mov_imm(code, 10, 0x006E616E)                    // "nan\0"
+    _a64_put(code, _a64_str_w(10, 9, 0))
+    _a64_put(code, _a64_movz(0, 3, 0))
+    let pdone3 = len(code)
+    _a64_put(code, 0x14000000)                            // b .done
+    let linf = len(code)
+    _a64_put(code, _a64_ldr(9, A64_SP, 8))
+    _a64_put(code, _a64_cmp_imm(2, 0, 0))                 // 符号位
+    let pinfp = len(code)
+    _a64_put(code, _a64_bcond_ph(10))                     // b.ge → .infp
+    _a64_put(code, _a64_movz(10, 45, 0))                  // '-'
+    _a64_put(code, _a64_strb_reg(10, 9, 31))
+    _a64_mov_imm(code, 10, 0x00666E69)                    // "inf\0"
+    _a64_put(code, _a64_add_imm(9, 9, 1, 0))
+    _a64_put(code, _a64_str_w(10, 9, 0))
+    _a64_put(code, _a64_movz(0, 4, 0))
+    let pdone4 = len(code)
+    _a64_put(code, 0x14000000)                            // b .done
+    let linfp = len(code)
+    _a64_mov_imm(code, 10, 0x00666E69)                    // "inf\0"
+    _a64_put(code, _a64_str_w(10, 9, 0))
+    _a64_put(code, _a64_movz(0, 3, 0))
+    let ldone = len(code)
+    _a64_put(code, _a64_ldr(A64_LR, A64_SP, 0))
+    _a64_put(code, _a64_add_imm(A64_SP, A64_SP, 96, 0))
+    _a64_put(code, _a64_ret(A64_LR))
+    // ---- 回填全部前向跳转 ----
+    _a64_cbnz_to(code, pnz, lzero)                        // CBZ → .zero
+    _a64_bcond_to(code, pnan, lnan, 6)                    // VS
+    _a64_bcond_to(code, pinf, linf, 8)                    // HI
+    _a64_bcond_to(code, psign, lsign, 10)                 // GE
+    _a64_bcond_to(code, psci1, lsci, 4)                   // MI
+    _a64_bcond_to(code, psci2, lsci, 10)                  // GE
+    _a64_b_to(code, pjmp, lemit)
+    _a64_bcond_to(code, plo, llo, 4)                      // MI
+    _a64_b_to(code, pbhi, lhi)
+    _a64_bcond_to(code, pnorm, lnorm, 10)                 // GE
+    _a64_b_to(code, pblo, llo2)
+    _a64_bcond_to(code, pmn, lmn, 1)                      // NE
+    _a64_cbnz_to(code, pnofrac, lnofrac)                  // CBZ → .nofrac
+    _a64_cbnz_to(code, pdl, ldl)                          // CBNZ
+    _a64_bcond_to(code, ptrp, ltrp, 1)                    // NE
+    _a64_b_to(code, pbtr, ltr)
+    _a64_bcond_to(code, ptrd, ltrd, 1)                    // NE
+    _a64_bcond_to(code, pfin, lfin, 0)                    // EQ
+    _a64_bcond_to(code, pepos, lepos, 10)                 // GE
+    _a64_b_to(code, peoutb, leout)
+    _a64_b_to(code, pdone1, ldone)
+    _a64_b_to(code, pdone2, ldone)
+    _a64_b_to(code, pdone3, ldone)
+    _a64_b_to(code, pdone4, ldone)
+    _a64_bcond_to(code, pinfp, linfp, 10)                 // GE
+}
+
 /// `__str_cat(x0 = a, x1 = b) -> x0` —— 新分配 `[总长][a][b][NUL]`。
 ///
 /// 块内布局与 x86 `_gen_str_cat` **逐字节同形**：`[0]` = 总长、正文从 `+8`
@@ -36029,6 +36343,10 @@ fn _a64_rt_supported(rt: int) -> int {
     if rt == RT_STR2INT {
         return 1
     }
+    // 块 7：f64 十进制格式化（唯一新写的 f64 例程）。
+    if rt == RT_F64FMT {
+        return 1
+    }
     return 0
 }
 
@@ -36105,9 +36423,10 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     let need_pbool = _a64_rt_used(arb, nfunc, RT_PBOOL)
     let need_die = _a64_rt_used(arb, nfunc, RT_DIE)
     let mut need_eprint = _a64_rt_used(arb, nfunc, RT_EPRINT)
-    let need_i64fmt = _a64_rt_used(arb, nfunc, RT_I64FMT)
+    let mut need_i64fmt = _a64_rt_used(arb, nfunc, RT_I64FMT)
     let need_free = _a64_rt_used(arb, nfunc, RT_FREE)
     let need_str2int = _a64_rt_used(arb, nfunc, RT_STR2INT)
+    let need_f64fmt = _a64_rt_used(arb, nfunc, RT_F64FMT)
     if need_cat == 1 {
         need_memcpy = 1
     }
@@ -36115,6 +36434,12 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     // （顺序段）而不是任何函数的 fix 表里，所以必须在这里显式带出依赖。
     if need_str2int == 1 {
         need_eprint = 1
+    }
+    // `__f64_fmt` 内部 `bl __i64_fmt`（打印整数部分/指数）：那条 FK_RT 落在
+    // `ctx.fixes` 而不是任何函数的 fix 表里，所以必须在这里显式带出依赖
+    // （与 str2int→eprint 同一先例）。
+    if need_f64fmt == 1 {
+        need_i64fmt = 1
     }
     if need_memcpy == 1 {
         _a64_rt_pad(code)
@@ -36177,6 +36502,11 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     if need_str2int == 1 {
         _a64_rt_pad(code)
         _a64_gen_str_to_int_a64(ctx)
+    }
+    // ---- 块 7 追加：f64 十进制格式化（依赖闭包保证 i64fmt 已在前面发过）----
+    if need_f64fmt == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_f64_fmt_a64(ctx)
     }
 }
 
