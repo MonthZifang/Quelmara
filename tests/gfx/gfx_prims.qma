@@ -1,0 +1,201 @@
+// tests/gfx/gfx_prims.qma —— 绘图原语回归夹具（elf / arm64 **同一份源码**）
+//
+// 与 `gfx_hello.qma` 同一条像素证据通路（CPU 缓冲 → gfx_present → 设备侧
+// `gfx_readback` → 校验和），但把"一个 4×4 方块"扩成四个原语组：
+//
+//   clear    : gfx_clear + gfx_present
+//   fillrect : gfx_fill_rect 多块（含左上边界裁剪 / 右下越界整块丢弃）
+//   line     : gfx_line 横线 / 竖线 / 斜线（含端点；含另一象限的陡斜线）
+//   circle   : gfx_circle 小半径 r=7 与 r=9（八分对称；只画轮廓不填内部）
+//
+// 每一步输出（机器可读，逐行）：
+//   <step>_cpu_cs=<n>       present 之前的 CPU 缓冲整窗校验和
+//   <step>_present=<n>      gfx_present 返回码（0 = 成功）
+//   <step>_readback=<n>     gfx_readback 返回码（0 = 成功）
+//   <step>_dc_cs=<n>        设备侧（X server GetImage）整窗校验和
+//   <step>_mismatch=true/false   cpu_cs 与 dc_cs 是否不一致
+//   <step>_probe_bad=<n>    CPU 缓冲里的**语义探针**（在 readback 之后取，
+//                           也就是问 server："这个点的颜色对吗？"）失败数；
+//                           0 = 原语画出的形状符合预期，而不是"两端一起画空"
+//   bad_total=<n>           所有探针失败数之和（非 0 时本夹具 exit(1)）
+//
+// 为什么探针在 readback **之后**做：readback 会把设备像素拷回 CPU 缓冲，
+// 于是 `gfx_get_pixel` 读到的是 X server 的裁决，而不是我们自己的中间缓冲
+// —— 这样"形状对"也带设备侧证据，不会出现"两端一起画错还通过"。
+//
+// 失败语义：`gfx: ... failed` 到 stderr + exit(1)，绝不静默 0。
+//
+// 为什么分两份源文件（这份给 elf/arm64、`gfx_prims_win.qma` 给 win）：
+// 语言没有条件编译，`@ffi` 在非 PE 后端是声明期硬失败（docs/13-gfx.md §1）。
+import std.gfx
+import std.gfx_elf
+
+/// 走一遍 present + 设备侧 readback，打印 CPU/设备两侧校验和；返回 0 或负值。
+fn dump(label: str, win: int) -> int {
+    let cpu = gfx_checksum(win)
+    print(label + "_cpu_cs=" + cpu.to_str())
+
+    let pr = gfx_present(win)
+    print(label + "_present=" + pr.to_str())
+    if pr < 0 {
+        return 0 - 1
+    }
+
+    let rb = gfx_readback(win)
+    print(label + "_readback=" + rb.to_str())
+    if rb < 0 {
+        return 0 - 2
+    }
+
+    let dc = gfx_checksum(win)
+    print(label + "_dc_cs=" + dc.to_str())
+    if cpu != dc {
+        print(label + "_mismatch=true")
+        return 0 - 3
+    }
+    print(label + "_mismatch=false")
+    return 0
+}
+
+/// 一个像素探针：相等返回 0，不等返回 1（用来累加失败数）。
+fn px(win: int, x: int, y: int, c: int) -> int {
+    let v = gfx_get_pixel(win, x, y)
+    if v == c {
+        return 0
+    }
+    return 1
+}
+
+fn main() {
+    let disp = gfx_elf_env("DISPLAY")
+    let win = gfx_elf_open(64, 48, "gfxcov", disp)
+    if win < 0 {
+        if win == 0 - 1 {
+            eprint("gfx: x11 connect failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        } else {
+            eprint("gfx: x11 open failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        }
+        exit(1)
+    }
+    print("client=" + gfx_width(win).to_str() + "x" + gfx_height(win).to_str())
+
+    // 颜色：低位 R，值 0x00BBGGRR。
+    let bg = gfx_rgb(16, 32, 48)
+    let c1 = gfx_rgb(255, 0, 0)
+    let c2 = gfx_rgb(0, 255, 0)
+    let c3 = gfx_rgb(0, 0, 255)
+    let c4 = gfx_rgb(255, 255, 255)
+
+    let mut bad = 0
+
+    // ---- 原语 1：gfx_clear + gfx_present ----
+    gfx_clear(win, bg)
+    let r0 = dump("clear", win)
+    if r0 < 0 {
+        eprint("gfx: clear dump failed (code=" + r0.to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+    // 整窗被清成 bg：左上角 / 右下角 / 内部一点。
+    let a0 = px(win, 0, 0, bg)
+    let a1 = px(win, 63, 47, bg)
+    let a2 = px(win, 32, 24, bg)
+    print("clear_probe_bad=" + (a0 + a1 + a2).to_str())
+    bad = bad + a0 + a1 + a2
+
+    // ---- 原语 2：gfx_fill_rect（多块 + 边界裁剪）----
+    // R1 (2,2,6,6) 全在窗内；R2 (20,4,16,10) 全在窗内；
+    // R3 (-4,-4,8,8) 只保留 [0,4) × [0,4)（左上被裁）；
+    // R4 (60,44,8,8) 右侧/底部越界 —— 本版核心语义是**整块丢弃**（非部分裁剪），
+    // 这里把它画进去，用来锁住"不画半块"的行为（见 GFX-COVER-REPORT.md §5）。
+    gfx_fill_rect(win, 2, 2, 6, 6, c1)
+    gfx_fill_rect(win, 20, 4, 16, 10, c2)
+    gfx_fill_rect(win, 0 - 4, 0 - 4, 8, 8, c3)
+    gfx_fill_rect(win, 60, 44, 8, 8, c4)
+    let r1 = dump("fillrect", win)
+    if r1 < 0 {
+        eprint("gfx: fillrect dump failed (code=" + r1.to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+    // R1 的 (6,6) 是红；R2 的右下角 (34,12) 是绿；R3 裁出来的 4×4 是蓝
+    // （(2,2) 被 R3 盖住）；R3 不许越过 4；R4 一个像素都不许画。
+    let b0 = px(win, 6, 6, c1)
+    let b1 = px(win, 34, 12, c2)
+    let b2 = px(win, 2, 2, c3)
+    let b3 = px(win, 3, 3, c3)
+    let b4 = px(win, 4, 4, c1)     // 裁剪边界外侧仍是 R1 的红
+    let b5 = px(win, 0, 4, bg)     // 裁剪只到 y<4
+    let b6 = px(win, 60, 44, bg)   // R4 右侧越界：整块丢弃
+    let b7 = px(win, 63, 47, bg)   // R4 右下角
+    let b8 = px(win, 1, 1, c3)
+    print("fillrect_probe_bad=" + (b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8).to_str())
+    bad = bad + b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8
+
+    // ---- 原语 3：gfx_line（横 / 竖 / 斜；端点含）----
+    gfx_line(win, 0, 20, 30, 20, c1)      // 横线，端点 (0,20) (30,20)
+    gfx_line(win, 40, 0, 40, 30, c2)      // 竖线，端点 (40,0) (40,30)
+    gfx_line(win, 2, 45, 20, 27, c3)      // 斜线（|dx| == |dy|），端点含
+    gfx_line(win, 58, 2, 50, 40, c4)      // 陡斜线（|dy| > |dx|，负向 x）
+    let r2 = dump("line", win)
+    if r2 < 0 {
+        eprint("gfx: line dump failed (code=" + r2.to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+    let d0 = px(win, 0, 20, c1)
+    let d1 = px(win, 30, 20, c1)          // 横线右端点
+    let d2 = px(win, 15, 20, c1)
+    let d3 = px(win, 31, 20, bg)          // 端点外侧不许延伸
+    let d4 = px(win, 40, 0, c2)
+    let d5 = px(win, 40, 30, c2)          // 竖线下端点
+    let d6 = px(win, 40, 15, c2)
+    let d7 = px(win, 41, 15, bg)
+    let d8 = px(win, 2, 45, c3)
+    let d9 = px(win, 11, 36, c3)          // 斜线中点
+    let d10 = px(win, 20, 27, c3)         // 斜线终点
+    let d11 = px(win, 2, 46, bg)
+    let d12 = px(win, 58, 2, c4)
+    let d13 = px(win, 54, 20, c4)
+    let d14 = px(win, 50, 40, c4)         // 陡斜线终点
+    let d15 = px(win, 50, 3, bg)
+    print("line_probe_bad=" + (d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15).to_str())
+    bad = bad + d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15
+
+    // ---- 原语 4：gfx_circle（小半径，八分对称，只画轮廓）----
+    gfx_circle(win, 16, 32, 7, c1)
+    gfx_circle(win, 48, 16, 9, c2)
+    let r3 = dump("circle", win)
+    if r3 < 0 {
+        eprint("gfx: circle dump failed (code=" + r3.to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+    // r=7：四个轴向顶点 + 一个八分对称点；圆心必须还是背景（轮廓不填充）。
+    let e0 = px(win, 9, 32, c1)
+    let e1 = px(win, 23, 32, c1)
+    let e2 = px(win, 16, 25, c1)
+    let e3 = px(win, 16, 39, c1)
+    let e4 = px(win, 14, 25, c1)
+    let e5 = px(win, 18, 39, c1)
+    let e6 = px(win, 16, 32, bg)
+    let e7 = px(win, 16, 26, bg)
+    // r=9：四个轴向顶点 + 一个八分对称点；圆心同样是背景。
+    let e8 = px(win, 39, 16, c2)
+    let e9 = px(win, 57, 16, c2)
+    let e10 = px(win, 48, 7, c2)
+    let e11 = px(win, 48, 25, c2)
+    let e12 = px(win, 44, 8, c2)
+    let e13 = px(win, 52, 24, c2)
+    let e14 = px(win, 48, 16, bg)
+    let e15 = px(win, 48, 17, bg)
+    print("circle_probe_bad=" + (e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11 + e12 + e13 + e14 + e15).to_str())
+    bad = bad + e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11 + e12 + e13 + e14 + e15
+
+    print("bad_total=" + bad.to_str())
+    print("close=" + gfx_close(win).to_str())
+    if bad > 0 {
+        eprint("gfx: primitive self-check failed (bad=" + bad.to_str() + ")")
+        exit(1)
+    }
+}
