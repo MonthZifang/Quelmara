@@ -846,6 +846,36 @@ CASES = [
     # 注册前两条都跑过 tools/dev/diff_sweep.py 四格（PE/ELF × stage-0/qlmc）。
     ("t204_gen_import", "tests/t204_gen_import.qma"),
     ("t105_strorder", "tests/t105_strorder.qma"),
+    # ---- BACKLOG B-diff（bl7）：12 条直接档根夹具 ----
+    #
+    # 这批全是 `依赖=—`、无平台标记的根夹具（B105-B108 / B114 / B141 /
+    # B151 / B155 / B173 / B174 / B176 / B179）。逐条先跑
+    # `tools/dev/diff_sweep.py` 四格（stage-0 PE / qlmc PE / stage-0 ELF /
+    # qlmc ELF），stdout + rc 全一致后才在这里登记；同批另外 17 条有真
+    # 分叉（t11/t12/t13/t16_arrays/t17_result/t19_option/t36_arrparam/
+    # t50_simd/t51_rc/t56_generic/t81/t82/t83/t86/t9/t90/t93），一侧编不过
+    # 或输出不同，故不注册，见 BACKLOG 的 ❌ 记录。
+    #
+    # t62_pool_log 也过了 diff_sweep 四格，但 elf_diff 是**裸字节**比较、
+    # 不做 B009 的 ISO 时间戳归一化，两侧 wall clock 必然差 1ms → 不能
+    # 冒充逐字节一致，故不登记（工具口径问题，不是夹具问题）。
+    #
+    # 编译器产物是 v5.41 侧分支构建（bd923c2，9,342,464 字节，md5
+    # 6d4d49d0…）：主树 build/qlmc.exe 是 v4.260 陈旧二进制，不用。
+    # 这批夹具都不含 pub / import std.gen，因此不受同时合入的 pub 修复
+    # 影响；本批不冷编，也不改编译器。
+    ("t181_qlmc_lib", "tests/t181_qlmc_lib.qma"),          # qlmc -lib + mem_chr
+    ("t182_qlmc_memdiff", "tests/t182_qlmc_memdiff.qma"),  # mem_diff / mem_xchg
+    ("t183_qlmc_vecpop", "tests/t183_qlmc_vecpop.qma"),    # vec.pop 语义
+    ("t184_qlmc_strptr", "tests/t184_qlmc_strptr.qma"),    # str_ptr / target_arch
+    ("t190_qlmc_intcall", "tests/t190_qlmc_intcall.qma"),  # 直接内建调用
+    ("t41_mem_lib", "tests/t41_mem_lib.qma"),              # mem 库基础
+    ("t53_regress", "tests/t53_regress.qma"),              # 回归汇总
+    ("t57_vecnest", "tests/t57_vecnest.qma"),              # vec<vec<...>>
+    ("t74_set_deque", "tests/t74_set_deque.qma"),          # set / deque 容器
+    ("t76_codec", "tests/t76_codec.qma"),                  # 编解码往返
+    ("t78_lru", "tests/t78_lru.qma"),                      # LRU 淘汰
+    ("t80_md5", "tests/t80_md5.qma"),                      # MD5 摘要
 ]
 
 
