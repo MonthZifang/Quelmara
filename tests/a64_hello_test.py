@@ -258,9 +258,14 @@ def check_bl_to_pstr(ins):
 
 
 def probe_disasm(objdump, path):
-    # `-D`（不是 `-d`）：`-b binary` 没有 .text 节，`-d` 只解"代码节" → 0 条。
+    # 两个细节都会让 L1 层"看起来在验、实际什么都没验"：
+    #   · `-D`（不是 `-d`）：`-b binary` 没有 .text 节，`-d` 只解"代码节" → 0 条；
+    #   · `--adjust-vma=ELF_BASE`（不是 ELF_ENTRY）：这里喂的是**整个文件**，
+    #     ehdr+phdr 占前 0x78 字节；单个 PT_LOAD 的 p_offset=0 / p_vaddr=0x400000，
+    #     所以"地址 = 0x400000 + 文件偏移"才对得上真实虚址。用 0x400078 会让
+    #     每条指令的地址整体偏 0x78（判据仍会"碰巧"绿，但报告里的地址是错的）。
     r = subprocess.run([objdump, "-D", "-b", "binary", "-m", "aarch64",
-                        f"--adjust-vma={ELF_ENTRY:#x}", path],
+                        f"--adjust-vma={ELF_BASE:#x}", path],
                        capture_output=True, text=True,
                        env=dict(os.environ, LC_ALL="C"))
     if r.returncode != 0:
