@@ -47,8 +47,8 @@ jobs:
              command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1 &&
              command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
             echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
-            aarch64-linux-gnu-as --version | head -1
-            aarch64-linux-gnu-objdump --version | head -1
+            aarch64-linux-gnu-as --version
+            aarch64-linux-gnu-objdump --version
           else
             echo "A64_BINUTILS=0" >> "$GITHUB_ENV"
             echo "::warning title=A64 binutils 不可用::binutils-aarch64-linux-gnu 装不上，依赖 GNU as / objdump 的 A64 门禁会显式 SKIP"
@@ -220,8 +220,8 @@ jobs:
              command -v aarch64-linux-gnu-as >/dev/null 2>&1 &&
              command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1; then
             echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
-            aarch64-linux-gnu-objdump --version | head -1
-            aarch64-linux-gnu-as --version | head -1
+            aarch64-linux-gnu-objdump --version
+            aarch64-linux-gnu-as --version
           else
             echo "A64_BINUTILS=0" >> "$GITHUB_ENV"
             echo "::warning title=A64 binutils 不可用::binutils-aarch64-linux-gnu 装不上，序言门禁的 objdump/GNU as 两层会显式 SKIP"
