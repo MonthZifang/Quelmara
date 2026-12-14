@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**815 个公开函数**（另有 590 个内部函数）
+78 个模块，**816 个公开函数**（另有 604 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -28,7 +28,7 @@
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
 | `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 39 |
-| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 24 / 48 |
+| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 25 / 63 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
 | `std/hex` | 十六进制编解码 | 4 / 5 |
@@ -626,14 +626,18 @@ win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 
 ```quelmara
 /// 最近一次失败码（0 = 没失败）。
 fn gfx_win_error() -> int
-/// 客户区在屏幕上的左上角（`StretchDIBits` 的目标坐标）。
+/// `StretchDIBits` 的目标原点：真窗口路径 = 客户区 (0,0)；
+/// 回退屏幕 DC 路径 = 屏幕上的 (8,8)。
 fn gfx_win_view_x() -> int
 /// 同上，y。
 fn gfx_win_view_y() -> int
-/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从屏幕 DC 读回
+/// 本进程最近建出的真窗口句柄；0 = 走的回退屏幕 DC 路径（无显示会话）。
+fn gfx_win_hwnd() -> int
+/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从 `GW_DC` 读回
 /// (0,0)..(w,h) 并算 FNV-1a（口径与 `gfx_checksum*` 相同，只覆 R/G/B）。
 /// 返回 -1 = 任一像素读不出来（`GetPixel` 返回 `0xFFFFFFFF` = `CLR_INVALID`）。
-/// **这是 win 端"像素真的画上去了"的唯一判据**，不能用 CPU 缓冲顶替。
+/// 真窗口 DC 上 `GetPixel` 实测可用（`0x00FF00FF`）；屏幕 DC 上本环境恒
+/// `CLR_INVALID`。判据优先用 `gfx_win_readback_dib`（内存 DC 的 `GetDIBits`）。
 fn gfx_win_screen_checksum(w: int, h: int) -> int
 /// **`GetDIBits` 设备侧回读**：从 present 时同步绘制的内存 DC 位图读回
 /// 整窗到 CPU 缓冲，返回 `GetDIBits` 的行数。
@@ -652,18 +656,17 @@ fn gfx_win_dib_hex(win: int) -> str
 fn gfx_win_screen_w() -> int
 /// 屏幕高。
 fn gfx_win_screen_h() -> int
-/// **客户区**尺寸：本后端的"窗口"就是屏幕左上角 w×h 的矩形，
-/// 所以客户区 = `GetDC(NULL)` 的可见区与请求尺寸的交集。返回 -1 表示没有 DC。
-/// 注意这里不用 `GetClientRect`：本版没有 HWND（见文件头），客户区语义由
-/// 屏幕尺寸与请求尺寸共同决定 —— 申请超出屏幕会**在 open 时被拒**（-8），
-/// 所以能到这一步就说明客户区就等于请求尺寸。
+/// **客户区**尺寸。真窗口路径下窗口是 `WS_POPUP | WS_VISIBLE`，客户区严格
+/// 等于请求的 w×h（C/qma 探针实测 `GetClientRect = 64×48`）；回退屏幕 DC
+/// 路径下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
 fn gfx_win_client_w() -> int
 /// 客户区高。
 fn gfx_win_client_h() -> int
 /// 直接把一个像素写进屏幕 DC（`SetPixel`）—— 如实的"GDI 真画点"。
 /// 返回 0 成功 / 负失败。
 fn gfx_win_set_pixel(x: int, y: int, color: int) -> int
-/// 读屏幕 DC 里的一个像素（`GetPixel`）；不可用返回 -1（见 `_bk_readback`）。
+/// 读 `GW_DC` 里的一个像素（`GetPixel`）：真窗口路径是**客户区坐标**，
+/// 回退路径是屏幕坐标（要加 `gfx_win_view_x/y`）。不可用返回 -1。
 fn gfx_win_get_pixel(x: int, y: int) -> int
 /// `GetDIBits` 的**直接**返回行数（诊断用：0 = 失败，负数/0 都能看出是哪一步）。
 fn gfx_win_readback_raw(win: int) -> int
@@ -688,9 +691,10 @@ fn gfx_win_bk_pump(win: int) -> int
 fn gfx_win_bk_readback(win: int) -> int
 /// 注入用的 close 回调。
 fn gfx_win_bk_close(win: int) -> int
-/// 一步到位：拿屏幕 DC + 开客户区，返回 `std/gfx` 句柄或负错误码。
+/// 一步到位：优先建真窗口（失败退回屏幕 DC），返回 `std/gfx` 句柄或负错误码。
 /// 失败时返回负值（**不会**假装开了窗口）：`-1` 没有显示设备、
-/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`。
+/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`；
+/// 真窗口是否建出来看 `gfx_win_hwnd()`（0 = 回退到屏幕 DC 路径）。
 fn gfx_win_open(w: int, h: int, title: str) -> int
 ```
 

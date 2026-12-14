@@ -75,13 +75,20 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 
 `gfx_win_open(w,h,title)`、`gfx_win_client_w/h()`、`gfx_win_error()`、
 `gfx_win_readback_dib(win)`（`GetDIBits` 行数）、`gfx_win_get_pixel(x,y)`、
-`gfx_win_screen_w/h()`。
+`gfx_win_screen_w/h()`、`gfx_win_hwnd()`（真窗口句柄；0 = 回退屏幕 DC）。
 
 失败码：`-1` 无显示设备、`-4` `GetDC` 失败、`-8` 请求尺寸超过屏幕。
 
-**形状说明**：本版**不建 HWND**，而是拿屏幕设备上下文（`GetDC(NULL)`）
-当客户区（左上角 (8,8)）。原因见 §5「wine 的窗口创建通路」——那是本环境的
-实测事实，不是设计偏好。
+**形状说明（v5.57）**：**优先建真窗口** —— `RegisterClassExW`（自研类
+`QuelmaraGfx` + 4 参数 `WNDPROC`，类名/标题走 UTF-16）→ `CreateWindowExW`
+（`WS_POPUP | WS_VISIBLE`，客户区严格 w×h）→ `GetDC(hwnd)`；绘图仍由
+`std/gfx` 写 CPU 缓冲，`present` 用 `StretchDIBits` 贴到窗口 DC，同一块
+位图也贴到内存 DC 供 `GetDIBits` 做设备侧像素证据。
+
+**真窗口失败才回退**：wine 在无图形驱动的会话里 `CreateWindowExW` 返回 0 /
+`GetLastError()=1400`，此时退回 v5.55 的屏幕 DC 路径（`GetDC(NULL)` +
+左上角 (8,8) 客户区），`gfx_win_hwnd()` 返回 0。两条路径的像素语义相同。
+实测矩阵与原始错误码见 §4。
 
 ### 2.3 elf / arm64 后端（`std/x11` + `std/gfx_elf`）
 
@@ -103,22 +110,93 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 | 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64 + Xvfb） |
 |---|---|---|---|
 | 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
-| 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
+| 能开窗 | ✅ **有 X 会话时真窗口**（`CreateWindowExW` → hwnd≠0 → `GetDC(hwnd)`）；无 X 会话回退屏幕 DC（hwnd=0，见 §4/§5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
 | 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
 | present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | ✅ `PutImage` |
 | 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ✅ X server 的 `GetImage`：`dc_cs == cpu_cs == 3375135557`，`pix=16711935`(0x00FF00FF) | ✅ **同一组数字**：`cpu_cs == dc_cs == 3375135557`、`pix=16711935`、`mismatch=false` |
-| 屏幕可见像素 | ⚠️ `GetPixel(screenDC)` 返回 `CLR_INVALID`（wine 无窗口管理器） | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | 🟡 同 elf（判据是 server `GetImage`，不做截图级验证） |
-| 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
+| 屏幕可见像素 | ✅ 真窗口 DC 的 `GetPixel(4,4)=16711935`（0x00FF00FF）；回退屏幕 DC 上仍 `CLR_INVALID` | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | 🟡 同 elf（判据是 server `GetImage`，不做截图级验证） |
+| 无显示/socket → 明确失败 | ⚠️ `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（判据 [2b] 记 SKIP）；但 `CreateWindowExW` 本身返回 `0` + `GetLastError()=1400`（§4 原始输出） | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**16 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**17 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+`[2]` 是回退屏幕 DC 路径（无 DISPLAY，`hwnd=0`）、`[2c]` 是 Xvfb + 独立
+轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；另有
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
 三端 CPU 校验和、elf/arm64 设备侧 GetImage 校验和、独立 Python 参考对拍）；
 `[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
 `[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）。
 
-## 4. X11 协议层实测口径（v5.56 修正，别再踩）
+## 4. win 端真窗口实测口径（v5.57 修正，别再踩）
+
+**结论：`GetLastError()=1400` 是"这个 wine 会话没有图形驱动"的环境限制，
+可以绕过 —— 只要有 X server（Xvfb 即可）且 wine 会话是在有 `DISPLAY` 时
+创建的。** 真窗口路径已接进 `std/gfx_win`（`CreateWindowExW` →
+`GetDC(hwnd)` → `StretchDIBits`），旧的屏幕 DC 路径保留为回退。
+
+### 4.1 实验矩阵（每项都是真实命令 + 原始输出）
+
+环境：wine-10.0（Ubuntu 重打包）、Xvfb `:88` = 320x200x24、mingw
+`x86_64-w64-mingw32-gcc`（C 探针源码 `tests/gfx/win_probe.c`）、
+`WINEDEBUG=-all`。各组都用**独立轻量前缀**（`drive_c` 软链到默认前缀 +
+复制注册表）避免别的 wine 会话干扰（原因见 §4.2）。
+
+| # | 命令 | `CreateWindowExW` | `GetLastError` | 判定 |
+|---|---|---|---|---|
+| A | `env -u DISPLAY wine win_probe.exe`（独立前缀、无会话） | `0` | `1400 (0x578)` | 无显示驱动 → nodrv |
+| C | `WINEPREFIX=… DISPLAY=:88 wine win_probe.exe`（会话清掉后） | `0x1005a` | `0` | **真窗口** |
+| D | 先 `wine explorer /desktop=gfx,320x200`，再单独跑 exe | `0x1007c` | `0` | 虚拟桌面里同样建真窗口 |
+| E1 | `WINEDLLOVERRIDES=winex11.drv=b DISPLAY=:88 …` | `0x20082` | `0` | 强制 builtin 驱动正常 |
+| E2 | `WINEDLLOVERRIDES=winex11.drv=d DISPLAY=:88 …` | `0` | `1400 (0x578)` | 禁用 `winex11.drv` → 复现 1400 |
+| A′ | 同一前缀先跑无 DISPLAY 的 A，再立刻跑 C | `0` | `1400 (0x578)` | 会话被 nodrv 桌面"粘住" |
+
+原始输出（节选；完整日志见 `GFX-WIN-REPORT.md` §2）：
+
+```text
+# A（无 DISPLAY）
+DISPLAY=(unset)
+screen: cx=1024 cy=768
+RegisterClassExW: atom=49188
+CreateWindowExW: hwnd=0000000000000000
+CreateWindowExW: err=1400 (0x578)
+
+# C（独立前缀 + DISPLAY=:88）
+DISPLAY=:88
+screen: cx=320 cy=200
+RegisterClassExW: atom=49196
+CreateWindowExW: hwnd=000000000001005a
+CreateWindowExW: err=0 (0x0)
+client: 64x48
+GetDC(hwnd): 000000000b01004c
+StretchDIBits: rows=48
+GetPixel(4,4): 0x00FF00FF
+```
+
+### 4.2 结论
+
+* `1400`（`ERROR_INVALID_WINDOW_HANDLE`）**不是 qlmc 的 ABI/结构体问题**：
+  mingw C 探针在同样条件下同样 1400；`WINEDLLOVERRIDES=winex11.drv=d` 也能
+  在**有 DISPLAY** 时复现它 —— 它等于"这个进程没有图形驱动"。
+* **可以绕过**：Xvfb（或任何 X server）+ 有 `DISPLAY` 的 wine 会话，真窗口
+  完全可用（客户区 64×48、`GetDC(hwnd)`、`StretchDIBits` 48 行、窗口 DC 的
+  `GetPixel = 0x00FF00FF`）。
+* `wine explorer /desktop=gfx,320x200` **不是**绕过手段本身：它同样需要 X
+  server；有 X 时它能建出 320x200 的虚拟桌面（`xwininfo` 可见
+  `"gfx - Wine Desktop" 320x200`），桌面里/外的 exe 都能建真窗口。
+* 真正会"粘住"的是 **wineserver 会话**：同一前缀先在无显示下建了会话
+  （nodrv 桌面），后续带 DISPLAY 的进程也只会拿到 1400，直到该会话消失。
+  判据脚本用独立轻量前缀（自己的 wineserver 会话）规避；手工复跑时用
+  `WINEPREFIX=… wineserver -k` 或换前缀。
+
+### 4.3 判据脚本怎么接的
+
+`tests/gfx_test.py` 的 **[2c]**：起 Xvfb + 建独立轻量前缀
+（`make_win_prefix`：`drive_c` 软链到默认前缀、复制注册表），要求
+`hwnd≠0` 且 `screen_pix=16711935`（从**窗口 DC** 逐点读回的品红）。
+**[2]** 仍用无 DISPLAY 的默认前缀跑回退屏幕 DC 路径（`hwnd=0`），确保没有
+X 的环境也 PASS。两条都真跑，不互相顶替。
+
+## 4b. X11 协议层实测口径（v5.56 修正，别再踩）
 
 v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路径。证据见
 `gfx/REPORT.md`（纯 Python X11 客户端 + `strace -xx` 抓产物字节）。
@@ -137,19 +215,22 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 
 ## 5. 诚实边界（**没做到 / 没实测**）
 
-1. **win 端不是真窗口**。本机 wine-10.0 + 无窗口管理器上，`CreateWindowExW`
-   与 `CreateWindowExA` 恒返回 0、`GetLastError()=1400`；用 **mingw 编译的
-   C DLL** 走同一条路（`RegisterClassExW` + `STATIC` 类）**同样 1400** ——
-   所以不是 qlmc 的 ABI 问题。而 `GetDC(NULL)` + `StretchDIBits` +
-   `MemoryDC/GetDIBits` 通路有像素证据。真 Windows 上应当改成真窗口
-   （代码骨架在早期提交里，**未实测通过**，不算交付）。
-2. **win 端屏幕可见性未验证**：`GetPixel(screenDC, ...)` 在本环境恒返回
-   `CLR_INVALID`（0xFFFFFFFF），屏幕抓图也拍不到（无合成器）。
-   "像素进了设备（内存 DC）"是实测的，"用户肉眼能看见"**没有证据**。
-3. **win 端"无显示设备"的负向判据未复现**：`DISPLAY=""` 时 wine 仍报
-   `rc=0`（`GetDC(NULL)` 成功）—— 本机无法在不动 mount namespace 的前提下
-   真正把显示藏掉；具体走了哪条回退路径**没有定位**。这条判据在报告里
-   记 SKIP，不是 PASS。
+1. **win 端真窗口只在"有 X 会话"时成立**（v5.57）：无窗口管理器/无 X server
+   时 `CreateWindowExW` 仍返回 0 + `GetLastError()=1400`，此时后端回退屏幕
+   DC 路径（`gfx_win_hwnd()=0`）。有 X 时真窗口是 `WS_POPUP`（无边框）：
+   本环境无 WM，`WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 实测请求
+   64×48 得到客户区 111×14），所以标题栏/边框**没做**；真桌面上要标题栏
+   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。`gfx_pump` 仍
+   恒返回 0（没有消息循环，关闭语义未接）。
+2. **win 端屏幕可见性只到"窗口 DC 像素"级**：真窗口路径 `GetPixel(hwndDC,
+   4, 4)=0x00FF00FF` 是实测的（窗口已 Map/Show），但**没有做截图级验证**
+   （无 WM/合成器，`import` 也没接 X 抓图）；"用户肉眼能看见"仍无证据。
+   回退屏幕 DC 路径的 `GetPixel(screenDC)` 在本环境恒 `CLR_INVALID`。
+3. **win 端"无显示设备 → 明确失败"的负向判据仍未复现**：`DISPLAY=""` 时
+   `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（这条在 `gfx_test.py` 记 SKIP，不是
+   PASS）。不过 v5.57 有了更直接的原始证据：`CreateWindowExW` 本身返回
+   `0` + `GetLastError()=1400`（§4.1 A 组），以及禁用 `winex11.drv` 能复现
+   同一错误（§4.1 E2 组）。
 4. **elf 端标题未实现**：`gfx_elf_open` 的 `title` 参数本版**不生效**。
    X11 核心协议的 CreateWindow 没有名字字段；正确做法是建窗后发
    `ChangeProperty(WM_NAME)`，本版没接。窗口因此没有标题（Xvfb 下不影响像素）。
@@ -179,9 +260,18 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 ```bash
 python3 tests/gfx_test.py      # 全部判据，缺 Xvfb/wine 时 SKIP 不 FAIL
 python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不经过 qlmc）
+# win 真窗口对照探针（mingw C，不经过 qlmc/std）
+x86_64-w64-mingw32-gcc -O1 -o /tmp/win_probe.exe tests/gfx/win_probe.c -lgdi32 -luser32
+env -u DISPLAY wine /tmp/win_probe.exe             # 期望 hwnd=0 err=1400
+Xvfb :90 -screen 0 320x200x24 & DISPLAY=:90 wine /tmp/win_probe.exe  # 期望 hwnd≠0
 ```
 
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
+win 端（v5.57 起）：`[2]` 判回退屏幕 DC 路径，`[2c]` 判 Xvfb + 独立轻量
+前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）。**注意**：wine 的图形
+驱动绑定在 wineserver 会话上；手工复跑真窗口时若机器上已有"无显示会话"，
+先 `WINEPREFIX=<你的前缀> wineserver -k`（或用脚本的独立前缀），否则
+`CreateWindowExW` 仍会 1400（§4.2）。
 arm64 那一条（v5.56 块 4 起）：不再是 SKIP —— `[1b]` 判"能编"，`[5]/[5b]/
 [5c]/[5d]` 判"能跑 + 与 x86-64 逐字节相同 + 负向明确失败 + 协议编码相同"。

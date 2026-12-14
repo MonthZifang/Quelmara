@@ -1,4 +1,4 @@
-// std/gfx_win.qma —— **Win32 GDI 图形后端**（`--target win`，v5.55 AGFX）
+// std/gfx_win.qma —— **Win32 GDI 图形后端**（`--target win`，v5.57 AGFX）
 //
 // 本模块是 `std/gfx` 的注入式后端（与 `std/gfx_elf.qma` 对称）：把 6 个
 // 平台回调实现成 user32 + gdi32 调用，再由 `gfx_win_install()` 交给
@@ -13,34 +13,42 @@
 //
 // ## 用到的 Win32 面（最小可用集合）
 //
-//   user32: GetDC / ReleaseDC / GetSystemMetrics / GetClientRect（客户区探针）
-//   gdi32 : StretchDIBits / SetPixel / GetPixel / SetDIBitsToDevice
-//   kernel32: GetModuleHandleA / GetStdHandle / WriteFile
+//   user32: RegisterClassExW / CreateWindowExW / ShowWindow / UpdateWindow /
+//           DestroyWindow / GetDC / ReleaseDC / GetSystemMetrics / LoadCursorW
+//   gdi32 : StretchDIBits / SetPixel / GetPixel / CreateCompatibleDC /
+//           CreateCompatibleBitmap / SelectObject / GetDIBits
+//   kernel32: GetModuleHandleW / GetStdHandle / WriteFile / GetLastError
 //
-// ## 本版**不建 HWND**：画到屏幕设备上下文（`GetDC(NULL)`）上
+// ## 两条路径：真窗口（有显示会话）→ 失败才退回屏幕 DC（无显示会话）
 //
-// 这是本环境实测出来的唯一能出像素的路径，**不是**设计偏好。证据链
-// （全部是真实运行结果，见 gfx/REPORT.md §win）：
+// v5.55/v5.56 的结论"win 端不是真窗口"来自一个**环境前提**：当时本机
+// 没有 X server、`DISPLAY` 也没设。wine 在 **没有任何图形驱动** 的会话里
+// 走 `nodrv`（null driver），`CreateWindowExW/A` 恒返回 0、`GetLastError()`
+// =1400。这不是 qlmc 的 ABI/结构体问题（mingw C 探针同样 1400），也不是
+// wine 完全不能建窗 —— **v5.57 实测：只要有 X server（Xvfb 即可）且
+// wine 会话是在有 `DISPLAY` 时创建的，同一个 C 探针和 qma 产物都能建出
+// 真窗口**（`hwnd != 0`、`GetDC(hwnd)` 可用、`StretchDIBits` 返回 48 行、
+// `GetPixel(hwndDC, 4, 4) = 0x00FF00FF`）。证据与实验矩阵见
+// `GFX-WIN-REPORT.md` 与 `docs/13-gfx.md` §4/§5。
 //
-//   1. 自研 `RegisterClassW` 能返回类原子（如 49196）；
-//   2. 同一进程里 `CreateWindowExW/A` **恒返回 0，`GetLastError()=1400`**
-//      （无效窗口句柄），换 `STATIC`/`BUTTON` 内置类同样 1400；
-//   3. 用 **mingw 编译的 C DLL** 走同一条路（`RegisterClassExW` +
-//      `CreateWindowExW` + `STATIC` 类）**同样 1400** —— 所以不是 qlmc 的
-//      ABI/结构体问题；
-//   4. 同进程里 `GetDC(NULL)` + `SetPixel` + `GetPixel` **成功且颜色正确**
-//      （setpix 返回 `0xFF00FF`，读回 `0xFF00FF`），`StretchDIBits` 到屏幕
-//      DC 返回行数 2 且读回像素正确 —— 说明 gdi32/ddraw 通路是通的，坏的
-//      只是 **wine 的窗口创建通路**（本机 wine-10.0 + 无窗口管理器）。
+// 于是 `_bk_open` 的选路是：
+//   1. **优先真窗口**：`RegisterClassExW`（自研类 `QuelmaraGfx` + 自己的
+//      `WNDPROC`，UTF-16 类名/标题）→ `CreateWindowExW`（`WS_POPUP |
+//      WS_VISIBLE`，客户区严格 w×h）→ `GetDC(hwnd)`，HWND 存 static_word(58)；
+//   2. **失败才退回**：`GetDC(NULL)` 屏幕 DC + 左上角 (8,8) 的客户区矩形，
+//      与 v5.55 的旧路径逐字节相同（无显示环境下唯一能出像素的路径）。
 //
-// 所以本后端把"窗口"落成**屏幕上的客户区矩形**（左上角 (0,0)，尺寸 w×h）：
-// 绘图仍然经过 `std/gfx` 的 CPU 缓冲（与 elf 端逐字节一致），`present` 用
-// `StretchDIBits` 贴到屏幕 DC，`readback` 用 `GetDIBits` 从屏幕 DC 读回
-// —— **仍是"设备侧像素"判据**，只是没有标题栏与窗口边界。
+// 两条路径共用同一份 `present`/`readback`：`present` 把 CPU 缓冲压成紧凑
+// 32bpp DIB 后用 `StretchDIBits` 贴到 `GW_DC`（窗口客户区或屏幕），同一块
+// 位图也贴到内存 DC 供 `GetDIBits` 做**设备侧像素证据**。
 //
-// 诚实边界（docs/13-gfx.md 同步登记）：真 Windows 上应当改成真窗口
-// （`RegisterClassEx` + `CreateWindowEx`），代码路径已写好（见文件末
-// `gfx_win_open_window`，本环境**未实测通过**），不能当作已验证。
+// 诚实边界（docs/13-gfx.md 同步登记）：
+//   * 窗口是 `WS_POPUP`（无边框），因为本环境无窗口管理器时
+//     `WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 探针实测：请求
+//     64×48 得到客户区 111×14）；真桌面上若要标题栏应换成 overlapped +
+//     `AdjustWindowRectEx` + `SetWindowPos`，本版没做。
+//   * `gfx_pump` 仍恒返回 0（没有消息循环；关闭语义未接）。
+//   * 无显示会话下仍是屏幕 DC 路径（`gfx_win_hwnd()` 返回 0）。
 //
 // ## 字符集真相（**实测结论，别再改回去**）
 //
@@ -52,17 +60,30 @@
 // `cbSize` 校验 + ANSI 转换都要求真 ANSI 串表）。
 //
 // 于是本模块的**选路**是：
-//   * 窗口**类名**：用 `WNDCLASSW` + UTF-16 字面量（`gfx_win_utf16` 把
-//     ASCII 逐字符扩成 2 字节，纯 int 运算，不需要任何转码库）；
+//   * 窗口**类名**：用 `WNDCLASSEXW` + UTF-16 字面量（`_utf16` 把 ASCII
+//     逐字符扩成 2 字节，纯 int 运算，不需要任何转码库）；
 //   * 窗口**标题**：同样走 UTF-16（`CreateWindowExW`）；
 //   * 其余消息/DC 函数用 `*A` 或中性名（`GetClientRect` 等与字符集无关）。
+//
+// ## 结构体/内存原语的两个坑（**v5.57 实测，别再踩**）
+//
+//   1. `mem_store64(p, w, v)` 的第二参数是**8 字节字索引**，不是字节偏移：
+//      写 `WNDCLASSEXW.hInstance`（偏移 24）必须写 `mem_store64(wc + 24, 0,
+//      inst)`；写成 `mem_store64(wc, 24, inst)` 会落到 `wc + 192`（把相邻
+//      堆块写穿，实测表现为"类注册成功但 `CreateWindowExW` 返回 1411 / 类
+//      不存在"）。本文件统一走 `_put64(p, off, v)` 包装，别直接写。
+//   2. `WNDPROC` 形参是 4 个整数（`HWND, UINT, WPARAM, LPARAM`），qlmc 的
+//      `@ffi` 整数 ABI 与 Win64 同构，**裸函数名作为实参传进去是代码地址**
+//      （`_put64(wc, 8, _gfx_wndproc)`，与 `std/gfx` 的 6 个回调同路）；
+//      v5.57 实测 `CreateWindowExW` 期间 `WM_NCCREATE/WM_CREATE` 回调不崩。
 //
 // ## 像素语义与 elf 端逐字节一致
 //
 // 全部绘图由 `std/gfx` 写 CPU 缓冲，本模块只做两份"搬运"：
 //   * present：`StretchDIBits`（BITMAPINFO 32bpp，biHeight 为**负** = 自顶向下）
-//   * readback：`GetPixel` 逐点调（DIB 回读需要精确的 header 尺寸，
-//     GetPixel 慢但**服务端语义**没有歧义 —— 我们是小窗口的冒烟判据）
+//   * readback：`GetDIBits` 从 present 时同步绘制的内存 DC 位图读回
+//     （屏幕/窗口 DC 的 `GetDIBits` 在 wine 上不可用；`GetPixel` 对
+//     窗口 DC 可用，见 `gfx_win_get_pixel`）
 //
 // 缓冲布局见 `std/gfx.qma` 文件头：像素值 = 0x00BBGGRR（小端字节序
 // `[B][G][R][X]`），与 GDI 的 32bpp BI_RGB DIB 完全一致。
@@ -78,6 +99,34 @@ fn _ReleaseDC(hwnd: int, dc: int) -> int
 
 @ffi("user32.dll", "GetSystemMetrics")
 fn _GetSystemMetrics(idx: int) -> int
+
+// ---- user32：真窗口 ----
+
+@ffi("kernel32.dll", "GetModuleHandleW")
+fn _GetModuleHandleW(name: int) -> int
+
+@ffi("user32.dll", "RegisterClassExW")
+fn _RegisterClassExW(p: int) -> int
+
+@ffi("user32.dll", "CreateWindowExW")
+fn _CreateWindowExW(ex_style: int, cls: int, title: int, style: int,
+                    x: int, y: int, w: int, h: int,
+                    parent: int, menu: int, inst: int, param: int) -> int
+
+@ffi("user32.dll", "ShowWindow")
+fn _ShowWindow(hwnd: int, cmd: int) -> int
+
+@ffi("user32.dll", "UpdateWindow")
+fn _UpdateWindow(hwnd: int) -> int
+
+@ffi("user32.dll", "DestroyWindow")
+fn _DestroyWindow(hwnd: int) -> int
+
+@ffi("user32.dll", "LoadCursorW")
+fn _LoadCursorW(inst: int, name: int) -> int
+
+@ffi("user32.dll", "DefWindowProcW")
+fn _DefWindowProcW(hwnd: int, msg: int, wp: int, lp: int) -> int
 
 // ---- gdi32 ----
 
@@ -115,6 +164,9 @@ fn _GetStdHandle(which: int) -> int
 
 @ffi("kernel32.dll", "WriteFile")
 fn _WriteFile(h: int, buf: int, n: int, got: int, ov: int) -> int
+
+@ffi("kernel32.dll", "GetLastError")
+fn _GetLastError() -> int
 
 // ---- 静态字槽（与 elf 后端错开：elf 用 47..56）----
 const GW_DC = 57
@@ -155,12 +207,108 @@ fn _hwnd() -> int {
     return mem_load64(static_word(GW_HWND), 0)
 }
 
-/// `open(w, h, title)`：拿屏幕 DC 并把窗口标题打出来。
+// ---- 真窗口常量 ----
+
+const WS_POPUP = 0x80000000
+const WS_VISIBLE = 0x10000000
+const SW_SHOW = 5
+const IDC_ARROW = 32512
+// sizeof(WNDCLASSEXW)：cbSize(4) + style(4) + lpfnWndProc(8) + cbClsExtra(4)
+// + cbWndExtra(4) + hInstance(8) + hIcon(8) + hCursor(8) + hbrBackground(8)
+// + lpszMenuName(8) + lpszClassName(8) + hIconSm(8) = 80（x86-64）。
+const WNDCLASSEXW_SIZE = 80
+const CS_HREDRAW = 2
+const CS_VREDRAW = 1
+
+/// 写一个 8 字节字到 `p + off`。
+///
+/// **必须**用它而不是 `mem_store64(p, off, v)`：后者的第二参数是**字索引**，
+/// 写结构体字段会落到 `p + off*8`（实测把 WNDCLASSEXW 写穿，类注册成功但
+/// `CreateWindowExW` 报 1411）。`mem_load64(p + off, 0)` 同理。
+fn _put64(p: int, off: int, v: int) {
+    mem_store64(p + off, 0, v)
+}
+
+/// ASCII `str` → UTF-16（2 字节/字符，NUL 结尾）堆块，返回指针。
+fn _utf16(s: str) -> int {
+    let n = len(s)
+    return _utf16_at(str_ptr(s), n)
+}
+
+/// `_utf16` 的指针版：`p` 是 `str` 数据指针，`n` 是字节长度。
+fn _utf16_at(p: int, n: int) -> int {
+    let q = mem_alloc(n * 2 + 2)
+    mem_zero(q, n * 2 + 2)
+    let mut i = 0
+    while i < n {
+        mem_store8(q + i * 2, 0, mem_load8(p + i, 0))
+        i = i + 1
+    }
+    return q
+}
+
+/// 自研窗口类的 `WNDPROC`（4 个整数形参，与 qlmc 的 Win64 整数 ABI 同构）。
+///
+/// 只做默认处理：本版不跑消息循环，`CreateWindowExW` 期间的
+/// `WM_NCCREATE/WM_CREATE` 回调已实测不崩（GFX-WIN-REPORT.md §3）。
+fn _gfx_wndproc(hwnd: int, msg: int, wp: int, lp: int) -> int {
+    return _DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// 尝试建真窗口；成功把 HWND/DC/视口偏移写进槽位并返回 1，失败返回 0。
+///
+/// 类名用固定的 `QuelmaraGfx`（每进程注册一次；重复注册会拿到 1410
+/// `ERROR_CLASS_ALREADY_EXISTS`，忽略即可）。窗口样式是
+/// `WS_POPUP | WS_VISIBLE`：客户区严格等于请求的 w×h（本环境无窗口管理器，
+/// `WS_OVERLAPPEDWINDOW` 的装饰计算不正常 —— C 探针实测请求 64×48 得到
+/// 客户区 111×14）。
+fn _try_real_window(w: int, h: int, title: int) -> int {
+    let inst = _GetModuleHandleW(0)
+    if inst == 0 {
+        return 0
+    }
+    let cls16 = _utf16("QuelmaraGfx")
+    let tlen = gfx_str_len_at(title)
+    let title16 = _utf16_at(title, tlen)
+    let wc = mem_alloc(WNDCLASSEXW_SIZE)
+    mem_zero(wc, WNDCLASSEXW_SIZE)
+    _w32(wc, 0, WNDCLASSEXW_SIZE)          // cbSize
+    _w32(wc, 4, CS_HREDRAW | CS_VREDRAW)   // style
+    _put64(wc, 8, _gfx_wndproc)            // lpfnWndProc（裸函数名 = 代码地址）
+    _put64(wc, 24, inst)                   // hInstance
+    _put64(wc, 40, _LoadCursorW(0, IDC_ARROW))  // hCursor
+    _put64(wc, 64, cls16)                  // lpszClassName
+    let _atom = _RegisterClassExW(wc)      // 1410 = 已注册，忽略
+    let hwnd = _CreateWindowExW(0, cls16, title16,
+                                WS_POPUP | WS_VISIBLE,
+                                8, 8, w, h, 0, 0, inst, 0)
+    if hwnd == 0 {
+        return 0
+    }
+    let _shown = _ShowWindow(hwnd, SW_SHOW)
+    let _updated = _UpdateWindow(hwnd)
+    let dc = _GetDC(hwnd)
+    if dc == 0 {
+        let _d = _DestroyWindow(hwnd)
+        return 0
+    }
+    _put64(static_word(GW_HWND), 0, hwnd)
+    _put64(static_word(GW_DC), 0, dc)
+    _put64(static_word(GW_VIEWX), 0, 0)
+    _put64(static_word(GW_VIEWY), 0, 0)
+    return 1
+}
+
+/// `open(w, h, title)`：优先建真窗口；没有显示驱动时退回屏幕 DC。
 ///
 /// `title` 是 `str` 的数据指针（注入 ABI，见 `std/gfx` 的 `gfx_str_len_at`）。
 /// 失败返回负值：
 ///   `-1` `GetSystemMetrics` 拿不到屏幕尺寸（**没有显示设备**）
 ///   `-4` `GetDC(NULL)` 失败
+///
+/// **真窗口失败不算 open 失败**：wine 在无显示会话里 `CreateWindowExW`
+/// 返回 0（`GetLastError()=1400`），此时退回 v5.55 的屏幕 DC 路径，
+/// `gfx_win_hwnd()` 返回 0。
 fn _bk_open(w: int, h: int, title: int) -> int {
     let sw = _GetSystemMetrics(SM_CXSCREEN)
     let sh = _GetSystemMetrics(SM_CYSCREEN)
@@ -174,18 +322,21 @@ fn _bk_open(w: int, h: int, title: int) -> int {
     }
     mem_store64(static_word(GW_SCRW), 0, w)
     mem_store64(static_word(GW_SCRH), 0, h)
-    // 客户区放置点：左上角留 (8,8) 边距，并把整幅图缩到屏幕能容纳的尺寸，
-    // 这样 w×h 这样的参数（如 64×48）永远落在可见区里 —— 真窗口管理器下
-    // 这是"窗口出现在桌面上"，本环境（无 WM）下是"贴在屏幕左上角"。
-    mem_store64(static_word(GW_VIEWX), 0, 8)
-    mem_store64(static_word(GW_VIEWY), 0, 8)
-    let dc = _GetDC(0)
-    if dc == 0 {
-        _set_err(0 - 4)
-        return 0 - 4
+    let made = _try_real_window(w, h, title)
+    if made == 0 {
+        // 回退：屏幕 DC + 左上角 (8,8) 的客户区矩形（v5.55 旧路径）。
+        _put64(static_word(GW_VIEWX), 0, 8)
+        _put64(static_word(GW_VIEWY), 0, 8)
+        let dc0 = _GetDC(0)
+        if dc0 == 0 {
+            _set_err(0 - 4)
+            return 0 - 4
+        }
+        _put64(static_word(GW_DC), 0, dc0)
     }
-    mem_store64(static_word(GW_DC), 0, dc)
-    // 内存 DC + 兼容位图（回读用；失败不影响屏幕路径，只是没有设备像素证据）
+    // 内存 DC + 兼容位图（回读用；失败不影响绘制，只是没有设备像素证据）。
+    // 窗口路径用窗口 DC 建兼容位图，屏幕路径用屏幕 DC。
+    let dc = mem_load64(static_word(GW_DC), 0)
     let memdc = _CreateCompatibleDC(dc)
     if memdc != 0 {
         let bmp = _CreateCompatibleBitmap(dc, w, h)
@@ -263,7 +414,8 @@ fn _bk_present(win: int) -> int {
     return 0
 }
 
-/// 客户区在屏幕上的左上角（`StretchDIBits` 的目标坐标）。
+/// `StretchDIBits` 的目标原点：真窗口路径 = 客户区 (0,0)；
+/// 回退屏幕 DC 路径 = 屏幕上的 (8,8)。
 pub fn gfx_win_view_x() -> int {
     return mem_load64(static_word(GW_VIEWX), 0)
 }
@@ -273,7 +425,12 @@ pub fn gfx_win_view_y() -> int {
     return mem_load64(static_word(GW_VIEWY), 0)
 }
 
-/// `pump(win)`：本版画在屏幕 DC 上，没有消息循环 → 恒返回 0。
+/// 本进程最近建出的真窗口句柄；0 = 走的回退屏幕 DC 路径（无显示会话）。
+pub fn gfx_win_hwnd() -> int {
+    return _hwnd()
+}
+
+/// `pump(win)`：本版没有消息循环 → 恒返回 0（真窗口的关闭语义未接）。
 fn _bk_pump(win: int) -> int {
     return 0
 }
@@ -314,11 +471,12 @@ fn _bk_readback(win: int) -> int {
     return 0
 }
 
-/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从屏幕 DC 读回
+/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从 `GW_DC` 读回
 /// (0,0)..(w,h) 并算 FNV-1a（口径与 `gfx_checksum*` 相同，只覆 R/G/B）。
 ///
 /// 返回 -1 = 任一像素读不出来（`GetPixel` 返回 `0xFFFFFFFF` = `CLR_INVALID`）。
-/// **这是 win 端"像素真的画上去了"的唯一判据**，不能用 CPU 缓冲顶替。
+/// 真窗口 DC 上 `GetPixel` 实测可用（`0x00FF00FF`）；屏幕 DC 上本环境恒
+/// `CLR_INVALID`。判据优先用 `gfx_win_readback_dib`（内存 DC 的 `GetDIBits`）。
 pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc == 0 {
@@ -348,11 +506,19 @@ pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
     return hv
 }
 
-/// `close(win)`：释放屏幕 DC。
+/// `close(win)`：释放 DC；真窗口路径还要 `DestroyWindow`。
 fn _bk_close(win: int) -> int {
+    let hwnd = mem_load64(static_word(GW_HWND), 0)
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc != 0 {
-        let _r = _ReleaseDC(0, dc)
+        if hwnd != 0 {
+            let _r = _ReleaseDC(hwnd, dc)
+        } else {
+            let _r = _ReleaseDC(0, dc)
+        }
+    }
+    if hwnd != 0 {
+        let _d = _DestroyWindow(hwnd)
     }
     mem_store64(static_word(GW_DC), 0, 0)
     mem_store64(static_word(GW_HWND), 0, 0)
@@ -480,12 +646,9 @@ pub fn gfx_win_screen_h() -> int {
     return _GetSystemMetrics(SM_CYSCREEN)
 }
 
-/// **客户区**尺寸：本后端的"窗口"就是屏幕左上角 w×h 的矩形，
-/// 所以客户区 = `GetDC(NULL)` 的可见区与请求尺寸的交集。返回 -1 表示没有 DC。
-///
-/// 注意这里不用 `GetClientRect`：本版没有 HWND（见文件头），客户区语义由
-/// 屏幕尺寸与请求尺寸共同决定 —— 申请超出屏幕会**在 open 时被拒**（-8），
-/// 所以能到这一步就说明客户区就等于请求尺寸。
+/// **客户区**尺寸。真窗口路径下窗口是 `WS_POPUP | WS_VISIBLE`，客户区严格
+/// 等于请求的 w×h（C/qma 探针实测 `GetClientRect = 64×48`）；回退屏幕 DC
+/// 路径下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
 pub fn gfx_win_client_w() -> int {
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc == 0 {
@@ -517,7 +680,8 @@ pub fn gfx_win_set_pixel(x: int, y: int, color: int) -> int {
     return 0
 }
 
-/// 读屏幕 DC 里的一个像素（`GetPixel`）；不可用返回 -1（见 `_bk_readback`）。
+/// 读 `GW_DC` 里的一个像素（`GetPixel`）：真窗口路径是**客户区坐标**，
+/// 回退路径是屏幕坐标（要加 `gfx_win_view_x/y`）。不可用返回 -1。
 pub fn gfx_win_get_pixel(x: int, y: int) -> int {
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc == 0 {
@@ -615,10 +779,11 @@ pub fn gfx_win_bk_close(win: int) -> int {
     return _bk_close(win)
 }
 
-/// 一步到位：拿屏幕 DC + 开客户区，返回 `std/gfx` 句柄或负错误码。
+/// 一步到位：优先建真窗口（失败退回屏幕 DC），返回 `std/gfx` 句柄或负错误码。
 ///
 /// 失败时返回负值（**不会**假装开了窗口）：`-1` 没有显示设备、
-/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`。
+/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`；
+/// 真窗口是否建出来看 `gfx_win_hwnd()`（0 = 回退到屏幕 DC 路径）。
 pub fn gfx_win_open(w: int, h: int, title: str) -> int {
     gfx_win_install()
     let win = gfx_open(w, h, title)
