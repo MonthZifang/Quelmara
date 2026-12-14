@@ -137,8 +137,8 @@ f64 搬运、`x86 寄存器编号 63 不在 A64 映射表` 等），没有一个
 ### 2.3 块 1/2 既有 A64 门禁不回归
 
 ```
-$ python3 tests/a64_hello_test.py --qlmc /tmp/b3/qlmc_new2   → 12 项 PASS FAIL=0
-$ python3 tests/a64_fib_test.py   --qlmc /tmp/b3/qlmc_new2   → 28 项 PASS FAIL=0
+$ python3 tests/a64_hello_test.py --qlmc /tmp/b3/qlmc_new2   → 12 项 PASS 失败 0 项
+$ python3 tests/a64_fib_test.py   --qlmc /tmp/b3/qlmc_new2   → 28 项 PASS 失败 0 项
 ```
 
 （两条都含 `tests/a64_emu.py` 独立解码器在 3 个固定 bias 下的执行层，

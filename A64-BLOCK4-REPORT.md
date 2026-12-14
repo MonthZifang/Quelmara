@@ -149,12 +149,12 @@ $ GFX_QLMC=/tmp/b4/qlmc_merge python3 tests/gfx_test.py   # 合并 master 后的
 | 脚本 | 结果 |
 |---|---|
 | `tests/a64_arch_test.py` | **11 项 PASS / 0 FAIL**（`--self-test` 10/10） |
-| `tests/a64_fn_prologue_test.py` | 5 项 PASS FAIL=0 SKIP=0 |
-| `tests/a64_elf_container_test.py` | 7 项 PASS FAIL=0 |
-| `tests/a64_hello_test.py` | 12 项 PASS FAIL=0 SKIP=0 |
-| `tests/a64_iface_test.py` | 7 项 PASS FAIL=0 |
-| `tests/a64_fib_test.py` | 28 项 PASS FAIL=0 SKIP=0 |
-| `tests/a64_frame_slot_test.py` | 12 项 PASS FAIL=0 SKIP=0 |
+| `tests/a64_fn_prologue_test.py` | 5 项 PASS 失败 0 项 SKIP 0 项 |
+| `tests/a64_elf_container_test.py` | 7 项 PASS 失败 0 项 |
+| `tests/a64_hello_test.py` | 12 项 PASS 失败 0 项 SKIP 0 项 |
+| `tests/a64_iface_test.py` | 7 项 PASS 失败 0 项 |
+| `tests/a64_fib_test.py` | 28 项 PASS 失败 0 项 SKIP 0 项 |
+| `tests/a64_frame_slot_test.py` | 12 项 PASS 失败 0 项 SKIP 0 项 |
 | `tests/a64_mem_test.py`（**master 块 3 的 41 项运行时对拍**） | 41 项 PASS / 0 FAIL / 0 SKIP |
 | `tools/dev/check_frame_slots.py --from <irdump>` | **PASS**（`_emit_ir` 244/416、`parse` 342/416） |
 

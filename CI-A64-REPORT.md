@@ -56,7 +56,7 @@ exec 它，不认 PE）。脚本的处理顺序：
 | 命令超时 | FAIL（备注 TIMEOUT） |
 | 命令退出码 ≠ 0 | FAIL（备注 rc=N） |
 | 工具自报子项 FAIL>0 但退出码 0 | **FAIL**（不被工具退出码静默吃掉；与 gate_all 同兜底） |
-| 子项 PASS=0 且 SKIP>0 | SKIP（整项什么都没验成） |
+| 子项 通过 0 项 且 SKIP>0 | SKIP（整项什么都没验成） |
 | 其余 | PASS |
 
 **"缺工具"是本脚本唯一会记 SKIP 的来源，且只在缺**该门禁主判据必需**的工具时**：
@@ -100,25 +100,25 @@ display   = :90（脚本自起 Xvfb，pid 1311769）
 workdir   = /tmp/ci/final（日志 /tmp/ci/final/logs）
 
 [1/5] a64_mem  A64 运行库接线（qemu-aarch64 对拍） …
-        PASS PASS=41 FAIL=0 SKIP=0  退出码=0 耗时=1.67s 日志=/tmp/ci/final/logs/a64_mem.log
+        PASS 通过 41 项 失败 0 项 SKIP 0 项  退出码=0 耗时=1.67s 日志=/tmp/ci/final/logs/a64_mem.log
 [2/5] a64_arch  A64 指令/arch 轴（含门禁自测） …
-        PASS PASS=21 FAIL=0  退出码=0 耗时=1.60s 日志=/tmp/ci/final/logs/a64_arch.log
+        PASS 通过 21 项 失败 0 项  退出码=0 耗时=1.60s 日志=/tmp/ci/final/logs/a64_arch.log
 [3/5] a64_prologue  A64 序言/尾声（逐字 + objdump + GNU as） …
-        PASS PASS=5 FAIL=0 SKIP=0  退出码=0 耗时=0.21s 日志=/tmp/ci/final/logs/a64_prologue.log
+        PASS 通过 5 项 失败 0 项 SKIP 0 项  退出码=0 耗时=0.21s 日志=/tmp/ci/final/logs/a64_prologue.log
 [4/5] gfx  三端图形接口（wine + Xvfb + qemu-aarch64） …
-        PASS PASS=11 FAIL=0 SKIP=1  退出码=0 耗时=2.49s 日志=/tmp/ci/final/logs/gfx.log
+        PASS 通过 11 项 失败 0 项 SKIP 1 项  退出码=0 耗时=2.49s 日志=/tmp/ci/final/logs/gfx.log
 [5/5] ucore_parity  统一核心两侧对拍（stage-0 native vs qlmc ELF） …
-        PASS PASS=10 FAIL=0  退出码=0 耗时=5.86s 日志=/tmp/ci/final/logs/ucore_parity.log
+        PASS 通过 10 项 失败 0 项  退出码=0 耗时=5.86s 日志=/tmp/ci/final/logs/ucore_parity.log
 
 == 汇总：5 PASS / 0 FAIL / 0 SKIP ==（总耗时 11.90s）
-  PASS a64_mem       PASS=41 FAIL=0 SKIP=0         1.67s  退出码=0
-  PASS a64_arch      PASS=21 FAIL=0                1.60s  退出码=0
-  PASS a64_prologue  PASS=5 FAIL=0 SKIP=0          0.21s  退出码=0
-  PASS gfx           PASS=11 FAIL=0 SKIP=1         2.49s  退出码=0
-  PASS ucore_parity  PASS=10 FAIL=0                5.86s  退出码=0
+  PASS a64_mem       通过 41 项 失败 0 项 SKIP 0 项         1.67s  退出码=0
+  PASS a64_arch      通过 21 项 失败 0 项                1.60s  退出码=0
+  PASS a64_prologue  通过 5 项 失败 0 项 SKIP 0 项          0.21s  退出码=0
+  PASS gfx           通过 11 项 失败 0 项 SKIP 1 项         2.49s  退出码=0
+  PASS ucore_parity  通过 10 项 失败 0 项                5.86s  退出码=0
 ```
 
-`a64_arch` 的 `PASS=21` = `--self-test` 10 + 真编译器 11（两段都过）。
+`a64_arch` 的 `通过 21 项` = `--self-test` 10 + 真编译器 11（两段都过）。
 
 ### 4.2 逐项原始证据（脚本日志摘录）
 
@@ -129,7 +129,7 @@ workdir   = /tmp/ci/final（日志 /tmp/ci/final/logs）
 == 负控：未接线的 RT 必须编译期点名 ==
   [PASS] 负控: spawn 在 A64 上编译期拒绝 —— rc=2 产物存在=False stderr=['qlmc: --target arm64 尚未实现运行库例程 RT_32（CALLRT 的 imm）']
 ----------------------------------------------------
-PASS=41 FAIL=0 SKIP=0
+通过 41 项 失败 0 项 SKIP 0 项
 ```
 
 `logs/gfx.log`（11 通过 / 0 失败 / 1 跳过；跳过的 [2b] 是已登记的环境限制）：
@@ -179,7 +179,7 @@ PASS：0 个失败；产物目录 /tmp/ci/final/ucore
 [PASS] 3  objdump 反汇编 —— objdump 16/16 助记符+操作数一致
 [PASS] 4  GNU as 交叉验证 —— GNU as 汇编结果逐字节相同
 [PASS] 5  --elf 容器（183/ET_DYN/0x4000） —— …代码从 0x78 起逐字节相同
-PASS=5 FAIL=0 SKIP=0
+通过 5 项 失败 0 项 SKIP 0 项
 ```
 
 ### 4.3 CI 等价链路：源码 stage-0 自举出的 qlmc 再跑一遍
@@ -196,11 +196,11 @@ real 8m07.652s   exit=0
 md5 d80536a16611e4caffe3565660dc6b0d  /tmp/ci/qlmc_stage0.exe
 
 $ bash tools/dev/run_a64_gates.sh --qlmc /tmp/ci/qlmc_stage0.exe --workdir /tmp/ci/ci-sim
-        PASS PASS=41 FAIL=0 SKIP=0   (a64_mem)
-        PASS PASS=21 FAIL=0          (a64_arch)
-        PASS PASS=5 FAIL=0 SKIP=0    (a64_prologue)
-        PASS PASS=11 FAIL=0 SKIP=1   (gfx)
-        PASS PASS=10 FAIL=0          (ucore_parity)
+        PASS 通过 41 项 失败 0 项 SKIP 0 项   (a64_mem)
+        PASS 通过 21 项 失败 0 项          (a64_arch)
+        PASS 通过 5 项 失败 0 项 SKIP 0 项    (a64_prologue)
+        PASS 通过 11 项 失败 0 项 SKIP 1 项   (gfx)
+        PASS 通过 10 项 失败 0 项          (ucore_parity)
 == 汇总：5 PASS / 0 FAIL / 0 SKIP ==（总耗时 12.42s）
 ```
 
@@ -213,14 +213,14 @@ $ bash tools/dev/run_a64_gates.sh --qlmc /tmp/ci/qlmc_stage0.exe --workdir /tmp/
 
 ```text
 # 缺 qemu-aarch64
-[1/2] a64_mem …  SKIP PASS=17 FAIL=0 SKIP=8  退出码=0
+[1/2] a64_mem …  SKIP 通过 17 项 失败 0 项 SKIP 8 项  退出码=0
       备注：缺 qemu-aarch64：8 个夹具的 qemu 对拍层跳过（只验编译 + A64 容器层）
-[2/2] gfx     …  SKIP PASS=6 FAIL=0 SKIP=3   退出码=0
+[2/2] gfx     …  SKIP 通过 6 项 失败 0 项 SKIP 3 项   退出码=0
       备注：缺 qemu-aarch64：arm64 执行判据（[1b]/[5] 各层）无法验证；x86 elf 部分已跑
 == 汇总：0 PASS / 0 FAIL / 2 SKIP ==（退出码 0）
 
 # 缺 Xvfb
-[1/1] gfx     …  SKIP PASS=3 FAIL=0 SKIP=3   退出码=0
+[1/1] gfx     …  SKIP 通过 3 项 失败 0 项 SKIP 3 项   退出码=0
       备注：缺 Xvfb：elf/arm64 建窗、像素证据（[3]/[4]/[5]）无法验证
 == 汇总：0 PASS / 0 FAIL / 1 SKIP ==（退出码 0）
 
@@ -237,15 +237,15 @@ $ bash tools/dev/run_a64_gates.sh --only a64_arch --qlmc /bin/true --workdir /tm
         --- 日志尾部（20 行）：…/a64_arch.log ---
         |   [FAIL] 1  --target arm64（H 档）产出 AArch64 ELF —— rc=0 但没有产物
         |   …
-        | PASS=0 FAIL=11
-        FAIL PASS=10 FAIL=11  退出码=1 耗时=0.67s
+        | 通过 0 项 失败 11 项
+        FAIL 通过 10 项 失败 11 项  退出码=1 耗时=0.67s
 == 汇总：0 PASS / 1 FAIL / 0 SKIP ==
 FAIL 项：a64_arch
 # 脚本退出码 = 1
 ```
 
 另外验证了两种可移植形态：`--qlmc` 指向 **ELF** 编译器时（无需 wine）
-4 项全绿（a64_mem 0.32 s、parity 10/10）；`--summary-out` 与
+4 项通过（a64_mem 0.32 s、parity 10/10）；`--summary-out` 与
 `$GITHUB_STEP_SUMMARY` 都能产出摘要（后者是 Markdown 表格）。
 
 ## 5. CI 接线
