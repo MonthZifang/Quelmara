@@ -1,0 +1,60 @@
+// a64_memmove.qma —— A64 块 3：mem_move（RT_MEMMOVE）最小夹具
+//
+// `mem_move(dst, src, n)` 的契约是**反向批量拷贝**（02-language.md），用于
+// `dst > src` 且区间重叠的场景（vec 插入后移）。x86 `_gen_memmove` 的实现
+// 是**无条件反向**，A64 必须逐字节同形 —— 所以本夹具两种方向都压：
+//   * dst > src 且重叠（反向拷贝正确）
+//   * dst < src 且重叠（两个后端都按"反向"执行，结果必须一致）
+//   * n 不是 8 的倍数 / n < 8（x86 的字节尾部路径）
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）stdout / rc
+// 逐字节相同。
+fn main() {
+    // 1) 后移：p[3..8] = p[0..5]，dst > src
+    let p = mem_alloc(64)
+    let mut i = 0
+    while i < 12 {
+        mem_store8(p, i, 10 + i)
+        i = i + 1
+    }
+    mem_move(mem_ptr(p, 3), mem_ptr(p, 0), 5)
+    i = 0
+    while i < 12 {
+        print(mem_load8(p, i))
+        i = i + 1
+    }
+
+    // 2) 前移：q[0..5] = q[3..8]，dst < src 且重叠
+    let q = mem_alloc(64)
+    i = 0
+    while i < 12 {
+        mem_store8(q, i, 20 + i)
+        i = i + 1
+    }
+    mem_move(mem_ptr(q, 0), mem_ptr(q, 3), 5)
+    i = 0
+    while i < 12 {
+        print(mem_load8(q, i))
+        i = i + 1
+    }
+
+    // 3) n = 3（< 8）纯字节路径，后移 1
+    let r = mem_alloc(16)
+    mem_store8(r, 0, 65)
+    mem_store8(r, 1, 66)
+    mem_store8(r, 2, 67)
+    mem_store8(r, 3, 68)
+    mem_move(mem_ptr(r, 1), mem_ptr(r, 0), 3)
+    i = 0
+    while i < 5 {
+        print(mem_load8(r, i))
+        i = i + 1
+    }
+
+    // 4) n = 0 是 no-op
+    let s = mem_alloc(16)
+    mem_store8(s, 0, 99)
+    mem_move(mem_ptr(s, 4), mem_ptr(s, 0), 0)
+    print(mem_load8(s, 0))
+    print(mem_load8(s, 4))
+}

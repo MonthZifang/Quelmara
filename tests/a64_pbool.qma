@@ -1,0 +1,34 @@
+// a64_pbool.qma —— A64 块 3：print(bool)（RT_PBOOL）最小夹具
+//
+// `print(bool)` 在 A64 上原来显式拒绝（`_emit_ir_a64_print` 只放行 int/str），
+// 本夹具把两块拼起来：
+//   * 比较产生 bool -> OP_PRINT imm=TY_BOOL -> `bl __print_bool`
+//   * `__print_bool` 自己 `bl __print_str`，打 `true` / `false` 各带换行
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）stdout / rc
+// 逐字节相同。
+fn main() {
+    let a = 1
+    let b = 2
+
+    print(a < b)
+    print(a > b)
+    print(a == b)
+    print(a != b)
+
+    // bool 常量
+    print(true)
+    print(false)
+
+    // 逻辑运算结果（仍是 bool）
+    print(!(a == b))
+    print((a < b) && (b > a))
+    print((a > b) || (b > a))
+
+    // 存进变量再打印（bool 变量走帧槽/寄存器两种落点）
+    let t = a < b
+    let f = a > b
+    print(t)
+    print(f)
+    print(!t)
+}

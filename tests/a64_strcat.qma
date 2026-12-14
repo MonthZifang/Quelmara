@@ -1,0 +1,25 @@
+// a64_strcat.qma —— A64 块 3：字符串拼接（RT_CAT）最小夹具
+//
+// 判据：`--target elf`（x86-64）与 `--target arm64`（qemu-aarch64）的
+// stdout / rc 逐字节相同。
+//
+// 为什么用变量而不是纯字面量：字面量可能在解析期被折叠，只有变量参与
+// 才会真的发 `RT_CAT`（见 A64-BLOCK3-REPORT.md §3 的 IR 证据）。
+fn main() {
+    let a = "ab"
+    let b = "cd"
+    let c = a + b
+    print(c)
+    print(len(c))
+
+    // 三段拼接：每次 `+` 一条 RT_CAT，且前一段是新分配的堆块
+    let d = a + b + "ef"
+    print(d)
+    print(len(d))
+
+    // 空串参与拼接（长度前缀 0，正文只有 NUL）
+    let e = ""
+    let f = e + ""
+    print(len(f))
+    print(f)
+}

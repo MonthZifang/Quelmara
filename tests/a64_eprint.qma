@@ -1,0 +1,12 @@
+// a64_eprint.qma —— A64 块 3：RT_EPRINT（stderr + 换行）最小夹具
+//
+// `eprint(s)` 不拼前缀，直接 `bl __eprint_str`：write(2, [p-8] 字节) +
+// 写串表里的换行字节（id -3）。stdout 不受影响。
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）的 stdout、stderr、
+// rc 三者逐字节相同。
+fn main() {
+    eprint("warn")
+    print(7)
+    eprint("second")
+}

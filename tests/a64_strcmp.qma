@@ -1,0 +1,34 @@
+// a64_strcmp.qma —— A64 块 3：串比较（RT_EQ / RT_STRCMP）最小夹具
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）stdout / rc
+// 逐字节相同。三个例程各压一遍：
+//   * RT_EQ      —— `==` / `!=`（先比长度、再逐字节）
+//   * RT_STRCMP  —— `<` `<=` `>` `>=`（-1/0/1 字典序）
+//   * RT_PBOOL   —— 比较结果是 bool，print(bool) 走 __print_bool
+fn main() {
+    let a = "abc"
+    let b = "abd"
+    let c = "abc"
+
+    print(a == b)
+    print(a != b)
+    print(a == c)
+    print(a != c)
+
+    print(a < b)
+    print(a <= c)
+    print(b > a)
+    print(b >= b)
+    print(a > b)
+
+    // 前缀关系：短的小
+    let s = "ab"
+    let l = "abc"
+    print(s < l)
+    print(l < s)
+
+    // 内容和长度都一样，但**不是同一个指针**：必须按内容相等
+    let x = "cd" + ""
+    let y = "c" + "d"
+    print(x == y)
+}
