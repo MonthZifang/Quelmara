@@ -951,6 +951,22 @@ CASES = [
     ("t42_crypto", "tests/t42_crypto.qma"),
     ("t99_regex", "tests/t99_regex.qma"),
 
+    # ---- B055（v5.50）：pub 检查过严的第三个实例 ----
+    #
+    # 表面症状是 `引用了非 pub 声明 'h'`，但根因不是跨模块引用：`std/http`
+    # 的 `let h = ...; h(fd)` 是局部函数指针调用，`_fn_index` 的「同名全局
+    # 唯一」fallback 把它解析成 t130 的 `fn h`（非 pub）。v5.40 只给 E_VAR
+    # 路径加了遮蔽豁免，E_CALL 路径漏了；修法是把遮蔽豁免收进
+    # `_chk_pub_ref`（三个引用位统一口径）。
+    #
+    # 第二层（ELF 格）：`std/http` 传递导入 `std/net/reactor`，其
+    # `_fail`/`_worker`/`net_serve` 直接调 ws2_32 @ffi。这些函数对 t130
+    # 不可达，stage-0 的全局 DCE 会先删掉；qlmc 没有全局 DCE，于是撞
+    # v4.236 的 CALLIAT 硬错误。修法是 ELF 上只跳过「不可达且直接调
+    # @ffi」的函数体（`_elf_skip_mask`），PE 产物字节不变。
+    #
+    # 四格（PE/ELF × 两侧）stdout+rc 全一致、elf_diff 逐字节一致后才注册。
+    ("t130_router_dispatch", "tests/t130_router_dispatch.qma"),
 ]
 
 
