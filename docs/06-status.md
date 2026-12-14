@@ -10764,3 +10764,11 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | S2 残差 M01 | ✅ | 容器来源的 f64 归约初值解析期同文拒绝；`check_bad` **107 通过 / 0 失败**（41 条两侧同文） |
 | win 真窗口外框 | ✅ | `WS_OVERLAPPEDWINDOW` + `AdjustWindowRectEx` + `WM_GETMINMAXINFO`（wine 最小跟踪尺寸是"请求 64x48 得到 111x14"的根因）；`tests/gfx_test.py` **25 通过 / 0 失败 / 1 跳过**（新增 `[2f]/[2g]`） |
 | 门禁脚本 | ✅ | `run_a64_gates.sh` 扩到 **8 级**（+ a64_f64）；项目记忆全量挖掘产出 `MEMORY-BACKLOG.md`（16 已解决 / 44 仍缺 / 10 无法判定 + top-15） |
+
+## v5.57 XMM 修复（task-27）
+
+- qlmc f64 临时值跨循环活区间修复（回边 `(h,e)` 不动点；只动 XMM 临时池）：
+  最小复现 ELF/PE 从 `-1` 变回 `934`（=stage-0），嵌套变体 `312`；
+  262 夹具 × ELF/PE **520/520 产物逐字节相同**；冷编不动点。
+- 残余：f64 临时值落 XMM6-15 时无保存槽（调用方 XMM6+ 被踩），
+  `XMM-ALLOC-REPORT.md` §6 单列、未修。
