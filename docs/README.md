@@ -26,6 +26,7 @@
 | 看 Android/aarch64 的 ET_DYN(PIE) 迁移判定与 PoC | [`handoff/A64-PIE-MIGRATION.md`](handoff/A64-PIE-MIGRATION.md) |
 | 看 qlmc 的 AArch64 发射层（P4）分阶段方案与工作量 | [`handoff/P4-A64-EMISSION-PLAN.md`](handoff/P4-A64-EMISSION-PLAN.md) |
 | 想继续降 `_emit_ir` 帧：64 块消融收益排序 + 配方 | [`handoff/EMIT-IR-ABLATION.md`](handoff/EMIT-IR-ABLATION.md) |
+| 要做 A64 的 IR→A64 翻译：opcode 排序/分块/判据七层 | [`handoff/A64-EMIT-IR-DESIGN.md`](handoff/A64-EMIT-IR-DESIGN.md) |
 | 看 A64-0 地基落地了什么（正交 arch 轴 / 槽位从哪来 / 两道闸 / 接缝清单） | [`handoff/A64-0-ARCH-AXIS.md`](handoff/A64-0-ARCH-AXIS.md) |
 | 看 A64-1 第一步（编码器）落地了什么（23 函数、帧预算、三方对拍） | [`handoff/A64-1-ENCODER.md`](handoff/A64-1-ENCODER.md) |
 | 看某个版本改了什么 | [`versions/`](versions/) |
@@ -50,6 +51,7 @@
 | `handoff/A64-PIE-BINARY-PATCH-EXPERIMENT.md` | 反证实验：只翻 e_type 会崩；只修 12/13 点会静默错输出 | qemu si_addr 地址 |
 | `handoff/P4-A64-EMISSION-PLAN.md` | qlmc AArch64 发射层：qlmc 后端形状、IR 目标无关性、30 个 x86 形状 opcode、四阶段+地基、**自举硬前置（qlmc 不能编 ELF）**、重估 44–68 人日 | 源码行号 |
 | `handoff/EMIT-IR-ABLATION.md` | `_emit_ir` 64 块消融扫描：收益排序、**4 参签名零开销**（前四块的"+1"是传了 `i`）、5 块到 299 / 6 块到 288 / 地址族合并到 277 | 实测 irdump 原型 |
+| `handoff/A64-EMIT-IR-DESIGN.md` | A64 的 `_emit_ir_a64` 施工图（983 行）：33/91 opcode 覆盖 hello+fib、四个设计决定、10 块 + 人日、runtime 规模、**判据七层 L0–L7**、opcode×值矩阵 3,400 例 | 实测 irdump |
 | `handoff/ELF-HOST-PORTABILITY-PLAN.md` | qlmc 自身宿主层去 Win32：不可移植点全量清单（**3 函数 / 10 调用点**，第一个撞墙的是 `_die`）、最小可用 4 处改动、**3–5 人日**、去 Wine 的三条路与三条风险 | 源码行号 + 实测 |
 | `handoff/A64-0-ARCH-AXIS.md` | A64-0 地基实施记录：`--target arm64` = ELF 语义 + arch2（不是 target=3）、arch 打包进 `SW_TARGET` 高位（128 槽已满）、`_emit_fn`/`build_elf` 两道闸、A64-1 接缝清单 | A64 发射器实现（A64-1）、实测数字的长期出处（引用 06-status） |
 | `handoff/A64-1-ENCODER.md` | A64-1 第一步实施记录：23 个纯编码函数 + `EncA64` 扩展的 Quelmara 移植、帧预算（97 函数/691 槽）、Quelmara==Python==GNU as 三方对拍、CSEL sf 位修复 | IR→A64 发射 / ELF 容器 / 运行库（A64-1 后半） |
