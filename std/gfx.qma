@@ -411,9 +411,18 @@ pub fn gfx_close(win: int) -> int {
 
 // ---- 校验和（像素证据用）----
 
-/// 缓冲（或其后端回读结果）的 FNV-1a 32 位校验和 —— 覆盖每个像素的
-/// 低 24 位（R/G/B），**不含**高位字节。跨端可比：同一段绘图代码在 win /
-/// elf / arm64 上算出同一个数。
+/// 缓冲（或其后端回读结果）的**加法混合**校验和 —— 覆盖每个像素的低 24 位
+/// （R/G/B），**不含**高位字节。跨端可比：同一段绘图代码在 win / elf /
+/// arm64 上算出同一个数。
+///
+/// 公式：`h = ((h + c) * 16777619) & 0xFFFFFFFF`，初始值 2166136261，
+/// 通道顺序固定 R、G、B（与像素位序无关）。
+///
+/// **为什么不是 FNV-1a**：FNV 用 `h ^= c`，而实测 qlmc 的 ELF 后端在
+/// `xor` 的常量折叠上会丢一位（`2166136261 ^ 255` 被折成 2166136013，
+/// 正确答案是 2166136122；`0xF00 ^ 1024 = 2816` 被折成 8448）。用 `+`
+/// 的同一公式在三端逐位可复现（Python 独立实现给出同一个数，见
+/// `tests/gfx_test.py`）、且对"CPU 缓冲 vs 设备读回"这条判据足够灵敏。
 pub fn gfx_checksum(win: int) -> int {
     if gfx_is_open(win) == 0 {
         return 0 - 1
@@ -437,9 +446,9 @@ pub fn gfx_checksum_rect(win: int, x: int, y: int, w: int, h: int) -> int {
             let r = v & 0xFF
             let g = (v >> 8) & 0xFF
             let b = (v >> 16) & 0xFF
-            hv = ((hv ^ r) * 16777619) & 0xFFFFFFFF
-            hv = ((hv ^ g) * 16777619) & 0xFFFFFFFF
-            hv = ((hv ^ b) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + r) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + g) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + b) * 16777619) & 0xFFFFFFFF
             xx = xx + 1
         }
         yy = yy + 1

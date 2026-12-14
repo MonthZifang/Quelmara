@@ -338,9 +338,9 @@ pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
             let r = c & 0xFF
             let g = (c >> 8) & 0xFF
             let b = (c >> 16) & 0xFF
-            hv = ((hv ^ r) * 16777619) & 0xFFFFFFFF
-            hv = ((hv ^ g) * 16777619) & 0xFFFFFFFF
-            hv = ((hv ^ b) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + r) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + g) * 16777619) & 0xFFFFFFFF
+            hv = ((hv + b) * 16777619) & 0xFFFFFFFF
             x = x + 1
         }
         y = y + 1

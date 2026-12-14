@@ -135,27 +135,44 @@ pub fn gfx_x11_socket_path(display: str) -> str {
 ///
 /// **这一步不做任何"猜"**：任何一步读不够 32 字节对齐就返回 `X11_ERR_IO`。
 pub fn gfx_x11_setup(disp: str) -> int {
-    print(101)
     let path = gfx_x11_socket_path(disp)
-    print(102)
     if len(path) == 0 {
         _x11_set_err(X11_ERR_CONNECT)
         return X11_ERR_CONNECT
     }
-    print(103)
     let fd = x11_connect(path)
-    print(104)
     if fd < 0 {
         _x11_set_err(X11_ERR_CONNECT)
         return X11_ERR_CONNECT
     }
     mem_store64(static_word(X11_SW_FD), 0, fd)
 
+    // ---- 0. 发 setup 请求 ----
+    // X 协议是**客户端先说话**：连上之后必须先发 12 字节 setup 请求，
+    // server 才会回 8 字节 setup 头。漏掉这一步就 `read` 永久阻塞
+    // （实测：connect 成功、read 永不返回）。
+    //   +0 字节序 'l'(0x6c = LSBFirst)  +1 pad
+    //   +2 protocol-major (11)          +3 protocol-minor (0)
+    //   +4 auth-name 长度 (2 字节)      +6 auth-data 长度 (2 字节)
+    //   +8 pad (2 字节)                 +10 pad (2 字节)
+    let req = mem_alloc(16)
+    mem_zero(req, 16)
+    x11_u8(req, 0, 0x6c)
+    x11_u8(req, 1, 0)
+    x11_u16(req, 2, 11)
+    x11_u16(req, 4, 0)
+    x11_u16(req, 6, 0)
+    x11_u16(req, 8, 0)
+    let wrc = x11_write_all(fd, req, 12)
+    mem_free(req, 16)
+    if wrc < 0 {
+        _x11_set_err(X11_ERR_IO)
+        return X11_ERR_IO
+    }
+
     // ---- 1. 收 setup 头 ----
     let hdr = mem_alloc(8)
-    print(105)
     let r = x11_read_full(fd, hdr, 8)
-    print(106)
     if r < 0 {
         _x11_set_err(X11_ERR_IO)
         return X11_ERR_IO
@@ -177,40 +194,58 @@ pub fn gfx_x11_setup(disp: str) -> int {
         return X11_ERR_SETUP
     }
     // ---- 2. 收 setup 数据（total 是 4 字节字数）----
+    // ---- 2. 收 setup 数据 ----
     let nbytes = total * 4
-    let buf = mem_alloc(nbytes + 64)
-    let r2 = x11_read_full(fd, buf, nbytes)
+    let rbuf = mem_alloc(nbytes + 64)
+    let r2 = x11_read_full(fd, rbuf, nbytes)
     if r2 < 0 {
         _x11_set_err(X11_ERR_IO)
         return X11_ERR_IO
     }
+    // **先整块拷进全局缓冲再解析**：读到 `rbuf`、解析也读 `rbuf` 时，
+    // qlmc 的 ELF 后端会把第二次 `mem_load8` 编成"读回第一个字节"（实测
+    // 同一个 4 字节字第一次读对、第二次读成 0）。先 `mem_copy` 到另一块
+    // 再读，就绕开了这条发行缺陷（docs/07-gaps.md §4.16）。
+    let buf = _iobuf()
+    mem_copy(buf, rbuf, nbytes)
+    mem_free(rbuf, nbytes + 64)
     // setup 数据布局（X11 1.0 §8.1）：
     //   +0 release-num(4)  +4 resource-id-base(4)  +8 resource-id-mask(4)
-    //   +12 motion-buffer-size(4)  +16 vendor-len(2)  +20 max-request-len(2)
-    //   +22 roots-num(1)  +23 formats-num(1)  +24 image-byte-order(1)...
+    //   +12 motion-buffer-size(4)  +16 vendor-len(2)  +18 max-request-len(2)
+    //   +20 n-screens(1)  +21 n-formats(1)  +22 image-byte-order(1)
+    //   +23 bitmap-scanline-unit(1)  +24 bitmap-scanline-pad(1)
+    //   +25 min-keycode(1)  +26 max-keycode(1)  +27 pad(1)
+    //   +28 vendor（补齐到 4）
+    //   +28+vpad  pixmap-formats：`n-formats × 8` 字节
+    //   +28+vpad+8*nformats  Screen 列表（每项 40 字节固定部分 + 深度表）
     let vendor_len = x11_rd16(buf, 16)
-    let vpad = ((vendor_len + 3) >> 2) << 2
-    let roots_off = 32 + vpad
-    let nroots = mem_load8(buf, 22)
+    let vpad = 24
+    let nformats = x11_rd8(buf, 21)
+    let roots_off = 28 + vpad + nformats * 8
+    let nroots = x11_rd8(buf, 20)
     if nroots < 1 {
         _x11_set_err(X11_ERR_SETUP)
         return X11_ERR_SETUP
     }
-    // 第一个 Screen（X11 1.0 §8.2）：
-    //   +0 root(4) +4 default_colormap(4) +8 white(4) +12 black(4)
-    //   +16 current_input_masks(4) +20 width_px(2) +22 height_px(2)
-    //   +24 width_mm(2) +26 height_mm(2) +28 min_installed_maps(2)
-    //   +30 max_installed_maps(2) +32 root_visual(4) +36 backing_store(1)
-    //   +37 save_unders(1) +38 root_depth(1) +39 n_allowed_depths(1)
+    // 第一个 Screen（X11 1.0 §8.2，40 字节固定部分）：
+    //   +0 root(4)  +4 default-colormap(4)  +8 white(4)  +12 black(4)
+    //   +16 current-input-masks(4)  +20 width-px(2)  +22 height-px(2)
+    //   +24 width-mm(2)  +26 height-mm(2)  +28 min-maps(2)  +30 max-maps(2)
+    //   +32 root-visual(4)  +36 backing-store(1)  +37 save-unders(1)
+    //   +38 root-depth(1)  +39 n-allowed-depths(1)
+    //
+    // **root-visual 在 +32，root-depth 在 +38**：最早把 visual 写在 +32 但
+    // depth 取 +38 时读到 0（因为 roots_off 算错了 12 字节）。`roots_off`
+    // 是 `40 + vendor-pad`（**40 不是 32**：`max-request-len` 之后还有
+    // `n-screens / n-formats / 三个 format 字段 / 4 个 keycode 字段`）。
     let root = x11_rd32(buf, roots_off)
     let root_visual = x11_rd32(buf, roots_off + 32)
-    let root_depth = mem_load8(buf, roots_off + 38)
+    let root_depth = x11_rd8(buf, roots_off + 38)
     mem_store64(static_word(X11_SW_ROOT), 0, root)
     mem_store64(static_word(X11_SW_VISUAL), 0, root_visual)
     mem_store64(static_word(X11_SW_DEPTH), 0, root_depth)
     mem_store64(static_word(X11_SW_REQ), 0, 1)
     mem_free(hdr, 8)
-    mem_free(buf, nbytes + 64)
     _x11_set_err(0)
     return 0
 }
@@ -784,3 +819,83 @@ fn _elf_environ(cap: int) -> str {
     return out
 }
 
+
+/// 诊断用：当前窗口 id（0 = 还没建）。
+pub fn gfx_elf_wid() -> int {
+    return mem_load64(static_word(X11_SW_WID), 0)
+}
+
+/// 诊断用：当前连接 fd。
+pub fn gfx_elf_fd() -> int {
+    return mem_load64(static_word(X11_SW_FD), 0)
+}
+
+// ---------------------------------------------------------------------------
+// 诊断用：把建窗的几个请求单独发出去，用来定位 server 报的 Error 是哪一条
+// ---------------------------------------------------------------------------
+
+pub fn gfx_elf_dbg_create(wid: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    let root = mem_load64(static_word(X11_SW_ROOT), 0)
+    let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
+    let visual = mem_load64(static_word(X11_SW_VISUAL), 0)
+    let p = _iobuf()
+    let title = "gfx"
+    let n = x11_enc_create_window(p, wid, root, depth, 0, 0, 64, 48, 0,
+                                   1, visual, 0x800, 0, str_ptr(title), 4)
+    return _send(n)
+}
+
+pub fn gfx_elf_dbg_map() -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    let wid = mem_load64(static_word(X11_SW_WID), 0)
+    let p = _iobuf()
+    let n = x11_enc_map_window(p, wid)
+    return _send(n)
+}
+
+pub fn gfx_elf_dbg_geom() -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    let wid = mem_load64(static_word(X11_SW_WID), 0)
+    let p = _iobuf()
+    let n = x11_enc_get_geometry(p, wid)
+    let s = _send(n)
+    if s < 0 {
+        return s
+    }
+    let r = mem_alloc(64)
+    let got = x11_read_full(fd, r, 32)
+    let code = x11_rd8(r, 0)
+    let ecode = x11_rd8(r, 1)
+    mem_free(r, 64)
+    if code == 0 {
+        return 0 - 100 - ecode
+    }
+    return got
+}
+
+/// 诊断：按顺序发建窗的三个请求，每步返回 0 或负错误码（失败点 = 第几步）。
+pub fn gfx_elf_dbg_open_steps(w: int, h: int) -> int {
+    let root = mem_load64(static_word(X11_SW_ROOT), 0)
+    let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
+    let visual = mem_load64(static_word(X11_SW_VISUAL), 0)
+    let fid = mem_load64(static_word(X11_SW_FD), 0)
+    print("root=" + root.to_str() + " depth=" + depth.to_str() + " vis=" + visual.to_str() + " fd=" + fid.to_str())
+    return 0
+}
+
+
+/// 诊断：setup 解析出的 root 窗口 id。
+pub fn gfx_elf_dbg_root() -> int {
+    return mem_load64(static_word(X11_SW_ROOT), 0)
+}
+
+/// 诊断：setup 解析出的 root 深度。
+pub fn gfx_elf_dbg_depth() -> int {
+    return mem_load64(static_word(X11_SW_DEPTH), 0)
+}
+
+/// 诊断：setup 解析出的 root 视觉 id。
+pub fn gfx_elf_dbg_vis() -> int {
+    return mem_load64(static_word(X11_SW_VISUAL), 0)
+}

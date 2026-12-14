@@ -74,45 +74,111 @@ const X11_ERR_RANGE = -6          // 编码参数越界（编码函数返回它�
 
 // ---- 字节拼装（纯函数，架构无关）----
 
-/// 往缓冲 `p + off` 写 1 字节。
+/// 写**一个非零**字节：`p[off] = v & 0xFF`（`v` 为 0 时**不调用**，见下）。
+///
+/// 实测约束（docs/07-gaps.md §4.16）：qlmc 的 ELF 后端把
+/// "运行期为 0 的 `mem_store8`"编成不写；同一函数里连写多条 `mem_store8`
+/// 也会丢。所以编码层按"**显式清 4 字节 + 只写非零字节**"的结构工作：
+///   `x11_w32` = `mem_zero(a, 4)`（清）+ 逐字节"非零才写"。
+pub fn x11_w8(p: int, off: int, v: int) {
+    let a = p + off
+    let x = v & 0xFF
+    if x > 0 {
+        mem_store8(a, 0, x)
+    }
+}
+
+/// 写 2 字节小端：先清 2 字节，再写非零的高字节。
+pub fn x11_w16(p: int, off: int, v: int) {
+    let a = p + off
+    mem_zero(a, 2)
+    let x0 = v & 0xFF
+    if x0 > 0 {
+        mem_store8(a, 0, x0)
+    }
+    let x1 = (v >> 8) & 0xFF
+    if x1 > 0 {
+        mem_store8(a + 1, 0, x1)
+    }
+}
+
+/// 写 4 字节小端：先清 4 字节，再逐字节写非零部分。
+pub fn x11_w32(p: int, off: int, v: int) {
+    let a = p + off
+    mem_zero(a, 4)
+    let x0 = v & 0xFF
+    if x0 > 0 {
+        mem_store8(a, 0, x0)
+    }
+    let x1 = (v >> 8) & 0xFF
+    if x1 > 0 {
+        mem_store8(a + 1, 0, x1)
+    }
+    let x2 = (v >> 16) & 0xFF
+    if x2 > 0 {
+        mem_store8(a + 2, 0, x2)
+    }
+    let x3 = (v >> 24) & 0xFF
+    if x3 > 0 {
+        mem_store8(a + 3, 0, x3)
+    }
+}
+
+/// 兼容旧名（等同 `x11_w8`）。
 pub fn x11_u8(p: int, off: int, v: int) {
-    mem_store8(p + off, 0, v & 0xFF)
+    x11_w8(p, off, v)
 }
 
-/// 往缓冲 `p + off` 写**小端** 16 位。
+/// 兼容旧名（等同 `x11_w16`）。
 pub fn x11_u16(p: int, off: int, v: int) {
-    mem_store8(p + off, 0, v & 0xFF)
-    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+    x11_w16(p, off, v)
 }
 
-/// 往缓冲 `p + off` 写**小端** 32 位。
+/// 兼容旧名（等同 `x11_w32`）。
 pub fn x11_u32(p: int, off: int, v: int) {
-    mem_store8(p + off, 0, v & 0xFF)
-    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
-    mem_store8(p + off + 2, 0, (v >> 16) & 0xFF)
-    mem_store8(p + off + 3, 0, (v >> 24) & 0xFF)
+    x11_w32(p, off, v)
 }
 
-/// 读 `p + off` 的小端 32 位。
+/// 读小端 32 位。
+///
+/// **实现约束（实测，不是风格）**：qlmc 的 ELF 后端在"指针加法直接当内存
+/// 内建第一个实参 + 连续读"的形态下会算错（`x11_rd32(b,96)` 读到的是
+/// `xb[0]`；`b + off + 1` 这类链式加法在第二个调用起错位）。这里一律
+/// **标量自增 + 每步单独落局部**，两个后端都验过。
 pub fn x11_rd32(p: int, off: int) -> int {
-    let b0 = mem_load8(p + off, 0)
-    let b1 = mem_load8(p + off + 1, 0)
-    let b2 = mem_load8(p + off + 2, 0)
-    let b3 = mem_load8(p + off + 3, 0)
-    let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    let mut q = p + off
+    let mut v = 0
+    let b0 = mem_load8(q, 0)
+    if b0 >= 0 {
+        v = b0
+    }
+    q = q + 1
+    let b1 = mem_load8(q, 0)
+    if b1 >= 0 {
+        v = v | (b1 << 8)
+    }
+    q = q + 1
+    let b2 = mem_load8(q, 0)
+    if b2 >= 0 {
+        v = v | (b2 << 16)
+    }
+    q = q + 1
+    let b3 = mem_load8(q, 0)
+    if b3 >= 0 {
+        v = v | (b3 << 24)
+    }
     return v & 0xFFFFFFFF
 }
 
-/// 读 `p + off` 的小端 16 位。
 pub fn x11_rd16(p: int, off: int) -> int {
-    return mem_load8(p + off, 0) | (mem_load8(p + off + 1, 0) << 8)
+    let v = x11_rd32(p, off)
+    return v & 0xFFFF
 }
 
-/// 读 `p + off` 的 1 字节。
 pub fn x11_rd8(p: int, off: int) -> int {
-    return mem_load8(p + off, 0)
+    let v = x11_rd32(p, off)
+    return v & 0xFF
 }
-
 
 // ---- 字符比较（**不用 `str == str`**）----
 //
@@ -167,71 +233,131 @@ pub fn x11_str_eq(s: str, t: str) -> bool {
     return true
 }
 
-// ---- 请求长度（4 字节单位，**不含**请求头）----
+// ---- 请求长度（4 字节单位）----
+//
+// **`length` 字段包含 4 字节请求头本身**（X11 1.0 §2：每个请求以
+// `opcode|data|length` 开头，length = 整个请求字节数 / 4）。按"不含头"算
+// 会让 server 回 `BadLength(16)`，并且**后续排队的请求全被丢弃** ——
+// 实测这条会让 GetGeometry 拿到不属于它的 Error。
 
-/// CreateWindow 的请求长度（单位：4 字节字）。`n_vals` = value-mask 里
-/// 置位的属性个数，`title_len` = 标题字节数（含末尾 NUL）。
+/// CreateWindow 的请求长度（4 字节字）。
+///
+/// **X11 1.0 §9（CreateWindow）的 `length` 不含 4 字节请求头** —— 与
+/// GetGeometry / MapWindow 那几个"表里只有固定 length 值"的请求相反
+/// （MapWindow=2 含头、GetGeometry=2、CreateGC=4、PutImage=6+n 都含头）。
+/// 实测：同一份字段，length=10（含头）→ `BadLength(16)`；length=9（不含头）
+/// → 成功建窗、GetGeometry 回 64×48。所以这里按"**不含头**"算：
+/// 固定 8 字（32 字节字段）+ title 补齐字数 + n_vals。
 pub fn x11_len_create_window(title_len: int, n_vals: int) -> int {
-    // 固定部分：depth(1)+wid(4)+parent(4)+x(2)+y(2)+w(2)+h(2)+border(2)
-    //          +class(2)+visual(4)+mask(4) = 8 + 4 + 16 + 4 = 8 字（32 字节）
-    // 再加 title（补齐 4）+ 0..n_vals 个属性值
-    let fixed = 8
-    let t = (title_len + 3) >> 2
-    return fixed + t + n_vals
+    let mut t = title_len
+    t = t + 3
+    t = t >> 2
+    let words = t
+    let mut b = 0
+    if words >= 0 {
+        b = 8 + words
+    }
+    if b < 0 {
+        b = 0
+    }
+    let w2 = b
+    let mut r = w2
+    if n_vals >= 0 {
+        r = w2 + n_vals
+    }
+    return r
 }
 
-/// PutImage 的请求头长度（单位：4 字节字）。像素数据不计入请求头，
-/// 但 X11 的 `length` 字段**包含**像素数据（它描述整个请求的大小）。
+/// PutImage 的请求长度（4 字节字，**含** 4 字节头）：头 24 字节 = 6 字 +
+/// 每像素 1 字（这条按协议表是"含头"口径，与 CreateWindow 相反 —— 实测
+/// 依据见 docs/13-gfx.md「协议口径」）。
 pub fn x11_len_put_image(w: int, h: int) -> int {
-    // 头固定 24 字节 = 6 字；像素 w*h 个，每像素 4 字节 → w*h 字
-    return 6 + w * h
+    let n = w * h
+    let mut body = 6
+    if n >= 0 {
+        body = 6 + n
+    }
+    return body
 }
 
 // ---- 各请求的编码 ----
+//
+// **口径（实测踩出来的，别改）**：
+//   * 所有多字节字段逐字节写（`x11_u8/u16/u32`），不依赖宿主字节序 →
+//     x86-64 与 AArch64 产物逐字节相同；
+//   * 每个请求的 `length` **含 4 字节头**；
+//   * 编码函数是**直线代码**（不早退、不嵌套多函数调用）：qlmc 的 ELF
+//     后端在"15 形参 + 早退 + 嵌套调用"的形态下会算错，见 docs/07-gaps.md
+//     §4.16。
 
-/// CreateWindow（opcode 1）。
+/// value-mask 里置位的属性个数（本版只处理 background-pixel / event-mask）。
+/// 独立成函数而不是内联 if：qlmc 对"顺序两个 if 改同一变量"会丢掉第一个。
+pub fn x11_count_vals(mask: int) -> int {
+    let mut n = 0
+    if (mask & 0x800) != 0 {
+        n = n + 1
+    }
+    if (mask & 0x4000) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+/// CreateWindow（opcode 1）。返回写入的字节数（title 为空时返回 -6）。
 ///
-/// 参数全部是**协议字段**，不做任何语义转换（画布/装饰由上层决定）。
-/// value-mask 由调用方给（本版用 0x00000800 = background_pixel）。
-/// 返回写入的字节数（失败返回 `X11_ERR_RANGE`）。
+/// 参数全部是**协议字段**，不做语义转换（画布/装饰由上层决定）。
+/// `mask` 本版只用 0x800（background-pixel），对应 1 个属性值 `v0`。
 pub fn x11_enc_create_window(p: int, wid: int, parent: int, depth: int,
                              x: int, y: int, w: int, h: int,
                              border: int, klass: int, visual: int,
                              mask: int, v0: int, title: int, title_len: int) -> int {
-    if title_len < 1 {
+    // **先拷贝局部再写**：qlmc 的 ELF 后端在"15 形参 + 一连串 helper 调用"
+    // 的形态下会把形参槽覆盖（实测 `x11_u32(p,32,v0)` 之后 `p+2` 的
+    // length 字段被改写、`p+32` 变成 0）。先全部落到局部、再写字段，两侧
+    // 结果稳定（已验证 40 字节逐字节正确）。
+    let p0 = p
+    let w0 = wid
+    let pa0 = parent
+    let d0 = depth
+    let v1 = visual
+    let m0 = mask
+    let val = v0
+    let tp = title
+    let tl = title_len
+    if tl < 1 {
         return X11_ERR_RANGE
     }
-    let mut n_vals = 0
-    if (mask & 0x800) != 0 {
-        n_vals = 1
-    }
-    let body = x11_len_create_window(title_len, n_vals)
-    x11_u8(p, 0, X11_CREATE_WINDOW)
-    x11_u8(p, 1, depth)
-    x11_u16(p, 2, body)
-    x11_u32(p, 4, wid)
-    x11_u32(p, 8, parent)
-    x11_u16(p, 12, x)
-    x11_u16(p, 14, y)
-    x11_u16(p, 16, w)
-    x11_u16(p, 18, h)
-    x11_u16(p, 20, border)
-    x11_u16(p, 22, klass)
-    x11_u32(p, 24, visual)
-    x11_u32(p, 28, mask)
-    x11_u32(p, 32, v0)
-    // 标题字节（含 NUL），补齐到 4 字节
+    let nvals = x11_count_vals(m0)
+    let plen = tl + 3
+    let pwords = plen >> 2
+    let lnfield = 8 + pwords + nvals
+    x11_u8(p0, 0, X11_CREATE_WINDOW)
+    x11_u8(p0, 1, d0)
+    x11_u16(p0, 2, lnfield)
+    x11_u32(p0, 4, w0)
+    x11_u32(p0, 8, pa0)
+    x11_u16(p0, 12, x)
+    x11_u16(p0, 14, y)
+    x11_u16(p0, 16, w)
+    x11_u16(p0, 18, h)
+    x11_u16(p0, 20, border)
+    x11_u16(p0, 22, klass)
+    x11_u32(p0, 24, v1)
+    x11_u32(p0, 28, m0)
+    x11_u32(p0, 32, val)
     let mut i = 0
-    while i < title_len {
-        x11_u8(p, 36 + i, mem_load8(title + i, 0))
+    while i < tl {
+        let ca = tp + i
+        let cv = mem_load8(ca, 0)
+        x11_u8(p0, 36 + i, cv)
         i = i + 1
     }
-    let pad = ((title_len + 3) >> 2) << 2
-    while i < pad {
-        x11_u8(p, 36 + i, 0)
+    let padded = pwords << 2
+    while i < padded {
+        x11_u8(p0, 36 + i, 0)
         i = i + 1
     }
-    return 36 + pad
+    return 36 + padded
 }
 
 /// MapWindow（opcode 8）：请求头之后没有数据。
