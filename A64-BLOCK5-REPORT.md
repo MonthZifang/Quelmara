@@ -318,6 +318,11 @@ MAX 后跟非法 `x`：前三项成功、最后一项在已读前缀之后 fail-
    28 个组合全部写成 0 字节并被误计为 both-reject。等对方清理出 3.7 GB
    后原命令重跑，得到真实结果 **28/28 same**（本报告 §4.3 只引用重跑结果）。
    这不是编译器问题，但复现时若见"全 both-reject"应先 `df -h /tmp`。
+8. **`tools/dev/run_a64_gates.sh` 尚未加一行接线**：新的
+   `tests/a64_str2int_test.py` 已独立可跑，但该总门禁脚本不在块 5 的
+   write scope 内（多块并行时改它容易互相覆盖）。建议协调者在合并
+   块 5–8 时把 `run_log … tests/a64_str2int_test.py --qlmc …` 加进
+   "A64 运行库"那一组，与 `a64_mem_test.py` 并列。
 
 ## 6. 复现命令
 
