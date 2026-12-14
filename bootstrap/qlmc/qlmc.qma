@@ -23562,7 +23562,8 @@ const SW_HEAPRES = 61
 
 fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
                   names: vec[str],
-                  strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int]) -> int {
+                  strs: vec[str], fns: vec[Fn], rt: vec[int], stt: vec[int],
+                  elfskip: vec[int]) -> int {
     let lo = mem_load64(hdr, wid * 8)
     let hi = mem_load64(hdr, wid * 8 + 1)
     let base = mem_load64(hdr, wid * 8 + 2)
@@ -23588,6 +23589,21 @@ fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
     let mut off = 0
     let mut fi = lo
     while fi < hi {
+        // v5.50（B055）：ELF 上跳过「不可达 **且** 直接调用 @ffi」的函数体。
+        // 函数头必须显式清零：`_compile_all` 会按 h+0..h+6 读长度/缓冲指针，
+        // 留下上一位 worker 的旧值就会把别人的代码拼进来。
+        if len(elfskip) > 0 && elfskip.get(fi) == 1 {
+            let h0 = HDR_BASE + fi * FN_HDR
+            mem_store64(hdr, h0, 0)
+            mem_store64(hdr, h0 + 1, 0)
+            mem_store64(hdr, h0 + 2, 0)
+            mem_store64(hdr, h0 + 3, 0)
+            mem_store64(hdr, h0 + 4, 0)
+            mem_store64(hdr, h0 + 5, 0)
+            mem_store64(hdr, h0 + 6, 0)
+            fi = fi + 1
+            continue
+        }
         _tri("  fn idx", fi)
         _fc_reset(fc)
         _tr("    reset ok")
@@ -35783,6 +35799,280 @@ fn _walk_stmt_calls(nodes: vec[Node], head: int, out: vec[int]) {
     }
 }
 
+/// v5.50（B055）：收集表达式里的**要保留的引用**（调用 + 函数值 + 闭包体）。
+///
+/// 与 `_walk_call_expr` 的差别只有三处，但每处都必要：
+///   * `E_VAR` 也要收集 —— 函数名作值（E_VAR）之后可能被间接调用；
+///   * `E_CLOSURE.a` 是**合成函数序号**（不是名字 id）—— 单独放进 `clos`；
+///   * `E_CALL`/`E_SPAWN` 第 5 个起实参挂在 `nd.nx` 链的 `E_AINIT.a` 上，
+///     不是节点本身（`_call_args` 就是这么取的）。
+fn _walk_live_expr(nodes: vec[Node], e: int, out: vec[int], clos: vec[int]) {
+    if e < 0 {
+        return
+    }
+    let nd = nodes.get(e)
+    if nd.op == E_VAR {
+        if _vec_has_i(out, nd.a) == 0 {
+            out.push(nd.a)
+        }
+        return
+    }
+    if nd.op == E_CLOSURE {
+        if _vec_has_i(clos, nd.a) == 0 {
+            clos.push(nd.a)
+        }
+        return
+    }
+    if nd.op == E_CALL || nd.op == E_SPAWN {
+        if _vec_has_i(out, nd.a) == 0 {
+            out.push(nd.a)
+        }
+        _walk_live_expr(nodes, nd.b, out, clos)
+        _walk_live_expr(nodes, nd.c, out, clos)
+        _walk_live_expr(nodes, nd.n, out, clos)
+        _walk_live_expr(nodes, nd.slot, out, clos)
+        let mut x = nd.nx
+        while x >= 0 {
+            _walk_live_expr(nodes, nodes.get(x).a, out, clos)
+            x = nodes.get(x).nx
+        }
+        return
+    }
+    if nd.op == E_BIN {
+        _walk_live_expr(nodes, nd.b, out, clos)
+        _walk_live_expr(nodes, nd.c, out, clos)
+        return
+    }
+    if nd.op == E_UN {
+        _walk_live_expr(nodes, nd.b, out, clos)
+        return
+    }
+    if nd.op == E_FIELD || nd.op == E_INDEX || nd.op == E_SLICE ||
+       nd.op == E_METHOD {
+        _walk_live_expr(nodes, nd.a, out, clos)
+        _walk_live_expr(nodes, nd.b, out, clos)
+        _walk_live_expr(nodes, nd.c, out, clos)
+        return
+    }
+    if nd.op == E_VECNEW || nd.op == E_MAPNEW {
+        _walk_live_expr(nodes, nd.b, out, clos)
+        _walk_live_expr(nodes, nd.c, out, clos)
+        return
+    }
+    if nd.op == E_ENUMCTOR {
+        _walk_live_expr(nodes, nd.c, out, clos)
+        return
+    }
+    if nd.op == E_MATCH {
+        _walk_live_expr(nodes, nd.a, out, clos)
+        let mut arm = nd.b
+        while arm >= 0 {
+            _walk_live_expr(nodes, nodes.get(arm).c, out, clos)
+            arm = nodes.get(arm).nx
+        }
+        return
+    }
+    if nd.op == E_STRUCTLIT {
+        let mut f = nd.b
+        while f >= 0 {
+            _walk_live_expr(nodes, nodes.get(f).b, out, clos)
+            f = nodes.get(f).nx
+        }
+        return
+    }
+    if nd.op == E_ARRLIT {
+        let mut a = nd.a
+        while a >= 0 {
+            _walk_live_expr(nodes, nodes.get(a).a, out, clos)
+            a = nodes.get(a).nx
+        }
+        return
+    }
+}
+
+/// v5.50：语句版（`S_DEFER.a` 是**语句节点**，不是表达式 —— 不能交给
+/// `_walk_live_expr`，否则 defer 里的调用整片漏掉）。
+fn _walk_live_stmt(nodes: vec[Node], head: int, out: vec[int], clos: vec[int]) {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = nodes.get(cur)
+        if nd.op == S_LET || nd.op == S_ASSIGN {
+            _walk_live_expr(nodes, nd.b, out, clos)
+        } else if nd.op == S_EXPR || nd.op == S_RETURN ||
+                  nd.op == S_PRINT || nd.op == S_EXIT {
+            _walk_live_expr(nodes, nd.a, out, clos)
+        } else if nd.op == S_DEFER {
+            _walk_live_stmt(nodes, nd.a, out, clos)
+        } else if nd.op == S_IF {
+            _walk_live_expr(nodes, nd.a, out, clos)
+            _walk_live_stmt(nodes, nd.b, out, clos)
+            _walk_live_stmt(nodes, nd.n, out, clos)
+        } else if nd.op == S_WHILE {
+            _walk_live_expr(nodes, nd.a, out, clos)
+            _walk_live_stmt(nodes, nd.b, out, clos)
+        } else if nd.op == S_FOR || nd.op == S_FOREACH ||
+                  nd.op == S_PARFOR {
+            _walk_live_expr(nodes, nd.b, out, clos)
+            _walk_live_expr(nodes, nd.c, out, clos)
+            _walk_live_stmt(nodes, nd.n, out, clos)
+        } else if nd.op == S_MATCH {
+            _walk_live_expr(nodes, nd.a, out, clos)
+            let mut arm = nd.b
+            while arm >= 0 {
+                _walk_live_expr(nodes, nodes.get(arm).c, out, clos)
+                arm = nodes.get(arm).nx
+            }
+        } else if nd.op == S_ASG_FIELD || nd.op == S_ASG_INDEX {
+            _walk_live_expr(nodes, nd.a, out, clos)
+            _walk_live_expr(nodes, nd.b, out, clos)
+            _walk_live_expr(nodes, nd.c, out, clos)
+        }
+        cur = nd.nx
+    }
+}
+
+/// 与 `_fn_index` 同口径的**静态版**（无 FnCtx）：先找同模块同名，再找
+/// 全局唯一同名。用于 AST 阶段的可达性分析。
+fn _fn_index_mod(fns: vec[Fn], stt: vec[int], nid: int, mod: int) -> int {
+    let n = len(fns)
+    let mut i = 0
+    while i < n {
+        if fns.get(i).name == nid && stt.get(FMOD_BASE + i) == mod {
+            return i
+        }
+        i = i + 1
+    }
+    let mut hit = -1
+    let mut cnt = 0
+    i = 0
+    while i < n {
+        if fns.get(i).name == nid {
+            hit = i
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    if cnt == 1 {
+        return hit
+    }
+    return -1
+}
+
+/// v5.50（B055）：ELF 目标上「从 main 不可达、但直接调用 @ffi」的函数体跳过发射。
+///
+/// 为什么需要：qlmc 没有全局 DCE，所有导入模块的函数都会发射；而 ELF 后端
+/// 没有 IAT，`OP_CALLIAT` 是 v4.236 的编译期硬错误。`std/http` 传递导入
+/// `std/net/reactor`，后者的 `_fail` / `_worker` / `net_serve` 直接调用
+/// ws2_32 的 @ffi —— 对 t130 这类只用路由表的程序完全不可达。stage-0 的
+/// 全局 DCE（`qlm.py` 的 `_dce`）先删掉它们，所以 stage-0 能编 ELF。
+///
+/// **不做全局 DCE**：那会改 PE 产物字节。这里只跳过「不可达 **且** 含
+/// @ffi 直接调用」的函数，其余照旧发射；PE / A64 路径完全不走这里。
+/// 若含 @ffi 的函数真的从 main 可达，它仍会被发射，v4.236 门禁照常报错
+/// —— 与 stage-0「可达 @ffi 在 ELF 上必须拒绝」一致。
+///
+/// 返回 len == len(fns) 的掩码（1 = 跳过）。没有 main（`--lib`/片段）时
+/// 返回全 0，保持旧行为。
+fn _elf_skip_mask(nodes: vec[Node], names: vec[str],
+                  fns: vec[Fn], stt: vec[int]) -> vec[int] {
+    let n = len(fns)
+    let skip = vec[int].new(n + 1)
+    let bad = vec[int].new(n + 1)
+    let live = vec[int].new(n + 1)
+    let mut i = 0
+    while i < n {
+        skip.push(0)
+        bad.push(0)
+        live.push(0)
+        i = i + 1
+    }
+    // ---- 1) bad：函数体里直接调用 body < 0 的声明（@ffi / @extern）----
+    i = 0
+    while i < n {
+        if fns.get(i).body >= 0 {
+            let refs = vec[int].new(8)
+            let clos = vec[int].new(2)
+            _walk_live_stmt(nodes, fns.get(i).body, refs, clos)
+            let mod = stt.get(FMOD_BASE + i)
+            let mut k = 0
+            while k < len(refs) {
+                let f2 = _fn_index_mod(fns, stt, refs.get(k), mod)
+                if f2 >= 0 && fns.get(f2).body < 0 {
+                    bad.set(i, 1)
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    // ---- 2) live：从 main 出发的可达闭包 ----
+    let mn = _name_id_ro2(names, "main")
+    let work = vec[int].new(16)
+    let mut nmain = 0
+    i = 0
+    while i < n {
+        let fnm = names.get(fns.get(i).name)
+        let mut isroot = 0
+        if fns.get(i).name == mn && stt.get(FMOD_BASE + i) == 0 {
+            isroot = 1
+            nmain = nmain + 1
+        }
+        // args()/arg() 的预置实现由 lowering 隐式调用（AST 里没有调用点），
+        // 是唯一没有 AST 引用的根。它们在 ELF 上不含 @ffi，root 它们只是
+        // 让"可达"的定义与 lowering 的真实调用点一致。
+        if fnm == "_qlm_args_impl" || fnm == "_qlm_args_elf" ||
+           fnm == "_qlm_arg_impl" {
+            isroot = 1
+        }
+        if isroot == 1 && live.get(i) == 0 {
+            live.set(i, 1)
+            work.push(i)
+        }
+        i = i + 1
+    }
+    if nmain == 0 {
+        return skip
+    }
+    while len(work) > 0 {
+        let fi = work.get(len(work) - 1)
+        work.pop()
+        if fns.get(fi).body < 0 {
+            continue
+        }
+        let refs = vec[int].new(8)
+        let clos = vec[int].new(2)
+        _walk_live_stmt(nodes, fns.get(fi).body, refs, clos)
+        let mod = stt.get(FMOD_BASE + fi)
+        let mut k = 0
+        while k < len(refs) {
+            let f2 = _fn_index_mod(fns, stt, refs.get(k), mod)
+            if f2 >= 0 && live.get(f2) == 0 {
+                live.set(f2, 1)
+                work.push(f2)
+            }
+            k = k + 1
+        }
+        k = 0
+        while k < len(clos) {
+            let f3 = clos.get(k)
+            if f3 >= 0 && f3 < n && live.get(f3) == 0 {
+                live.set(f3, 1)
+                work.push(f3)
+            }
+            k = k + 1
+        }
+    }
+    // ---- 3) skip = bad 且不可达 ----
+    i = 0
+    while i < n {
+        if bad.get(i) == 1 && live.get(i) == 0 {
+            skip.set(i, 1)
+        }
+        i = i + 1
+    }
+    return skip
+}
+
 /// pub 可见性（stage-0 5122 起的同名规则）：
 /// 文件 X 引用了名字 r、r 定义在另一个文件 Y、且 Y 里 r 不是 pub -> 报错。
 /// 按文件顺序报第一个有违例的文件；同文件内的违例去重后一起列出。
@@ -36474,6 +36764,12 @@ _gen_memcmp(ctx)
     let rt_end = now_ns()
 
     // ---- 并行编译函数体 -------------------------------------------------
+    // v5.50（B055）：ELF 上「从 main 不可达 **且** 直接调用 @ffi」的函数体
+    // 不发射 —— 见 `_elf_skip_mask` 的注释。PE / A64 传空掩码，字节不变。
+    let mut elfskip = vec[int].new(1)
+    if tgt == 1 && _cur_arch() != ARCH_A64 {
+        elfskip = _elf_skip_mask(nodes, names, fns, stt)
+    }
     let nt = _pick_threads(nfunc, want)
     let hdrbytes = (HDR_BASE + nfunc * FN_HDR) * 8
     let arb = mem_alloc(ARENA_CAP)
@@ -36489,13 +36785,14 @@ _gen_memcmp(ctx)
         w = w + 1
     }
     if nt == 1 {
-        _compile_range(arb, 0, nodes, stmtline, names, strs, fns, rt_pos, stt)
+        _compile_range(arb, 0, nodes, stmtline, names, strs, fns, rt_pos, stt,
+                       elfskip)
     } else {
         let hs = vec[int].new(nt)
         w = 0
         while w < nt {
             hs.push(spawn _compile_range(arb, w, nodes, stmtline, names, strs,
-                                         fns, rt_pos, stt))
+                                         fns, rt_pos, stt, elfskip))
             w = w + 1
         }
         w = 0
