@@ -32200,7 +32200,7 @@ fn _a64_gen_pint_a64(ctx: Ctx) {
     _a64_put(code, _a64_movz(2, 1, 0))                    // 负数标志 = 1
     // `sub x0, xzr, x0`：INT64_MIN 取反仍是 0x8000…（按无符号就是 2^63），
     // 所以下面用 udiv 而不是 sdiv 就能正确处理 INT64_MIN。
-    _a64_put(code, _a64_sub_reg(0, 31, 0))
+    _a64_put(code, _a64_sub_reg(0, 31, 0, 0))
     _a64_patch_word(code, pneg, _a64_b_cond(pneg, len(code), 10))
     _a64_put(code, _a64_movz(3, 10, 0))                   // x3 = 10
     let ltop = len(code)
@@ -32222,7 +32222,7 @@ fn _a64_gen_pint_a64(ctx: Ctx) {
     _a64_put(code, _a64_strb_reg(6, 1, 31))
     _a64_patch_word(code, pnosign, _a64_b_cond(pnosign, len(code), 0))
     _a64_put(code, _a64_add_imm(2, A64_SP, 64, 0))        // x2 = 缓冲末端
-    _a64_put(code, _a64_sub_reg(2, 2, 1))                 // x2 = 长度
+    _a64_put(code, _a64_sub_reg(2, 2, 1, 0))              // x2 = 长度
     _a64_put(code, _a64_movz(0, 1, 0))                    // x0 = 1 (stdout)
     _a64_mov_imm(code, 8, 64)                             // x8 = write
     _a64_put(code, _a64_svc(0))                           // write(1, x1, x2)
