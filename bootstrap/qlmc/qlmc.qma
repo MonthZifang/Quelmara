@@ -22858,6 +22858,8 @@ fn _emit_ir_a64_callrt(fc: FnCtx, ins: Ir) {
     }
     // 块 8-a：原子加 / 原子 CAS（`ldaxr` + `stlxr` 重试循环）。
     if rt == RT_AADD || rt == RT_ACAS {
+        ok = 1
+    }
     // 块 7：f64 十进制格式化（`print(f64)` / 插值串 / `.to_str()` 三条路径）。
     if rt == RT_F64FMT {
         ok = 1
@@ -36567,6 +36569,8 @@ fn _a64_rt_supported(rt: int) -> int {
     }
     // 块 8-a：原子加 / 原子 CAS（`ldaxr`/`stlxr` 重试循环）。
     if rt == RT_AADD || rt == RT_ACAS {
+        return 1
+    }
     // 块 7：f64 十进制格式化（唯一新写的 f64 例程）。
     if rt == RT_F64FMT {
         return 1

@@ -249,7 +249,7 @@ f64 地址落点、`OP_XMM*`（SIMD，块 9）、白名单外运行库、`@ffi`�
 | `fn main() { print(to_int(1.5)) }` | `1\n` | `1\n` | 都空 | 0/0 |
 | `fn main() { print(-1.5) }` | `-1.5\n` | `-1.5\n` | 都空 | 0/0 |
 
-`tests/a64_f64_test.py`：**PASS=44 FAIL=0 SKIP=0**（主夹具 64 行精确 golden +
+`tests/a64_f64_test.py`：**通过 44 项 失败 0 项 SKIP=0**（主夹具 64 行精确 golden +
 5 条最小夹具 × (编译/容器/stdout/stderr/rc/golden/rc值) + 2 条额外判据）。
 
 ### 6.2 施工图 §5.1 的 9 组夹具复跑（qemu vs elf，逐字节）
@@ -260,7 +260,7 @@ f64 地址落点、`OP_XMM*`（SIMD，块 9）、白名单外运行库、`@ffi`�
 fmt1(24 行) arith1(34 行) dreg1 e1 e2 e3 e4 e5 e6
 p1_print p2_arith p2b_arith p3_cmp p4_toint p6_neg p7_fn p11_struct
 p10_tostr parse_inline
-=> DESIGN-FIXTURES PASS=19 FAIL=0
+=> DESIGN-FIXTURES 通过 19 项 失败 0 项
 ```
 
 关键 golden 与施工图附录 C 逐字相同：
@@ -317,12 +317,12 @@ bf8: 9e670006 9e670027 9e670048 …  fmov d6..d11, x0..x5   ; add10 的 6 个寄
 ### 7.1 既有 A64 套件 + 新判据（用最终编译器实跑）
 
 ```
-a64_mem_test.py          PASS=41 FAIL=0 SKIP=0
-a64_arch_test.py         PASS=22 FAIL=0        （--self-test + 真编译器两段）
-a64_fn_prologue_test.py  PASS=5  FAIL=0 SKIP=0
-a64_str2int_test.py      PASS=48 FAIL=0 SKIP=0
-a64_f64_test.py          PASS=44 FAIL=0 SKIP=0 （新增）
-toml_serial_test.py      PASS=64 FAIL=0
+a64_mem_test.py          通过 41 项 失败 0 项 SKIP=0
+a64_arch_test.py         通过 22 项 失败 0 项        （--self-test + 真编译器两段）
+a64_fn_prologue_test.py  通过 5 项  失败 0 项 SKIP=0
+a64_str2int_test.py      通过 48 项 失败 0 项 SKIP=0
+a64_f64_test.py          通过 44 项 失败 0 项 SKIP=0 （新增）
+toml_serial_test.py      通过 64 项 失败 0 项
 ```
 
 汇总门禁（新接的第 8 级 + 既有 5 级）：
@@ -331,12 +331,12 @@ toml_serial_test.py      PASS=64 FAIL=0
 bash tools/dev/run_a64_gates.sh --only a64_mem,a64_arch,a64_prologue,a64_str2int,toml_serial,a64_f64 \
      --qlmc /tmp/f64w/qlmc5 --workdir /tmp/f64w/ci2
 == 汇总：6 PASS / 0 FAIL / 0 SKIP ==（总耗时 2.10s）
-  PASS a64_mem       PASS=41 FAIL=0 SKIP=0
-  PASS a64_arch      PASS=22 FAIL=0
-  PASS a64_prologue  PASS=5 FAIL=0 SKIP=0
-  PASS a64_str2int   PASS=48 FAIL=0 SKIP=0
-  PASS toml_serial   PASS=64 FAIL=0
-  PASS a64_f64       PASS=44 FAIL=0 SKIP=0
+  PASS a64_mem       通过 41 项 失败 0 项 SKIP=0
+  PASS a64_arch      通过 22 项 失败 0 项
+  PASS a64_prologue  通过 5 项 失败 0 项 SKIP=0
+  PASS a64_str2int   通过 48 项 失败 0 项 SKIP=0
+  PASS toml_serial   通过 64 项 失败 0 项
+  PASS a64_f64       通过 44 项 失败 0 项 SKIP=0
 ```
 
 `run_a64_gates.sh --list`：第 8 级 `a64_f64  A64 块 7：f64（编码/发射/print，x86 vs qemu 三通道）`。

@@ -95,6 +95,36 @@ v5.56 之后继续按"三条轨道（统一核心 / A64 三端 / 三端图形）
   16 条已解决（逐条给提交/报告/测试证据）、44 条仍缺、10 条无法判定 +
   top-15 决策清单。
 
+## 七点五、A64 块 7 —— f64 标量全链路（编码器/D 寄存器/FBIN/FCMP/F64FMT）
+
+- 14 个 FP 编码器（GNU as 逐条对拍）+ `vloc>=XLOC → d(loc-64)`（d0-3
+  临时 / d4-5 scratch / d6-15 变量）+ 序言保存 d6-d15 与 f64 常量槽写入；
+- `OP_F64IMM/FBIN/FCMP/ITOF/FTOI/FNEG` 全部发射；FTOI 用位模式阈值修正
+  `fcvtzs` 饱和语义；FCMP 用专用条件表（GT/GE 不用 HI/HS）；
+  `print(f64)`/插值/`.to_str()` 走移植的 `RT_F64FMT`（629 行算法）；
+- 判据：5 条最小夹具（print(1.5)/1.5+2.5/1.5<2.5/to_int(1.5)/-1.5）在
+  qemu-aarch64 与 `--target elf` 的 stdout/stderr/rc 逐字节相同；主夹具 64
+  行 golden；`tests/a64_f64_test.py` **44 通过 / 0 失败**；x86 A/B 28/28；
+  冷编不动点与注释扰动通过；
+- 边界：`RT_FPARSE` 按设计不做（`1e300` 与 `import std.f64` 的 A64 路径仍
+  编译期拒绝）；编码器未进 a64-enc-selftest；f64 性能未测。
+
+## 七点六、块 8 后续与其它收口
+
+- **A64 原子加/原子 CAS**（块 8a）：`ldaxr/stlxr` 循环、按需发射；
+  `tests/a64_atomic_test.py` **29 通过 / 0 失败**；边界：A64 spawn 未接，
+  原子只保证单线程语义。
+- **std/f64 去 19 位字面量残差**：`_decompose` 阈值改 `2^32 * 2^31`
+  （编译期精确折叠、位模式不变），IR `RT_FPARSE` 调用点 0；`tests/f64_elf_test.py`
+  12 通过 / 1 SKIP；ELF/PE 与 stage-0 golden 18/18 行相同。
+- **std 门禁两条长期红清零**：`check_std_elf_lib` 78 = 65 必过 + 13 已声明
+  （floor 62→65，CI --max-gap 12→13）；`check_std_import` 78/78（`pub const`
+  与跨模块 const 初值口径修正）。
+- **S2 残差 M01**：容器来源的 f64 归约初值在解析期同文拒绝；
+  `check_bad` 107/107（41 条两侧同文）。
+- **门禁**：`run_a64_gates.sh` 扩到 8 级；项目记忆全量挖掘产出
+  `MEMORY-BACKLOG.md`（16 已解决 / 44 仍缺 / 10 无法判定 + top-15）。
+
 ## 八、A64 块 8 最小面 —— 原子加 / 原子 CAS
 
 - `_a64_gen_aadd_a64` / `_a64_gen_acas_a64`：`ldaxr/stlxr` 循环（按需发射 + 用户
