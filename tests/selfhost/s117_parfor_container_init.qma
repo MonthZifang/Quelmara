@@ -1,0 +1,92 @@
+// s117_parfor_container_init —— **int 容器**做归约初值必须仍能编（v5.58，M01）
+//
+// 这是 M01（`parfor` 归约初值来自容器时的 f64 拒绝）的**正向对照**夹具：
+// 同一批形状只要元素/字段类型是 int，两侧都必须继续编过、运行结果逐字节
+// 相同 —— 判据面不能把 `let mut s = a[0]` 这种普通写法误伤。
+//
+// 覆盖（与负向夹具 `parfor_f64_{vecelem,arrelem,field,get,mapget}` 一一对应）：
+//   [1] 定长 `[2]int` 的元素          → 4957 = 7 + 4950
+//   [2] `vec[int]` 的元素             → 50   = 5 + 45
+//   [3] `vec[int].get(1)`             → 51   = 6 + 45
+//   [4] struct 的 int 字段            → 54   = 9 + 45
+//   [5] `map[int]int.get(1)`          → 48   = 3 + 45
+//   [6] 容器元素的**表达式**初值      → 4955 = (7 + 8) / 3 + 4950
+//   [7] 形参进函数的 int 容器         → 4957 = 7 + 4950 / 51 = 6 + 45
+//
+// 期望值全部手算，不从任何一侧产物抄。判据：两侧 PE + stdout + rc 逐字节一致。
+module s117
+
+struct Box {
+    n: int,
+}
+
+fn sum_arr(a: [2]int) -> int {
+    let mut s = a[0]
+    parfor i in 0..100 {
+        s += i
+    }
+    return s
+}
+
+fn sum_vec(v: vec[int]) -> int {
+    let mut s = v[1]
+    parfor i in 0..10 {
+        s += i
+    }
+    return s
+}
+
+fn main() {
+    // [1] 定长 [2]int 元素
+    let a: [2]int = [7, 8]
+    let mut s = a[0]
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+
+    // [2] vec[int] 元素
+    let v = vec[int].new(2)
+    v.push(5)
+    v.push(6)
+    let mut t = v[0]
+    parfor i in 0..10 {
+        t += i
+    }
+    print(t)
+
+    // [3] vec[int].get
+    let mut u = v.get(1)
+    parfor i in 0..10 {
+        u += i
+    }
+    print(u)
+
+    // [4] struct 的 int 字段
+    let b = Box { n: 9 }
+    let mut w = b.n
+    parfor i in 0..10 {
+        w += i
+    }
+    print(w)
+
+    // [5] map[int]int.get
+    let m = map[int]int.new(8)
+    m.set(1, 3)
+    let mut y = m.get(1)
+    parfor i in 0..10 {
+        y += i
+    }
+    print(y)
+
+    // [6] 容器元素的表达式初值（int 算术链仍不是 f64）
+    let mut z = (a[0] + a[1]) / 3
+    parfor i in 0..100 {
+        z += i
+    }
+    print(z)
+
+    // [7] 形参进函数的 int 容器
+    print(sum_arr(a))
+    print(sum_vec(v))
+}

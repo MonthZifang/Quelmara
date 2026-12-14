@@ -1,0 +1,26 @@
+// parfor_f64_vecelem —— 归约初值取自 **vec[f64] 的元素** 必须编译期拒绝（v5.58，M01）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// M01（`S2-WIDEN-REPORT.md` §4.1）的最后一类残余：解析期没有"元素类型"
+// 信息，`let mut s = v[0]` 里的 `v` 是 `vec[f64]` 时 qlmc **保守放行**。
+// 修前实测：
+//   * qlmc：编过、rc=0、打印 `1.5`（归约整段丢失，应为 `4951.5`）—— 静默错值；
+//   * stage-0：拒绝（元素装载的 vreg 带 f64 标记）。
+// 本版 qlmc 在 `let` 处记**声明类型**（`vec[T].new(...)` 的 parse 期类型码 /
+// 显式标注），归约初值是 `v[i]` 且元素能确定是 f64 → 同文拒绝。
+//
+// 判据（两侧同文）：`line N: parfor 归约变量必须是 int（s 是 f64）：…`，
+// N = `parfor i in 0..100 {` 那一行（= stage-0 的 `s[5]`）。
+module parfor_f64_vecelem
+
+fn main() {
+    let v = vec[f64].new(2)
+    v.push(1.5)
+    v.push(2.5)
+    let mut s = v[0]
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}

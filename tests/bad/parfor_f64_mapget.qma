@@ -1,0 +1,21 @@
+// parfor_f64_mapget —— 归约初值取自 **map[K]f64.get(k)** 必须编译期拒绝（v5.58，M01）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 容器取值判据面里的 map 分支：`TY_MAP + (K << 8) + V` 的值位是 f64 时，
+// `m.get(k)` 能确定是 f64。修前 qlmc 编过、rc=0、打印 `2.5`（应为
+// `4952.5`）—— 静默错值。
+//
+// 判据（两侧同文）：`line N: parfor 归约变量必须是 int（s 是 f64）：…`，
+// N = `parfor i in 0..100 {` 那一行。
+module parfor_f64_mapget
+
+fn main() {
+    let m = map[int]f64.new(8)
+    m.set(1, 2.5)
+    let mut s = m.get(1)
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}
