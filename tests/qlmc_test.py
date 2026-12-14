@@ -956,6 +956,8 @@ CASES = [
 
     ("t115_uuid", "tests/t115_uuid.qma"),
 
+    ("t158_chunk", "tests/t158_chunk.qma"),
+
 ]
 
 
