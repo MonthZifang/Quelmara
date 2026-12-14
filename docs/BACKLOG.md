@@ -326,7 +326,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B148 | B-diff | `tests/t50_simd.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t50_simd.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1810（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B149 | B-diff | `tests/t51_rc.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t51_rc.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1811（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B150 | B-diff | `tests/t52_iface.qma`（47 行） | `python3 tools/dev/diff_sweep.py tests/t52_iface.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1812（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
-| B151 | B-diff | `tests/t53_regress.qma`（93 行） | `python3 tools/dev/diff_sweep.py tests/t53_regress.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1813（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B151 | B-diff | `tests/t53_regress.qma`（93 行） | `python3 tools/dev/diff_sweep.py tests/t53_regress.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1813（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（regress ok），已进 CASES（a04cd04）；elf_diff 逐字节一致（11 字节 rc=0） | — | S | ✅ a04cd04 |
 | B152 | B-diff | `tests/t54_iface_dyn.qma`（105 行） | `python3 tools/dev/diff_sweep.py tests/t54_iface_dyn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1814（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
 | B153 | B-diff | `tests/t55_sync.qma`（120 行） | `python3 tools/dev/diff_sweep.py tests/t55_sync.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1818（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
 | B154 | B-diff | `tests/t56_generic.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t56_generic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1825（case_selfcheck，仅 stage-0） | — | S | ⬜ |
