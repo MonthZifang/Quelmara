@@ -796,6 +796,22 @@ CASES = [
     # 只有两编译器逐字节对拍能抓住；单独一条断言见 main() 的
     # "数组实参 → []T 形参" 块。
     ("t21_slice", "tests/t21_slice.qma"),
+    # ---- v5.37（P0）：import 泛型模块 ----
+    #
+    # `import std.gen` 的 3 行程序让 **qlmc 自己崩在** "vec index out of
+    # bounds"（stage-0 rc=0）。根因是模板 token 空间错配：每个 imported
+    # 模块有自己的 token 流，`_fn` 登记模板时存的是该模块的下标，而
+    # `_chk_all_bound_bodies` / `_expand_all` 用**主文件** toks 去索引它们
+    # （std/gen 的模板 fn 下标 1..315，主文件只有 13 个 token）。
+    #
+    # 两条都必须是差分用例（判据是"两边都编过 + 产物跑起来逐字节一致"）：
+    #   * t204_gen_import  —— **零调用**形状，钉 int 兜底展开 + 主文件/模块
+    #     token 长度差（这正是崩溃的形状）；
+    #   * t105_strorder    —— 真实调用点，钉按 str 单态化（gen_min[str] 等）
+    #     与 str 有序比较；修复前它连编都编不过。
+    # 注册前两条都跑过 tools/dev/diff_sweep.py 四格（PE/ELF × stage-0/qlmc）。
+    ("t204_gen_import", "tests/t204_gen_import.qma"),
+    ("t105_strorder", "tests/t105_strorder.qma"),
 ]
 
 
