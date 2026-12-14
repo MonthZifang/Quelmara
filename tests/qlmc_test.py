@@ -905,6 +905,7 @@ CASES = [
     ("t43_sha256", "tests/t43_sha256.qma"),          # SHA-256 标准向量
     ("t45_url", "tests/t45_url.qma"),                # URL 解析/编码
     ("t63_inflate", "tests/t63_inflate.qma"),        # gzip/deflate 解压
+    ("t65_x25519", "tests/t65_x25519.qma"),          # X25519 标量乘
 ]
 
 
