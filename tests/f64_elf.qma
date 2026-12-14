@@ -1,0 +1,46 @@
+// tests/f64_elf.qma —— std/f64 在 ELF/PE/A64 三端可编 + f64_parse/f64_repr 语义判据
+//
+// 为什么有这个夹具（M30 / docs/07-gaps.md §4.6b 残差）：
+//   `std/f64.qma` 的 `_decompose` 原来用 19 位字面量 `9223372036854775808.0`
+//   （= 2^63）做循环上界。这个字面量编译期折不出 IEEE 位模式（|m| > 2^53）：
+//   ELF x86 依赖运行期 `__fparse`（`CALLRT imm=15`），arm64 直接编译期拒绝。
+//   改成 `4294967296.0 * 2147483648.0`（2^32 × 2^31，两个因子都能精确折叠，
+//   乘积位模式仍是 0x43E0000000000000 = 2^63）之后，std/f64 的每个 f64 字面量
+//   都在编译期折叠，整个模块不再有 RT_FPARSE 调用点。
+//
+// 本夹具刻意只用**可折叠**的 f64 字面量（1024.0 / 2048.0 / 0.0 / 2.0 一类）；
+// 大数、次正规、2^63 邻域都从 f64_parse("...") 的字符串构造，这样
+// `tests/f64_elf_test.py` 的 IR 门禁可以对整个程序断言 "RT_FPARSE 调用点 = 0"。
+//
+// 判据见 tests/f64_elf_test.py：
+//   * `--target elf` 与 `--target win` 的 stdout + rc 逐字节相同；
+//   * 两者都等于 stage-0 native 的 golden（GOLDEN 常量，由 stage-0 实测生成）；
+//   * 全程序 IR 里 `CALLRT imm=15`（RT_FPARSE）调用点必须是 0；
+//   * `--target arm64` 不得再出现 "这个 f64 字面量编译期算不出"（块 7 未落地时
+//     以 SKIP 记录，落地后自动升级为 qemu 实跑对拍）。
+import std.f64
+
+fn main() {
+    // ---- f64_parse：十进制 -> f64（公开 API 1/2） ----
+    print(f64_repr(f64_parse("2.5")))
+    print(f64_repr(f64_parse("-1.25e2")))
+    print(f64_repr(f64_parse("+3")))
+    print(f64_repr(f64_parse(" 0.1 ")))
+    print(f64_repr(f64_parse("1e300")))
+    print(f64_repr(f64_parse("1.0e-320")))
+    print(f64_repr(f64_parse("123456789.123456789")))
+    print(f64_repr(f64_parse("4.9406564584124654e-324")))
+    print(f64_parse("2.5"))                  // 内建 print(f64) 走 RT_F64FMT
+    print(f64_parse("0") == 0.0)
+    print(f64_parse("  -0.5  ") == 0.0 - 0.5)
+    // ---- f64_repr：最短往返（公开 API 2/2；2^63 邻域是 _decompose 阈值边界） ----
+    let p63 = f64_parse("9223372036854775808")
+    print(f64_repr(p63))
+    print(f64_repr(p63 - 1024.0))
+    print(f64_repr(p63 + 2048.0))
+    print(f64_repr(f64_parse("1e-300")))
+    print(f64_repr(f64_parse("1.7976931348623157e308")))
+    // ---- f64_finite：inf/nan 判定（JSON 只能表示有限值） ----
+    print(f64_finite(f64_parse("1e300")))
+    print(f64_finite(f64_parse("1e309")))
+}

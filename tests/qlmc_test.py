@@ -1065,6 +1065,8 @@ CASES = [
     # v5.57（A64 块 8a）：原子加/CAS 夹具；stage-0 native 与 qlmc ELF
     # 均 rc=0 且 stdout 逐字节相同（10/15/15/...）。
     ("a64_atomic", "tests/a64_atomic.qma"),
+    # v5.57（std/f64）：去 19 位字面量残差后的 ELF/PE 差分夹具。
+    ("f64_elf", "tests/f64_elf.qma"),
 ]
 
 

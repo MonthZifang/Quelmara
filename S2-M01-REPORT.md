@@ -9,7 +9,7 @@
 > / `v.get(0)` / `m.get(1)`（`map[K]f64`）做 `parfor` 归约初值 —— 现在 qlmc
 > 在**解析期**用既有三张表（`let` 声明类型 / vec 元素类型表 / struct 字段表）
 > 判定为 f64 并用既有诊断同文拒绝。5 条新负向夹具两侧正文逐字相同、
-> `check_bad.py` **107/107 PASS**（两侧同文 41 条），全套差分 `PASS=639 / FAIL=7`（7 条全是既有 wine 噪声 M29），int 容器的**正向对照**
+> `check_bad.py` **107/107 PASS**（两侧同文 41 条），全套差分 `通过 639 项 / 失败 7 项`（7 条全是既有 wine 噪声 M29），int 容器的**正向对照**
 > 继续能编且两侧产物输出一致；全仓 744 个 `.qma` 在修前/修后编译器上的
 > rc+stderr **0 差异**，无关产物 **34/34 逐字节相同**，自举不动点三连 md5 相同。
 > stage-0 **一行未改**（它本来就拒绝这几类形状）。仍未覆盖的"拿不准"形状
@@ -166,7 +166,7 @@ $ md5sum /tmp/m01/qlmc_new /tmp/m01/p_new3 /tmp/m01/p_new4
 ```bash
 $ XDG_RUNTIME_DIR=/tmp/xdg python3 tests/qlmc_test.py --qlmc build/qlmc.exe
 ...
-PASS=639 FAIL=7
+通过 639 项 失败 7 项
 ```
 
 **7 条 FAIL 全部是既有的 wine 环境噪声（M29，与源码无关）**，不是本版引入：
