@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""std ELF lib 覆盖门禁：60 个标准库模块的 `--target elf -lib` 回归保护。
+"""std ELF lib 覆盖门禁：62 个标准库模块的 `--target elf -lib` 回归保护。
 
 ## 为什么需要这个（v5.24 实测，本轮落地）
 
@@ -8,15 +8,16 @@
 **60 可编 / 14 失败**。失败的 14 个里 11 个是 PRE-A 的 `@ffi` 闭包（fs /
 http / httpc_net / kv / logfile / net/reactor / park / rand_cs / sse /
 tls_net / ws），另外 3 个是 f64 / math（ELF 无运行时 strtod）与 net/udp6
-（无 ELF 后端）。
+（无 ELF 后端）。**ELF-strtod 分支起 f64 / math 已能编**（手写 `__fparse`，
+`docs/07-gaps.md` §4.6b）→ 必过档升到 62、已知不支持降到 12。
 
 **逐条在 BACKLOG 里标 ✅ 是不够的**：那只证明"文档提交那一刻是绿的"，
 60 个模块此后没有任何回归保护，SHA 也只能指向文档提交的绿格。本门禁把
-60 个模块变成**一条可执行、可棘轮的判据**：
+62 个模块变成**一条可执行、可棘轮的判据**：
 
-* 必过档（60）：`rc=0` **且** 有产物（非空 + ELF 魔数）。任何回归直接红，
+* 必过档（62）：`rc=0` **且** 有产物（非空 + ELF 魔数）。任何回归直接红，
   `--max-gap` **不放行**必过回归 —— 棘轮下限不许用"已知缺口"预算掩盖。
-* 已知不支持档（14）：必须仍在本文件显式声明，并写清原因；名单过期
+* 已知不支持档（12）：必须仍在本文件显式声明，并写清原因；名单过期
   （实际编过了）也是红 —— 否则该模块的回归会藏在"已声明失败"里。
 * 其他（未分类）：红。新加 std 模块必须显式归入两档之一。
 
@@ -25,14 +26,14 @@ tls_net / ws），另外 3 个是 f64 / math（ELF 无运行时 strtod）与 net
 ```bash
 python3 tools/dev/check_std_elf_lib.py --self-test      # 伪造回归，验证判定逻辑
 python3 tools/dev/check_std_elf_lib.py                  # 默认：必过回归/分档完整性
-python3 tools/dev/check_std_elf_lib.py --strict --max-gap 14   # CI：只拦新增缺口
+python3 tools/dev/check_std_elf_lib.py --strict --max-gap 12   # CI：只拦新增缺口
 python3 tools/dev/check_std_elf_lib.py --report         # 只报不红（人工/日志）
 python3 tools/dev/check_std_elf_lib.py -v               # 逐模块列 rc/产物
 ```
 
-* 默认口径：必过回归 + 分档完整性判红；已声明的 14 个已知不支持不红。
-* `--strict`：已知不支持也算缺口；`--max-gap 14` 放行现有 14 个（棘轮），
-  新增到 15 个就红。**必过回归不受 `--max-gap` 保护，永远红。**
+* 默认口径：必过回归 + 分档完整性判红；已声明的 12 个已知不支持不红。
+* `--strict`：已知不支持也算缺口；`--max-gap 12` 放行现有 12 个（棘轮），
+  新增到 13 个就红。**必过回归不受 `--max-gap` 保护，永远红。**
 * `--report`：退出码 0，只报；工具自身无法开工（缺 qlmc/wine/std）仍是 2。
 
 ## 编译器（不冷编）
@@ -57,8 +58,9 @@ DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 ELF_MAGIC = b"\x7fELF"
 COMPILE_TIMEOUT = 60.0
 
-# 棘轮下限：v5.24 实测 60 个可编。**只许升不许降**；降了就是分档完整性错误。
-REQUIRED_FLOOR = 60
+# 棘轮下限：v5.24 实测 60 个可编；ELF-strtod 分支起 62（+ std/f64、std/math）。
+# **只许升不许降**；降了就是分档完整性错误。
+REQUIRED_FLOOR = 62
 
 # --------------------------------------------------------------------------
 # 分档名单（v5.24 逐条实测：60 可编 / 14 失败）
@@ -79,6 +81,7 @@ REQUIRED = (
     "std/csv.qma",
     "std/deque.qma",
     "std/ds.qma",
+    "std/f64.qma",
     "std/gen.qma",
     "std/gzip.qma",
     "std/hash.qma",
@@ -89,6 +92,7 @@ REQUIRED = (
     "std/json.qma",
     "std/log.qma",
     "std/lru.qma",
+    "std/math.qma",
     "std/md5.qma",
     "std/mem.qma",
     "std/mime.qma",
@@ -132,16 +136,12 @@ REQUIRED = (
 )
 
 GROUP_PRE_A = "PRE-A"
-GROUP_F64 = "F64"
 GROUP_UDP6 = "UDP6"
 
-# 已知不支持（14）：必须仍在显式名单里 + 写原因；实际编过 = 名单过期（红）。
+# 已知不支持（12）：必须仍在显式名单里 + 写原因；实际编过 = 名单过期（红）。
 # PRE-A 的 11 个是 `@ffi` 闭包：ELF 后端在编译期就报 IAT 槽 38/48，
 # UNIX 上必须先解 PRE-A（见 docs/BACKLOG.md §2）。
 KNOWN_UNSUPPORTED = OrderedDict([
-    ("std/f64.qma", (GROUP_F64,
-                     "ELF 无运行时 strtod：f64 字面量编译期算不出 IEEE 位模式"
-                     "（docs/07-gaps.md §4.6b）")),
     ("std/fs.qma", (GROUP_PRE_A,
                     "依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A")),
     ("std/http.qma", (GROUP_PRE_A,
@@ -152,9 +152,6 @@ KNOWN_UNSUPPORTED = OrderedDict([
                     "依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A")),
     ("std/logfile.qma", (GROUP_PRE_A,
                          "依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A")),
-    ("std/math.qma", (GROUP_F64,
-                      "ELF 无运行时 strtod：f64 字面量编译期算不出 IEEE 位模式"
-                      "（docs/07-gaps.md §4.6b）")),
     ("std/net/reactor.qma", (GROUP_PRE_A,
                              "依赖 @ffi 闭包（ELF IAT 槽 48）；UNIX 需先解 PRE-A")),
     ("std/net/udp6.qma", (GROUP_UDP6,
@@ -173,7 +170,6 @@ KNOWN_UNSUPPORTED = OrderedDict([
 
 GROUP_LABEL = {
     GROUP_PRE_A: "PRE-A：@ffi 闭包（11 个；UNIX 需先解 PRE-A）",
-    GROUP_F64: "f64 字面量（2 个；ELF 无运行时 strtod）",
     GROUP_UDP6: "udp6（1 个；无 ELF 后端）",
 }
 
@@ -563,16 +559,14 @@ def self_test():
             bad += 1
             print("  [FAIL] %s：%r" % (tag, detail))
 
-    # 1. 真实名单自洽：60 / 14 / 11-2-1，且原因都写的三类。
+    # 1. 真实名单自洽：62 / 12 / 11-0-1。f64 组已随 ELF-strtod 清零删除。
     plain = [r for r in REQUIRED]
-    expect("真实名单：必过 60 个", len(plain) == 60, len(plain))
-    expect("真实名单：已知不支持 14 个", len(KNOWN_UNSUPPORTED) == 14,
+    expect("真实名单：必过 62 个", len(plain) == 62, len(plain))
+    expect("真实名单：已知不支持 12 个", len(KNOWN_UNSUPPORTED) == 12,
            len(KNOWN_UNSUPPORTED))
     groups = [g for g, _r in KNOWN_UNSUPPORTED.values()]
     expect("真实名单：PRE-A 11 个", groups.count(GROUP_PRE_A) == 11,
            groups.count(GROUP_PRE_A))
-    expect("真实名单：f64 2 个", groups.count(GROUP_F64) == 2,
-           groups.count(GROUP_F64))
     expect("真实名单：udp6 1 个", groups.count(GROUP_UDP6) == 1,
            groups.count(GROUP_UDP6))
     expect("真实名单：自洽（无重叠/无空原因）",
@@ -599,7 +593,7 @@ def self_test():
                 "std/regress_noart.qma", "std/regress_zero.qma"}
     unsupported = {
         "std/gap_fail.qma": (GROUP_PRE_A, "伪造：已声明的缺口"),
-        "std/stale_ok.qma": (GROUP_F64, "伪造：已过期的声明"),
+        "std/stale_ok.qma": (GROUP_PRE_A, "伪造：已过期的声明"),
     }
     result = _fake_scan(files, required, unsupported, floor=4)
     tiers = {r["rel"]: r["tier"] for r in result["rows"]}
@@ -666,7 +660,7 @@ def self_test():
 
     # 6. 删声明 / 删文件：两种方向都必须被抓。
     missing = _fake_scan(["std/good.qma"], {"std/good.qma", "std/ghost.qma"},
-                         {"std/ghost_known.qma": (GROUP_F64, "伪造")},
+                         {"std/ghost_known.qma": (GROUP_PRE_A, "伪造")},
                          floor=2)
     mkinds = {(i["kind"], i["rel"]) for i in missing["integrity"]}
     expect("伪造⑥：删掉文件但保留声明 → missing-file",

@@ -49,7 +49,10 @@ B009 的时间戳归一化（`tests/qlm_stdout_norm.py`，v5.28）只接在
 v4.322 之前有两条**网络**能力缺口（`sendtimeout` / `tcp_connect_fail`）：
 qlmc 的 `--target elf` 没有网络能力、撞 IAT 发射期门禁。**v4.323 补完
 ELF 的 TCP 裸 syscall 后两条都已转绿**（实测 `PASS=2`），条目按棘轮删掉。
-表里只剩 `s22_f64print`（ELF 没有运行时 strtod，与网络无关）：
+**ELF-strtod 分支：最后一条 `s22_f64print` 也转绿了**（ELF/x86-64 补了手写的
+`__fparse`，见 `_gen_fparse_elf` 与 ELF-STRTOD-REPORT.md），条目按棘轮删掉：
+**本表现在是空的**，`--allow-known-red` 仍保留 —— 它不再是"网开一面"，而是
+"**不许再新增豁免**"的断言（往表里塞东西时 CI 不会替你放行）。
 
 CI 用 `--allow-known-red` 把表里的用例记为 KNOWN-RED、不计失败；**但如果
 哪天它们通过了，会记 `[FIXED]` 并 FAIL** —— 棘轮：豁免清单必须跟着现实走，
@@ -96,17 +99,14 @@ from qlm_stdout_norm import compare_stdout  # noqa: E402
 
 # 已知红：用例名 → (原因, 登记章节)。**只放"已登记、有明确修复归属"的缺口**，
 # 不许把普通回归塞进来充数。
-KNOWN_RED = {
-    "s22_f64print": (
-        "qlmc ELF 后端没有运行时 strtod：有效数字 >16 位 / 次正规 / 溢出档的 "
-        "f64 字面量编译期算不出 IEEE 位模式，而 ELF 侧没有 strtod 可兜底"
-        "（stage-0 native 有运行时解析）。属**既有能力缺口**，见 docs/07-gaps §4.6b。",
-        "07-gaps §4.6b",
-    ),
-    # v4.323：`sendtimeout` / `tcp_connect_fail` 已删除 —— ELF 的 TCP 裸
-    # syscall 补齐后两条都 PASS（棘轮：已知红转绿必须删条目）。
-    # `tcp_connect_fail` 的判据现在是三格同 rc=1 + 同一条 stderr 消息。
-}
+#
+# 棘轮历史（**只减不增**）：
+#   * v4.323：`sendtimeout` / `tcp_connect_fail` 删除 —— ELF 的 TCP 裸 syscall
+#     补齐后两条都 PASS；`tcp_connect_fail` 的判据现在是三格同 rc=1 + 同一条
+#     stderr 消息。
+#   * ELF-strtod 分支：`s22_f64print` 删除 —— ELF/x86-64 的运行时 `__fparse` 落地
+#     （`_gen_fparse_elf`，x87 80 位扩展精度），与 stage-0 native 逐字节一致。
+KNOWN_RED = {}
 
 
 def _qlmc_argv():

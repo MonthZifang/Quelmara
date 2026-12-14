@@ -79,8 +79,10 @@ const T_NAME = 2
 const T_STR = 3
 const T_PUNCT = 4
 const T_KW = 5
-// 浮点字面量（v2.38）：token 的 `s` 存**原文**，编译期不解析成 IEEE 位
-// （qlmc 没有浮点运算能力），改由运行时 `strtod` 解析 —— 见 _gen_fparse 的注释。
+// 浮点字面量（v2.38）：token 的 `s` 存**原文**。编译期能精确折算的直接进
+// 常量槽（`_f64_bits`）；折不了的落到 `RT_FPARSE`：PE = msvcrt 的 `strtod`，
+// ELF/x86-64 = 手写的 `__fparse`（`_gen_fparse_elf`，见 ELF-STRTOD-REPORT.md）；
+// A64 无 f64 运行库，这类字面量在 lowering 期拒绝。
 const T_FNUM = 6
 /// v4.239：插值字符串 `f"..."` 在 **lexer** 里就被拆成普通记号序列：
 ///
@@ -3896,8 +3898,9 @@ fn _f64_round_bits(m: int, k: int) -> int {
 ///    `_f64_round_bits`（v4.258，base-2^32 大数逐位长除，任意 k 都有硬上界）。
 ///    旧版在这里用溢出的 den 硬算 → k ≥ 19 静默错值、k ≥ 62 编译期挂死。
 ///
-/// 返回 -1 = 编译期算不出（回落运行期 strtod：PE 正确；ELF 没有 IAT，
-/// 由 lowering 层给明确诊断，见 `_primary` 里 `fc.target == 1` 那段）。
+/// 返回 -1 = 编译期算不出，回落运行期 `RT_FPARSE`：PE 是 msvcrt `strtod`，
+/// ELF/x86-64 是手写 `__fparse`（见 `_gen_fparse_elf`）；AArch64 没有
+/// f64 运行库，由 lowering 层给明确诊断（`_lower_expr` 的 `E_FNUM` 分支）。
 fn _f64_bits(s: str) -> int {
     let n = len(s)
     let mut i = 0
@@ -4229,8 +4232,9 @@ fn _primary(p: P, pos: vec[int]) -> int {
     if t.k == T_NUM || t.k == T_FNUM {
         _adv(pos)
         if t.k == T_FNUM {
-            // 字面量原文入串表（运行时 strtod 兜底用），同时**在编译期算出
-            // 精确可表示时的位模式**（v2.56）—— 存进节点的 b，c=1 表示可用。
+            // 字面量原文入串表（运行时 `RT_FPARSE` 兜底用：PE=strtod /
+            // ELF x86=手写 `__fparse`），同时**在编译期算出精确可表示时的
+            // 位模式**（v2.56）—— 存进节点的 b，c=1 表示可用。
             // 这样 `1.0` 这类字面量在循环体里只剩 `movabs + movq` 两条指令，
             // 不再是"标志位 + 分支 + 每轮一次 strtod 守卫"的 14 条。
             let sid = _str_id(p, t.s)
@@ -8604,7 +8608,7 @@ const RT_EPRINT = 11    // 写 stderr + 换行
 const RT_MEMCMP = 12    // mem_cmp：返回首个不同字节的差值
 const RT_I64FMT = 13    // 整数 -> 十进制文本（写进调用方给的缓冲，返回长度）
 const RT_STR2INT = 14   // 十进制文本 -> 整数（非法/溢出 fail-fast）
-const RT_FPARSE = 15    // 十进制文本 -> f64（写进目标槽）
+const RT_FPARSE = 15    // 十进制文本 -> f64（写进目标槽；PE=strtod / ELF x86=手写 __fparse）
 const RT_FADD = 16
 const RT_FSUB = 17
 const RT_FMUL = 18
@@ -11248,32 +11252,23 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             fc.vloc.set(di, -(slot2 + 1))
             return di
         }
-        // v4.243：**ELF 目标上，编译期算不出来的 f64 字面量直接报错。**
-        //
         // `nd.c == 0` 表示 `_f64_bits` 没能编译期算出位模式，只能落到运行库
-        // `RT_FPARSE`；而它的实现是 `call [rip+I_STRTOD]`（msvcrt 的 strtod）——
-        // ELF 没有 IAT 表，回填成 0 → `call [rip+0]` → 跳到文件头的字符串
-        // 数据区（崩溃 ip 处正好是 `"strtod"` 这几个字节）→ SIGSEGV。
+        // `RT_FPARSE`。v4.243 起 ELF 上这里是**编译期报错**：那时 `RT_FPARSE`
+        // 的唯一实现是 msvcrt 的 `strtod`（`call [rip+I_STRTOD]`），ELF 没有
+        // IAT 表 → 回填 0 → `call [rip+0]` → SIGSEGV。
         //
-        // 明确报错远好过静默崩溃：崩溃时用户只看到 SIGSEGV、不知道是哪个字面量。
+        // **本块（ELF-strtod）起 x86-64 ELF 放行**：运行库补了手写的 `__fparse`
+        // （`_gen_fparse_elf`，x87 80 位扩展精度；语义对齐 strtod 的"最长
+        // 合法前缀"），三类回退（>16 位有效数字 / 正指数大幂 / 指数 > 400）
+        // 与非法字面量形态都能在运行时解析，`s22_f64print` 因此转绿。
+        // 精度边界（80 位扩展 vs double 的双舍入、>19 位截断）见
+        // ELF-STRTOD-REPORT.md。
         //
-        // v4.258 之后剩下的回退类别（**既有的、已登记的能力缺口**，不是缓释）：
-        //   ① 有效数字超过约 16 位（m > 2^53，如 `123456789.123456789`）；
-        //   ② 正指数大幂：`k < 0` 分支把 5^r 乘进 m，m > 2^53/5 即回退
-        //      （如 `1e300`、`1.5e30`）；
-        //   ③ 十进制指数 > 400；
-        //   ④ 非法字面量形态。
-        // 负十进制指数（k ≥ 19）现在全部能编译期折叠（含次正规与下溢到 0），
-        // 不再属于缺口。
-        //
-        // v4.236 的发射期门禁只判 IR 层的 `OP_CALLIAT`，抓不到 `_gen_fparse`
-        // 这种**手写机器码**里的 IAT 引用 —— 所以这道检查必须加在这里。
-        if fc.target == 1 {
+        // **AArch64 仍然拒绝**：A64 运行库没有 f64 例程
+        // （`_a64_rt_supported` 不含 `RT_FPARSE`），放行只会把诊断推到发射期。
+        if fc.target == 1 && _cur_arch() == ARCH_A64 {
             // 不能打字符串内容：`FnCtx` 里没有 `strs`（见 v4.239 的注释）。
-            eprint("qlmc: 这个 f64 字面量编译期算不出 IEEE 位模式，而 ELF 后端没有运行时 strtod")
-            eprint("  剩余三类：① 有效数字超过约 16 位（|m| > 2^53，如 123456789.123456789）")
-            eprint("            ② 正指数使 5^r 溢出 64 位（如 1e300；负指数现在任意位数都支持）")
-            eprint("            ③ 十进制指数超过 400")
+            eprint("qlmc: 这个 f64 字面量编译期算不出 IEEE 位模式，而 AArch64 后端没有运行时 f64 解析")
             eprint("  绕过：用 std/f64 的 f64_parse(\"...\")，或改写成可折叠的字面量")
             eprint("  见 docs/07-gaps.md §4.6b")
             _die(2)
@@ -25070,11 +25065,15 @@ fn _gen_f64_fmt(ctx: Ctx) {
 
 /// __fparse(rcx = 字面量 str, rdx = 目标槽)：十进制文本 -> f64，写进槽。
 ///
-/// **为什么不在编译期解析**：qlmc 是 Quelmara 写的，只会整数算术 —— 要自己把
-/// "1.5" 算成 IEEE 位就得实现正确舍入的十进制→二进制转换（那是 std/f64 的
-/// `f64_parse` 的活，几百行）。交给 msvcrt 的 `strtod`：既正确，又和 stage-0
-/// （用 Python float 解析）**逐位一致**，差分才对得上。
+/// **PE 专用实现**：把字符串交给 msvcrt 的 `strtod`（`call [rip+I_STRTOD]`）——
+/// 既正确，又和 stage-0（用 Python float 解析）**逐位一致**，差分才对得上。
 /// 代价：每个字面量在运行时解析一次（不是常量折叠），f64 密集的代码会慢。
+///
+/// **这条实现仍然在 ELF 目标上无条件发射**（字节布局与原版一致，产物 A/B
+/// 红线），但它只是**死数据**：ELF/x86-64 上真正被 `RT_FPARSE` 引用的是
+/// `_gen_fparse_elf` 追加在用户函数之后的手写 `__fparse`（它后发、会覆盖
+/// `rt_pos[RT_FPARSE]`）。AArch64 没有 f64 运行库，字面量在 lowering 期
+/// 就已被拒（见 `_lower_expr` 的 `E_FNUM` 分支）。
 fn _gen_fparse(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_FPARSE, len(code))
@@ -25108,6 +25107,168 @@ fn _gen_fparse(ctx: Ctx) {
     _b(code, 0x31)                             // xor eax, eax
     _b(code, 0xC0)
     _ret(code)
+}
+
+
+/// x86-64 ELF 的 `__fparse` 机器码（8 字节一组、小端），分四段存放。
+///
+/// **不是手写的 `_b` 序列**：先写成独立汇编（`fparse.S`），`as` 汇编后
+/// `objcopy -O binary` 抽出 `.text`，整段嵌进来。于是：
+///   * 内部所有 RIP 相对引用（10^k 精确常量表）**不需要回填** —— 整段
+///     平移时相对距离不变；
+///   * 字节级正确性可以脱离 qlmc 单独测（C 夹具直接对 `strtod` 做百万条
+///     随机用例的逐位对拍）。反汇编与验证记录见 ELF-STRTOD-REPORT.md。
+///
+/// 布局（672 B = 0x2a0）：0x000..0x1d0 是代码（`ret` 在 0x1d0），
+/// 0x1d1..0x1d7 对齐填充，0x1d8 起是 `10^0..10^22` 的**精确** double
+/// 常量表（184 B）+ `1e22`（0x290）+ `2^63`（0x298）。
+///
+/// **为什么拆四段**：83 条 `v.push` 放在一个函数里会顶爆 416 帧槽
+/// （qlmc 自己编自己时报 `_fparse_elf_blob 需要 417 个槽`），与 v4.256
+/// `_bi_substr` 同一个阈值。四段各 21/21/21/20 条。
+
+fn _fparse_elf_blob0() -> vec[int] {
+    let v = vec[int].new(21)
+    v.push(0x20ec8348e5894855)
+    v.push(0x8948ce8948535756)
+    v.push(0x45c93145c03145d3)
+    v.push(0x06b60fdb3145d231)
+    v.push(0x0972093c0874203c)
+    v.push(0xebc6ff4805770d3c)
+    v.push(0x01b8410b752d3cec)
+    v.push(0x07ebc6ff48000000)
+    v.push(0x0fc6ff4803752b3c)
+    v.push(0x09f88330e88306b6)
+    v.push(0x167313fa83412477)
+    v.push(0x74c0850475d28545)
+    v.push(0x0c8d4e890c8d4f10)
+    v.push(0xff4103ebc2ff4148)
+    v.push(0xb60fd1ebc6ff48c3)
+    v.push(0xc6ff4830752e3c06)
+    v.push(0xf88330e88306b60f)
+    v.push(0x7313fa8341227709)
+    v.push(0xc0850475d2854517)
+    v.push(0x8d4e890c8d4f0b74)
+    v.push(0xcbff41c2ff41480c)
+    return v
+}
+
+fn _fparse_elf_blob1() -> vec[int] {
+    let v = vec[int].new(21)
+    v.push(0x06b60fd3ebc6ff48)
+    v.push(0xff485875653c200c)
+    v.push(0x2d3c06b60fc931c6)
+    v.push(0x4800000001b90a75)
+    v.push(0x03752b3c07ebc6ff)
+    v.push(0x0fff31d231c6ff48)
+    v.push(0x09f88330e88306b6)
+    v.push(0x6b00000001bf1c77)
+    v.push(0x86a0fa81c2010ad2)
+    v.push(0x0186a0ba057e0001)
+    v.push(0xff85d9ebc6ff4800)
+    v.push(0x01410575c9850c74)
+    v.push(0x854dd3294103ebd3)
+    v.push(0x410000008c840fc9)
+    v.push(0x8f0f00000190fb81)
+    v.push(0x70fb81410000008c)
+    v.push(0xc8894c767cfffffe)
+    v.push(0x4589480978c08548)
+    v.push(0x0f4814ebf86ddff8)
+    v.push(0xdff84589483ff0ba)
+    v.push(0x0000014805ddf86d)
+    return v
+}
+
+fn _fparse_elf_blob2() -> vec[int] {
+    let v = vec[int].new(21)
+    v.push(0x74c985d98944c1de)
+    v.push(0x00000078158d483f)
+    v.push(0xdd0d7e16f9831b78)
+    v.push(0x83c9de0000012305)
+    v.push(0x04ddc889eeeb16e9)
+    v.push(0x83d9f71bebc9dec2)
+    v.push(0x010605dd0d7e16f9)
+    v.push(0xeb16e983f9de0000)
+    v.push(0xf9dec204ddc889ee)
+    v.push(0xdde0d90274c08545)
+    v.push(0xc08545eed924eb1b)
+    v.push(0x17eb1bdde0d90274)
+    v.push(0x000000000000b848)
+    v.push(0x480574c085457ff0)
+    v.push(0x310389483fe8ba0f)
+    v.push(0x5dec89485e5f5bc0)
+    v.push(0x00000000801f0fc3)
+    v.push(0x3ff0000000000000)
+    v.push(0x4024000000000000)
+    v.push(0x4059000000000000)
+    v.push(0x408f400000000000)
+    return v
+}
+
+fn _fparse_elf_blob3() -> vec[int] {
+    let v = vec[int].new(21)
+    v.push(0x40c3880000000000)
+    v.push(0x40f86a0000000000)
+    v.push(0x412e848000000000)
+    v.push(0x416312d000000000)
+    v.push(0x4197d78400000000)
+    v.push(0x41cdcd6500000000)
+    v.push(0x4202a05f20000000)
+    v.push(0x42374876e8000000)
+    v.push(0x426d1a94a2000000)
+    v.push(0x42a2309ce5400000)
+    v.push(0x42d6bcc41e900000)
+    v.push(0x430c6bf526340000)
+    v.push(0x4341c37937e08000)
+    v.push(0x4376345785d8a000)
+    v.push(0x43abc16d674ec800)
+    v.push(0x43e158e460913d00)
+    v.push(0x4415af1d78b58c40)
+    v.push(0x444b1ae4d6e2ef50)
+    v.push(0x4480f0cf064dd592)
+    v.push(0x4480f0cf064dd592)
+    v.push(0x43e0000000000000)
+    return v
+}
+
+/// 把一段机器码逐字节（小端）追加进 `.text`。
+fn _fparse_elf_put(code: vec[int], words: vec[int]) {
+    let mut i = 0
+    while i < len(words) {
+        let w = words.get(i)
+        let mut b = 0
+        while b < 8 {
+            code.push((w >>> (b * 8)) & 255)
+            b = b + 1
+        }
+        i = i + 1
+    }
+}
+
+/// __fparse(rcx = 十进制文本, rdx = 目标槽)：**x86-64 ELF 的手写十进制解析**。
+///
+/// PE 版（`_gen_fparse`）把解析交给 msvcrt 的 `strtod`；ELF 没有 IAT，所以
+/// 换成一段自包含机器码：
+///   * 语法对齐 `strtod`：可选符号、整数位、小数位、`e/E` 指数；**解析最长
+///     合法前缀**（尾部非法字符不影响已解析部分 —— PE 侧就是这个行为），
+///     一个数字都没有时给 ±0.0；
+///   * 数值：前 19 位有效数字进 u64 尾数（更多位截断；丢掉的整数位折进
+///     指数），再在 **x87 80 位扩展精度**里乘/除 `10^k` —— `|k| ≤ 22` 时
+///     `10^k` 是精确 double，更大指数按 `1e22` 分块（`10^22` 也精确）；
+///   * 溢出 → ±inf、下溢/次正规交给 `fstp m64`（IEEE 默认舍入）；
+///   * 不调外部函数、不碰 SSE / 变量寄存器池；进门 push rsi/rdi/rbx，
+///     出门前 x87 栈为空。
+///
+/// **发射位置**：不在运行库序列里，而是追加在**用户函数之后**（与
+/// `RT_NOWN` 同一手法），且只在程序真的引用 `RT_FPARSE` 时才发 ——
+/// 这样不用 f64 运行期解析的程序产物逐字节不变（product_ab 红线）。
+fn _gen_fparse_elf(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_FPARSE, len(code))
+    _fparse_elf_put(code, _fparse_elf_blob0())
+    _fparse_elf_put(code, _fparse_elf_blob1())
+    _fparse_elf_put(code, _fparse_elf_blob2())
+    _fparse_elf_put(code, _fparse_elf_blob3())
 }
 
 /// __fop(rcx = 目标槽, rdx = 左槽, r8 = 右槽)：dst = 左 <op> 右。
@@ -40228,7 +40389,19 @@ _gen_memcmp(ctx)
     // 退化到 14.1 ms（+15%，纯代码布局/取指效应，代码字节完全相同）。
     // 放末尾后，原有函数偏移与改动前逐字节一致；CALLRT 走的是 FK_RT
     // 回填（resolve_seq 时才取 rt_pos），所以顺序不影响正确性。
+    // **x86-64 ELF 的 `__fparse` 放末尾**（与 RT_NOWN 同一理由）。
+    //
+    // 运行库序列里的 `_gen_fparse` 是按 PE 的 `strtod` 发射的（字节布局必须
+    // 保持 —— product_ab 红线），在 ELF 上只是死数据。真正被 `RT_FPARSE`
+    // 引用的手写十进制解析在这里追加，并且**只在程序真的引用它时才发**：
+    // 不用 f64 字面量的 ELF 产物一个字节都不变。
+    //
+    // 判据用 `_a64_rt_used`（它扫的是**每函数 fix 表**，x86/A64 两种 kind
+    // 编码都认），与 A64 块 3 的"按需发射"同源。
     if tgt == 1 {
+        if _cur_arch() != ARCH_A64 && _a64_rt_used(arb, nfunc, RT_FPARSE) == 1 {
+            _gen_fparse_elf(ctx)
+        }
         _gen_now_elf(ctx)
     }
     // v4.227：`mem_move` 的例程也放末尾 —— 理由与上面的 RT_NOWN 完全一样。
