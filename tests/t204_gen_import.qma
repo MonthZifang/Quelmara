@@ -1,0 +1,24 @@
+// t204_gen_import.qma：**只 import 一个泛型模块、一次都不调用**（v5.37 P0 回归）
+//
+// 这就是 P0 缺陷的最小复现（3 行）：
+//
+//     module t
+//     import std.gen
+//     fn main() { }
+//
+// 修复前 qlmc 自己崩在 `quelmara: vec index out of bounds (fail-fast)`：
+// 每个被 import 的模块有自己的 token 流，而 `_fn` 登记泛型模板时存的是
+// **该模块**的 token 下标；展开/约束检查发生在所有模块 parse 完之后
+// （那时只剩主文件的 `toks`），于是 `_chk_all_bound_bodies` 拿
+// `toks.get(32)`（std/gen 的 gen_max 模板下标）去索引只有 13 个 token 的
+// 主文件 —— 编译器自身数组越界。
+//
+// 判据（tests/qlmc_test.py 的 CASES，差分用例）：stage-0 与 qlmc 都必须
+// 编过，产物都能跑 rc=0。**必须保留"零调用"形状**：有调用点时会走
+// `_expand_all` 的调用点展开分支，而这条夹具钉的是"没有任何调用时按 int
+// 展开全部模板"的兜底路径 + 主文件/模块 token 流长度差（13 vs 392）。
+module t204
+
+import std.gen
+
+fn main() { }
