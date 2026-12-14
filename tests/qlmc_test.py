@@ -1055,6 +1055,7 @@ CASES = [
     # ELF / PE 四份产物，无参 stdout 逐字节相同、rc=0；再逐阶段用 argv 跑，
     # 7/7 的 stdout+stderr+rc 全等。所以它是**真差分**（2 元组），不是 qlmc-only。
     ("a64_str2int", "tests/a64_str2int.qma"),
+    ("f64_elf", "tests/f64_elf.qma"),
 ]
 
 
