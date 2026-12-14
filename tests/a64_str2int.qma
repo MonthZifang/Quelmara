@@ -1,0 +1,68 @@
+// tests/a64_str2int.qma —— A64 块 5：RT_STR2INT（`str_to_int` / `str.to_int`）夹具
+//
+// ## 为什么按参数分组
+//
+// `to_int` 的非法输入是 **fail-fast**（打一条 stderr 消息 + exit 1），一组
+// 非法输入就会终止进程 —— 所以"合法 / 非法"不能顺序堆在同一个 main 里。
+// 这里用 `args()` 的第一项选阶段：**同一个产物编一次、按参数跑多次**，
+// 每个阶段在 x86-64 与 AArch64 上各跑一遍，比较 stdout + stderr + rc。
+//
+//   （无参）  合法值 + INT64_MAX 边界 + to_str 往返（rc=0）
+//   bad-lit   非法**字面量**（编译期已知的坏串）→ fail-fast（rc=1）
+//   bad-rt    运行期拼出的非法串（"12" + "abc"，绕过任何常量折叠）→ fail-fast
+//   min       INT64_MIN（"-9223372036854775808"）→ 与 x86 同口径拒绝（§7.60）
+//   overflow  INT64_MAX+1（运行期拼接）→ fail-fast（乘法回绕检查）
+//   empty     空串 → fail-fast（"一位数字都没有"）
+//   sign-only 只有负号 → fail-fast（同上）
+//
+// 判据：`--target elf`（x86-64 本机）与 `--target arm64`（qemu-aarch64）
+// 的 stdout、stderr、退出码三者逐字节相同（脚本 tests/a64_str2int_test.py）。
+fn main() {
+    let a = args()
+    if len(a) == 0 {
+        // ---- 合法值：符号 / 前导零 / 零 / MAX 附近 ----
+        print("0".to_int())
+        print("-0".to_int())
+        print("+5".to_int())
+        print("007".to_int())
+        print("12".to_int())
+        print("-12".to_int())
+        // INT64_MAX 与 MAX/10：前置检查 `acc > MAX/10` 的边界
+        print("9223372036854775807".to_int())
+        print("-9223372036854775807".to_int())
+        print("922337203685477580".to_int())
+        // 与 to_str 往返（运行期数字 -> 运行期文本 -> 运行期数字）
+        let n = -987654
+        print(n.to_str().to_int())
+        print("ok")
+        return
+    }
+    let m = a[0]
+    if m == "bad-lit" {
+        print("before")
+        print("12abc".to_int())          // 字面量：编译期就能看见的非法串
+        print("unreachable")
+    }
+    if m == "bad-rt" {
+        print("before")
+        let bad = "12" + "abc"           // 运行期拼接：不允许任何折叠绕过
+        print(bad.to_int())
+        print("unreachable")
+    }
+    if m == "min" {
+        // stage-0 的现有行为：乘法回绕成负即拒，所以 INT64_MIN 也被拒。
+        // 两侧保持同口径；"语言层应当接受 INT64_MIN" 登记在 07-gaps §7.60。
+        print("-9223372036854775808".to_int())
+    }
+    if m == "overflow" {
+        let big = "922337203685477580" + "8"   // INT64_MAX + 1
+        print(big.to_int())
+    }
+    if m == "empty" {
+        print("".to_int())
+    }
+    if m == "sign-only" {
+        print("-".to_int())
+    }
+    print("unknown phase")
+}
