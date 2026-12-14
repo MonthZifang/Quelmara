@@ -903,6 +903,7 @@ CASES = [
     # 扫描里其余 22 条有真分叉（PE/ELF 至少一侧 DIFF，或一侧编不过），
     # 故不注册，见 BACKLOG 的 ❌ 记录。
     ("t43_sha256", "tests/t43_sha256.qma"),          # SHA-256 标准向量
+    ("t45_url", "tests/t45_url.qma"),                # URL 解析/编码
 ]
 
 
