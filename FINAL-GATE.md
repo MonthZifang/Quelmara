@@ -1,0 +1,337 @@
+# 最终全套门禁（v5.56 master @ 41637be）
+
+> 本文件是 v5.56 合并后的**最终门禁如实记录**：8 项门禁一条命令跑完，逐项对照
+> `GATE-BASELINE.md`（v5.54 基线，18 条红项）。纪律：**不改判据、不跳过、不假绿**；
+> 除本文件外未改动仓库其它文件（`build/` 已 gitignore，产物不入库）。
+
+## 1. 口径事实
+
+| 项 | 值 |
+|---|---|
+| 日期（UTC） | 2026-12-14 17:19:11 → 17:48:43 |
+| 工作树 | `/root/Quelmara/wt-finalgate`（分支 `finalgate`） |
+| HEAD | `41637bed8f1978834e033a97e1015929d8bde1ad`（= master HEAD；开跑时 `git status --porcelain` 为空，JSON `dirty=0`） |
+| 编译器 | `build/qlmc.exe`，1,490,432 B，md5 `f8e81148bd2c3fad0d9fe998b5a77a54`（复制自主树 `/root/Quelmara/Quelmara/build/qlmc.exe`，md5 一致，跑前装好、全程未替换） |
+| 编译器自举 | q1 == q2，两者 md5 都是 `f8e81148…` → 该 PE 是 `41637be` 源码的**自举不动点** |
+| 环境 | Ubuntu，kernel `7.0.0-44-generic`，24 核；Python 3.14.4；wine-10.0；Xvfb / qemu-aarch64 10.2.1 |
+| 原始日志 | `/tmp/finalgate/run/logs/`（gate_all 写的逐项日志）；副本在 `/tmp/finalgate/logs/` |
+| JSON 摘要 | `/tmp/finalgate/summary.json` |
+| 总耗时 | **29m32.6s**（本机同时有其它会话的 bench/CI 负载，逐项耗时不可与基线逐秒对比） |
+
+**版本号口径（如实记录）**：工作树是 master HEAD `41637be` 的干净检出，**git 内**
+`VERSION` 仍是 `5.54.0`；主工作区 `/root/Quelmara/Quelmara` 的工作区里有**未提交**的
+`VERSION=5.56.0`、`docs/06-status.md`、`tools/stage0/qlm_cli.py` 与
+`docs/versions/v5.55|v5.56`（`git status` 可见）。按任务纪律**未把版本号改动带进工作树、
+也未改 VERSION**；docs 门禁的"版本号同源"按 git 内 `5.54.0` ↔ `docs/versions/v5.54/`
+判定，PASS。
+
+## 2. 命令
+
+```bash
+cd /root/Quelmara/wt-finalgate
+mkdir -p build
+cp /root/Quelmara/Quelmara/build/qlmc.exe build/qlmc.exe   # md5 f8e81148bd2c3fad0d9fe998b5a77a54
+
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
+    --workdir /tmp/finalgate/run --json-out /tmp/finalgate/summary.json
+# 本条命令的 stdout+stderr 另存：/tmp/finalgate/logs/gate_all.out
+```
+
+## 3. 汇总（8 项：6 PASS / 2 FAIL / 0 SKIP，gate_all 退出码 1）
+
+| # | 项 | 结果 | 子项计数 | 退出码 | 耗时 | 日志 |
+|---|---|---|---|---|---|---|
+| 1 | docs | **PASS** | — | 0 | 1.09s | `docs.log` |
+| 2 | cases | **PASS**（棘轮 108 <= 108） | — | 0 | 1.23s | `cases.log` |
+| 3 | static_words | **PASS** | — | 0 | 0.70s | `static_words.log` |
+| 4 | bad | **PASS** | — | 0 | 8.39s | `bad.log` |
+| 5 | qlmc_test | **FAIL** | PASS=630 FAIL=9 | 1 | 20m20.5s | `qlmc_test.log` |
+| 6 | bootstrap | **PASS**（q1 == q2） | — | 0 | 20.43s | `bootstrap.log` |
+| 7 | elf_diff | **FAIL** | PASS=252 SKIP=4 KNOWN-RED=0 FAIL=1 | 1 | 8m05.3s | `elf_diff.log` |
+| 8 | gfx_test | **PASS** | PASS=11 FAIL=0 SKIP=1 | 0 | 34.90s | `gfx_test.log` |
+
+gate_all 的真实汇总行：
+
+```text
+== 汇总：6 PASS / 2 FAIL / 0 SKIP ==（总耗时 29m32.6s）
+```
+
+## 4. 逐项真实输出节选
+
+### 4.1 docs — PASS（1.09s）
+
+```text
+检查 691 个 Markdown 文件 …
+--------------------------------------------------------
+PASS：无过期断言、索引完整、版本目录完整、数字单一来源、版本号同源
+```
+
+基线 685 个文件 → 本次 691（v5.56 新增文档），PASS。
+
+### 4.2 cases — PASS（棘轮，1.23s）
+
+```text
+检查 360 个夹具的注册情况（scope=all）…
+  CASES 条目 257 个（真差分 254 / qlmc-only 3）；缺失 0 个
+FAIL：108 个可执行夹具未进真差分级
+RATCHET PASS：108 个已知缺口 <= 基线 108（没有新增；--strict 不带 --max-gap 会判红）
+```
+
+`FAIL：108 …` 是棘轮**已知缺口**的固定措辞，由 `--max-gap 108` 放行（基线口径相同）。
+基线 352 个夹具 / 248 个 CASES → 本次 360 / 257（v5.56 新增 8 夹具、9 个 CASES 条目），
+缺口数仍是 108，没有新增。
+
+### 4.3 static_words — PASS（0.70s）
+
+```text
+PASS：std 60 个 static_word 槽位无冲突/无越界/登记一致；qlmc 19 个 SW_* 槽号无别名/无越界/分段正确（共 128 个可用）
+```
+
+基线 std 58 个槽位 → 本次 60（v5.56 新增 2 个）。
+
+### 4.4 bad — PASS（8.39s）← 基线 5 条红项全部转绿
+
+```text
+扫描 102 个负向用例（tests/bad/）…
+--------------------------------------------------------
+PASS：102 个负向用例全部在两侧按预期编不过（其中 36 个两侧正文逐字相同，已登记 NEGATIVE_BOTH_SIDES；0 个已知单侧分叉）
+```
+
+基线 97 个用例 / 31 个双侧同文 / **FAIL 5 条（基线二进制版本差）** → 本次 102 / 36 /
+**PASS 全绿**。v5.56 编译器已包含 `int_str_*`、`parfor_*` 的新检查，版本差消失。
+
+### 4.5 qlmc_test — FAIL（PASS=630 FAIL=9，20m20.5s）
+
+9 条失败 = **8 条 wine XDG 环境噪声**（基线同类）+ **1 条源字符串判据漂移**（新增，见 §6）：
+
+```text
+[FAIL] 常量除零 / 0：…实际 s0 rc=1 'integer division by zero' / qlmc rc=2 'error: XDG_RUNTIME_DIR is invalid or not set in the environment.'
+[FAIL] 常量除零 % 0：同上
+[FAIL] 用户函数 arity（extra）：… qlmc rc=2 'error: XDG_RUNTIME_DIR is invalid or not set in the environment.'
+[FAIL] 用户函数 arity（missing）：同上
+[FAIL] substr UTF-8 边界（cut-start）：… qlmc rc=2 'error: XDG_RUNTIME_DIR is invalid or not set in the environment.'
+[FAIL] substr UTF-8 边界（cut-end）：同上
+[FAIL] lexer 列号：… qlmc rc=2 'error: XDG_RUNTIME_DIR is invalid or not set in the environment.'
+[FAIL] to_int 边界不符：stage0 err=b'error: XDG_RUNTIME_DIR …\nquelmara: str.to_int() invalid decimal input (fail-fast)\n' / qlmc 同文
+[FAIL] qlmc _emit_call_args 的 Win64 布局代码不见了：缺 ['32 + 8 * k', 'stk = 32 + 8 * nstk']
+```
+
+基线 qlmc_test 的 **5 条"版本差"红项**（`int_str_cmp` 等）本次全部转绿；CASES 257
+（基线 248）与新增 v5.56 断言使 PASS 数从基线 607/610 升到 630。XDG 噪声命中条数
+随 wine 会话波动（基线手跑 4 条、复跑 1 条；本次 8 条，在任务给定的 4–9 已知范围内）。
+
+### 4.6 bootstrap — PASS（q1 == q2，20.43s）
+
+```text
+[q1] [qlmc] bootstrap/qlmc/qlmc.qma -> …/q1.exe  (1490432 字节, 子集 S12) … -j4
+[q2] [qlmc] bootstrap/qlmc/qlmc.qma -> …/q2.exe  (1490432 字节, 子集 S12) … -j4
+[cmp] rc=0
+[cmp] md5(q1)=f8e81148bd2c3fad0d9fe998b5a77a54
+[cmp] md5(q2)=f8e81148bd2c3fad0d9fe998b5a77a54
+[cmp] q1 == q2（不动点成立）
+```
+
+q1/q2 与主树最终 PE **同 md5** —— 不仅不动点成立，本次 PE 就是 `41637be` 源码
+自举出的最终二进制。q1/q2 的 stderr 里各有一条 XDG 噪声（不影响 rc，见 §7.1）。
+
+### 4.7 elf_diff — FAIL（1 条已登记已知红，8m05.3s）
+
+```text
+[SKIP] s12_ffi: 两侧都编不出 ELF（@ffi 只在 Windows PE 后端实现）
+[FAIL] s22_f64print: 能力分叉（qlmc 编不出）
+…（另 3 个 @ffi SKIP：cb_thread / cb_wait / cb_timer）
+PASS=252 SKIP=4 KNOWN-RED=0 FAIL=1（用例 257/257）
+FAIL 用例：s22_f64print
+```
+
+与基线**同一根因**（qlmc ELF 后端没有运行时 strtod，`docs/07-gaps §4.6b`），不是新增。
+gate_all 不传 `--allow-known-red`，所以如实计 FAIL；CI 口径 `--allow-known-red` 下它是
+`KNOWN-RED=1 FAIL=0`（基线 §3.7 已记录）。用例数从基线 248 增至 257，PASS 从 243 增至 252。
+
+### 4.8 gfx_test — PASS（11 PASS / 0 FAIL / 1 SKIP，34.90s）← 基线 3 条红项全部转绿
+
+```text
+== 汇总：11 PASS / 0 FAIL / 1 SKIP ==
+  PASS   [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
+  PASS   [1b] arm64 可编 —— 50018 字节
+  PASS   [2] win 可跑 —— rc=0 client=64x48
+  SKIP   [2b] win 无显示设备 → 明确失败 —— rc=0：DISPLAY 为空时 wine 仍报 GetDC(NULL) 成功，本机复现不出'无显示'
+  PASS   [3] elf 可跑 —— rc=0 client=64x48（DISPLAY=:90）
+  PASS   [4] 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+  PASS   [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
+  PASS   [3b] elf 无 socket → 明确失败 —— rc=1 用时 0.00s
+  PASS   [5] arm64 可跑（与 x86-64 逐字节相同） —— 7 行 stdout 相同（DISPLAY=:90）
+  PASS   [5b] arm64 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+  PASS   [5c] arm64 无 socket → 明确失败 —— rc=1 用时 0.01s
+  PASS   [5d] arm64 X11 协议编码逐字节相同 —— 8 行 request 字节相同
+```
+
+基线 3 PASS / 3 FAIL / 1 SKIP → 本次 11 PASS / 0 FAIL / 1 SKIP：`[1b]` arm64 发射层、
+`[3]` elf 建窗、`[4]` 像素证据全部转绿，并新增 `[4b]/[5]/[5b]/[5c]/[5d]` 五条 v5.56 判据。
+`[2b]` SKIP 与基线同一条（环境复现不出"无显示"，不是红项）。
+
+## 5. 与 GATE-BASELINE.md 的差异表
+
+| 基线红项（18 条） | 基线现象 | 本次结果 | 结论 |
+|---|---|---|---|
+| bad：`int_str_cat` / `int_str_cmp` / `parfor_nored` / `parfor_f64_mixed` / `parfor_f64_red`（5） | v5.54 基线二进制不认识 v5.55 新增检查 | bad PASS 102/102 | **转绿（5）** |
+| qlmc_test：同上 5 个用例（5） | 版本差（接受 / 旧消息 / 崩溃） | 全部 PASS | **转绿（5）** |
+| qlmc_test：XDG 噪声（基线 4 条手跑 / 1 条复跑） | wine `XDG_RUNTIME_DIR` 占 stderr 首行 | 本次 8 条（同类） | 仍在（环境噪声，非新增类别） |
+| elf_diff：`s22_f64print`（1） | ELF 后端无运行时 strtod | 仍 1 条 | 仍在（已登记缺口） |
+| gfx：`[1b]` arm64 可编（1） | qlmc 拒绝 opcode 53/29 | PASS（50018 B） | **转绿（1）** |
+| gfx：`[3]` elf 可跑（1） | `x11 open failed (code=-3)` | PASS rc=0 client=64x48 | **转绿（1）** |
+| gfx：`[4]` 像素证据（1） | [3] 的后果，没有校验和 | PASS cpu_cs==dc_cs==3375135557 | **转绿（1）** |
+| gfx：`[2b]`（非红，SKIP） | 环境复现不出"无显示" | 仍 SKIP | 不变 |
+| **新增**：qlmc_test `_emit_call_args` 源字符串判据（1） | — | FAIL（确定性） | **新增红项 1 条**（§6；判定非功能回归） |
+
+**汇总：基线 18 条红项中 13 条转绿**（bad 5 + qlmc_test 版本差 5 + gfx 3）；4 条
+XDG 类仍在（本次 8 个实例）；1 条 elf 已知红仍在；**新增红项 1 条**。
+
+## 6. 新增红项（唯一一条）：判据漂移，非功能回归
+
+### 6.1 原文
+
+```text
+[FAIL] qlmc _emit_call_args 的 Win64 布局代码不见了：缺 ['32 + 8 * k', 'stk = 32 + 8 * nstk']
+```
+
+### 6.2 最小复现
+
+判据来源 `tests/qlmc_test.py:2427-2435`（该段自基线 `acb0516` 以来**未改**）：
+它只读 `_emit_call_args` 的函数体，要求其中出现这两个字面量。逐字复现（证据全文
+`/tmp/finalgate/logs/new-red-audit-repro.log`）：
+
+```text
+acb0516 (基线) missing = NONE (audit would PASS)
+HEAD 41637be  missing = ['32 + 8 * k', 'stk = 32 + 8 * nstk']
+```
+
+### 6.3 根因
+
+v5.56 块 4 的 `c87280c`（"a64 块 4：栈形参/窄化/动态清零 + 8 个实参寄存器"）把
+`_emit_call_args` 里的两条 Win64 布局算术**原样搬进**两个 helper：
+
+```diff
+-        stk = 32 + 8 * nstk
++        stk = _emit_call_stack(nstk)          # 新增 helper 内含 32 + 8 * nstk
+-        _ir_emit(fc, OP_STKARG, 0, vals.get(ai), 0, 32 + 8 * k)
++        _ir_emit(fc, OP_STKARG, 0, vals.get(ai), 0, _emit_call_stkoff(k))   # 含 32 + 8 * k
+```
+
+HEAD 源码事实：`bootstrap/qlmc/qlmc.qma:10492-10493`（`_emit_call_stack` 里的
+`let mut stk = 32 + 8 * nstk`）、`10506-10510`（`_emit_call_stkoff` 里的
+`return 32 + 8 * k`）、`10525`/`10549`（`_emit_call_args` 调用这两个 helper）。
+字面量都还在文件里，只是不在判据盯着的那个函数体里。块 4 报告 §5.8 自述
+**没有跑 `tests/qlmc_test.py` 全量**（`A64-BLOCK4-REPORT.md:212`），所以该漂移
+没有在块内被发现。
+
+### 6.4 判定：**不是源码功能回归**，也不是环境噪声
+
+* 布局代码没丢：`_emit_call_args` 现在通过 `_emit_call_stack(nstk)` /
+  `_emit_call_stkoff(k)` 取值，x86 分支的算术与基线逐字相同（`32 + 8*nstk`、
+  `32 + 8*k`，且 16 对齐补 8 的逻辑也在 helper 里）；
+* 同一次 qlmc_test 的 IR/运行期判据全 PASS：
+  `s109/main: frame=40B（32 B shadow 在）`、`s110/main: frame=80B`、
+  `s111/main: frame=48B`、`出向 @ffi 实参装载是 Win64` 全 PASS、
+  `qlmc _arg_reg_of` / `_out_arg_reg: RCX→RDX→R8→R9` PASS；
+* 依赖 Win64 ABI 的 gfx `[2]`（wine 跑 Windows API）与 `[5]`（arm64 对拍）也 PASS；
+* 判据自己的注释写着"**故意不做模糊匹配**：改顺序/改名字都必须让门禁红，提醒作者
+  同步更新这里与 07-gaps §7.68"——即这条检查本来就是"重构后要人同步"的哨兵。
+
+### 6.5 建议修法（不在本任务改动范围，需 test 维护者执行）
+
+只同步判据文本、不改判据意图（`tests/qlmc_test.py`）：
+`_emit_call_args` 要含 `_emit_call_stack(nstk)` / `_emit_call_stkoff(k)`（保留现有
+`OP_STKALLOC` / `OP_STKARG` / `OP_ARG` / `argbase + ai`）；`_emit_call_stack` 里要含
+`32 + 8 * nstk`，`_emit_call_stkoff` 里要含 `32 + 8 * k`；顺手同步 `docs/07-gaps §7.68`
+里对内联布局的描述。改完单点复跑（约 20 分钟）：
+
+```bash
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe --only qlmc_test \
+    --workdir /tmp/finalgate/rerun
+```
+
+## 7. 已知红项最终归类
+
+### 7.1 环境噪声（8 条，全部在 qlmc_test）
+
+| # | 检查 | 现象 |
+|---|---|---|
+| 1 | 常量除零 `/ 0` | `_diag_body()` 取 stderr 首行，首行是 wine 的 XDG 告警 |
+| 2 | 常量除零 `% 0` | 同上 |
+| 3 | 用户函数 arity（extra） | 同上 |
+| 4 | 用户函数 arity（missing） | 同上 |
+| 5 | substr UTF-8 边界（cut-start） | 同上 |
+| 6 | substr UTF-8 边界（cut-end） | 同上 |
+| 7 | lexer 列号 | 同上 |
+| 8 | to_int 边界契约 | 比原始 stderr 字节；两侧都多一行相同的 XDG |
+
+机制复现（`/tmp/finalgate/logs/xdg_probe.err`）：
+
+```text
+$ WINEDEBUG=-all wine build/qlmc.exe build build/v4307_const_div.qma -o /tmp/finalgate/logs/xdg_probe.exe
+rc=2
+stderr:
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.   ← wine 噪声（首行）
+qlmc: integer division by zero                                     ← qlmc 的真实诊断（第二行）
+```
+
+qlmc 正文逐字正确、**rc 不受影响**；只影响 qlmc_test 里两处"直接比原始 stderr"的
+检查（`_diag_body()` 取首行 + `to_int` 比常量）。条数随 wine 会话波动：基线 1–4 条，
+本次 8 条（任务给定已知范围 4–9）。与基线同属一类，不是新增红项类别。
+
+### 7.2 已登记缺陷（1 条）
+
+| 项 | 现象 | 登记 |
+|---|---|---|
+| elf_diff `s22_f64print` | qlmc ELF 后端无运行时 strtod，>16 位/次正规/溢出档 f64 字面量编不出 | `docs/07-gaps §4.6b`；`tests/elf_diff.py::KNOWN_RED` |
+
+### 7.3 功能已转绿（13 条）
+
+bad 5 条（`int_str_cat` / `int_str_cmp` / `parfor_nored` / `parfor_f64_mixed` /
+`parfor_f64_red`）+ qlmc_test 同 5 个用例 + gfx `[1b]` / `[3]` / `[4]`。
+
+### 7.4 新增（1 条）
+
+qlmc_test `_emit_call_args` 源字符串判据漂移（§6）。
+
+## 8. 结论
+
+* 8 项门禁：**6 PASS / 2 FAIL / 0 SKIP**（gate_all 退出码 1）。FAIL = qlmc_test
+  （8 条环境噪声 + 1 条新增判据漂移）、elf_diff（1 条已登记能力缺口）。
+* 任务给定口径**全部符合**：`cases` 用 `--max-gap 108` 棘轮 PASS；`bad` PASS
+  （102/102，v5.56 新诊断生效）；`gfx` = 11 PASS / 0 FAIL / 1 SKIP；`bootstrap`
+  q1 == q2（且 md5 `f8e81148…` = 最终 PE）；`docs` / `static_words` PASS。
+* **新增红项 = 1**（qlmc_test 源字符串判据未随 v5.56 块 4 的 `c87280c` 重构同步；
+  确定性、非环境、非功能回归）。若验收要求"新增红项 = 0"，需先按 §6.5 同步
+  `tests/qlmc_test.py` 再单点复跑 qlmc_test；本任务纪律不允许改 tests/，故如实留红。
+
+## 9. 复跑方法
+
+```bash
+cd /root/Quelmara/wt-finalgate
+# 全量（约 30 分钟，qlmc_test ≈20 分钟、elf_diff ≈8 分钟）
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
+    --workdir /tmp/finalgate/run --json-out /tmp/finalgate/summary.json
+# 单项
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe --only qlmc_test --workdir /tmp/finalgate/rerun
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe --only elf_diff --workdir /tmp/finalgate/rerun
+# ELF 已知红的 CI 口径（不改判据，只把 KNOWN_RED 记账）
+python3 tests/elf_diff.py --allow-known-red s22_f64print
+```
+
+注意事项：
+
+1. `build/` 必须存在（`gate_all.py` 会自动建）；`build/` 已被 `.gitignore` 忽略。
+2. `tests/elf_diff.py` / `tests/gfx_test.py` 只认 `build/qlmc.exe`；**一次只跑一套**，
+   不要在跑的过程中替换该文件。
+3. wine 的 XDG 告警是环境噪声（rc 不受影响）；qlmc_test 的 8 条同类红项会随 wine 会话波动，
+   不要当成源码回归。
+4. `s22_f64print` 是 `KNOWN_RED` 表内条目；gate_all 不传 `--allow-known-red`，所以计 FAIL。
+5. 本机若有其它会话在跑 bench/CI，耗时会被拉长，以各自日志为准。
+
+---
+
+**证据文件**：`/tmp/finalgate/logs/`（`gate_all.out`、8 项日志、`xdg_probe.err`、
+`new-red-audit-repro.log`、`qlmc_acb0516.qma` 基线源码快照）；JSON 摘要
+`/tmp/finalgate/summary.json`。
