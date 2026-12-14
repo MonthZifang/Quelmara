@@ -1,0 +1,68 @@
+// tests/gfx/gfx_title.qma —— 窗口标题（WM_NAME）判据夹具（elf / arm64）
+//
+// 判据链路（不经过任何"罐头输出"）：
+//
+//   gfx_elf_open(64, 48, title, $DISPLAY)
+//     → CreateWindow + MapWindow
+//     → InternAtom(WM_NAME) + InternAtom(STRING) + ChangeProperty(...)
+//   tests/gfx/x11_wmname.py（独立纯 Python X11 客户端，不用 qlmc/std）
+//     → QueryTree(root) 找到本窗口
+//     → GetProperty(WM_NAME) 把 server 里的字节**读回来**
+//     → 与本夹具传入的 title 逐字节比对（见脚本的 match=True）
+//
+// 输出（机器可读）：
+//   opened=1
+//   wid=<十进制窗口 id>
+//   title=<传入的标题；空标题时该行是 "title=">
+//   title_len=<UTF-8 字节数>
+//   wait_end=<gfx_pump 最后一次返回值>（测试脚本通常在读到标题后终止本进程）
+//
+// 环境变量 `GFX_TITLE_EMPTY=1` 时传空标题：按 `gfx_elf_open` 的约定
+// **跳过** ChangeProperty，窗口没有 WM_NAME（判据 --absent 用）。
+//
+// 为什么用 `gfx_pump` 忙循环而不是 `sleep_ms`：`sleep_ms` 的 ELF 实现固定
+// 发 syscall 35（x86-64 的 nanosleep），而 AArch64 的 35 不是 nanosleep
+// —— 在 arm64 上不会真的睡（见 GFX-TITLE-REPORT.md「未做到/边界」）。
+// 忙循环只依赖 gfx_pump（非阻塞 poll），两端语义相同；进程由测试脚本终止。
+import std.gfx
+import std.gfx_elf
+
+const TITLE = "gfx wmname 56"
+
+fn main() {
+    let mut title = TITLE
+    if len(gfx_elf_env("GFX_TITLE_EMPTY")) > 0 {
+        title = ""
+    }
+    let disp = gfx_elf_env("DISPLAY")
+    let win = gfx_elf_open(64, 48, title, disp)
+    if win < 0 {
+        if win == 0 - 1 {
+            eprint("gfx: x11 connect failed (code=" + win.to_str()
+                   + " err=" + gfx_x11_error().to_str() + ")")
+        } else {
+            eprint("gfx: x11 title open failed (code=" + win.to_str()
+                   + " err=" + gfx_x11_error().to_str() + ")")
+        }
+        exit(1)
+    }
+    print("opened=1")
+    print("wid=" + gfx_elf_wid().to_str())
+    print("title=" + title)
+    print("title_len=" + len(title).to_str())
+
+    // 保持窗口存活：独立 Python 客户端要在这段时间里用 GetProperty 读回
+    // WM_NAME。非阻塞 pump 只是让连接上的事件不堆积；没有 sleep 依赖。
+    let mut stop = 0
+    let mut guard = 0
+    let mut last = 0
+    while stop == 0 && guard < 20000000 {
+        last = gfx_pump(win)
+        if last != 0 {
+            stop = 1
+        }
+        guard = guard + 1
+    }
+    print("wait_end=" + last.to_str())
+    print("close=" + gfx_close(win).to_str())
+}

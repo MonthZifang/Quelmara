@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**815 个公开函数**（另有 590 个内部函数）
+78 个模块，**818 个公开函数**（另有 591 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -27,7 +27,7 @@
 | `std/fs` | 文件读写（open/read/write/seek/size/sync/close/rename；Windows PE，@ffi 直调 kernel32） | 11 / 20 |
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
-| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 39 |
+| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 40 |
 | `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 24 / 48 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
@@ -87,7 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
-| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 54 / 54 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 57 / 57 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -574,6 +574,10 @@ fn gfx_elf_bk_readback(win: int) -> int
 /// 注入用的 close 回调：FreeGC + 关连接。
 fn gfx_elf_bk_close(win: int) -> int
 /// 一步到位：连 X server + 开窗口。返回 `std/gfx` 句柄（> 0）或负错误码。
+/// `title` 非空时由 `_bk_open` 在建窗 + Map 之后发
+/// `InternAtom(WM_NAME/STRING) + ChangeProperty`，X server 上可以直接用
+/// `GetProperty(WM_NAME)` 读回（判据见 `tests/gfx/x11_wmname.py`）；
+/// 空标题跳过（窗口没有 WM_NAME）。
 /// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
 /// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →
 /// `-3`；请求超过 server 的 max-request-length → `-4`。
@@ -2721,7 +2725,8 @@ fn x11_count_vals(mask: int) -> int
 /// `mask` 本版只支持 0x2（background-pixel），对应 1 个属性值 `v0`。
 /// **`title`/`title_len` 不再写进请求**：X11 核心协议的 CreateWindow 没有
 /// 名字字段（v5.56 用纯 Python 逐字节对照 + `xev` 的请求流确认）。传进来
-/// 只为保持调用点稳定；窗口标题走 `ChangeProperty(WM_NAME)`，本版未接。
+/// 只为保持调用点稳定；窗口标题走 `ChangeProperty(WM_NAME)`，编码器见
+/// `x11_enc_change_property`（v5.56 起由 `std/gfx_elf` 的建窗路径接上）。
 fn x11_enc_create_window(p: int, wid: int, parent: int, depth: int, x: int, y: int, w: int, h: int, border: int, klass: int, visual: int, mask: int, v0: int, title: int, title_len: int) -> int
 /// MapWindow（opcode 8）：请求头之后没有数据。
 fn x11_enc_map_window(p: int, wid: int) -> int
@@ -2736,8 +2741,37 @@ fn x11_enc_change_attrs(p: int, wid: int, mask: int, value: int) -> int
 /// 兼容名（v5.55 的调用点）：现在转发到正确的 ChangeWindowAttributes 编码。
 /// 参数语义即 Xlib 的 XSelectInput；`mask` 直接当事件掩码用。
 fn x11_enc_select_input(p: int, wid: int, mask: int) -> int
+/// InternAtom 的请求长度（4 字节字，**含** 4 字节请求头）。
+/// = 2 字固定头（opcode/only-if-exists/length + name-length/pad）+
+/// `pad4(name_len)/4` 字的名字数据。与所有 X11 请求一样，length **含**
+/// 4 字节请求头（v5.56 的 CreateWindow 踩过"不含头"的反向口径，见
+/// `x11_len_create_window` 上的注释）。空名字（`name_len = 0`）也合法：
+/// 请求就是 8 字节、length=2。
+fn x11_len_intern_atom(name_len: int) -> int
 /// InternAtom（opcode 16）：`only_if_exists = 0` 保证原子一定存在。
+/// 名字数据按 X11 的规则补齐到 4 字节边界（pad 字节必须是 0）。返回值是
+/// 写进缓冲的字节数（`8 + pad4(name_len)`）。reply 里的原子 id 在 `p + 8`
+/// （解析见 `x11_rep_atom`）。
 fn x11_enc_intern_atom(p: int, name: int, name_len: int) -> int
+/// ChangeProperty 的请求长度（4 字节字，**含** 4 字节请求头）。
+/// 固定头 24 字节 = 6 字（含 `data_len` 字段）；数据是 `nbytes` 字节补齐
+/// 到 4 字节边界，所以 `length = 6 + pad4(nbytes)/4`。窗口标题
+/// （format=8，`nbytes` = title 的字节数）就是这条公式。
+fn x11_len_change_property(nbytes: int) -> int
+/// ChangeProperty（opcode 18）：把 `data` 写进窗口 `wid` 的属性 `prop`。
+/// 本版固定 `mode = PropModeReplace(0)`（Xlib 的 `XChangeProperty` 默认
+/// 形态），`data` 是连续字节流。`format` 只支持 8 / 16 / 32（X11 1.0 §9
+/// 只允许这三种），`nitems` 是元素个数：`nbytes = nitems * format / 8`。
+/// 请求布局（xcbproto 的 `xproto.xml` ChangeProperty opcode 18）：
+///   +0 opcode  +1 mode  +2 length(2)  +4 window(4)  +8 property(4)
+///   +12 type(4)  +16 format(1)  +17 3 pad  +20 **data_len(4)**  +24 data
+/// 漏写 `data_len`（或把它当普通 pad 填 0）会让 server 按 `data_len=0`
+/// 算出的期望长度与请求头不符 → 回 `BadLength(16)`，后续请求全部错位
+/// （v5.56 实测：第一版就漏了它，见 GFX-TITLE-REPORT.md）。
+/// **窗口标题的用法**：`prop = InternAtom("WM_NAME")`、
+/// `typ = InternAtom("STRING")`、`format = 8`、`nitems = len(title)`。
+/// 返回写入的字节数（`24 + pad4(nbytes)`）。
+fn x11_enc_change_property(p: int, wid: int, prop: int, typ: int, format: int, nitems: int, data: int) -> int
 /// QueryExtension（opcode 98）：查扩展是否可用。
 fn x11_enc_query_extension(p: int, name: int, name_len: int) -> int
 /// CreateGC（opcode 55）：`mask = 0` 表示"全默认"，最简单也最少出错。

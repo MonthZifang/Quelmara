@@ -1,10 +1,13 @@
 # 13. 三端图形接口（AGFX）—— `std/gfx` / `std/gfx_win` / `std/x11` + `std/gfx_elf`
 
-> 状态：v5.56 块 4。**win 端已实测出像素；elf 端自 v5.56 在 Xvfb 下实测跑通
-> （建窗 + PutImage → GetImage 像素证据）；arm64 端自 v5.56 块 4 起**也能编也能跑**
-> —— `--target arm64` 产物经 qemu-aarch64 + Xvfb，stdout 与 x86-64 **逐字节相同**
-> （`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。** 逐条原始输出见
-> [`../gfx/REPORT.md`](../gfx/REPORT.md)，本文只写**接口、支持矩阵、诚实边界**。
+> 状态：v5.56（块 4 之后）。**win 端已实测出像素；elf 端自 v5.56 在 Xvfb 下
+> 实测跑通（建窗 + PutImage → GetImage 像素证据）；arm64 端自 v5.56 块 4 起**
+> 也能编也能跑 —— `--target arm64` 产物经 qemu-aarch64 + Xvfb，stdout 与
+> x86-64 **逐字节相同**（`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。
+> elf/arm64 的**窗口标题（WM_NAME）**本轮已接：建窗 + Map 后发
+> InternAtom + ChangeProperty，独立 Python 客户端用 GetProperty 从 X server
+> 读回（[7]）。逐条原始输出见 [`../gfx/REPORT.md`](../gfx/REPORT.md) 与
+> `GFX-TITLE-REPORT.md`，本文只写**接口、支持矩阵、诚实边界**。
 
 ## 1. 分层
 
@@ -98,12 +101,21 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 窗口/GC 的 id 由 `base | (seq & mask)` 派生（X11 1.0 §8.2）。**不能**用
 固定 id —— 实测 server 会对越界 id 回 `IDChoice(14)`。
 
+**窗口标题**：`gfx_elf_open` 的 `title` **生效**（v5.56）。建窗 + Map
+之后依次发 `InternAtom("WM_NAME")`、`InternAtom("STRING")`、
+`ChangeProperty(window, WM_NAME, STRING, format=8, title 字节)`；`title`
+为空则**跳过**（窗口没有 WM_NAME）。编码器是 `std/x11` 的纯函数
+`x11_enc_intern_atom` / `x11_enc_change_property`（长度口径：
+InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
+判据见 §3 的 [7] 与 §5 第 4 条。
+
 ## 3. 三端支持矩阵（**以实测为准**）
 
 | 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64 + Xvfb） |
 |---|---|---|---|
 | 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
 | 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
+| 窗口标题 WM_NAME | ⚠️ 未验证：本版 win 后端没有 HWND，`title` 参数不生效 | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
 | 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
 | present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | ✅ `PutImage` |
@@ -112,11 +124,14 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 | 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**16 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**17 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
 三端 CPU 校验和、elf/arm64 设备侧 GetImage 校验和、独立 Python 参考对拍）；
 `[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
-`[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）。
+`[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）；
+`[7]` 是窗口标题：elf 与 arm64 各一次，独立 Python 客户端
+（`tests/gfx/x11_wmname.py`）用 `GetProperty(WM_NAME)` 从 X server 读回，
+逐字节等于传入 title，另测空标题时窗口没有 WM_NAME。
 
 ## 4. X11 协议层实测口径（v5.56 修正，别再踩）
 
@@ -133,6 +148,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 | GetImage Reply 数据量 | Reply 头 32 字节定长，数据 = `reply.length * 4` | 读 `p+20`（不存在的 size 字段）恒 0 |
 | PutImage 像素流 | `std/gfx` 8 字节/像素 → 逐像素取低 4 字节的连续 BGRX | 直接 `mem_copy` 4 字节/像素 → 像素错位 |
 | Setup 的 Screen 偏移 | `32 + pad4(vendor_len) + n_formats*8` | 硬编码 `28+24`，只在 Xvfb vendor=20 时巧合正确 |
+| ChangeProperty 请求头 | 24 字节 = 6 字：`format` 之后 3 pad + **`data_len(4)`（偏移 20）**，数据从 `+24` 起 | 第一版把 `+20` 当 pad（写 0）→ server 按 `data_len=0` 校验请求长度 → `BadLength(16)`，后续请求错位 |
 | 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage ≤ 65529 像素 | 未检查，大图会写穿 256 KiB I/O 缓冲 |
 
 ## 5. 诚实边界（**没做到 / 没实测**）
@@ -150,9 +166,21 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    `rc=0`（`GetDC(NULL)` 成功）—— 本机无法在不动 mount namespace 的前提下
    真正把显示藏掉；具体走了哪条回退路径**没有定位**。这条判据在报告里
    记 SKIP，不是 PASS。
-4. **elf 端标题未实现**：`gfx_elf_open` 的 `title` 参数本版**不生效**。
-   X11 核心协议的 CreateWindow 没有名字字段；正确做法是建窗后发
-   `ChangeProperty(WM_NAME)`，本版没接。窗口因此没有标题（Xvfb 下不影响像素）。
+4. **elf / arm64 标题已接（WM_NAME，v5.56）**：`gfx_elf_open` 的 `title`
+   不再"收了不用"—— 建窗 + Map 之后发 `InternAtom(WM_NAME)`、
+   `InternAtom(STRING)`、`ChangeProperty(WM_NAME, STRING, format=8)`；
+   空标题按约定跳过（窗口没有 WM_NAME）。判据（§3 [7]）：elf 与
+   qemu-aarch64/arm64 各一次，由**独立纯 Python X11 客户端**
+   （`tests/gfx/x11_wmname.py`，不 import qlmc/std）向 X server 发
+   `QueryTree` + `GetProperty(WM_NAME)`，读回字节必须与传入 title
+   **逐字节相同**（实测 `wm_name_hex=67667820776d6e616d65203536` =
+   `gfx wmname 56`，type=STRING/format=8）；空标题端实测 `absent=True`。
+   **边界（未做到，不算交付）**：只设 ICCCM 的 `WM_NAME`（STRING），
+   **没有**设 EWMH 的 `_NET_WM_NAME`（UTF8_STRING）；本环境没有窗口管理器，
+   所以"标题栏真的显示出来"**没有视觉证据**，判据止于 X server 的属性值。
+   标题长度 > 65500 字节时显式返回 `X11_ERR_TOO_BIG(-4)`（不写穿 I/O 缓冲），
+   没有做超长标题的截断/分段（标题实际远小于此，未实测该负向）；
+   win 后端的 `title` 同样不生效（本版没有 HWND，见第 1 条）。
 5. **elf 端只支持默认 visual/depth**：直接采用 setup 里 root 的
    visual/depth（本环境 24bpp TrueColor）。8/16/32bpp 或非默认 visual 的
    选择、colormap 协商**没做**。
@@ -179,6 +207,8 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 ```bash
 python3 tests/gfx_test.py      # 全部判据，缺 Xvfb/wine 时 SKIP 不 FAIL
 python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不经过 qlmc）
+python3 tests/gfx/x11_wmname.py --display :99 --expect "gfx wmname 56"  # 标题读回
+python3 tests/gfx/x11_wmname.py --display :99 --absent                 # 空标题跳过
 ```
 
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
