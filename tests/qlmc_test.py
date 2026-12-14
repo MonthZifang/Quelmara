@@ -846,6 +846,13 @@ CASES = [
     # 注册前两条都跑过 tools/dev/diff_sweep.py 四格（PE/ELF × stage-0/qlmc）。
     ("t204_gen_import", "tests/t204_gen_import.qma"),
     ("t105_strorder", "tests/t105_strorder.qma"),
+    # v5.42（P1）：**只有泛型模板体内的 str 有序比较**，且全在 if 条件路径。
+    #
+    # t105 也覆盖 `if a < b`，但同文件里 `return a < b`（表达式路径）先把
+    # uses_str_cmp 置上了 —— 分支路径漏置 flag 的缺陷被夹具上下文掩盖。
+    # 本用例单独成文件、禁止任何非泛型/表达式路径 str 比较，所以旧 stage-0
+    # 在它上面必崩 `KeyError: '__str_cmp'`（这正是它存在的意义）。
+    ("t205_strcmp_branch_only", "tests/t205_strcmp_branch_only.qma"),
 ]
 
 
