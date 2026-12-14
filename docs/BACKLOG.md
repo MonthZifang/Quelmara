@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=270 prereq=134 done=90
+direct=270 prereq=134 done=91
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 70 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 71 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
 | E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 10 | 6 | 14 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **270** | **134** | **90** |
+| **合计** | | **404** | **270** | **134** | **91** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -335,7 +335,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B157 | B-diff | `tests/t59_simdf64.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t59_simdf64.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1828（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B158 | B-diff | `tests/t6.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/t6.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（test/t6），已进 CASES（37684f9） | — | S | ✅ 37684f9 |
 | B159 | B-diff | `tests/t61_udp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t61_udp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1830（case_selfcheck，仅 stage-0）；平台标记：网络/socket+时钟/定时器 | PRE-B | S | ⬜ |
-| B160 | B-diff | `tests/t62_pool_log.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/t62_pool_log.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1831（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B160 | B-diff | `tests/t62_pool_log.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/t62_pool_log.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1831（case_selfcheck，仅 stage-0）；四格 PE OK/ELF OK/横向 same；elf_diff 10/10 PASS（9 `ts_same` + 1 `same`，v5.46 归一化后不再随机红）；已进 CASES（fc14281） | — | S | ✅ fc14281 |
 | B161 | B-diff | `tests/t63_inflate.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t63_inflate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1832（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致，已进 CASES（8dfa31c）；elf_diff 逐字节一致（15 字节 rc=0） | — | S | ✅ 8dfa31c |
 | B162 | B-diff | `tests/t64_math.qma`（85 行） | `python3 tools/dev/diff_sweep.py tests/t64_math.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1833（case_selfcheck，仅 stage-0） 等 3 处；四格实测：PE 侧一致；ELF 侧 qlmc 报 `这个 f64 字面量编译期算不出 IEEE 位模式，而 ELF 后端没有运行时 strtod`（stage-0 可编可跑）| — | S | ❌ qlmc ELF 后端缺 f64 字面量兜底（无 strtod），四格无法全一致，不能注册差分 |
 | B163 | B-diff | `tests/t65_x25519.qma`（71 行） | `python3 tools/dev/diff_sweep.py tests/t65_x25519.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1834（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致，已进 CASES（2073d8f）；elf_diff 逐字节一致（14 字节 rc=0） | — | S | ✅ 2073d8f |
@@ -553,7 +553,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。
 6. **覆盖范围**：修复前 `check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，根 `tests/*.qma` 的 200 项它根本看不到。v5.13 已把根目录纳入扫描；`--report` 直接输出 §4.1 的分布。
 
-验收：`--self-test` 51/51 通过（v5.13 基线：可执行真差分 134/339、零引用 14、`--strict` 205 个真实缺口、CI `--max-gap 205`）；bl5 注册 12 条后 176 个缺口；slg 注册 t21_slice 后 175 个缺口；bl6 注册 12 条后真差分 179/342、零引用 7、163 个缺口；bl7 注册 12 条后真差分 194/344、零引用 6、150 个缺口；**bl8 注册 12 条后当前值：真差分 207/345、零引用 5、`--strict` 138 个缺口；CI 棘轮已收紧到 `--max-gap 138`**（150 → 138，净 −12，与注册数一致）。
+验收：`--self-test` 51/51 通过（v5.13 基线：可执行真差分 134/339、零引用 14、`--strict` 205 个真实缺口、CI `--max-gap 205`）；bl5 注册 12 条后 176 个缺口；slg 注册 t21_slice 后 175 个缺口；bl6 注册 12 条后真差分 179/342、零引用 7、163 个缺口；bl7 注册 12 条后真差分 194/344、零引用 6、150 个缺口；bl8 注册 12 条后真差分 207/345、零引用 5、138 个缺口；**bl9 注册 t62_pool_log 后当前值：真差分 208/345、零引用 5、`--strict` 137 个缺口；CI 棘轮已收紧到 `--max-gap 137`**（150 → 138 → 137）。
 
 > **修复记录（check_cases v2 / v5.13，commit ce6129e）**：六步全部落地。
 > `DIFF_GATES` 只剩 `tests/qlmc_test.py`（`elf_diff.py` 派生）；
@@ -563,14 +563,14 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 > 不算引用）；扫描覆盖 selfhost 114 + 根 231；`--report` 只报不红，
 > `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 205` 棘轮（v5.13 基线；
 > bl5 注册 12 条后收紧到 176，slg 注册 t21_slice 后收紧到 175，
-> bl6 注册 12 条后收紧到 163，bl7 注册 12 条后收紧到 150，bl8 注册 12 条后收紧到 138，见本节验收行）。
+> bl6 注册 12 条后收紧到 163，bl7 注册 12 条后收紧到 150，bl8 注册 12 条后收紧到 138，bl9 注册 t62_pool_log 后收紧到 137，见本节验收行）。
 > 根目录新分布：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/
 > 无夹具 0；可执行真差分 134/339。P0 行已按 `backlog_status.py` 的规则转 ✅
 > （META `done=6`），现状证据里带修复 commit。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
-| P0 | P0 | `tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；`tests/run_win_tests.py` 的 `case_selfcheck` | `python3 tools/dev/check_cases.py --self-test`（伪造档：仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py --report`（当前真差分 207/345、零引用 5）`&& python3 tools/dev/check_cases.py --strict`（当前 138 个真实缺口判红；v5.13 时为 205） | 修复前 `tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` 列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc。**v5.13 已修（`ce6129e`）**：`DIFF_GATES` 只余 `tests/qlmc_test.py` + `tests/elf_diff.py`（派生），扫描覆盖根 231 + selfhost 114 | — | S | ✅ |
+| P0 | P0 | `tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；`tests/run_win_tests.py` 的 `case_selfcheck` | `python3 tools/dev/check_cases.py --self-test`（伪造档：仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py --report`（当前真差分 208/345、零引用 5）`&& python3 tools/dev/check_cases.py --strict`（当前 137 个真实缺口判红；v5.13 时为 205） | 修复前 `tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` 列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc。**v5.13 已修（`ce6129e`）**：`DIFF_GATES` 只余 `tests/qlmc_test.py` + `tests/elf_diff.py`（派生），扫描覆盖根 231 + selfhost 114 | — | S | ✅ |
 
 ## 9. 已删除项及原因（489 项）
 
