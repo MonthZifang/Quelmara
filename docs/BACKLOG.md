@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=51
+direct=270 prereq=134 done=64
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 32 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 44 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 10 | 6 | 14 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **51** |
+| **合计** | | **404** | **270** | **134** | **64** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -504,7 +504,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ❌ 不可执行：依赖 PRE-D（vreg 编号控制器）尚未实现；缺陷只在改变编译器内部 vreg 分配顺序时触发，无独立最小复现；本轮不动编译器核心且不冷编，无法验证或收口 |
 | D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（✅ 已修 v5.13：空块补 S_NOP，IR 变 `CALL imm=0`；夹具 s104 进 CASES；IR 断言计数修正 191fab6）；✅ c43fdd3 | — | M | ✅ |
 
-## 7. E-gate（16 项：8 直接 + 8 前置；已完成 10）
+## 7. E-gate（16 项：10 直接 + 6 前置；已完成 14、不可执行 1、剩 1）
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
