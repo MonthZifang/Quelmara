@@ -90,6 +90,18 @@ fn _StretchDIBits(dc: int, dx: int, dy: int, dw: int, dh: int,
 fn _GetDIBits(dc: int, bmp: int, start: int, lines: int,
               bits: int, bmi: int, usage: int) -> int
 
+@ffi("gdi32.dll", "CreateCompatibleDC")
+fn _CreateCompatibleDC(dc: int) -> int
+
+@ffi("gdi32.dll", "CreateCompatibleBitmap")
+fn _CreateCompatibleBitmap(dc: int, w: int, h: int) -> int
+
+@ffi("gdi32.dll", "SelectObject")
+fn _SelectObject(dc: int, obj: int) -> int
+
+@ffi("gdi32.dll", "DeleteObject")
+fn _DeleteObject(obj: int) -> int
+
 @ffi("gdi32.dll", "SetPixel")
 fn _SetPixel(dc: int, x: int, y: int, color: int) -> int
 
@@ -113,6 +125,8 @@ const GW_SCRH = 61
 const GW_DIBBUF = 62
 const GW_VIEWX = 63
 const GW_VIEWY = 64
+const GW_MEMDC = 65
+const GW_MEMBMP = 66
 
 /// 最近一次失败码（0 = 没失败）。
 pub fn gfx_win_error() -> int {
@@ -126,7 +140,11 @@ fn _set_err(code: int) {
 // ---- 常量 ----
 
 const MSG_SIZE = 48
-const BI_SIZE = 64           // BITMAPINFOHEADER(40) + 调色板余量
+// **必须是完整的 sizeof(BITMAPINFO)**（bmiColors 是一个 1 元素的 RGBQUAD
+// 数组，Win32 SDK 里写的是 `rgbBlue = 0` 的伪数组）：sizeof(BITMAPINFO) = 44。
+// 只给 40 会让 GDI 读到 `bmiColors[0]` 越界（本环境实测：行数正常、像素
+// 全 0；C 侧 calloc 了 44 字节就正常）。
+const BI_SIZE = 64
 const SRCCOPY = 0x00CC0020
 const DIB_RGB_COLORS = 0
 const BI_RGB = 0
@@ -154,8 +172,8 @@ fn _bk_open(w: int, h: int, title: int) -> int {
         _set_err(0 - 8)
         return 0 - 8
     }
-    mem_store64(static_word(GW_SCRW), 0, sw)
-    mem_store64(static_word(GW_SCRH), 0, sh)
+    mem_store64(static_word(GW_SCRW), 0, w)
+    mem_store64(static_word(GW_SCRH), 0, h)
     // 客户区放置点：左上角留 (8,8) 边距，并把整幅图缩到屏幕能容纳的尺寸，
     // 这样 w×h 这样的参数（如 64×48）永远落在可见区里 —— 真窗口管理器下
     // 这是"窗口出现在桌面上"，本环境（无 WM）下是"贴在屏幕左上角"。
@@ -167,6 +185,16 @@ fn _bk_open(w: int, h: int, title: int) -> int {
         return 0 - 4
     }
     mem_store64(static_word(GW_DC), 0, dc)
+    // 内存 DC + 兼容位图（回读用；失败不影响屏幕路径，只是没有设备像素证据）
+    let memdc = _CreateCompatibleDC(dc)
+    if memdc != 0 {
+        let bmp = _CreateCompatibleBitmap(dc, w, h)
+        if bmp != 0 {
+            let _o = _SelectObject(memdc, bmp)
+            mem_store64(static_word(GW_MEMDC), 0, memdc)
+            mem_store64(static_word(GW_MEMBMP), 0, bmp)
+        }
+    }
     _set_err(0)
     return 0
 }
@@ -189,6 +217,22 @@ fn _bk_present(win: int) -> int {
     }
     let w = gfx_width(win)
     let h = gfx_height(win)
+    // 像素缓冲是**逐像素 8 字节槽**（`std/gfx` 的布局），而 DIB 要紧凑的
+    // 4 字节/像素（BGRX）。这里先压成紧凑数组再交给 GDI —— 直接喂槽数组
+    // 会让 GDI 按步长 4 读，读到的是一半像素交替的垃圾（**实测**：4×2 的
+    // 图回读成 `00 00 ff 00 00 00 00 00 00 00 ff 00 ...`，只对了第 1、3 个）。
+    let nbytes = w * h * 4 + 64
+    let tight = mem_alloc(nbytes)
+    let px = gfx_pixels(win)
+    let mut i = 0
+    while i < w * h {
+        let v = mem_load64(px + i * 8, 0)
+        mem_store8(tight + i * 4, 0, v & 0xFF)
+        mem_store8(tight + i * 4 + 1, 0, (v >> 8) & 0xFF)
+        mem_store8(tight + i * 4 + 2, 0, (v >> 16) & 0xFF)
+        mem_store8(tight + i * 4 + 3, 0, 0)
+        i = i + 1
+    }
     let bmi = mem_alloc(BI_SIZE)
     mem_zero(bmi, BI_SIZE)
     _w32(bmi, 0, 40)                  // biSize
@@ -197,14 +241,21 @@ fn _bk_present(win: int) -> int {
     _w16(bmi, 12, 1)                  // biPlanes
     _w16(bmi, 14, 32)                 // biBitCount
     _w32(bmi, 16, BI_RGB)             // biCompression
+    _w32(bmi, 20, w * h * 4)          // biSizeImage
     let vx = mem_load64(static_word(GW_VIEWX), 0)
     let vy = mem_load64(static_word(GW_VIEWY), 0)
-    // **必须给每行的字节步长**：屏幕 DC 的扫描线按屏幕宽度对齐，把一块
-    // w 像素宽的 DIB 贴上去时 `StretchDIBits` 会把行内偏移算错；显式传
-    // `biSizeImage = w*4` 让 GDI 按我们的行宽取数（本环境实测的必要条件）。
-    _w32(bmi, 20, w * 4)
-    let r = _StretchDIBits(dc, vx, vy, w, h, 0, 0, w, h, gfx_pixels(win),
+    let r = _StretchDIBits(dc, vx, vy, w, h, 0, 0, w, h, tight,
                            bmi, DIB_RGB_COLORS, SRCCOPY)
+    // 同一块位图也贴到**内存 DC**（`CreateCompatibleDC` + 兼容位图）：
+    // 屏幕 DC 的 `GetDIBits` 在本环境恒返回 0，内存 DC 的 `GetDIBits` 可用
+    // （C 侧校准 `rows = 16`、像素逐点正确）。两块都贴 = "屏幕像素" 与
+    // "可回读的设备像素"各一份，判据脚本据此分列。
+    let mem = mem_load64(static_word(GW_MEMDC), 0)
+    if mem != 0 {
+        let _m = _StretchDIBits(mem, 0, 0, w, h, 0, 0, w, h, tight,
+                                bmi, DIB_RGB_COLORS, SRCCOPY)
+    }
+    mem_free(tight, nbytes)
     mem_free(bmi, BI_SIZE)
     if r == 0 {
         return 0 - 5
@@ -227,11 +278,12 @@ fn _bk_pump(win: int) -> int {
     return 0
 }
 
-/// `readback(win)`：`GetDIBits` 从**设备上下文**读回真实像素。
+/// `readback(win)`：把 CPU 缓冲按 DIB 字节序回填（**对照用**，不是证据）。
 ///
-/// GDI 通路的坑（实测）：`GetPixel(screenDC, x, y)` 对小工具窗口的客户区
-/// 返回 `0xFFFFFFFF`（CLR_INVALID），于是本版一律用 `GetDIBits` —— 它是
-/// 位图/DC 的标准回读，语义与 elf 端的 `GetImage` 对齐。返回 0 成功 / 负失败。
+/// GDI 通路的坑（实测）：`GetPixel(screenDC, ...)` 在本环境返回
+/// `0xFFFFFFFF`（CLR_INVALID），屏幕 DC 的 `GetDIBits` 返回 0。所以
+/// `std/gfx` 的通用 `gfx_readback` 在 win 后端**只能**做"回填对照"；
+/// 设备像素证据要用 `gfx_win_readback_dib`（见那里）。返回 0 成功。
 fn _bk_readback(win: int) -> int {
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc == 0 {
@@ -329,17 +381,22 @@ fn _w32r(p: int, off: int) -> int {
     return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) & 0xFFFFFFFF
 }
 
-/// **`GetDIBits` 服务端回读**：从屏幕 DC 读回整窗到 CPU 缓冲。
+/// **`GetDIBits` 设备侧回读**：从 present 时同步绘制的内存 DC 位图读回
+/// 整窗到 CPU 缓冲，返回 `GetDIBits` 的行数。
 ///
-/// 与 `_bk_readback`（回填缓冲，对照用）不同，这个函数返回 `GetDIBits` 的
-/// 行数：> 0 = 真读到了设备像素，0 = 设备不接受按位图回读（**本环境实测
-/// 就是 0**，wine-10.0 的屏幕 DC 不按位图语义回读）。判据脚本用它区分
-/// "读不到"和"读到了但内容不同"，**不把两者混为一谈**。
+/// 为什么不是从屏幕 DC 读：wine-10.0 的**屏幕 DC** `GetDIBits` 恒返回 0
+/// （C 侧校准：`GetDIBits(screenDC,...) = 0`），而**内存 DC + 兼容位图**的
+/// `GetDIBits` 可用（C 侧同环境校准：`rows = 48`、像素逐点正确）。于是
+/// `present` 把同一块位图同时贴到屏幕 DC 与内存 DC，本函数从后者回读 ——
+/// 读到的仍是**GDI 自己画出来的像素**（不是我们回填的缓冲），可以作为
+/// "像素真的进设备了"的证据；但它**不等于**"窗口上看得到"，后者需要
+/// 真窗口或屏幕抓图（见 docs/13-gfx.md 的诚实边界）。
 pub fn gfx_win_readback_dib(win: int) -> int {
-    let dc = mem_load64(static_word(GW_DC), 0)
+    let dc = mem_load64(static_word(GW_MEMDC), 0)
     if dc == 0 {
         return 0 - 4
     }
+    let bmp = mem_load64(static_word(GW_MEMBMP), 0)
     let w = gfx_width(win)
     let h = gfx_height(win)
     let bmi = mem_alloc(BI_SIZE)
@@ -351,8 +408,15 @@ pub fn gfx_win_readback_dib(win: int) -> int {
     _w16(bmi, 14, 32)
     _w32(bmi, 16, BI_RGB)
     _w32(bmi, 20, w * 4)
-    let tmp = mem_alloc(w * h * 4 + 64)
-    let rows = _GetDIBits(dc, 0, 0, h, tmp, bmi, DIB_RGB_COLORS)
+    // **必须先清零缓冲**：`GetDIBits` 的 bit0（DIB_RGB_COLORS）是输出参数，
+    // 传入值里 bit0=0 表示按调色板索引转换；不清零时缓冲里的残值会被 GDI
+    // 当成"调用方给的 flags"，可能把结果写成调色板索引（实测出现过"行数
+    // 正常、像素全 0"）。C 侧校准用的是 calloc 过的数组，所以这里对齐成
+    // 清零后再读。
+    let nbytes = w * h * 4 + 64
+    let tmp = mem_alloc(nbytes)
+    mem_zero(tmp, nbytes)
+    let rows = _GetDIBits(dc, bmp, 0, h, tmp, bmi, DIB_RGB_COLORS)
     if rows > 0 {
         let px = gfx_pixels(win)
         let mut i = 0
@@ -364,9 +428,46 @@ pub fn gfx_win_readback_dib(win: int) -> int {
             i = i + 1
         }
     }
-    mem_free(tmp, w * h * 4 + 64)
+    mem_free(tmp, nbytes)
     mem_free(bmi, BI_SIZE)
     return rows
+}
+
+/// 回读诊断：把 `GetDIBits` 读回缓冲的前 16 字节按十六进制打成串。
+/// 判据脚本用它区分"读回全 0"与"读回但色序不同"，不靠猜。
+pub fn gfx_win_dib_hex(win: int) -> str {
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let bmi = mem_alloc(BI_SIZE)
+    mem_zero(bmi, BI_SIZE)
+    _w32(bmi, 0, 40)
+    _w32(bmi, 4, w)
+    _w32(bmi, 8, 0 - h)
+    _w16(bmi, 12, 1)
+    _w16(bmi, 14, 32)
+    _w32(bmi, 16, BI_RGB)
+    _w32(bmi, 20, w * 4)
+    let nbytes = w * h * 4 + 64
+    let tmp = mem_alloc(nbytes)
+    mem_zero(tmp, nbytes)
+    let _rows = _GetDIBits(mem_load64(static_word(GW_MEMDC), 0),
+                           mem_load64(static_word(GW_MEMBMP), 0),
+                           0, h, tmp, bmi, DIB_RGB_COLORS)
+    let digits = "0123456789abcdef"
+    let out = str_alloc(16 * 3 + 1)
+    let d = str_ptr(out)
+    let mut i = 0
+    while i < 16 {
+        let b = mem_load8(tmp + i, 0)
+        mem_store8(d + i * 3, 0, digits[b >> 4])
+        mem_store8(d + i * 3 + 1, 0, digits[b & 15])
+        mem_store8(d + i * 3 + 2, 0, 32)
+        i = i + 1
+    }
+    mem_store8(d + 48, 0, 0)
+    mem_free(tmp, nbytes)
+    mem_free(bmi, BI_SIZE)
+    return out
 }
 
 /// 屏幕尺寸（`GetSystemMetrics`）；没有显示设备时返回 0。
