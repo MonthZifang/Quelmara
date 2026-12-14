@@ -891,6 +891,35 @@ CASES = [
     # 本用例单独成文件、禁止任何非泛型/表达式路径 str 比较，所以旧 stage-0
     # 在它上面必崩 `KeyError: '__str_cmp'`（这正是它存在的意义）。
     ("t205_strcmp_branch_only", "tests/t205_strcmp_branch_only.qma"),
+    # ---- BACKLOG B-diff（bl8）：12 条直接档根夹具 ----
+    #
+    # 形状与 bl3–bl7 相同：夹具只被 `run_win_tests.py` 的 stage-0 轨道
+    # （`case_selfcheck`）引用，qlmc 侧没有任何差分门禁看它。逐条先跑
+    # `tools/dev/diff_sweep.py` 四格（stage-0 PE / qlmc PE / stage-0 ELF /
+    # qlmc ELF），stdout + rc 全一致后才注册；不是批量猜绿。
+    #
+    # 本批 12 条四格 48/48 OK（`--timeout 30`，逐条结果见 BACKLOG 的
+    # 现状证据）。注册后每条再跑 `tests/elf_diff.py <name>` 确认 ELF 侧
+    # **产物逐字节**一致（diff_sweep 只比 stdout + rc）。
+    #
+    # t62_pool_log 也在四格扫描里 OK，但它的 stdout 带 wall clock，而
+    # elf_diff 是裸字节比较、不做 B009 的时间戳归一化，两侧必然差 1ms
+    # —— 与 bl7 同一结论，不登记（工具口径，不是夹具问题）。
+    #
+    # 扫描里其余 22 条有真分叉（PE/ELF 至少一侧 DIFF，或一侧编不过），
+    # 故不注册，见 BACKLOG 的 ❌ 记录。
+    ("t43_sha256", "tests/t43_sha256.qma"),          # SHA-256 标准向量
+    ("t45_url", "tests/t45_url.qma"),                # URL 解析/编码
+    ("t63_inflate", "tests/t63_inflate.qma"),        # gzip/deflate 解压
+    ("t65_x25519", "tests/t65_x25519.qma"),          # X25519 标量乘
+    ("t67_ecdsa", "tests/t67_ecdsa.qma"),            # P-256 ECDSA 验签
+    ("t71_rsa", "tests/t71_rsa.qma"),                # RSA PKCS#1 验签
+    ("t72_rsa2048", "tests/t72_rsa2048.qma"),        # RSA-2048 验签
+    ("t73_ghash", "tests/t73_ghash.qma"),            # GHASH / AES-GCM 乘
+    ("t87_callrelax", "tests/t87_callrelax.qma"),    # 调用松弛 / 重定位
+    ("t94_slice_narrow", "tests/t94_slice_narrow.qma"),  # 窄切片/元素截断
+    ("t95_hash512", "tests/t95_hash512.qma"),        # SHA-512/384 + HMAC
+    ("t97_blake2b", "tests/t97_blake2b.qma"),        # BLAKE2b + keyed
 ]
 
 
