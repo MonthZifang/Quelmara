@@ -944,6 +944,8 @@ CASES = [
 
     ("t109_cookie", "tests/t109_cookie.qma"),
 
+    ("t110_session", "tests/t110_session.qma"),
+
 ]
 
 
