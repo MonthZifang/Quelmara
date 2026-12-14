@@ -1,0 +1,27 @@
+// parfor_f64_red —— `parfor` 的归约变量是 **f64** 必须编译期拒绝（v5.55，S2）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+//
+// 背景（v5.54 实测，docs/09-unified-core.md §1.1 #5）：
+//   * stage-0：`let mut s = 0.0; parfor i in 0..100 { s += 0.5 }`
+//     **编过、rc=0、打印 0** —— 静默错值（共享 out 槽是整型数组，
+//     f64 归约写进去、再按整数加回来）；
+//   * qlmc：同一份源码**编译器自己崩**（`vec index out of bounds`）。
+//
+// 「一侧错值、一侧崩溃」是最坏的组合：参考实现（stage-0）算错时差分门禁
+// 的基准就失效了。本版两侧同口径**编译期拒绝**（qlmc rc=2 / stage-0 rc=1），
+// 消息正文逐字相同（见 tools/stage0/qlm_native.py 的 PARFOR_F64_MSG 与
+// bootstrap/qlmc/qlmc.qma 的 `_red_must_be_int`）。
+//
+// 边界（诚实标注）：判据只覆盖能一眼看出是浮点的写法（`let s: f64 = ...`
+// 或初值是 `0.0` 这种浮点字面量）。`let mut s = 0.0; s = s + 1.5` 之后再
+// parfor 归约、或者靠函数返回值定成 f64 的写法两侧仍**不保证**拒绝。
+module parfor_f64_red
+
+fn main() {
+    let mut s: f64 = 0.0
+    parfor i in 0..100 {
+        s += 0.5
+    }
+    print(s)
+}

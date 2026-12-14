@@ -1,0 +1,20 @@
+// parfor_nored —— `parfor` 的循环体里**一个归约变量都没有**必须编译期拒绝（v5.55，S2）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 背景（docs/09-unified-core.md §1.1 #6、§3 候选 A）：`parfor` 没有归约就
+// 没有安全的分块语义 —— 循环体可能写任意共享状态。修前两侧的判定**不同**：
+//   * stage-0：拒绝（`parfor v0.1 需要至少一个 += 归约变量`，**不带行号**）；
+//   * qlmc：**编得过**，静默退化成串行 `for`（`_stmt_body` 里 `red < 0`
+//     直接返回没有 worker 的 `S_PARFOR`）。
+// 同一份源码两侧一个编过一个编不过，差分门禁就没有可比标准。
+//
+// 本版两侧同口径拒绝，正文逐字相同（`line N:` 也在内 —— stage-0 侧为此在
+// `tools/stage0/qlm.py` 的 `for`/`parfor` 语句元组末尾加了行号）。
+module parfor_nored
+
+fn main() {
+    let mut s = 0
+    parfor i in 0..100 { print(i) }
+    print(s)
+}

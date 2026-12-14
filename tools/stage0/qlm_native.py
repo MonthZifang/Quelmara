@@ -47,6 +47,11 @@ def _stmt_line(s):
     m = s[-1]
     if isinstance(m, tuple) and len(m) == 2 and m[0] == "__line__":
         return m[1]
+    # v5.55（S2）：`for` / `parfor` 的行号在第 6 元（解析期加的，见
+    # `tools/stage0/qlm.py`）。不能走下面 `s[2]` 那条：对循环来说 `s[2]`
+    # 是 **lo 表达式**，不是行号。
+    if s[0] in ("for", "parfor") and len(s) > 5 and isinstance(s[5], int):
+        return s[5]
     if len(s) > 2 and isinstance(s[2], int):
         return s[2]
     return 0
@@ -195,6 +200,15 @@ CLONE_FLAGS = 0x511            # CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD（parfor�
 PARFOR_MULTI_RED_MSG = (
     "parfor 的循环体里有多个 += 归约变量，本版 parfor 只支持单一归约变量"
     "（多变量并行归约需要真正的并行归约语义支持）")
+# v5.55（S2）：**归约形状**的两条拒绝消息。正文必须与 `bootstrap/qlmc/qlmc.qma`
+# 里对应诊断的字符串**逐字相同**（含 `line N: `）—— `tests/qlmc_test.py` 的
+# `NEGATIVE_BOTH_SIDES` 对比整行（只剥掉各自的 CLI 前缀）。
+PARFOR_F64_MSG = ("parfor 归约变量必须是 int（%s 是 f64）：f64 求和要定求和顺序，"
+                  "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，"
+                  "或把累加器改成 int")
+PARFOR_NORED_MSG = ("parfor 的循环体里没有 `+=` 归约变量：没有归约就没有安全的"
+                    "分块语义（循环体可能写任意共享状态），本版按编译期错误拒绝，"
+                    "请改用 `for`，或写成 `parfor i in lo..hi { acc += ... }`")
 PARFOR_CAPTURE_MSG = (
     "parfor 的循环体不能引用外部变量 `%s`：并行 worker 是独立函数，"
     "看不到外层的局部变量。改写方式：把该值先拷进循环体能自己算出来的"
@@ -7098,10 +7112,13 @@ class Lower:
         # v5.23：索引访问（同 lower_foreach）—— `--dbg-info` 的尾部行号元素
         # 会打破定长解包。
         var, lo_e, hi_e, body = s[1], s[2], s[3], s[4]
+        # v5.55（S2）：第 7 元 = 显式 `reduce v` 的变量名（None = 没有）。
+        # 前 5 元位置不变（见 tools/stage0/qlm.py 的 for/parfor 解析）。
+        red_decl = s[6] if len(s) > 6 else None
         lo = self.eval(lo_e, fn, env)
         hi = self.eval(hi_e, fn, env)
         if parallel:
-            self.lower_parfor(var, lo, hi, body, fn, env)
+            self.lower_parfor(var, lo, hi, body, fn, env, s, red_decl)
             return
         if getattr(self, "fn_simd", False):
             # @simd 函数：能向量化就向量化，形状不匹配静默回落标量
@@ -7136,12 +7153,37 @@ class Lower:
         fn.emit("jmp", l_top)
         fn.emit("label", l_end)
 
-    def lower_parfor(self, var, lo, hi, body, fn, env):
+    def lower_parfor(self, var, lo, hi, body, fn, env, s=None, red_decl=None):
         """多核：raw clone() 派生 worker -> 共享内存归约 -> wait4() join
         v0.1 约束：边界为编译期常量、仅支持 += 归约变量（避免共享可变量竞态）"""
         if not (isinstance(lo, tuple) and lo[0] == "imm" and
                 isinstance(hi, tuple) and hi[0] == "imm"):
             raise SyntaxError("原生后端 parfor v0.1 要求区间为编译期常量")
+        # ---- v5.55（S2）：**语言级**的归约形状检查（在单核降级之前）----
+        #
+        # 修前的两个洞：
+        #   * f64 归约：`let mut s = 0.0; parfor i in 0..100 { s += 0.5 }`
+        #     **编过、rc=0、打印 0**（共享 out 槽是整型数组）—— 静默错值；
+        #   * 一个归约都没有：`parfor v0.1 需要至少一个 += 归约变量`
+        #     （不带行号、正文与 qlmc 不同）。
+        # 现在与 qlmc **同序同文**：①多归约 → ②没有归约 → ③f64。
+        # 顺序必须一致，否则同一条夹具两侧报的正文不同（实测：f64+int 混写
+        # 时 stage-0 报"多归约"、qlmc 报"f64"）。
+        # **在单核降级之前**：形状检查是语言级判定，与"跑几个线程"无关。
+        declared0, assigned0, referenced0 = set(), set(), set()
+        walk_stmts(body, declared0, assigned0, referenced0)
+        declared0.add(var)
+        reds0 = sorted((assigned0 & referenced0) - declared0)
+        line0 = _stmt_line(s) if s is not None else 0
+        # 顺序：**f64 先于多归约**（与 qlmc 的 `parfor` 解析一致）。
+        # 反过来时这条混合夹具会分叉：stage-0 报"多归约"、qlmc 报"f64"。
+        for r in sorted(set(reds0) | ({red_decl} if red_decl else set())):
+            if r in env and self._float_of(fn, env[r]) == "f64":
+                raise SyntaxError(f"line {line0}: " + PARFOR_F64_MSG % r)
+        if len(reds0) > 1:
+            raise SyntaxError(PARFOR_MULTI_RED_MSG)
+        if not reds0 and not red_decl:
+            raise SyntaxError(f"line {line0}: " + PARFOR_NORED_MSG)
         if not self.cfg["core"]["multicore"] or int(self.cfg["core"]["threads"] or 0) == 1:
             # 单核降级（Quelmara.toml [core] multicore=false）：确定性串行
             i = fn.new_v()

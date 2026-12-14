@@ -1,0 +1,5 @@
+fn main() {
+    let mut acc = 7
+    for i in 0..2000000 { acc = acc + i * i }
+    print(acc)
+}

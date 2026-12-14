@@ -3184,9 +3184,41 @@ class Parser:
             first = self.parse_expr()
             if self.at("SYM", ".."):
                 self.next()
+                # v5.55（S2）：`for` / `parfor` 的**源码行号**必须是**区间那一行**
+                # （用户写的 `for i in lo..hi {` 那一行），不是 `hi` 表达式
+                # 求值到的最后一行 —— 两侧诊断正文要求逐字相同（含 `line N:`），
+                # qlmc 侧报的是 `S_FOR` 结构体上的行号（= 区间行）。
+                ln = self.peek().line
                 hi = self.parse_expr()
+                # v5.55（S2）：显式 `reduce v` 子句（qlmc 的兼容写法）。
+                #
+                # stage-0 的 `lower_parfor` 只认 `+=` 收集出来的归约变量，
+                # 显式子句它根本不解析 —— 于是 `parfor i in 0..100 reduce t`
+                # 在 stage-0 上直接是**语法错误**（`期望 {，得到 'reduce'`），
+                # 在 qlmc 上却能编过。这是既有的双向分叉。
+                #
+                # 这里只做**一件事**：吃掉 `reduce <name>` 并记下名字，好让
+                # "归约变量是 f64"这条检查在两侧报同一条诊断。降级语义不变
+                # （stage-0 仍然按 `+=` 收集；显式子句只当声明）。
+                red = None
+                if self.at("NAME", "reduce"):
+                    self.next()
+                    red = self.eat("NAME").val
+                # v5.55（S2）：`for` / `parfor` 带**源码行号**（第 6 元，`s[5]`）。
+                #
+                # 为什么要动这个元组的形状：`parfor` 的归约形状检查（f64 归约 /
+                # 一个归约都没有）原先在 `lower_parfor` 里做，那里只剩降级后的
+                # 元组、拿不到行号，于是两侧诊断正文无法逐字对齐（qlmc 报
+                # `error: line N: …`，stage-0 只能给不带行号的一句）。
+                #
+                # v5.55：第 7 元 `red` = 显式 `reduce v` 的变量名（None = 没有）。
+                # 安全性：`s[3]` = hi、`s[4]` = 循环体，**位置不变**，所有既有
+                # 消费点（`lower_for` 的解包、`_assign_op` 的 `s[4]`、DCE 的
+                # `s[4]`）读的还是同两格；新增的只是尾部第 6 元。注意别写成
+                # 第 3 元 —— `return` 语句的 `s[2]` 是行号，这里 `s[2]` 是 lo。
                 return ("for" if t.kind == "for" else "parfor",
-                        var, first, hi, self._parse_loop_block(var))
+                        var, first, hi, self._parse_loop_block(var), ln,
+                        red)
             if t.kind == "parfor":
                 raise SyntaxError(f"line {t.line}: parfor 只支持 parfor v in lo..hi")
             # for x in <map|vec>：遍历（v1.2）

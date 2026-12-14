@@ -1010,6 +1010,19 @@ CASES = [
     #
     # 四格（PE/ELF × 两侧）stdout+rc 全一致、elf_diff 逐字节一致后才注册。
     ("t130_router_dispatch", "tests/t130_router_dispatch.qma"),
+    # ---- v5.55（S2）：`tests/unified_core/` 的四条并行夹具（差分档）----
+    # 为什么必须进 CASES：`tools/dev/check_cases.py --strict` 对"有 fn main
+    # 但没人引用"的夹具判红，而并行夹具恰恰是最需要两侧逐字节对拍的形状
+    # （parfor / spawn / 自动并行的候选/非候选）。四条都只用 S1 子集。
+    #
+    # 注意 `ordinary`：它**不是** parfor，而是一个"看起来能自动并行"的
+    # 普通循环。v5.55 的自动并行 pass 对它**什么都不改**（候选只在
+    # `let mut acc = 字面量` + 字面量区间 + span ≥ 2^20 + 单语句纯索引
+    # 归约时才提升），所以两侧产物必须逐字节相同 —— 这条夹具就是所在。
+    ("unified_core_ordinary", "tests/unified_core/ordinary.qma"),
+    ("unified_core_explicit", "tests/unified_core/explicit.qma"),
+    ("unified_core_spawn", "tests/unified_core/spawn.qma"),
+    ("unified_core_effect", "tests/unified_core/effect.qma"),
 ]
 
 
@@ -1131,6 +1144,25 @@ NEGATIVE_BOTH_SIDES = [
     ("return_sliceof_local_array", "tests/bad/return_sliceof_local_array.qma", 1, 2,
      "make: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
      " → 悬垂"),
+    # ---- v5.55（S2）：`parfor` 的归约形状 —— 两侧同文响亮拒绝 ----
+    # 修前：f64 归约在一侧**静默错值**（stage-0 打印 0、rc=0）、另一侧
+    # **编译器自己崩**（qlmc `vec index out of bounds` rc=5）；"没有归约"
+    # 一侧编过（静默退化串行）、另一侧不带行号地拒绝。三种"一侧错/崩"
+    # 的组合都过不了差分门禁，本版统一成两条正文逐字相同的诊断。
+    ("parfor_f64_red", "tests/bad/parfor_f64_red.qma", 1, 2,
+     "line 23: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_mixed", "tests/bad/parfor_f64_mixed.qma", 1, 2,
+     "line 24: parfor 归约变量必须是 int（t 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    # 「一个归约都没有」：两侧正文逐字相同（含 `line N:`）才登记。
+    # stage-0 为此在 `for`/`parfor` 的语句元组末尾补了行号（区间那一行），
+    # qlmc 侧沿用 `S_PARFOR` 节点的行号 —— 两者都指向用户写的
+    # `parfor i in lo..hi {` 那一行。
+    ("parfor_nored", "tests/bad/parfor_nored.qma", 1, 2,
+     "line 18: parfor 的循环体里没有 `+=` 归约变量：没有归约就没有安全的分块语义"
+     "（循环体可能写任意共享状态），本版按编译期错误拒绝，请改用 `for`，"
+     "或写成 `parfor i in lo..hi { acc += ... }`"),
 ]
 
 
