@@ -1067,6 +1067,9 @@ CASES = [
     ("a64_atomic", "tests/a64_atomic.qma"),
     # v5.57（std/f64）：去 19 位字面量残差后的 ELF/PE 差分夹具。
     ("f64_elf", "tests/f64_elf.qma"),
+    # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
+    # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
+    ("a64_f64", "tests/a64_f64.qma"),
 ]
 
 
