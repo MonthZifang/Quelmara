@@ -6451,6 +6451,14 @@ class Lower:
                 self._mark_vec(fn, d, self._vec_elem(fn, spec))
             if self._float_of(fn, spec):
                 self._mark_float(fn, d, self._float_of(fn, spec))
+            # v5.55+（S2+）：记下"这个变量确实以 f64 身份存在"——
+            # 初值是 f64（字面量 / 返回 f64 的调用 / f64 算术）**或**声明
+            # 标注就是 f64（`let mut s: f64 = 0`：槽的宽度在声明处定死，
+            # 即使初值是 int，之后也是 f64 累加器）。
+            if self._float_of(fn, spec) == "f64" \
+                    or (len(s) > 4 and s[4][0] == "as"
+                        and self._ty_float_w(s[4][1]) == "f64"):
+                self._mark_f64var(fn, s[2])
             if len(s) > 4 and s[4][0] == "as":
                 nb = self.narrow_of(s[4][1])
                 if nb is not None:
@@ -6514,6 +6522,10 @@ class Lower:
             op = s[2]
             if isinstance(cur, int):           # 可变量：原地更新（避免 phi）
                 if op == "=":
+                    # v5.55+（S2+）：`s = <f64 表达式>` —— 归约形状检查要看
+                    # 用户是不是**写了** f64 算术（判据与 qlmc 的赋值传播同源）。
+                    if self._float_of(fn, spec) == "f64":
+                        self._mark_f64var(fn, s[1])
                     spec = self.conv_to(fn, spec, self._float_of(fn, spec),
                                         self._float_of(fn, cur))
                     fn.emit("mov", cur, spec)
@@ -6531,6 +6543,8 @@ class Lower:
                              "&=": "&", "|=": "|", "^=": "^",
                              "<<=": "<<", ">>=": ">>", ">>>=": ">>>"}[op]
                     tmp = self.arith(binop, cur, spec, fn, env)
+                    if self._float_of(fn, tmp) == "f64":
+                        self._mark_f64var(fn, s[1])
                     tmp = self.conv_to(fn, tmp, self._float_of(fn, tmp),
                                        self._float_of(fn, cur))
                     fn.emit("mov", cur, tmp)
@@ -7194,6 +7208,94 @@ class Lower:
         fn.emit("jmp", l_top)
         fn.emit("label", l_end)
 
+    # ------------------------------------------------------------------
+    # v5.55+（S2+）：`parfor` 归约变量的"静态 f64"判据（与 qlmc 同源）
+    #
+    # qlmc 在解析期只能看语法形状；stage-0 在降低期本可以看 env 里的
+    # vreg 浮点标记，但标量变量的类型在 `let` 处就定死了 ——
+    # `let mut s = 0; s = s + 0.5` 之后 env[s] 仍是整型槽。所以额外维护
+    # `fn.f64vars`（let / 赋值 / f64 形参处记账），并对**尚未降低**的
+    # 循环体做一次静态扫描（`parfor … { s += 0.5 }` 的 f64 在体里）。
+    # ------------------------------------------------------------------
+    def _expr_static_f64(self, e, fn, f64vars):
+        """`e` 是否**语法上确定**是 f64 表达式（不猜，拿不准 False）。
+
+        判据与 qlmc 的 `_expr_f64` 对齐：浮点字面量 / 一元负号 / 四则运算
+        任一侧 f64 / 已知 f64 变量 / 返回 f64 的调用。比较、逻辑、位运算
+        一律不算（`a < 0.5` 是 bool）。
+        """
+        if not isinstance(e, tuple) or not e:
+            return False
+        k = e[0]
+        if k == "fnum":
+            return True
+        if k in ("num", "bool", "str"):
+            return False
+        if k == "name":
+            return e[1] in f64vars
+        if k == "unop":
+            return e[1] == "-" and self._expr_static_f64(e[2], fn, f64vars)
+        if k == "binop":
+            return (e[1] in ("+", "-", "*", "/", "%")
+                    and (self._expr_static_f64(e[2], fn, f64vars)
+                         or self._expr_static_f64(e[3], fn, f64vars)))
+        if k == "call":
+            return self._call_ret_f64(e[1])
+        return False
+
+    def _call_ret_f64(self, path):
+        """调用是否**确定返回 f64**（内建 to_float / to_f64 / 已知函数声明）。"""
+        if isinstance(path, str):
+            name = path
+        elif isinstance(path, (list, tuple)) and path:
+            name = path[-1]
+        else:
+            return False
+        if name in ("to_float", "to_f64"):
+            return True
+        f = self.fns_ast.get(name)
+        if f is None:
+            return False
+        return self._ty_float_w(f.get("ret")) == "f64"
+
+    def _body_assigns_f64(self, stmts, name, fn, f64vars):
+        """循环体（尚未降低）里是否有对 `name` 的赋值，右侧确定是 f64。
+
+        覆盖嵌套块（if/while/for/parfor/defer/arena/annot）——与
+        `qlm.walk_stmts` 的递归面一致。`match` 臂不递归（walk_stmts 本来
+        也不进去，两侧归约识别同口径）。
+        """
+        if not stmts:
+            return False
+        for s in stmts:
+            if not isinstance(s, tuple) or not s:
+                continue
+            k = s[0]
+            if k == "assign" and s[1] == name:
+                if self._expr_static_f64(s[3], fn, f64vars):
+                    return True
+            elif k == "if":
+                if self._body_assigns_f64(s[2], name, fn, f64vars):
+                    return True
+                if s[3] and self._body_assigns_f64(s[3], name, fn, f64vars):
+                    return True
+            elif k == "while":
+                if self._body_assigns_f64(s[2], name, fn, f64vars):
+                    return True
+            elif k in ("for", "parfor"):
+                if self._body_assigns_f64(s[4], name, fn, f64vars):
+                    return True
+            elif k == "defer":
+                if self._body_assigns_f64([s[1]], name, fn, f64vars):
+                    return True
+            elif k == "arena":
+                if self._body_assigns_f64(s[1], name, fn, f64vars):
+                    return True
+            elif k == "annot":
+                if self._body_assigns_f64([s[2]], name, fn, f64vars):
+                    return True
+        return False
+
     def lower_parfor(self, var, lo, hi, body, fn, env, s=None, red_decl=None):
         """多核：raw clone() 派生 worker -> 共享内存归约 -> wait4() join
         v0.1 约束：边界为编译期常量、仅支持 += 归约变量（避免共享可变量竞态）"""
@@ -7207,9 +7309,10 @@ class Lower:
         #     **编过、rc=0、打印 0**（共享 out 槽是整型数组）—— 静默错值；
         #   * 一个归约都没有：`parfor v0.1 需要至少一个 += 归约变量`
         #     （不带行号、正文与 qlmc 不同）。
-        # 现在与 qlmc **同序同文**：①多归约 → ②没有归约 → ③f64。
+        # 现在与 qlmc **同序同文**：①f64 → ②多归约 → ③没有归约。
         # 顺序必须一致，否则同一条夹具两侧报的正文不同（实测：f64+int 混写
-        # 时 stage-0 报"多归约"、qlmc 报"f64"）。
+        # 时 stage-0 报"多归约"、qlmc 报"f64"）。f64 候选按变量名字典序
+        # 逐个看 —— 与 qlmc 的 `_red_sort_by_name` 同一口径。
         # **在单核降级之前**：形状检查是语言级判定，与"跑几个线程"无关。
         declared0, assigned0, referenced0 = set(), set(), set()
         walk_stmts(body, declared0, assigned0, referenced0)
@@ -7218,8 +7321,15 @@ class Lower:
         line0 = _stmt_line(s) if s is not None else 0
         # 顺序：**f64 先于多归约**（与 qlmc 的 `parfor` 解析一致）。
         # 反过来时这条混合夹具会分叉：stage-0 报"多归约"、qlmc 报"f64"。
+        f64vars = getattr(fn, "f64vars", set())
         for r in sorted(set(reds0) | ({red_decl} if red_decl else set())):
-            if r in env and self._float_of(fn, env[r]) == "f64":
+            # 三条判据取并集（任何一条成立就拒）：
+            #   ① env 里的当前 vreg 是 f64（f64 初值 / f64 形参等）；
+            #   ② `fn.f64vars`：这个变量在**前面**被 f64 表达式赋过值；
+            #   ③ 循环体里对这个变量的赋值右侧确定是 f64（体尚未降低）。
+            if (r in env and self._float_of(fn, env[r]) == "f64") \
+                    or r in f64vars \
+                    or self._body_assigns_f64(body, r, fn, f64vars):
                 raise SyntaxError(f"line {line0}: " + PARFOR_F64_MSG % r)
         if len(reds0) > 1:
             raise SyntaxError(PARFOR_MULTI_RED_MSG)
@@ -7506,6 +7616,10 @@ class Lower:
                 fn.strv.add(params[i])
             elif self._ty_float_w(ty):
                 self._mark_float(fn, params[i], self._ty_float_w(ty))
+                # v5.55+（S2+）：f64 形参也可能是归约变量
+                # （`fn run(s: f64) { parfor … { s += 0.5 } }`）。
+                if self._ty_float_w(ty) == "f64":
+                    self._mark_f64var(fn, name)
             elif ty[0] == "chan":
                 self._mark_chan(fn, params[i])
             elif ty[0] == "map":
@@ -11984,6 +12098,30 @@ class Lower:
         if isinstance(x, int):
             return getattr(fn, "floatv", {}).get(x)
         return None
+
+    # ---- v5.55+（S2+）：**变量被 f64 表达式赋过值**的函数级记账 ----
+    #
+    # 为什么需要这张表：`env[name]` 只保存"当前值"的 vreg，而 stage-0 的
+    # 标量变量类型在 `let` 处就定了（`let mut s = 0` 的槽是整型；后来
+    # `s = s + 0.5` 会按整型截断）。归约形状检查要看的是"用户**写了**
+    # f64 算术"，而不仅是降低期这个 vreg 的当前浮点标记：
+    #
+    #   * `let mut s = 0; s = s + 0.5; parfor … { s += 0.5 }`
+    #   * `let mut s = 0; parfor … { s += 0.5 }`
+    #
+    # 两条都**编得过、跑出静默错值**，而 qlmc 修前是编译器自己崩
+    # （`vec index out of bounds`）。两侧统一成同一条编译期诊断。
+    @staticmethod
+    def _mark_f64var(fn, name):
+        fv = getattr(fn, "f64vars", None)
+        if fv is None:
+            fv = set()
+            fn.f64vars = fv
+        fv.add(name)
+
+    @staticmethod
+    def _is_f64var(fn, name):
+        return name in getattr(fn, "f64vars", set())
 
     # ---- 非负值域跟踪（v1.3 通用值域分析最小版：只标确凿模式）----
     #

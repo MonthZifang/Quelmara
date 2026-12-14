@@ -1131,8 +1131,17 @@ struct P {
     // 以前不判类型，`let mut s = 0.0; parfor i in 0..100 { s += 0.5 }` 合成
     // 出的 worker 返回 int、归约变量却是 f64，编译器在降低期的槽位表上
     // `vec index out of bounds` **自己崩掉**（实测 rc=5）。解析期没有类型
-    // 推断，但"带类型标注的 let"与"初值是 f64 字面量的 let"能确定。
+    // 推断，但下面几类**语法上钉死**的写法能确定（见 `_expr_f64`）：
+    // 带 `: f64` 标注 / 浮点字面量初值 / 已解析函数的 `ret_t == f64` /
+    // 四则运算任一侧 f64 / 被 f64 表达式赋过值的变量。拿不准一律不记。
     letty: vec[int]
+    // v5.55+（S2+）：**预扫描**的"返回类型是 f64"的顶层函数（名字 + 模块号，
+    // 平行、等长）。`p.fns` 是顺序增长的：`fn main` 写在前面时，后面函数的
+    // 返回类型在解析 `let` 时还看不见 —— 预扫描补上这个窗口
+    // （`parfor_f64_ret` 的"函数必须写在 main 之前"边界由此关闭）。
+    // 只存名字字符串 / 模块号，不提前碰 `_name_id`（避免扰动名字表顺序）。
+    f64fnname: vec[str]
+    f64fnmod: vec[int]
 }
 
 // ---------------------------------------------------------------------------
@@ -2767,27 +2776,67 @@ fn _p_is_fn_name(p: P, nid: int) -> int {
 ///
 /// 检查必须在 `_make_reduction` **之前**：f64 那条以前是在降低期的整型槽位
 /// 表上踩到才崩的，位置太靠后。
-fn _parfor_check_shape(p: P, pos: vec[int], loopnid: int, body: int) {
+/// v5.55（S2）/ v5.55+（S2+）：收集 `parfor` 的**归约候选变量**，返回
+/// worker 该用哪一个当累加器（显式 `reduce v` 优先，否则体里最后一个）。
+///
+/// 为什么返回的是**列表**（`out`）而不仅是"一个变量"：f64 拒绝、多归约
+/// 拒绝都要看全集。stage-0 的判据是 `sorted(set(reds0) | {red_decl})`
+/// —— 体里的全部 `+=` 目标**并上**显式 `reduce` 子句；只有按同一集合、
+/// 同一顺序判，多归约混 f64 时两侧才会点名同一个变量。
+///
+/// 过滤规则（与 v5.55 相同）：
+///   * 循环变量本身不算（`parfor i ... { i += ... }` 是非法形状，但别让
+///     它污染"没有归约"的判定）；
+///   * 循环体自己 `let` 出来的局部变量不算。
+///
+/// 一个都没有时按**区间行**（= stage-0 的 `s[5]`）报"没有归约"并退出 ——
+/// 这条检查在 f64 之前（stage-0 同序：没有候选就不可能有 f64 候选）。
+fn _parfor_check_shape(p: P, loopnid: int, body: int, explicit: int, line: int,
+                       out: vec[int]) -> int {
+    if explicit >= 0 {
+        if _vec_has_i(out, explicit) == 0 { out.push(explicit) }
+    }
     let mut peq = vec[int].new(4)
     _collect_pluseq(p, body, peq)
     let mut lets = vec[int].new(4)
     _collect_let_names(p, body, lets)
-    let mut n = 0
+    let mut last = 0 - 1
     let mut r = 0
     while r < len(peq) {
-        // v5.55：**循环变量本身不算归约变量**。`parfor i in 0..100 { s += i }`
-        // 里 `i` 在 `+=` 右边、**从不出现在左边**，所以下面那一步会把 `s`
-        // 收集进来 —— 但如果循环变量自己写成 `i = i + 1` 一类的形状（或在
-        // `walk_stmts` 的 `assigned & referenced` 口径下两边都出现），它必须
-        // 被排除，否则"只有一个归约变量"的形状会被误判成"没有归约"或
-        // "多归约"。先按循环变量名 id 过滤。
-        if peq.get(r) != loopnid && _vec_has_i(lets, peq.get(r)) == 0 { n = n + 1 }
+        let cand = peq.get(r)
+        if cand != loopnid && _vec_has_i(lets, cand) == 0 {
+            last = cand
+            if _vec_has_i(out, cand) == 0 { out.push(cand) }
+        }
         r = r + 1
     }
-    if n == 0 {
-        _fail(p, pos, "parfor 的循环体里没有 `+=` 归约变量：没有归约就没有安全的"
-              + "分块语义（循环体可能写任意共享状态），本版按编译期错误拒绝，"
-              + "请改用 `for`，或写成 `parfor i in lo..hi { acc += ... }`")
+    if len(out) == 0 {
+        _parfor_nored(loopnid, line)
+    }
+    if explicit >= 0 { return explicit }
+    return last
+}
+
+/// v5.55+（S2+）：把归约候选按**变量名的字典序**排好（插入式冒泡，n 很小）。
+///
+/// 为什么排序：stage-0 的 f64 守卫是
+/// `for r in sorted(set(reds0) | {red_decl})`，也就是"按名字字典序第一个
+/// f64"。多归约混 f64 时，两边必须点名同一个变量，否则同一份源码两侧的
+/// 正文不同（最坏：一侧报 f64、另一侧报"多归约"）。
+fn _red_sort_by_name(p: P, v: vec[int]) {
+    let mut i = 0
+    while i < len(v) {
+        let mut j = 0
+        while j + 1 < len(v) - i {
+            let a = v.get(j)
+            let b = v.get(j + 1)
+            if p.names.get(a) > p.names.get(b) {
+                v.set(j, b)
+                v.set(j + 1, a)
+            }
+            j = j + 1
+        }
+        i = i + 1
     }
 }
 
@@ -2896,33 +2945,196 @@ fn _parfor_check_captures(p: P, pos: vec[int], loopname: int, red: int, body: in
     }
 }
 
-/// v5.55（S2）：记录 `let` 的声明类型（名字 id → `TY_*`），按需扩容。
+/// v5.55（S2）/ v5.55+（S2+）：解析期**能确定是 f64** 的表达式判据。
 ///
-/// 判据（保守，拿不准就不记）：
+/// 只认语法上钉死的形状，**不猜**（拿不准返回 0，失败方向是"漏报"）：
+///   * `E_FNUM` —— 浮点字面量（`0.5` / `1.5f`）。注意：**不是** `E_NUM`
+///     + `ty == TY_F64`！v5.55 第一版按后者写，而 qlmc 的浮点字面量节点
+///     是 `E_FNUM`（`ty` 沿用 `_node` 的默认 `TY_INT`）—— 那条判据是**死代码**，
+///     `let mut s = 0.0; parfor … { s += 0.5 }` 仍会崩在降低期（S2+ 实测）。
+///   * 一元 `-`：`let x = -0.5`；
+///   * 四则运算 `+ - * / %`：任一侧 f64 → 结果 f64（与 stage-0 的
+///     C 提升规则同向；比较/逻辑/位运算**不**算，`a < 0.5` 是 bool）；
+///   * 变量：`p.letty` 里已记成 f64（标注 / 字面量 / 赋值传播）；
+///   * 调用：`p.fns` 里**已经解析过**的函数且 `Fn.ret_t == TY_F64`。
+///
+/// 边界（诚实标注）：`p.fns` 里没有的函数交给 `_prescan_f64_fns` 的签名表
+/// （同文件、同模块、非泛型模板）。仍判不出的是**数组元素 / 结构体字段**
+/// 之类的值（解析期没有元素类型），以及其他表达式形态 —— 返回 0（保守
+/// 不拒，残差见 S2-WIDEN-REPORT.md）。导入模块先 parse，其函数在 `p.fns`。
+fn _expr_f64(p: P, e: int) -> int {
+    if e < 0 || e >= len(p.nodes) { return 0 }
+    let nd = p.nodes.get(e)
+    if nd.op == E_FNUM { return 1 }
+    if nd.op == E_NUM {
+        if nd.ty == TY_F64 { return 1 }
+        return 0
+    }
+    if nd.op == E_UN {
+        if nd.a == P_MINUS && nd.b >= 0 { return _expr_f64(p, nd.b) }
+        return 0
+    }
+    if nd.op == E_BIN {
+        let mut arith = 0
+        if nd.a == P_PLUS || nd.a == P_MINUS || nd.a == P_STAR ||
+           nd.a == P_SLASH || nd.a == P_PERCENT {
+            arith = 1
+        }
+        if arith == 1 {
+            if _expr_f64(p, nd.b) == 1 { return 1 }
+            if _expr_f64(p, nd.c) == 1 { return 1 }
+        }
+        return 0
+    }
+    if nd.op == E_VAR {
+        if nd.a >= 0 && nd.a < len(p.letty) {
+            if p.letty.get(nd.a) == TY_F64 { return 1 }
+        }
+        return 0
+    }
+    if nd.op == E_CALL {
+        if _p_fn_ret_f64(p, nd.a) == 1 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+/// v5.55+（S2+）：**预扫描**本文件顶层函数签名，记下"返回类型是 f64"的名字。
+///
+/// 为什么要预扫描：`p.fns` 是**顺序**增长的，`fn main` 写在前面（很常见的
+/// 风格）时，`let mut s = mk_f64(0)` 解析的那一刻后面函数还不存在 ——
+/// 修前这条形状在 qlmc 上**编过、静默错值**（`s` 是 f64 而 worker 的累加器
+/// 是 int，归约整段丢失；实测打印 0.25 而不是 4950.25）。
+///
+/// 扫法：只认**花括号深度 0** 的 `fn 名字 ( … ) -> f64`，且名字后面紧跟
+/// `(`（`fn 名[T]` 的泛型模板类型参数要等实例化，保守跳过）。字符串 /
+/// 注释在词法期已经消掉，`fn(…)` 闭包字面量的 `fn` 后面不是名字，天然排除。
+/// 存名字字符串 + 当前模块号，**不提前调用 `_name_id`**，避免名字表顺序
+/// 被预扫描扰动。
+fn _prescan_f64_fns(p: P) {
+    let mut depth = 0
+    let mut i = 0
+    while i < len(p.toks) {
+        let t = p.toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACE {
+            if depth > 0 { depth = depth - 1 }
+        } else if depth == 0 && t.k == T_KW && t.n == K_FN && i + 2 < len(p.toks) {
+            let nm = p.toks.get(i + 1)
+            if nm.k == T_NAME {
+                let lp = p.toks.get(i + 2)
+                if lp.k == T_PUNCT && lp.n == P_LPAREN {
+                    // 配平形参表（形参类型里可能有 `fn(int)->int` 这样的括号）。
+                    let mut pd = 0
+                    let mut k = i + 2
+                    let mut close = 0 - 1
+                    while k < len(p.toks) {
+                        let tk = p.toks.get(k)
+                        if tk.k == T_PUNCT && tk.n == P_LPAREN {
+                            pd = pd + 1
+                        } else if tk.k == T_PUNCT && tk.n == P_RPAREN {
+                            pd = pd - 1
+                            if pd == 0 {
+                                close = k
+                                k = len(p.toks)
+                            }
+                        }
+                        k = k + 1
+                    }
+                    if close >= 0 && close + 2 < len(p.toks) {
+                        let ar = p.toks.get(close + 1)
+                        let rt = p.toks.get(close + 2)
+                        if ar.k == T_PUNCT && ar.n == P_ARROW && rt.k == T_NAME &&
+                           (rt.s == "f64" || rt.s == "float") {
+                            p.f64fnname.push(nm.s)
+                            p.f64fnmod.push(_cur_mod())
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// v5.55+（S2+）：被调函数是否**确定返回 f64**。
+///
+/// 作用域口径照抄降低期的 `_fn_index`：先找**同模块**同名函数，找不到再
+/// 看全表是否**唯一**同名函数 —— 只有唯一命中才敢拿 `ret_t` 下判断
+/// （不同模块可以有同名私有函数、返回类型不同）。
+///
+/// `p.fns` 里没有（后面才声明的）时查预扫描表 `p.f64fnname`（同模块）。
+/// `to_float` / `to_f64` 是编译器内建（不在 `p.fns` 里），固定返回 f64。
+fn _p_fn_ret_f64(p: P, nid: int) -> int {
+    if nid >= 0 && nid < len(p.names) {
+        let nm = p.names.get(nid)
+        if nm == "to_float" || nm == "to_f64" { return 1 }
+    }
+    let mcur = _cur_mod()
+    let mut i = 0
+    while i < len(p.fns) {
+        let f = p.fns.get(i)
+        if f.name == nid && p.stt.get(FMOD_BASE + i) == mcur {
+            if f.ret_t == TY_F64 { return 1 }
+            return 0
+        }
+        i = i + 1
+    }
+    // 还没解析到的**本文件**函数：查预扫描表（同模块、同名 → 返回 f64）。
+    // 只认同模块，避免"别的模块有同名 f64 函数"造成误拒。
+    if nid >= 0 && nid < len(p.names) {
+        let nm = p.names.get(nid)
+        let mut q = 0
+        while q < len(p.f64fnname) {
+            if p.f64fnmod.get(q) == mcur && p.f64fnname.get(q) == nm { return 1 }
+            q = q + 1
+        }
+    }
+    let mut hit = 0 - 1
+    let mut cnt = 0
+    i = 0
+    while i < len(p.fns) {
+        if p.fns.get(i).name == nid {
+            hit = i
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    if cnt == 1 {
+        if p.fns.get(hit).ret_t == TY_F64 { return 1 }
+    }
+    return 0
+}
+
+/// v5.55+（S2+）：写 `letty[nid]`（按需扩容）。**每次声明都写**，不只写 f64：
+/// 名字 id 是**编译期全局**的（同名局部变量在不同函数里共用同一个 id），
+/// 只写不擦会让"某个函数里有个 `let s: f64`"污染后面所有函数里的 `s`，
+/// 把普通 int 归约误拒。声明处回写 TY_INT（或真实标注）就是擦除点。
+fn _letty_put(p: P, nid: int, t: int) {
+    if nid < 0 { return }
+    while len(p.letty) <= nid {
+        p.letty.push(TY_INT)
+    }
+    p.letty.set(nid, t)
+}
+
+/// v5.55（S2）/ v5.55+（S2+）：记录 `let` 的声明类型（名字 id → `TY_*`）。
+///
+/// 判据（保守，拿不准就记 int —— 失败方向必须是"编得过"）：
 ///   * 带类型标注 `let s: f64 = ...` → 用标注；
-///   * 不带标注、初值是 **f64 字面量**（`E_NUM` 且 `ty == TY_F64`）→ f64；
-///   * 其它一律不记（默认整型）—— 拿不准时**不报**，失败方向是"编得过"。
+///   * 不带标注 → 用 `_expr_f64`（浮点字面量 / 四则运算 / 已知返回 f64 的
+///     函数调用 / 已知 f64 变量）；
+///   * 其它一律记 int。
 fn _letty_note(p: P, nid: int, ty: int, has: int, init: int) {
     if nid < 0 { return }
     let mut t = TY_INT
     if has == 1 {
         t = ty
     } else if init >= 0 && init < len(p.nodes) {
-        // 不带标注时**只认 `0.0` 这种浮点字面量**（`E_NUM` 且 `ty == TY_F64`）。
-        //
-        // 为什么不去问 `E_BIN` 之类的 `ty`：qlmc 的 `_node` 默认把 `ty` 写成
-        // `TY_INT`，非字面量表达式的 `ty` 在解析期**不可靠** —— 实测把判据
-        // 放宽成"`e.ty == TY_F64`"之后，`let mut acc = 7`（初值是整数 7）
-        // 也被记成 f64，随后 `parfor` 的 f64 守卫直接把这个普通程序拒了。
-        // 失败方向必须是"漏报"（编得过）而不是"误报"（把对的程序拒掉）。
-        let e = p.nodes.get(init)
-        if e.op == E_NUM && e.ty == TY_F64 { t = TY_F64 }
+        if _expr_f64(p, init) == 1 { t = TY_F64 }
     }
-    if t != TY_F64 { return }
-    while len(p.letty) <= nid {
-        p.letty.push(TY_INT)
-    }
-    p.letty.set(nid, TY_F64)
+    _letty_put(p, nid, t)
 }
 
 fn _node(p: P, op: int, a: int, b: int, c: int) -> int {
@@ -4504,44 +4716,31 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         // 排除循环体**自己声明**的局部变量，剩下的就是归约变量。
         // 只支持**一个**归约变量（多变量归约在 stage-0 里也没实现，
         // 它只取 `sorted(...)` 的第一个之外的会报错）。
-        if red < 0 {
-            let mut peq = vec[int].new(4)
-            _collect_pluseq(p, body, peq)
-            let mut lets = vec[int].new(4)
-            _collect_let_names(p, body, lets)
-            let loopnid = _name_id(p, nm.s)
-            let mut r = 0
-            while r < len(peq) {
-                let cand = peq.get(r)
-                if cand != loopnid && _vec_has_i(lets, cand) == 0 {
-                    red = cand
-                }
-                r = r + 1
-            }
-        }
-        // v5.55（S2）：**归约形状先拒**（一个归约都没有）。
-        // v5.55（S2）：**一个归约都没有**的拒绝走**区间行**（= stage-0 的 `s[5]`，
-        // 即 `parfor i in lo..hi {` 那一行），用 `_parfor_nored` 而不是
-        // `_fail`（`_fail` 取的是"当前 token 行"= `{` 之后那一行）。
-        if red < 0 {
-            _parfor_nored(_name_id(p, nm.s), ln_par)
+        // v5.55+（S2+）：候选集合 = 体里全部 `+=` 目标（去掉循环变量 / 体内
+        // 自己 let 的局部变量）**并上**显式 `reduce v`。f64 与多归约共用
+        // 这一个集合，与 stage-0 的 `set(reds0) | {red_decl}` 同口径。
+        // 一个候选都没有 → 区间行上报"没有归约"（`_parfor_check_shape` 内）。
+        let mut rcand = vec[int].new(4)
+        red = _parfor_check_shape(p, _name_id(p, nm.s), body, red, ln_par, rcand)
+        // v5.55（S2）/ v5.55+（S2+）：**f64 优先于多归约**，并且按**变量名
+        // 字典序**逐个查 —— stage-0 的守卫是 `for r in sorted(...)`，多归约
+        // 混 f64 时两边必须点名同一个变量，否则正文分叉（甚至一侧报 f64、
+        // 另一侧报"多归约"）。
+        //
+        // 为什么 f64 更根本：用户按"多归约"的提示删掉那个 int 累加器之后，
+        // 剩下 f64 的形状在 qlmc 上会**崩**在降低期的整型槽位表上
+        // （`vec index out of bounds`）。先点名 f64，改完就是能编过的程序。
+        _red_sort_by_name(p, rcand)
+        let mut rq = 0
+        while rq < len(rcand) {
+            _red_must_be_int(p.letty, p.names, rcand.get(rq))
+            rq = rq + 1
         }
         // v4.317：**多归约变量先拒**（stage-0 的共享 out 数组没有"归约变量"
         // 这一维，多变量会静默错值；见 `_parfor_check_multi_red` 的函数头）。
         // 放在捕获诊断之前：多变量时两侧给的是同一条"单一归约变量"消息，
         // 而不是把第二个变量误报成"外部变量"。
-        // v5.55（S2）：**f64 优先于多归约**（与 stage-0 同序，理由见上面
-        // `_red_must_be_int` 那一段）。
-        _red_must_be_int(p.letty, p.names, red)
         _parfor_check_multi_red(p, pos, _name_id(p, nm.s), body)
-        // v5.55（S2）：**f64 排在"多归约"之前**判 —— 顺序必须与 stage-0 的
-        // `lower_parfor` 一致。为什么 f64 更根本：用户按"多归约"的提示删掉
-        // 那个 int 累加器之后，剩下 f64 的那条形状在 qlmc 上会**崩**在降低期
-        // 的整型槽位表上（`vec index out of bounds`）。先点名 f64，改完就是
-        // 一个能编过的程序；先点名多归约，改完还是崩。
-        if red < 0 {
-            _parfor_nored(_name_id(p, nm.s), ln_par)
-        }
         // v4.100：先给"引用了外部变量"一个明确诊断（而不是降低期的
         // 模糊"未定义变量"）。
         _parfor_check_captures(p, pos, _name_id(p, nm.s), red, body)
@@ -4669,6 +4868,13 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         let bin = _node(p, E_BIN, bop, v, rhs0)
         let lv0 = p.nodes.get(v)
         if lv0.op == E_VAR {
+            // v5.55+（S2+）：`s += 0.5` / `s += f()` —— 赋值右侧确定是 f64 时
+            // 把 `s` 记成 f64。这覆盖"声明时是 int、后来被 f64 算术写过的
+            // 累加器"（`let mut s = 0; s = s + 0.5` 之后再 parfor 归约）：
+            // 降低期会把 f64 值塞进 int 槽，修前是 `vec index out of bounds`。
+            // 变体里也走这里（`parfor` 体在归约检查**之前**解析），所以
+            // `let mut s = 0; parfor … { s += 0.5 }` 同样会被记成 f64。
+            if _expr_f64(p, rhs0) == 1 { _letty_put(p, lv0.a, TY_F64) }
             return _node(p, S_ASSIGN, lv0.a, bin, -1)
         }
         if lv0.op == E_FIELD {
@@ -4684,6 +4890,9 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         let rhs = _expr(p, pos)
         let lv = p.nodes.get(v)
         if lv.op == E_VAR {
+            // v5.55+（S2+）：`s = 0.5` / `s = s + 0.5` / `s = mk_f64(0)` 把 s
+            // 传播成 f64（与上面复合赋值同一判据、同一理由）。
+            if _expr_f64(p, rhs) == 1 { _letty_put(p, lv.a, TY_F64) }
             return _node(p, S_ASSIGN, lv.a, rhs, -1)
         }
         if lv.op == E_FIELD {
@@ -4974,7 +5183,13 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int,
             _adv(pos)
             pt = _type(p, pos)          // 支持 int/bool/str/struct/enum/[N]T
         }
-        _node(p, E_FPARAM, _name_id(p, pn.s), pt, -1)
+        let pnid = _name_id(p, pn.s)
+        _node(p, E_FPARAM, pnid, pt, -1)
+        // v5.55+（S2+）：形参也登记声明类型 —— 两个用途：
+        //   ① `fn run(s: f64) { parfor … { s += 0.5 } }` 的 f64 归约要拒；
+        //   ② 形参名与其它函数里的局部变量共用同一个名字 id，这里同样是
+        //      擦除点（只写 f64 不擦 int 会污染别的函数）。
+        _letty_put(p, pnid, pt)
         // v5.9：@ffi 形参类型限制（stage-0 `_bind_ffi` 的 FFI_SCALARS）。
         // 报的是**注解行**（@ffi 那一行），不是 fn 行 —— 与 stage-0 同源。
         if ffi_idx >= 0 {
@@ -5632,7 +5847,11 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     let p = P { toks: toks, nodes: nodes, stmtline: stmtline, names: names,
                 strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
-                cisk: cisk, cstr: cstr, letty: vec[int].new(32) }
+                cisk: cisk, cstr: cstr, letty: vec[int].new(32),
+                f64fnname: vec[str].new(1), f64fnmod: vec[int].new(1) }
+    // v5.55+（S2+）：先扫一遍本文件的函数签名（返回 f64 的名字/模块）。
+    // 必须在主循环之前：`let` 的 f64 判据要能看到**后面**声明的函数。
+    _prescan_f64_fns(p)
     let pos = vec[int].new(1)
     pos.push(0)
     let mut pending_pub = 0

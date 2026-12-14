@@ -1,0 +1,23 @@
+// parfor_f64_fnum —— 归约变量初值是**浮点字面量**必须编译期拒绝（v5.55，S2+）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+//
+// 这条锁的是 S2 第一版的**死分支**：`_letty_note` 写的是
+// "`E_NUM` 且 `ty == TY_F64`"，但 qlmc 的浮点字面量节点其实是 `E_FNUM`
+// （`ty` 沿用 `_node` 的默认 `TY_INT`）。于是 `let mut s = 0.0` 根本没被
+// 记成 f64：修前 stage-0 拒绝、qlmc **编过、rc=0、打印 0**（应为 4950）
+// —— 静默错值（S2 v1 的 qlmc 产物实测，elf；归约整段丢失）。
+//
+// 循环体刻意用整数 `i`：这样"能拒"只能来自初值本身，而不是体里的 f64。
+//
+// 判据（两侧同文）：`line N: parfor 归约变量必须是 int（s 是 f64）：…`，
+// N = `parfor i in 0..100 {` 那一行（= stage-0 的 `s[5]`）。
+module parfor_f64_fnum
+
+fn main() {
+    let mut s = 0.0
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}
