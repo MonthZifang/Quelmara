@@ -1,0 +1,28 @@
+// tests/gfx/gfx_core.qma —— 平台无关核心自检（**不注入任何后端**）
+//
+// 判据：`gfx_open` 在没有后端时**必须**返回 `GFX_ERR_NO_BACKEND`（-1），
+// 而不是"假装成功"；颜色打包/解码、div 取模等纯函数的语义。
+//
+// 本夹具**不** import std/gfx_win 或 std/gfx_elf —— 它要在三个目标上都能编。
+import std.gfx
+
+fn main() {
+    // 1. 没注入后端 → 明确失败（不许静默 0）
+    let r = gfx_open(4, 4, "x")
+    print("no_backend=" + r.to_str())
+    print("has_backend=" + gfx_has_backend().to_str())
+    print("backend=" + gfx_backend().to_str())
+
+    // 2. 尺寸校验也先于后端校验（w <= 0 一定是 -3）
+    print("bad_size=" + gfx_open(0 - 1, 4, "x").to_str())
+
+    // 3. 颜色打包：0x00BBGGRR（低位 R）
+    let c = gfx_rgb(255, 128, 0)
+    print("rgb=" + c.to_str())
+    print("r=" + gfx_red(c).to_str() + " g=" + gfx_green(c).to_str() + " b=" + gfx_blue(c).to_str())
+    print("consts=" + gfx_black().to_str() + "," + gfx_white().to_str() + "," + gfx_red_c().to_str())
+
+    // 4. str 长度前缀（注入 ABI 用）
+    let t = "gfx"
+    print("strlen=" + gfx_str_len_at(str_ptr(t)).to_str())
+}

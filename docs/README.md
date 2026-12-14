@@ -19,6 +19,7 @@
 | **派任务前必读：并发/判据/协作硬规则** | [`11-agent-rules.md`](11-agent-rules.md) |
 | 搞清「统一核心」到底指什么、自动并行要满足什么契约、第一步做什么 | [`09-unified-core.md`](09-unified-core.md) |
 | 评估 Android（aarch64）目标：约束、syscall 对照、路线与最小验证 | [`10-platforms.md`](10-platforms.md) |
+| 三端图形接口（win / elf / arm64）：`std/gfx` 分层、注入式后端、像素证据与**诚实边界** | [`13-gfx.md`](13-gfx.md) |
 | 找还有哪些活没干（404 项真实清单） | [`BACKLOG.md`](BACKLOG.md) |
 | 看任务清单之前，先看可执行性分类与取舍（旧 800 项审计） | [`BACKLOG-AUDIT.md`](BACKLOG-AUDIT.md) |
 | 领任务 / 查某项状态 / 看五元组格式 | [`BACKLOG.md`](BACKLOG.md) |

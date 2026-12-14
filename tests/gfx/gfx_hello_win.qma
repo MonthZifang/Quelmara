@@ -1,0 +1,43 @@
+// tests/gfx/gfx_hello_win.qma —— win 后端版的"开客户区 + 画 4x4 + 设备读回"
+//
+// 与 `gfx_hello.qma`（elf/arm64）逐条对应，只有后端调用不同 —— 因为
+// `@ffi` 与 `syscall` 都不能跨目标编（docs/07-gaps.md §2 / §4.16）。
+//
+// 判据输出与 `gfx_hello.qma` 完全同格式（client/present/cpu_cs/dc_cs/
+// pix/mismatch），`tests/gfx_test.py` 用同一个解析器比对。
+import std.gfx
+import std.gfx_win
+
+fn main() {
+    let win = gfx_win_open(64, 48, "GfxHello")
+    if win < 0 {
+        eprint("gfx: win open failed (code=" + win.to_str() + " err=" + gfx_win_error().to_str() + ")")
+        exit(1)
+    }
+    print("client=" + gfx_win_client_w().to_str() + "x" + gfx_win_client_h().to_str())
+
+    gfx_clear(win, gfx_rgb(0, 0, 0))
+    gfx_fill_rect(win, 4, 4, 4, 4, gfx_rgb(255, 0, 255))
+    print("cpu_cs=" + gfx_checksum_rect(win, 4, 4, 4, 4).to_str())
+
+    let pr = gfx_present(win)
+    print("present=" + pr.to_str())
+
+    // 设备侧像素证据：present 时同一块 DIB 也贴到内存 DC，这里用
+    // `GetDIBits` 读回（屏幕 DC 的 GetDIBits 在 wine 上恒返回 0，
+    // 见 docs/13-gfx.md「诚实边界」）。
+    let rows = gfx_win_readback_dib(win)
+    print("dib_rows=" + rows.to_str())
+    if rows > 0 {
+        print("dc_cs=" + gfx_checksum_rect(win, 4, 4, 4, 4).to_str())
+        print("pix=" + gfx_get_pixel(win, 4, 4).to_str())
+    }
+
+    // 屏幕 DC 的像素探针（`GetPixel`）：读到 `16000` 级的值说明屏幕 DC
+    // 真的画上去了；`-1` = `CLR_INVALID`（wine 无窗口管理器时屏幕 DC 的
+    // GetPixel 不可用，见 docs/13-gfx.md「诚实边界」）。
+    let sp = gfx_win_get_pixel(gfx_win_view_x() + 4, gfx_win_view_y() + 4)
+    print("screen_pix=" + sp.to_str())
+
+    print("close=" + gfx_close(win).to_str())
+}

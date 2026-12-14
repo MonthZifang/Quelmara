@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-74 个模块，**681 个公开函数**（另有 552 个内部函数）
+78 个模块，**806 个公开函数**（另有 589 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -26,6 +26,9 @@
 | `std/f64` | 十进制文本 ↔ f64（严格十进制解析 + Clinger 快路径，非十进制 fail-fast） | 3 / 16 |
 | `std/fs` | 文件读写（open/read/write/seek/size/sync/close/rename；Windows PE，@ffi 直调 kernel32） | 11 / 20 |
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
+| `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
+| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 38 |
+| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 24 / 48 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
 | `std/hex` | 十六进制编解码 | 4 / 5 |
@@ -84,6 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 45 / 45 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -437,6 +441,253 @@ fn gen_contains[T: Eq](xs: vec[T], v: T) -> bool
 fn gen_index_of[T: Eq](xs: vec[T], v: T) -> int
 /// 原地反转：两端向中间交换（vec.set 写入）
 fn gen_reverse[T](xs: vec[T])
+```
+
+### `std/gfx.qma`
+
+平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall）
+
+```quelmara
+/// 打包 8 位 RGB 为像素值 0x00BBGGRR。
+fn gfx_rgb(r: int, g: int, b: int) -> int
+/// 取像素值的 R / G / B 分量（0..255）。
+fn gfx_red(c: int) -> int
+/// 取像素值的 G 分量（0..255）。
+fn gfx_green(c: int) -> int
+/// 取像素值的 B 分量（0..255）。
+fn gfx_blue(c: int) -> int
+/// 常用色：黑。
+fn gfx_black() -> int
+/// 常用色：白。
+fn gfx_white() -> int
+/// 常用色：纯红（注意与 `gfx_red(c)` 拆包函数区分）。
+fn gfx_red_c() -> int
+/// 常用色：纯绿。
+fn gfx_green_c() -> int
+/// 常用色：纯蓝。
+fn gfx_blue_c() -> int
+/// 从一个 `str` **数据指针**取回字节长度（str 的长度前缀在 `p-8`）。
+/// 为什么需要它：注入回调的形参只能是 int（`std/sync` 的 park 同形状），
+/// 所以标题以 `str_ptr(title)` 传进去；后端要长度就得读前缀。
+/// 这不是"平台分支"，是注入 ABI 的一部分，放核心层免得每个后端各写一遍。
+fn gfx_str_len_at(p: int) -> int
+/// 注入平台后端（6 个裸函数名；传 0 表示该操作不支持 → 返回明确错误）。
+/// 典型用法：
+///   * win 后端：`import std.gfx_win` 后 `gfx_win_install()`；
+///   * elf/arm64：`import std.gfx_elf` 后 `gfx_elf_install()`。
+/// `backend` 是 `GFX_BACKEND_*`，只用于诊断输出。
+fn gfx_set_backend(backend: int, op_open: int, op_clear: int, op_present: int, op_pump: int, op_readback: int, op_close: int)
+/// 当前注入的后端 id（`GFX_BACKEND_*`；0 = 没注入）。
+fn gfx_backend() -> int
+/// 后端是否已注入（1 = 六个回调都在）。
+fn gfx_has_backend() -> int
+/// 打开一个 w×h 的窗口，返回句柄（> 0）或负错误码。
+/// 句柄不是 fd 也不是 HWND —— 它是本模块分配的**控制块**地址。后端只拿到
+/// 这块控制块，自己决定把平台资源（HWND / X11 socket）记在哪（见各自文件里
+/// 的"后端私有区"约定：它们存在 `static_word` 槽里，不入控制块）。
+fn gfx_open(w: int, h: int, title: str) -> int
+/// 句柄是否已打开。
+fn gfx_is_open(win: int) -> int
+/// 客户区宽 / 高 / 行跨字节数 / 像素基址。
+fn gfx_width(win: int) -> int
+/// 客户区高（像素）。
+fn gfx_height(win: int) -> int
+/// 行跨字节数（本版恒为 `width*4`）。
+fn gfx_stride(win: int) -> int
+/// 像素缓冲基址（每像素一个 8 字节槽，值与 `gfx_rgb` 同序）。
+fn gfx_pixels(win: int) -> int
+/// 用 color 填满整块客户区。
+fn gfx_clear(win: int, color: int)
+/// 画一个点（越界自动裁掉，不报错 —— 图形 API 的常识语义）。
+fn gfx_pixel(win: int, x: int, y: int, color: int)
+/// 读一个点；越界返回 -1（供宿主/测试断言用）。
+fn gfx_get_pixel(win: int, x: int, y: int) -> int
+/// 填充矩形 `[x, x+w) × [y, y+h)`。
+fn gfx_fill_rect(win: int, x: int, y: int, w: int, h: int, color: int)
+/// 画线（Bresenham，八方向对称；端点含）。越界像素逐点裁剪。
+fn gfx_line(win: int, x0: int, y0: int, x1: int, y1: int, color: int)
+/// 画圆**轮廓**（中点画圆，八分对称；不含内部填充）。r <= 0 时画一个点。
+fn gfx_circle(win: int, cx: int, cy: int, r: int, color: int)
+/// 把当前缓冲送到屏幕（GDI `StretchDIBits` / X11 `PutImage`）。
+/// 返回 0 成功 / 负错误码。
+fn gfx_present(win: int) -> int
+/// 处理挂起事件（X11：读 socket 里排队的响应；Win：`PeekMessage` 抽干队列）。
+/// 返回 1 = 收到关闭请求（窗口被关 / 客户端消息），0 = 继续，负 = 错误。
+fn gfx_pump(win: int) -> int
+/// **服务端像素回读**：把平台侧（X server / GDI 设备上下文）的真实像素读回
+/// 到本模块的 CPU 缓冲里，返回 0 成功 / 负错误码。
+/// 这是"像素真的画上去了"的唯一判据 —— X11 后端走 `GetImage`，Win 后端走
+/// `GetDIBits`，读到的是**服务端**看见的内容，不是我们自己的缓冲。
+fn gfx_readback(win: int) -> int
+/// 关闭窗口并释放缓冲（后端资源由后端自己收）。
+fn gfx_close(win: int) -> int
+/// 缓冲（或其后端回读结果）的**加法混合**校验和 —— 覆盖每个像素的低 24 位
+/// （R/G/B），**不含**高位字节。跨端可比：同一段绘图代码在 win / elf /
+/// arm64 上算出同一个数。
+/// 公式：`h = ((h + c) * 16777619) & 0xFFFFFFFF`，初始值 2166136261，
+/// 通道顺序固定 R、G、B（与像素位序无关）。
+/// **为什么不是 FNV-1a**：FNV 用 `h ^= c`，而实测 qlmc 的 ELF 后端在
+/// `xor` 的常量折叠上会丢一位（`2166136261 ^ 255` 被折成 2166136013，
+/// 正确答案是 2166136122；`0xF00 ^ 1024 = 2816` 被折成 8448）。用 `+`
+/// 的同一公式在三端逐位可复现（Python 独立实现给出同一个数，见
+/// `tests/gfx_test.py`）、且对"CPU 缓冲 vs 设备读回"这条判据足够灵敏。
+fn gfx_checksum(win: int) -> int
+/// 只对 `[x, x+w) × [y, y+h)` 这块区域算校验和（像素证据只看那 4×4）。
+fn gfx_checksum_rect(win: int, x: int, y: int, w: int, h: int) -> int
+```
+
+### `std/gfx_elf.qma`
+
+elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点）
+
+```quelmara
+/// 读最近一次失败的错误码（0 = 没有失败过）。
+fn gfx_x11_error() -> int
+/// 把形如 `:99` / `:99.0` / `unix:99` / `host:99.0` 的 DISPLAY 拆成
+/// `"/tmp/.X11-unix/X<num>"`。非 unix 形式（远程 TCP）本版**不支持**，
+/// 返回空串 —— 让上层给出明确诊断，而不是静默连错地方。
+/// 注意：本函数不做 DNS、不建 socket —— 纯字符串处理，三端一致。
+fn gfx_x11_socket_path(display: str) -> str
+/// 连上 X server 并做完 setup 握手；成功返回 0，失败返回负错误码
+/// （同时写进 `gfx_x11_error()`）。
+/// setup 头 8 字节：`[success][reason_len][major][minor][len:2]`；
+/// `success == 1` 时后面跟 `len*4` 字节的 setup 数据（我们在里面挖
+/// root / visual / depth），否则后面跟 `reason_len` 字节的失败原因。
+/// **这一步不做任何"猜"**：任何一步读不够 32 字节对齐就返回 `X11_ERR_IO`。
+fn gfx_x11_setup(disp: str) -> int
+/// 安装 X11 后端到 `std/gfx`：连 `disp` 的 X server、做 setup 握手、注入
+/// 6 个回调。返回 0 成功 / 负错误码（`gfx_x11_error()` 有更细的码）。
+/// 这是**唯一**的注入点：调用方拿到的仍然是 `std/gfx` 的普通句柄，
+/// 后面的绘图像素语义与 win 后端逐字节一致。
+fn gfx_elf_install(disp: str) -> int
+/// 注入用的 6 个回调（公开给 `gfx_set_backend`；正常路径请用
+/// `gfx_elf_install`，不要自己拼）。
+fn gfx_elf_bk_open(w: int, h: int, title_ptr: int) -> int
+/// 注入用的 clear 回调。
+fn gfx_elf_bk_clear(px: int, npix: int, color: int) -> int
+/// 注入用的 present 回调：整块 `PutImage`。
+fn gfx_elf_bk_present(win: int) -> int
+/// 注入用的 pump 回调：非阻塞抽事件。
+fn gfx_elf_bk_pump(win: int) -> int
+/// 注入用的 readback 回调：`GetImage` 读回。
+fn gfx_elf_bk_readback(win: int) -> int
+/// 注入用的 close 回调：FreeGC + 关连接。
+fn gfx_elf_bk_close(win: int) -> int
+/// 一步到位：连 X server + 开窗口。返回 `std/gfx` 句柄（> 0）或负错误码。
+/// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
+/// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →
+/// `-3`；请求超过 server 的 max-request-length → `-4`。
+fn gfx_elf_open(w: int, h: int, title: str, disp: str) -> int
+/// 回读服务端认为的窗口尺寸并与句柄里记的比对。返回 0 一致 / 负不一致。
+fn gfx_elf_verify_size(win: int) -> int
+/// 把 CreateWindow 请求的**前首** `n` 字节按十六进制写进一个字符串。
+/// 测试用它在 x86-64 与 AArch64 上各跑一次并逐字符比较（判据 4）。
+fn x11_hex_create_window(wid: int, w: int, h: int, title: str) -> str
+/// 把 PutImage 请求（含像素）的十六进制写进字符串。
+/// `patt` = 每个像素的 32 位值（BGRX），测试用它在两架构上比对。
+fn x11_hex_put_image(w: int, h: int, patt: int) -> str
+/// 字节块 -> 小写十六进制串（架构无关：逐字节 nibble 表）。
+fn x11_hex(p: int, n: int) -> str
+/// 从 `/proc/self/environ` 里取 `name=` 的值；没有返回空串。
+/// **为什么不用 `read_text`**：qlmc 的 ELF 版 `read_text` 走 `lseek(SEEK_END)`
+/// 量大小，而 `/proc/self/environ` 的 lseek 返回 **0**（伪文件），于是读回
+/// 空串（实测：`len(read_text("/proc/self/environ")) == 0`、`b[0]` 越界）。
+/// 这里直接用 `syscall` 读写：openat / read / close 三个编号在 x86-64 与
+/// AArch64 上**相同**（257 / 0 / 3），所以 arm64 复用同一份代码。
+fn gfx_elf_env(name: str) -> str
+/// 诊断用：当前窗口 id（0 = 还没建）。
+fn gfx_elf_wid() -> int
+/// 诊断用：当前连接 fd。
+fn gfx_elf_fd() -> int
+/// 诊断：单独发一条 CreateWindow（定位 server 报的 Error 是哪一条请求）。
+fn gfx_elf_dbg_create(wid: int) -> int
+/// 诊断：单独发一条 MapWindow。
+fn gfx_elf_dbg_map() -> int
+/// 诊断：单独发一条 GetGeometry 并读回 Reply；失败返回 -100-错误码。
+fn gfx_elf_dbg_geom() -> int
+/// 诊断：按顺序发建窗的三个请求，每步返回 0 或负错误码（失败点 = 第几步）。
+fn gfx_elf_dbg_open_steps(w: int, h: int) -> int
+/// 诊断：setup 解析出的 root 窗口 id。
+fn gfx_elf_dbg_root() -> int
+/// 诊断：setup 解析出的 root 深度。
+fn gfx_elf_dbg_depth() -> int
+/// 诊断：setup 解析出的 root 视觉 id。
+fn gfx_elf_dbg_vis() -> int
+```
+
+### `std/gfx_win.qma`
+
+win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读）
+
+```quelmara
+/// 最近一次失败码（0 = 没失败）。
+fn gfx_win_error() -> int
+/// 客户区在屏幕上的左上角（`StretchDIBits` 的目标坐标）。
+fn gfx_win_view_x() -> int
+/// 同上，y。
+fn gfx_win_view_y() -> int
+/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从屏幕 DC 读回
+/// (0,0)..(w,h) 并算 FNV-1a（口径与 `gfx_checksum*` 相同，只覆 R/G/B）。
+/// 返回 -1 = 任一像素读不出来（`GetPixel` 返回 `0xFFFFFFFF` = `CLR_INVALID`）。
+/// **这是 win 端"像素真的画上去了"的唯一判据**，不能用 CPU 缓冲顶替。
+fn gfx_win_screen_checksum(w: int, h: int) -> int
+/// **`GetDIBits` 设备侧回读**：从 present 时同步绘制的内存 DC 位图读回
+/// 整窗到 CPU 缓冲，返回 `GetDIBits` 的行数。
+/// 为什么不是从屏幕 DC 读：wine-10.0 的**屏幕 DC** `GetDIBits` 恒返回 0
+/// （C 侧校准：`GetDIBits(screenDC,...) = 0`），而**内存 DC + 兼容位图**的
+/// `GetDIBits` 可用（C 侧同环境校准：`rows = 48`、像素逐点正确）。于是
+/// `present` 把同一块位图同时贴到屏幕 DC 与内存 DC，本函数从后者回读 ——
+/// 读到的仍是**GDI 自己画出来的像素**（不是我们回填的缓冲），可以作为
+/// "像素真的进设备了"的证据；但它**不等于**"窗口上看得到"，后者需要
+/// 真窗口或屏幕抓图（见 docs/13-gfx.md 的诚实边界）。
+fn gfx_win_readback_dib(win: int) -> int
+/// 回读诊断：把 `GetDIBits` 读回缓冲的前 16 字节按十六进制打成串。
+/// 判据脚本用它区分"读回全 0"与"读回但色序不同"，不靠猜。
+fn gfx_win_dib_hex(win: int) -> str
+/// 屏幕尺寸（`GetSystemMetrics`）；没有显示设备时返回 0。
+fn gfx_win_screen_w() -> int
+/// 屏幕高。
+fn gfx_win_screen_h() -> int
+/// **客户区**尺寸：本后端的"窗口"就是屏幕左上角 w×h 的矩形，
+/// 所以客户区 = `GetDC(NULL)` 的可见区与请求尺寸的交集。返回 -1 表示没有 DC。
+/// 注意这里不用 `GetClientRect`：本版没有 HWND（见文件头），客户区语义由
+/// 屏幕尺寸与请求尺寸共同决定 —— 申请超出屏幕会**在 open 时被拒**（-8），
+/// 所以能到这一步就说明客户区就等于请求尺寸。
+fn gfx_win_client_w() -> int
+/// 客户区高。
+fn gfx_win_client_h() -> int
+/// 直接把一个像素写进屏幕 DC（`SetPixel`）—— 如实的"GDI 真画点"。
+/// 返回 0 成功 / 负失败。
+fn gfx_win_set_pixel(x: int, y: int, color: int) -> int
+/// 读屏幕 DC 里的一个像素（`GetPixel`）；不可用返回 -1（见 `_bk_readback`）。
+fn gfx_win_get_pixel(x: int, y: int) -> int
+/// `GetDIBits` 的**直接**返回行数（诊断用：0 = 失败，负数/0 都能看出是哪一步）。
+fn gfx_win_readback_raw(win: int) -> int
+/// `GetDIBits` 路径里声明过的位图宽度（诊断用；0 = 还没试过）。
+fn gfx_win_readback_w() -> int
+/// 同上，高度。
+fn gfx_win_readback_h() -> int
+/// 标准输出写一行（`WriteFile`）：wine 下 stdout 被重定向到管道时
+/// 语言内建的 `print` 已经可用，这个函数留给"要逐字节确认"的场景。
+fn gfx_win_stdout(s: str) -> int
+/// 安装 win 后端到 `std/gfx`（注入 6 个回调）。
+fn gfx_win_install()
+/// 注入用的 6 个回调（正常路径用 `gfx_win_install`）。
+fn gfx_win_bk_open(w: int, h: int, title: int) -> int
+/// 注入用的 clear 回调。
+fn gfx_win_bk_clear(px: int, npix: int, color: int) -> int
+/// 注入用的 present 回调。
+fn gfx_win_bk_present(win: int) -> int
+/// 注入用的 pump 回调（本版恒返回 0）。
+fn gfx_win_bk_pump(win: int) -> int
+/// 注入用的 readback 回调（本版是回填对照）。
+fn gfx_win_bk_readback(win: int) -> int
+/// 注入用的 close 回调。
+fn gfx_win_bk_close(win: int) -> int
+/// 一步到位：拿屏幕 DC + 开客户区，返回 `std/gfx` 句柄或负错误码。
+/// 失败时返回负值（**不会**假装开了窗口）：`-1` 没有显示设备、
+/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`。
+fn gfx_win_open(w: int, h: int, title: str) -> int
 ```
 
 ### `std/gzip.qma`
@@ -2407,6 +2658,129 @@ fn ws_send_bin(fd: int, data: str) -> int
 fn ws_ping(fd: int, data: str) -> int
 /// 主动关闭：发 close 帧（对端回 close 后 reactor 收尾调 on_close）
 fn ws_close(fd: int, code: int) -> int
+```
+
+### `std/x11.qma`
+
+X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号）
+
+```quelmara
+/// 写**一个非零**字节：`p[off] = v & 0xFF`（`v` 为 0 时**不调用**，见下）。
+/// 实测约束（docs/07-gaps.md §4.16）：qlmc 的 ELF 后端把
+/// "运行期为 0 的 `mem_store8`"编成不写；同一函数里连写多条 `mem_store8`
+/// 也会丢。所以编码层按"**显式清 4 字节 + 只写非零字节**"的结构工作：
+///   `x11_w32` = `mem_zero(a, 4)`（清）+ 逐字节"非零才写"。
+fn x11_w8(p: int, off: int, v: int)
+/// 写 2 字节小端：先清 2 字节，再写非零的高字节。
+fn x11_w16(p: int, off: int, v: int)
+/// 写 4 字节小端：先清 4 字节，再逐字节写非零部分。
+fn x11_w32(p: int, off: int, v: int)
+/// 兼容旧名（等同 `x11_w8`）。
+fn x11_u8(p: int, off: int, v: int)
+/// 兼容旧名（等同 `x11_w16`）。
+fn x11_u16(p: int, off: int, v: int)
+/// 兼容旧名（等同 `x11_w32`）。
+fn x11_u32(p: int, off: int, v: int)
+/// 读小端 32 位。
+/// **实现约束（实测，不是风格）**：qlmc 的 ELF 后端在"指针加法直接当内存
+/// 内建第一个实参 + 连续读"的形态下会算错（`x11_rd32(b,96)` 读到的是
+/// `xb[0]`；`b + off + 1` 这类链式加法在第二个调用起错位）。这里一律
+/// **标量自增 + 每步单独落局部**，两个后端都验过。
+fn x11_rd32(p: int, off: int) -> int
+/// 读小端 16 位（走 `x11_rd32` 再截断：两次连续 `mem_load8` 在 qlmc ELF 后端上会读错）。
+fn x11_rd16(p: int, off: int) -> int
+/// 读 1 字节（同样走 `x11_rd32` 再截断）。
+fn x11_rd8(p: int, off: int) -> int
+/// `s[i]` 是否等于 `ch`（单字节字符串）。
+fn x11_char_eq(s: str, i: int, ch: str) -> bool
+/// `s[i]` 的字节值（越界返回 -1）。
+fn x11_char_at(s: str, i: int) -> int
+/// `s` 是否与字面量 `t` 逐字节相同（不用 `str == str`）。
+fn x11_str_eq(s: str, t: str) -> bool
+/// CreateWindow 的请求长度（4 字节字）。
+/// **X11 1.0 §9（CreateWindow）的 `length` 不含 4 字节请求头** —— 与
+/// GetGeometry / MapWindow 那几个"表里只有固定 length 值"的请求相反
+/// （MapWindow=2 含头、GetGeometry=2、CreateGC=4、PutImage=6+n 都含头）。
+/// 实测：同一份字段，length=10（含头）→ `BadLength(16)`；length=9（不含头）
+/// → 成功建窗、GetGeometry 回 64×48。所以这里按"**不含头**"算：
+/// 固定 8 字（32 字节字段）+ title 补齐字数 + n_vals。
+fn x11_len_create_window(title_len: int, n_vals: int) -> int
+/// PutImage 的请求长度（4 字节字，**含** 4 字节头）：头 24 字节 = 6 字 +
+/// 每像素 1 字（这条按协议表是"含头"口径，与 CreateWindow 相反 —— 实测
+/// 依据见 docs/13-gfx.md「协议口径」）。
+fn x11_len_put_image(w: int, h: int) -> int
+/// value-mask 里置位的属性个数（本版只处理 background-pixel / event-mask）。
+/// 独立成函数而不是内联 if：qlmc 对"顺序两个 if 改同一变量"会丢掉第一个。
+fn x11_count_vals(mask: int) -> int
+/// CreateWindow（opcode 1）。返回写入的字节数（title 为空时返回 -6）。
+/// 参数全部是**协议字段**，不做语义转换（画布/装饰由上层决定）。
+/// `mask` 本版只用 0x800（background-pixel），对应 1 个属性值 `v0`。
+fn x11_enc_create_window(p: int, wid: int, parent: int, depth: int, x: int, y: int, w: int, h: int, border: int, klass: int, visual: int, mask: int, v0: int, title: int, title_len: int) -> int
+/// MapWindow（opcode 8）：请求头之后没有数据。
+fn x11_enc_map_window(p: int, wid: int) -> int
+/// SelectInput（opcode 43）：订阅事件。
+fn x11_enc_select_input(p: int, wid: int, mask: int) -> int
+/// InternAtom（opcode 16）：`only_if_exists = 0` 保证原子一定存在。
+fn x11_enc_intern_atom(p: int, name: int, name_len: int) -> int
+/// QueryExtension（opcode 98）：查扩展是否可用。
+fn x11_enc_query_extension(p: int, name: int, name_len: int) -> int
+/// CreateGC（opcode 55）：`mask = 0` 表示"全默认"，最简单也最少出错。
+fn x11_enc_create_gc(p: int, gc: int, drawable: int) -> int
+/// FreeGC（opcode 60）。
+fn x11_enc_free_gc(p: int, gc: int) -> int
+/// PutImage（opcode 72）：`format = ZPixmap`，像素逐字节小端（BGRX）。
+/// `npix` 个像素从 `src` 拷进 `p + 24`。返回写入的总字节数。
+fn x11_enc_put_image(p: int, drawable: int, gc: int, w: int, h: int, src: int) -> int
+/// PutImage 的完整版本（depth 显式给）。
+fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int, src: int, depth: int) -> int
+/// GetImage（opcode 73）：把服务端某个矩形读回来（**像素证据**的抓手）。
+fn x11_enc_get_image(p: int, drawable: int, x: int, y: int, w: int, h: int, plane_mask: int) -> int
+/// GetGeometry（opcode 14）：拿窗口的**实际**客户区尺寸（服务端说了算）。
+fn x11_enc_get_geometry(p: int, drawable: int) -> int
+/// GetGeometry 的 Reply：`[1][depth][seq:2][len:4][root:4][x:2][y:2][w:2]
+/// [h:2][border:2]...`。返回宽（解析失败返回负值）。
+fn x11_rep_geometry_w(p: int) -> int
+/// GetGeometry 的 Reply 里的高。返回高（解析失败返回负值）。
+fn x11_rep_geometry_h(p: int) -> int
+/// GetGeometry Reply 里的 depth。
+fn x11_rep_geometry_depth(p: int) -> int
+/// GetGeometry Reply 里的 root 窗口 id。
+fn x11_rep_geometry_root(p: int) -> int
+/// InternAtom 的 Reply：原子 id 在 `p + 8`。
+fn x11_rep_atom(p: int) -> int
+/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][bytes:4]`，
+/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数。
+fn x11_rep_image_len(p: int) -> int
+/// GetImage Reply 声明的像素字节数（`p + 20`）。
+fn x11_rep_image_bytes(p: int) -> int
+/// GetImage Reply 的视觉 id。
+fn x11_rep_image_visual(p: int) -> int
+/// 事件码（首字节）。
+fn x11_ev_code(p: int) -> int
+/// ClientMessage 的 message_type（`p + 4`）。
+fn x11_ev_client_type(p: int) -> int
+/// ClientMessage 的第一个 32 位数据（`p + 12`）。
+fn x11_ev_client_data0(p: int) -> int
+/// 读 n 个请求长度上限（X11 的 `max-request-length`，单位 4 字节字）。
+fn x11_max_request_len(p_setup: int) -> int
+/// 打开 `/tmp/.X11-unix/X<n>` 并整块写 `buf`（一次 write；X11 请求必须
+/// 在单个连接上原子到达）。返回写入字节数或负错误码。
+fn x11_write_all(fd: int, buf: int, n: int) -> int
+/// 读满 n 字节到 `buf`（循环到读满，短读不算失败 —— Linux 的 `read` 对
+/// socket 允许任意小步返回）。
+fn x11_read_full(fd: int, buf: int, n: int) -> int
+/// 关闭连接。
+fn x11_close(fd: int)
+/// 在 `buf` 里填 `sockaddr_un { family=AF_UNIX, path }`。返回路径长度。
+fn x11_enc_sockaddr_un(buf: int, path: int, path_len: int) -> int
+/// socket(AF_UNIX, SOCK_STREAM, 0) + connect(path)。返回 fd 或负错误码。
+fn x11_connect(path: str) -> int
+/// `poll(fd, POLLIN, 0)`：返回 1 = 有数据可读，0 = 没有，负 = 错误。
+fn x11_readable(fd: int) -> int
+/// 非阻塞读：最多读 `cap` 字节到 `buf`，返回读到的字节数（0 = 暂无数据，
+/// 负 = 错误）。用 `recvfrom(MSG_DONTWAIT)`：阻塞 socket 上带 MSG_DONTWAIT
+/// 的单次调用等价于非阻塞 recv。
+fn x11_recv_some(fd: int, buf: int, cap: int) -> int
 ```
 
 ### `std/x25519.qma`
