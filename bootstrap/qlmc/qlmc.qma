@@ -10318,7 +10318,10 @@ fn _f64k_put(fc: FnCtx, sid: int, slot: int, bits: int) {
     _cell_set(fc, C_F64K_N, n + 1)
 }
 
-fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
+/// v5.55：`line` 只用于 str/int 混用时的**编译期诊断行号**（`_err_line`）。
+/// 不为它加 `static_word` 槽（128 槽已一个不剩，见 SW 表上的注释），
+/// 也不加 `FnCtx` 字段（字段数敏感）—— 走形参最省。
+fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int, line: int) -> int {
     let tl = fc.vty.get(l)
     let tr = fc.vty.get(r)
     if tl == TY_F64 || tr == TY_F64 {
@@ -10358,6 +10361,32 @@ fn _emit_bin(fc: FnCtx, op: int, dst: int, l: int, r: int) -> int {
         _die(2)
     }
     if tl == TY_STR || tr == TY_STR {
+        // ---- P0（§4.16 第 1 条 / v5.55）：**一边 str 一边 int 一律编译期拒绝** ----
+        //
+        // 以前这一段只判 `tl == TY_STR || tr == TY_STR`，就无条件把两侧都当
+        // str 发出去（`RT_EQ` / `RT_CAT`）。而运行库的 str 例程是**按句柄解引用**
+        // 的（`mov rcx,[p-8]` 取长度前缀），拿 int 65 当指针 → 读 `0x39`
+        // → SIGSEGV。**不报错、编译期完全看不出来**，是典型的 P0 静默错值。
+        //
+        // 实测（修前，`--target elf` 与 `--target win` **都崩**，所以是发射器
+        // 通用问题，不是 ELF 特有）：
+        //   fn main(){ let a=65; let b="A"; print(a == b) }
+        //   elf: rc=139；win: wine page fault on read at 0x39（rcx=0x41）
+        // stage-0 同样崩，所以这本来是**两编译器共享的语义洞**；本版两侧一起
+        // 改成同文诊断（rc=2 / rc=1），与已有的 `str + int` fail-fast 同风格。
+        //
+        // 为什么选"编译期拒绝"而不是运行期隐式 to_str：
+        //   ① 这是类型错误，不是运行时错误；
+        //   ② 隐式 to_str 会让"比较"这个本该无副作用的操作每次都分配。
+        if tl != tr {
+            let mut bad = "类型不匹配：int 与 str 不能比较"
+            if op == P_PLUS {
+                bad = "类型不匹配：int 与 str 不能拼接"
+            }
+            _err_line(line, bad +
+                      "（用 <int>.to_str() 或 <str>.to_int() 显式转换）")
+            return TY_INT          // 不可达（_err_line 里 _die(2)），给个返回压警告
+        }
         if op == P_PLUS {
             _ir_emit(fc, OP_ARG, 0, l, 0, 0)
             _ir_emit(fc, OP_ARG, 0, r, 0, 1)
@@ -10748,12 +10777,12 @@ fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
 /// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
 /// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
 /// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
-fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int) -> int {
+fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int, line: int) -> int {
     let z = _map_const(fc, 0)
     let lf = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
     _ir_emit(fc, OP_JCMP, 0x84, r, z, lf)      // je：除数为 0 → fail
-    let t = _emit_bin(fc, opnd, d, l, r)
+    let t = _emit_bin(fc, opnd, d, l, r, line)
     fc.vty.set(d, t)
     _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lf)
@@ -11329,10 +11358,10 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                     eprint("qlmc: integer division by zero")
                     _die(2)
                 }
-                return _lower_divmod(fc, nd.a, d, l, r)
+                return _lower_divmod(fc, nd.a, d, l, r, _node_line_safe(fc, nid))
             }
         }
-        let t = _emit_bin(fc, nd.a, d, l, r)
+        let t = _emit_bin(fc, nd.a, d, l, r, _node_line_safe(fc, nid))
         fc.vty.set(d, t)
         return d
     }
@@ -12046,7 +12075,7 @@ fn _lower_into_raw(fc: FnCtx, nid: int, dst: int) {
     if nd.op == E_BIN && nd.a != P_AND && nd.a != P_OR {
         let r = _lower_expr(fc, nd.c)
         let l = _lower_expr(fc, nd.b)
-        let t = _emit_bin(fc, nd.a, dst, l, r)
+        let t = _emit_bin(fc, nd.a, dst, l, r, _node_line_safe(fc, nid))
         // **窄类型的变量不能被表达式结果覆盖**（v3.91）。
         // 以前无条件 `set(dst, t)`，于是 `let mut f: u8 = 255` 之后
         // `f = f + 1` 会把 `f` 的 vty 改成 int（实测打 256 而不是 0）。
@@ -12171,7 +12200,7 @@ fn _lower_cond(fc: FnCtx, nid: int, lab: int, if_false: int) {
                          _ty_is_agg(tlc) && tlc == trc
             if is_str || is_agg {
                 let d = _vnew(fc)
-                let t = _emit_bin(fc, nd.a, d, l, r)
+                let t = _emit_bin(fc, nd.a, d, l, r, _node_line_safe(fc, nid))
                 fc.vty.set(d, t)
                 if if_false == 1 {
                     _ir_emit(fc, OP_JZ, 0, d, 0, lab)

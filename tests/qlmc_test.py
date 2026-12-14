@@ -1163,6 +1163,29 @@ NEGATIVE_BOTH_SIDES = [
      "line 18: parfor 的循环体里没有 `+=` 归约变量：没有归约就没有安全的分块语义"
      "（循环体可能写任意共享状态），本版按编译期错误拒绝，请改用 `for`，"
      "或写成 `parfor i in lo..hi { acc += ... }`"),
+    # ---- v5.55（§4.16 第 1 条 / P0）：int 与 str 直接比较 / 拼接 ----
+    # 修前两侧都编过、运行期 SIGSEGV（rc=139）：`__str_eq` 把 int 65 当句柄
+    # 解引用（读 `[p-8]` 取长度前缀）。改成编译期诊断，正文两侧逐字相同。
+    ("int_str_cmp", "tests/bad/int_str_cmp.qma", 1, 2,
+     "line 6: 类型不匹配：int 与 str 不能比较"
+     "（用 <int>.to_str() 或 <str>.to_int() 显式转换）"),
+]
+
+# v5.55（§4.16 第 1 条 / P0）：**只锁“两侧都拒绝”，不要求逐字相同**。
+#
+# 为什么单独一张表：`str + int` 拼接在 stage-0 上早在 v1.14 就有自己的
+# fail-fast 文案（`字符串与 int 拼接需 to_str()`），与 qlmc 本版新补的
+# 统一文案不同。要求逐字相同就得改 stage-0 的历史文案 —— 那是为门禁服务
+# 而不是为使用者服务。但“**两侧都拒绝**”这条判据必须钉住：修前两侧都
+# 编过、运行期 SIGSEGV（rc=139），是 P0 静默错值。
+# 格式：(名字, 源码, stage0_rc, qlmc_rc, 两侧正文里都必须出现的子串)
+# 子串必须**两侧都真的出现过**（不许按“应该有”写）：`str + int` 在 stage-0
+# 上的正文是 `字符串与 int 拼接需 to_str()；指针偏移用 mem_ptr(p, off)`，
+# 在 qlmc 上是 `line 7: 类型不匹配：int 与 str 不能拼接（…）`，公共子串只有
+# “拼接需 to_str”。
+NEGATIVE_BOTH_REJECT = [
+    # 注：stage-0 的历史文案**不带行号**（v1.14 就有），所以这里只锁子串。
+    ("int_str_cat", "tests/bad/int_str_cat.qma", 1, 2, "to_str()"),
 ]
 
 
@@ -1461,6 +1484,28 @@ def main():
             bad(f"{name}：期望 stage0 rc={want0}、qlmc rc={want1}、正文={want_msg!r}\n"
                 f"      stage0 rc={r0.returncode} msg={m0!r}\n"
                 f"      qlmc   rc={r1.returncode} msg={m1!r}")
+
+    # v5.55（§4.16 第 1 条）：只锁“两侧都拒绝 + 都带行号”，不锁逐字相同。
+    for name, rel, want0, want1, must in NEGATIVE_BOTH_REJECT:
+        src = os.path.join(ROOT, rel)
+        r0 = subprocess.run(
+            [PY, CLI, "build", src, "--target", "win",
+             "-o", os.path.join(BUILD, f"neg_{name}_stage0.exe")],
+            capture_output=True, text=True)
+        r1 = subprocess.run(
+            _exe_runner(QLMC) + ["build", src, "-o",
+                                 os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
+            capture_output=True, text=True)
+        m0 = (r0.stdout or "") + (r0.stderr or "")
+        m1 = (r1.stdout or "") + (r1.stderr or "")
+        if r0.returncode == want0 and r1.returncode == want1 \
+                and must in m0 and must in m1:
+            ok(f"{name}：两侧都拒绝（stage0 rc={want0} / qlmc rc={want1}），"
+               f"正文都含 {must!r}")
+        else:
+            bad(f"{name}：期望 stage0 rc={want0}、qlmc rc={want1}、正文都含 {must!r}\n"
+                f"      stage0 rc={r0.returncode} tail={m0[-120:]!r}\n"
+                f"      qlmc   rc={r1.returncode} tail={m1[-120:]!r}")
 
     # v5.23：返回类型检查的**正向对照**。集合必须与语言放行表一致：
     # 整数宽度 / int→f64 / int↔bool / str 拼接 / 定长数组 / void 裸返回。

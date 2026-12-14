@@ -1,0 +1,7 @@
+// v5.55（§4.16 第 1 条 / P0）：int 与 str 直接比较必须**编译期拒绝**。
+// 修前：两侧都编过，运行期 SIGSEGV（rc=139）—— `__str_eq` 把 int 65 当句柄解引用。
+fn main() {
+    let a = 65
+    let b = "A"
+    print(a == b)
+}

@@ -31,7 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qlm import (tokenize, Parser, load_config, walk_stmts,  # noqa: E402
                     parse_source, with_test_runner, validate_match,
                     resolve_option_patterns, require_source, load_program,
-                    global_dce, SCALAR_ELEMS, _ret_terminates)
+                    global_dce, SCALAR_ELEMS, _ret_terminates,
+                    )
 
 
 def _stmt_line(s):
@@ -921,6 +922,12 @@ class Lower:
         self.dbg = dbg
         self.dbg_main = dbg_main or set()
         self.dbg_src = dbg_src
+        # v5.55（§4.16 第 1 条）：`id(函数体列表) -> [逐语句起始行]`，给
+        # `_stmt` 算 `self.cur_line`（int/str 混用诊断要带行号）。由
+        # `lower_fn` 填；`_cur_block` / `_cur_stmt_idx` 由 `block()` 维护。
+        self._stmt_lines_by_body = {}
+        self._cur_block = None
+        self._cur_stmt_idx = -1
         self.loop_stack = []       # [(cont_label, break_label, defer_depth)]，供 break/continue
         # v1.48 defer：每块一帧 {"slots": [登记标志], "entries": [(stmt, env, flag)], "cursor": n}
         # 标志位初始 0、执行到 defer 语句置 1，退出点按 LIFO 逐条"标志为 1 才执行"。
@@ -2489,6 +2496,19 @@ class Lower:
         if op in ("==", "!=") and (self._is_str(fn, a) or self._is_str(fn, b)):
             if wa or wb:
                 raise SyntaxError("字符串与浮点不能比较；请用 to_str()")
+            # v5.55（§4.16 第 1 条，P0）：**一边 str 一边非 str 一律编译期拒绝**。
+            #
+            # 以前这里不判，直接 `__str_eq(a, b)`。而 `__str_eq` 是按 str
+            # **句柄解引用**的（读 `[p-8]` 取长度前缀），拿 int 65 当指针
+            # → 读 0x39 → SIGSEGV。**编译期完全看不出来**。
+            # 实测修前：`let a=65; let b="A"; print(a==b)` 在 elf 与 win
+            # 上都是 SIGSEGV / page fault 0x39；qlmc 同样崩 —— 两侧同文改成
+            # 编译期诊断（与上面 `str + int` 的 v1.14 fail-fast 同风格）。
+            if not (self._is_str(fn, a) and self._is_str(fn, b)):
+                ln = getattr(self, "cur_line", 0)
+                raise SyntaxError(
+                    f"line {ln}: 类型不匹配：int 与 str 不能比较"
+                    "（用 <int>.to_str() 或 <str>.to_int() 显式转换）")
             eq = fn.new_v()
             fn.emit("call", eq, "__str_eq", [a, b])
             if op == "==":
@@ -6265,6 +6285,20 @@ class Lower:
 
     def _stmt(self, s, fn, env):
         k = s[0]
+        # v5.55（§4.16 第 1 条）：**当前语句行号**，给 int/str 混用诊断用。
+        # 来源优先级：
+        #   ① `_stmt_lines_by_body[id(当前块)][语句下标]` —— `parse_block`
+        #      登记的块内逐语句起始行（主路径，`block()` 维护 `_cur_stmt_idx`）；
+        #   ② `_stmt_line(s)` —— v5.23 的旧口径（`return` 的 `s[2]` /
+        #      dbg-info 的尾部标记）；
+        #   ③ 0 —— 都拿不到就报 0，**不编造行号**（与历史诊断口径一致）。
+        # 读取处一律 `getattr(self, "cur_line", 0)`，别的构造路径漏设也不会炸。
+        _sl = getattr(self, "_stmt_lines_by_body", {}).get(
+            id(getattr(self, "_cur_block", None)))
+        _ln0 = 0
+        if _sl and 0 <= getattr(self, "_cur_stmt_idx", -1) < len(_sl):
+            _ln0 = _sl[self._cur_stmt_idx]
+        self.cur_line = _ln0 or _stmt_line(s)
         # v1.62 调试信息：语句行号标记（qlm_dbinfo 的 parse_stmt 钩子追加的
         # ("__line__", n) 尾部元素）。只在 --dbg-info 构建发射。
         if self.dbg and len(s) > 1:
@@ -6890,8 +6924,15 @@ class Lower:
         self.defer_stack.append(frame)
         self.drop_stack.append([])         # v1.93：与 defer 帧同进同出
         self.iface_scope.append([])        # v1.81：块内 let 的接口槽
-        for s in stmts:
+        # v5.55（§4.16 第 1 条）：**当前块**与**块内语句下标**，给 `_stmt`
+        # 查 `fd["stmt_lines"]` 用。只对"函数体的直接子语句"有意义（`_stmt`
+        # 会自己判 `self._cur_body is stmts`），嵌套块里的下标会覆盖它 ——
+        # 所以 `_stmt` 用 `getattr` 兜底，查不到就 0（不编造行号）。
+        self._cur_block = stmts
+        for _si, s in enumerate(stmts):
+            self._cur_stmt_idx = _si
             self.stmt(s, fn, env)
+        self._cur_block = None
         self.defer_stack.pop()
         self._emit_frame(frame, fn)
         # v1.93：块内 drop 绑定按逆序析构。位置在 defer 之后（defer 里可能
@@ -7520,6 +7561,11 @@ class Lower:
             # 形参绑定标记：入口处即可查看（数组形参 env 已指向拷贝后的槽）
             for name, _ty in f["params"]:
                 self._dbg_bind_param(fn, name, env[name])
+        # v5.55（§4.16 第 1 条）：把函数体的**逐语句起始行**挂成一张
+        # `id(函数体列表) -> 行号列表` 的表，供 `_stmt` 查当前语句行号。
+        # key 用 `id()` 是安全的：函数体列表在 lowering 期间不会被重建
+        # （`with_test_runner` 只在 parse 之后、lowering 之前跑）。
+        self._stmt_lines_by_body[id(f["body"])] = f.get("stmt_lines") or []
         self.block(f["body"], fn, env)
         fn.emit("ret", ("imm", 0))     # 兜底返回
         self.out.append(fn)
