@@ -22420,6 +22420,10 @@ fn _emit_ir_a64_callrt(fc: FnCtx, ins: Ir) {
     if rt == RT_ALLOC || rt == RT_NCORES || rt == RT_I64FMT || rt == RT_FREE {
         ok = 1
     }
+    // 块 5：字符串 → 整数（`"12".to_int()` / `str_to_int`）。
+    if rt == RT_STR2INT {
+        ok = 1
+    }
     // 块 3 **不生成** 的例程（线程/原子/f64/网络…）一律编译期点名 ——
     // 免得产物里出现"bl 到 -1"这种运行期才暴露的东西。
     if ok == 0 {
@@ -22729,8 +22733,9 @@ fn _a64_unsupported_rt(rt: int) {
     eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
            + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
            + "I64FMT(13)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
+           + "/STR2INT(14)"
            + "（除 PINT/PSTR 外均按需发射）。")
-    eprint("      其余（STR2INT(14)/f64 系(15-23)/线程(9,10)/"
+    eprint("      其余（f64 系(15-23)/线程(9,10)/"
            + "memchr(24)/原子(27,28)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
     _die(2)
 }
@@ -22907,7 +22912,7 @@ fn _a64_unsupported(op: int) {
     eprint("      已放行（块 4）：PARAM/ARG 扩到 x0-x7、PARAMSTK/STKALLOC/"
            + "STKARG/STKFREE（>8 实参）、TRUNC（i8/i16/i32/u8/u16/u32）、ZERON（内联 8B）、"
            + "DIVC/CSUBNS/RETAGG/RETSRET、CALLV/CALLR、SYSCALL/SYSARG、PRINT(bool)")
-    eprint("      未放行：白名单外的运行库例程（RT_STR2INT/RT_F64*/RT_JOIN/"
+    eprint("      未放行：白名单外的运行库例程（RT_F64*/RT_JOIN/"
            + "RT_SPAWN/RT_NOWN/… 属块 6/7/8）、f64（块 7）、SIMD（块 9）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
     _die(2)
@@ -35015,6 +35020,120 @@ fn _a64_gen_free_a64(ctx: Ctx) {
     _a64_put(code, _a64_ret(A64_LR))
 }
 
+// ---------------------------------------------------------------------------
+// A64-1 块 5：`RT_STR2INT`（`str_to_int` / `str.to_int`）
+// ---------------------------------------------------------------------------
+
+/// `__str_to_int(x0 = str) -> x0 = 值` —— 十进制解析，语义与 x86
+/// `_gen_str_to_int` **逐条对齐**（块 5）：
+///
+///   * 可选 `'+'` / `'-'` 号，随后必须全是数字、遇 NUL 结束；
+///   * 非法字符 / 空串 / 只有符号 / 溢出 → 同一条 stderr 消息 + `exit_group(1)`
+///     （消息文本由 `SID_STR2INT_FAIL` 提供，`RT_EPRINT` 会补换行）；
+///   * 溢出用**前置检查**（`acc > INT64_MAX/10` 必溢）+ 乘法回绕成负再拒
+///     （覆盖末位 8/9 的边界，与 x86 的 `test r10,r10; js` 同口径）；
+///   * `"-9223372036854775808"`（INT64_MIN）**一并拒绝** —— 这是 stage-0
+///     的现有行为，两侧保持同口径（`07-gaps` §7.60 的遗留登记），A64 不
+///     单方面"修得更对"。
+///
+/// ## 寄存器纪律
+///
+/// 只用 x0-x6（AAPCS64 全是 caller-saved）：x0 = 游标 p、x1 = neg、x2 = acc、
+/// x3 = 数字个数、x4 = 当前字节、x5 = INT64_MAX/10、x6 = 10。
+/// **x9-x12 临时池、x19-x23 变量池、x28 调用方帧基址一个都不碰**。
+///
+/// ## 栈 / x30
+///
+/// 不 `sub sp`：成功路径不嵌套调用，`ret` 用调用方留下的 x30 即可；
+/// 失败路径只 `bl __eprint_str` 一次，之后 `exit_group` 不返回 —— 所以
+/// 也不必存 x30（存了反而是死代码）。sp 因此恒 16 对齐。
+///
+/// ## 为什么按需发射（与块 3/4 同一理由）
+///
+/// 例程放在用户函数之后（`_a64_emit_late_runtime` 尾部）：此时 per-function
+/// fix 表已齐、能精确判断"程序用没用过"；同时 x86 的 `_gen_str_to_int` 早在
+/// 运行库段把 `rt_pos[RT_STR2INT]` 写成了 x86 偏移，后发才能覆盖回 A64。
+fn _a64_gen_str_to_int_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_STR2INT, len(code))
+    _a64_put(code, _a64_movz(1, 0, 0))                  // x1 = neg = 0
+    _a64_put(code, _a64_movz(2, 0, 0))                  // x2 = acc = 0
+    _a64_put(code, _a64_movz(3, 0, 0))                  // x3 = digits = 0
+    _a64_mov_imm(code, 5, 922337203685477580)           // x5 = INT64_MAX / 10
+    _a64_put(code, _a64_movz(6, 10, 0))                 // x6 = 10
+    _a64_put(code, _a64_ldrb_reg(4, 0, 31))             // x4 = *p（xzr = +0）
+    _a64_put(code, _a64_cmp_imm(4, 45, 0))              // '-' ?
+    let pplus = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                    // b.ne .plus（NE = 1）
+    _a64_put(code, _a64_movz(1, 1, 0))                  // neg = 1
+    // 与 x86 同：**移指针、不改下标** —— 这样 x3 在 .done 时恰好是
+    // "读到的数字个数"，`cmp x3, #0` 一条就能判"一位数字都没有"。
+    _a64_put(code, _a64_add_imm(0, 0, 1, 0))            // ++p
+    let pjloop0 = len(code)
+    _a64_put(code, 0x14000000)                          // b .loop
+    let lplus = len(code)
+    _a64_bcond_to(code, pplus, lplus, 1)
+    _a64_put(code, _a64_cmp_imm(4, 43, 0))              // '+' ?
+    let ploop = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                    // b.ne .loop
+    _a64_put(code, _a64_add_imm(0, 0, 1, 0))            // ++p
+    // ---- 数字循环：NUL 结束；非数字 / 溢出 fail ----
+    let lloop = len(code)
+    _a64_b_to(code, pjloop0, lloop)
+    _a64_bcond_to(code, ploop, lloop, 1)
+    _a64_put(code, _a64_ldrb_reg(4, 0, 31))             // x4 = *p
+    _a64_put(code, _a64_cmp_imm(4, 0, 0))
+    let pdone = len(code)
+    _a64_put(code, _a64_bcond_ph(0))                    // b.eq .done（EQ = 0）
+    _a64_put(code, _a64_cmp_imm(4, 48, 0))              // < '0' → fail
+    let plt = len(code)
+    _a64_put(code, _a64_bcond_ph(11))                   // b.lt .fail（LT = 11）
+    _a64_put(code, _a64_cmp_imm(4, 57, 0))              // > '9' → fail
+    let pgt = len(code)
+    _a64_put(code, _a64_bcond_ph(12))                   // b.gt .fail（GT = 12）
+    _a64_put(code, _a64_cmp(2, 5, 0))                   // acc > INT64_MAX/10
+    let povf = len(code)
+    _a64_put(code, _a64_bcond_ph(12))                   // b.gt .fail（再乘 10 必溢）
+    _a64_put(code, _a64_sub_imm(4, 4, 48, 0))           // d = ch - '0'
+    _a64_put(code, _a64_mul(2, 2, 6))                   // acc *= 10（回绕同 imul）
+    _a64_put(code, _a64_add_reg(2, 2, 4, 0))            // acc += d
+    _a64_put(code, _a64_cmp_imm(2, 0, 0))               // 回绕成负 = 溢出
+    let pneg = len(code)
+    _a64_put(code, _a64_bcond_ph(11))                   // b.lt .fail
+    _a64_put(code, _a64_add_imm(3, 3, 1, 0))            // ++digits
+    _a64_put(code, _a64_add_imm(0, 0, 1, 0))            // ++p
+    let pback = len(code)
+    _a64_put(code, 0x14000000)                          // b .loop
+    _a64_b_to(code, pback, lloop)
+    // ---- .done：一位数字都没有 → fail；有负号则取反 ----
+    let ldone = len(code)
+    _a64_bcond_to(code, pdone, ldone, 0)
+    _a64_put(code, _a64_cmp_imm(3, 0, 0))
+    let pnodig = len(code)
+    _a64_put(code, _a64_bcond_ph(0))                    // b.eq .fail
+    _a64_put(code, _a64_mov(0, 2))                      // x0 = acc
+    _a64_put(code, _a64_cmp_imm(1, 0, 0))
+    let ppos = len(code)
+    _a64_put(code, _a64_bcond_ph(0))                    // b.eq .ret
+    _a64_put(code, _a64_sub_reg(0, 31, 2, 0))           // neg：0 - acc
+    let lret = len(code)
+    _a64_bcond_to(code, ppos, lret, 0)
+    _a64_put(code, _a64_ret(A64_LR))
+    // ---- .fail：同一条消息 → RT_EPRINT（补换行）→ exit_group(1) ----
+    let lfail = len(code)
+    _a64_bcond_to(code, plt, lfail, 11)
+    _a64_bcond_to(code, pgt, lfail, 12)
+    _a64_bcond_to(code, povf, lfail, 12)
+    _a64_bcond_to(code, pneg, lfail, 11)
+    _a64_bcond_to(code, pnodig, lfail, 0)
+    _a64_adrp_add_seq(ctx, 0, SID_STR2INT_FAIL, FK_STR)
+    _a64_bl_rt(ctx, RT_EPRINT)
+    _a64_mov_imm(code, 8, 94)                           // exit_group
+    _a64_mov_imm(code, 0, 1)                            // rc = 1
+    _a64_put(code, _a64_svc(0))
+    _a64_put(code, _a64_ret(A64_LR))                    // 不可达，保持与 x86 同形
+}
+
 /// `__ncores() -> x0` —— 可用 CPU 数 **恒为 1**。
 ///
 /// x86 走 `sched_getaffinity` + 逐位计数（`_gen_ncores_elf`）。A64 上块 3
@@ -35206,6 +35325,10 @@ fn _a64_rt_supported(rt: int) -> int {
     if rt == RT_I64FMT || rt == RT_FREE {
         return 1
     }
+    // 块 5：字符串 → 整数（`str_to_int` / `str.to_int()`）。
+    if rt == RT_STR2INT {
+        return 1
+    }
     return 0
 }
 
@@ -35281,11 +35404,17 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     let need_ncores = _a64_rt_used(arb, nfunc, RT_NCORES)
     let need_pbool = _a64_rt_used(arb, nfunc, RT_PBOOL)
     let need_die = _a64_rt_used(arb, nfunc, RT_DIE)
-    let need_eprint = _a64_rt_used(arb, nfunc, RT_EPRINT)
+    let mut need_eprint = _a64_rt_used(arb, nfunc, RT_EPRINT)
     let need_i64fmt = _a64_rt_used(arb, nfunc, RT_I64FMT)
     let need_free = _a64_rt_used(arb, nfunc, RT_FREE)
+    let need_str2int = _a64_rt_used(arb, nfunc, RT_STR2INT)
     if need_cat == 1 {
         need_memcpy = 1
+    }
+    // `__str_to_int` 的失败路径 `bl __eprint_str`：那条 FK_RT 落在 `ctx.fixes`
+    // （顺序段）而不是任何函数的 fix 表里，所以必须在这里显式带出依赖。
+    if need_str2int == 1 {
+        need_eprint = 1
     }
     if need_memcpy == 1 {
         _a64_rt_pad(code)
@@ -35343,6 +35472,11 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     if need_free == 1 {
         _a64_rt_pad(code)
         _a64_gen_free_a64(ctx)
+    }
+    // ---- 块 5 追加：字符串 → 整数 ----
+    if need_str2int == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_str_to_int_a64(ctx)
     }
 }
 
