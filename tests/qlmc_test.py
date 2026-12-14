@@ -939,27 +939,16 @@ CASES = [
     # 全一致才登记；注册后每条再跑 `tests/elf_diff.py <name>` 确认
     # ELF 侧产物逐字节一致（diff_sweep 只比 stdout + rc）。
     ("t106_weblib", "tests/t106_weblib.qma"),
-
     ("t107_staticfile", "tests/t107_staticfile.qma"),
-
     ("t109_cookie", "tests/t109_cookie.qma"),
-
     ("t110_session", "tests/t110_session.qma"),
-
     ("t111_multipart", "tests/t111_multipart.qma"),
-
     ("t112_httpdate", "tests/t112_httpdate.qma"),
-
     ("t113_csv", "tests/t113_csv.qma"),
-
     ("t114_path", "tests/t114_path.qma"),
-
     ("t115_uuid", "tests/t115_uuid.qma"),
-
     ("t158_chunk", "tests/t158_chunk.qma"),
-
     ("t42_crypto", "tests/t42_crypto.qma"),
-
     ("t99_regex", "tests/t99_regex.qma"),
 
 ]
