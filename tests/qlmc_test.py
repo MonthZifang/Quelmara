@@ -910,6 +910,7 @@ CASES = [
     ("t71_rsa", "tests/t71_rsa.qma"),                # RSA PKCS#1 验签
     ("t72_rsa2048", "tests/t72_rsa2048.qma"),        # RSA-2048 验签
     ("t73_ghash", "tests/t73_ghash.qma"),            # GHASH / AES-GCM 乘
+    ("t87_callrelax", "tests/t87_callrelax.qma"),    # 调用松弛 / 重定位
 ]
 
 
