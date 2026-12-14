@@ -206,7 +206,7 @@ driver could be loaded.` 占住（这套检查的 `_try_build` 没传 `WINEDEBUG
    （line 10 / 9 / 11，同文诊断）。原因：`_decl_ty(E_CALL)` 不在判据面里；
    `_prescan_f64_fns` 只记"返回 f64"的**标量**签名，扩到容器返回类型要在
    预扫描里算 `TY_VEC+ti`，而预扫描发生在 parse 期且各模块并发 ——
-   `_vtypes_add` 会写共享 `stt`（数据竞争，见 `qlmc.qma:4496` 的注释），
+   `_vtypes_add` 会写共享 `stt`（数据竞争，见 `qlmc.qma:4590` 的 parse 期登记注释），
    本轮不做。
 2. **切片元素**：`let fsl = a[0..2]; let mut s = fsl[0]` —— **两侧都放行**；
    实测 qlmc 打印 `1.5`，stage-0 打印 `4609434218613707606`（它自己的
