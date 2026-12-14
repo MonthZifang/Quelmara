@@ -270,6 +270,8 @@ jobs:
           # 缺交叉 binutils 时显式降级：只跳过第 3/4 层，其余判据照跑并打印
           # [SKIP] 原因（测试自身对缺 objdump 是 rc=2，不允许它静默通过）。
           if [ "${A64_BINUTILS:-0}" = "1" ]; then
+            python tests/a64_hello_test.py --qlmc build/qlmc.exe
+            python tests/a64_frame_slot_test.py --qlmc build/qlmc.exe
             python tests/a64_fn_prologue_test.py --qlmc build/qlmc.exe
           else
             echo "::warning title=A64 序言门禁降级::缺交叉 binutils，objdump / GNU as 两层显式 SKIP"
