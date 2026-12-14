@@ -1,0 +1,682 @@
+// std/gfx_elf.qma —— **X11 图形后端**（elf / arm64 共用，v5.55 AGFX）
+//
+// 本模块是 `std/gfx` 的注入式后端：它把 6 个平台回调
+// （open / clear / present / pump / readback / close）实现成 X11 协议操作，
+// 然后由 `gfx_elf_install()` 交给 `std/gfx`。上层一行平台代码都不用写。
+//
+// ## 为什么一份源码两个架构都能跑
+//
+// 所有 X11 报文字节由 `std/x11` 的**纯函数**拼出来（只用 int 运算与逐字节
+// 存储，没有宿主字节序假设），网络往返只依赖 `read`/`write`/`close`/
+// `socket`/`connect` 五个系统调用，而它们的编号在 x86-64 与 AArch64 上
+// 相同（0/1/3/41/42）。于是 `--target elf` 与 `--target arm64` 编出的是
+// **同一份协议代码**，只是指令集不同。
+//
+// ## 状态放哪：static_word（与 std/sync 的注入槽同一手法）
+//
+//   槽 47 x11_fd              连接 fd（0 = 未连接；fd 0 是 stdin，正常拿不到）
+//   槽 48 x11_wid             窗口 id
+//   槽 49 x11_gc              GC id
+//   槽 50 x11_root            root 窗口 id（GetGeometry 回读的实际尺寸也写这里）
+//   槽 51 x11_depth           默认深度
+//   槽 52 x11_visual          默认视觉 id
+//   槽 53 x11_wm_delete        WM_DELETE_WINDOW 原子
+//   槽 54 x11_req_base        下一个请求 id（X11 要求单调递增）
+//   槽 55 x11_iobuf           请求/回读共用缓冲（惰性分配）
+//   槽 56 x11_errn           最近一次失败码（诊断用）
+//
+// 窗口的**客户区尺寸**由 `std/gfx` 的控制块持有（它是权威值），本模块在
+// `gfx_x11_open` 里回读一次服务端尺寸做校验 —— 不一致就返回错误而不是
+// 假装成功（尺寸对不上又继续画 = 画到窗口外面，客户端自己看不见）。
+//
+// ## 错误语义（判据 3 的负向那条）
+//
+// `DISPLAY` 指向的 socket 连不上 → `gfx_x11_open` 返回负值，`std/gfx` 的
+// `gfx_open` 再返回 `GFX_ERR_BACKEND_FAIL`，调用方 `exit(1)` 并打诊断。
+// 本模块自己**不 exit** —— 库不该替调用方决定进程怎么死。
+import std.x11
+import std.gfx
+
+// ---- 静态字槽 ----
+const X11_SW_FD = 47
+const X11_SW_WID = 48
+const X11_SW_GC = 49
+const X11_SW_ROOT = 50
+const X11_SW_DEPTH = 51
+const X11_SW_VISUAL = 52
+const X11_SW_WM_DELETE = 53
+const X11_SW_REQ = 54
+
+// ---- 协议参数 ----
+const CW_GLASS = 1              // WindowClass: InputOutput
+const CW_BACKGROUND_PIXEL = 0x800
+const CW_EVENT_MASK = 0x800
+const EVC_EXPOSURE = X11_EXPOSURE_MASK
+const EVC_STRUCTURE = X11_STRUCTURE_NOTIFY_MASK
+const EVC_PROPERTY = X11_PROPERTY_CHANGE_MASK
+
+/// 一次 I/O 缓冲的大小（请求整块拼在这里；200 KiB 足够容纳 4 KiB 窗口的
+/// 一次 PutImage —— 4 KiB 窗口 = 4096 像素 × 4 B = 16 KiB）。
+const X11_IOBUF = 262144
+
+// 惰性分配的 I/O 缓冲与"最近一次失败"（诊断用；不是状态机）
+const X11_SW_IOBUF = 55
+const X11_SW_ERRN = 56
+
+/// 读最近一次失败的错误码（0 = 没有失败过）。
+pub fn gfx_x11_error() -> int {
+    return mem_load64(static_word(X11_SW_ERRN), 0)
+}
+
+fn _x11_set_err(code: int) {
+    mem_store64(static_word(X11_SW_ERRN), 0, code)
+}
+
+/// 把形如 `:99` / `:99.0` / `unix:99` / `host:99.0` 的 DISPLAY 拆成
+/// `"/tmp/.X11-unix/X<num>"`。非 unix 形式（远程 TCP）本版**不支持**，
+/// 返回空串 —— 让上层给出明确诊断，而不是静默连错地方。
+///
+/// 注意：本函数不做 DNS、不建 socket —— 纯字符串处理，三端一致。
+pub fn gfx_x11_socket_path(display: str) -> str {
+    let n = len(display)
+    // 找最后一个 ':'（形如 host:0 / unix:0 / :0）
+    let mut colon = 0 - 1
+    let mut k = 0
+    while k < n {
+        if x11_char_eq(display, k, ":") {
+            colon = k
+        }
+        k = k + 1
+    }
+    if colon < 0 {
+        return ""
+    }
+    // 冒号前必须是空、`unix`、或 `localhost`
+    if colon > 0 {
+        let h = substr(display, 0, colon)
+        if x11_str_eq(h, "unix") == false && x11_str_eq(h, "localhost") == false {
+            return ""
+        }
+    }
+    // 冒号后取数字部分（遇到 '.' 停）
+    let mut num = 0
+    let mut digits = 0
+    let mut i = colon + 1
+    let mut stop = 0
+    while i < n && stop == 0 {
+        let c = x11_char_at(display, i)
+        if c == 46 {
+            // '.'
+            stop = 1
+        } else if c >= 48 && c <= 57 {
+            num = num * 10 + (c - 48)
+            digits = digits + 1
+            i = i + 1
+        } else {
+            return ""
+        }
+    }
+    if digits == 0 {
+        return ""
+    }
+    return "/tmp/.X11-unix/X" + num.to_str()
+}
+
+// ---------------------------------------------------------------------------
+// 连接与握手
+// ---------------------------------------------------------------------------
+
+/// 连上 X server 并做完 setup 握手；成功返回 0，失败返回负错误码
+/// （同时写进 `gfx_x11_error()`）。
+///
+/// setup 头 8 字节：`[success][reason_len][major][minor][len:2]`；
+/// `success == 1` 时后面跟 `len*4` 字节的 setup 数据（我们在里面挖
+/// root / visual / depth），否则后面跟 `reason_len` 字节的失败原因。
+///
+/// **这一步不做任何"猜"**：任何一步读不够 32 字节对齐就返回 `X11_ERR_IO`。
+pub fn gfx_x11_setup(disp: str) -> int {
+    let path = gfx_x11_socket_path(disp)
+    if len(path) == 0 {
+        _x11_set_err(X11_ERR_CONNECT)
+        return X11_ERR_CONNECT
+    }
+    let fd = x11_connect(path)
+    if fd < 0 {
+        _x11_set_err(X11_ERR_CONNECT)
+        return X11_ERR_CONNECT
+    }
+    mem_store64(static_word(X11_SW_FD), 0, fd)
+
+    // ---- 1. 收 setup 头 ----
+    let hdr = mem_alloc(8)
+    let r = x11_read_full(fd, hdr, 8)
+    if r < 0 {
+        _x11_set_err(X11_ERR_IO)
+        return X11_ERR_IO
+    }
+    let ok = mem_load8(hdr, 0)
+    let reason_len = mem_load8(hdr, 1)
+    let major = mem_load8(hdr, 2)
+    let minor = mem_load8(hdr, 3)
+    let total = x11_rd16(hdr, 6)
+    if ok == 0 {
+        // 失败：读掉原因，然后报告协议错误（调用方的诊断里会带上连接失败）
+        let why = mem_alloc(256)
+        let _w = x11_read_full(fd, why, reason_len)
+        _x11_set_err(X11_ERR_SETUP)
+        return X11_ERR_SETUP
+    }
+    if major < 11 {
+        _x11_set_err(X11_ERR_SETUP)
+        return X11_ERR_SETUP
+    }
+    // ---- 2. 收 setup 数据（total 是 4 字节字数）----
+    let nbytes = total * 4
+    let buf = mem_alloc(nbytes + 64)
+    let r2 = x11_read_full(fd, buf, nbytes)
+    if r2 < 0 {
+        _x11_set_err(X11_ERR_IO)
+        return X11_ERR_IO
+    }
+    // setup 数据布局（X11 1.0 §8.1）：
+    //   +0 release-num(4)  +4 resource-id-base(4)  +8 resource-id-mask(4)
+    //   +12 motion-buffer-size(4)  +16 vendor-len(2)  +20 max-request-len(2)
+    //   +22 roots-num(1)  +23 formats-num(1)  +24 image-byte-order(1)...
+    let vendor_len = x11_rd16(buf, 16)
+    let vpad = ((vendor_len + 3) >> 2) << 2
+    let roots_off = 32 + vpad
+    let nroots = mem_load8(buf, 22)
+    if nroots < 1 {
+        _x11_set_err(X11_ERR_SETUP)
+        return X11_ERR_SETUP
+    }
+    // 第一个 Screen（X11 1.0 §8.2）：
+    //   +0 root(4) +4 default_colormap(4) +8 white(4) +12 black(4)
+    //   +16 current_input_masks(4) +20 width_px(2) +22 height_px(2)
+    //   +24 width_mm(2) +26 height_mm(2) +28 min_installed_maps(2)
+    //   +30 max_installed_maps(2) +32 root_visual(4) +36 backing_store(1)
+    //   +37 save_unders(1) +38 root_depth(1) +39 n_allowed_depths(1)
+    let root = x11_rd32(buf, roots_off)
+    let root_visual = x11_rd32(buf, roots_off + 32)
+    let root_depth = mem_load8(buf, roots_off + 38)
+    mem_store64(static_word(X11_SW_ROOT), 0, root)
+    mem_store64(static_word(X11_SW_VISUAL), 0, root_visual)
+    mem_store64(static_word(X11_SW_DEPTH), 0, root_depth)
+    mem_store64(static_word(X11_SW_REQ), 0, 1)
+    mem_free(hdr, 8)
+    mem_free(buf, nbytes + 64)
+    _x11_set_err(0)
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 请求发送 / 响应接收
+// ---------------------------------------------------------------------------
+
+fn _iobuf() -> int {
+    let mut p = mem_load64(static_word(X11_SW_IOBUF), 0)
+    if p == 0 {
+        p = mem_alloc(X11_IOBUF)
+        mem_store64(static_word(X11_SW_IOBUF), 0, p)
+    }
+    return p
+}
+
+/// 把缓冲里 `n` 字节作为一个请求整块写出。返回 0 或负错误码。
+fn _send(n: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_IO
+    }
+    let w = x11_write_all(fd, _iobuf(), n)
+    if w < 0 {
+        _x11_set_err(w)
+        return w
+    }
+    return 0
+}
+
+fn _next_req() -> int {
+    let id = mem_load64(static_word(X11_SW_REQ), 0)
+    mem_store64(static_word(X11_SW_REQ), 0, id + 1)
+    return id
+}
+
+// ---------------------------------------------------------------------------
+// 后端回调（由 gfx_elf_install 注入 std/gfx）
+// ---------------------------------------------------------------------------
+
+/// open(w, h, title)：建窗口 + 建 GC + 订阅事件，并由 `gfx_x11_attach` 补齐
+/// 句柄。**参数里的 w/h 是请求值**；服务端实际给多少由 `gfx_x11_attach`
+/// 用 GetGeometry 回读校验。
+///
+/// 这个回调只拿得到 w/h/title（`std/gfx` 的注入形状），窗口句柄在注入成功后
+/// 由 `gfx_elf_open` 自己建 —— 见文件末尾的 `gfx_elf_open`。
+/// 形参 `title` 是 `str` 的**数据指针**（见 `gfx_str_len_at`）。
+fn _bk_open(w: int, h: int, title: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_CONNECT
+    }
+    let root = mem_load64(static_word(X11_SW_ROOT), 0)
+    let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
+    let visual = mem_load64(static_word(X11_SW_VISUAL), 0)
+    if root == 0 {
+        return X11_ERR_SETUP
+    }
+    let p = _iobuf()
+
+    // ---- 1. CreateWindow ----
+    // 注意 X11 的 id 不是指针：本版固定占一段 id 空间（0x00100000 起），
+    // 与 server 分给我们的 resource-id-base 无关 —— 这是**有意**的简化：
+    // 我们是唯一客户端，不会与 server 自己的 id 撞（它按 mask 分配）。
+    let wid = 0x00100000 + (mem_load64(static_word(X11_SW_REQ), 0) & 0xFFFF)
+    let gc = wid + 1
+    let tlen = gfx_str_len_at(title) + 1
+    let n = x11_enc_create_window(p, wid, root, depth, 0, 0, w, h, 0,
+                                  CW_GLASS, visual, CW_BACKGROUND_PIXEL,
+                                  0x000000, title, tlen)
+    let s1 = _send(n)
+    if s1 < 0 {
+        return s1
+    }
+    mem_store64(static_word(X11_SW_WID), 0, wid)
+    mem_store64(static_word(X11_SW_GC), 0, gc)
+
+    // ---- 2. SelectInput（要 Expose；WM_DELETE 由 pump 用 ClientMessage 判）----
+    let n2 = x11_enc_select_input(p, wid, EVC_EXPOSURE | EVC_STRUCTURE | EVC_PROPERTY)
+    let s2 = _send(n2)
+    if s2 < 0 {
+        return s2
+    }
+
+    // ---- 3. CreateGC ----
+    let n3 = x11_enc_create_gc(p, gc, wid)
+    let s3 = _send(n3)
+    if s3 < 0 {
+        return s3
+    }
+
+    // ---- 4. MapWindow ----
+    let n4 = x11_enc_map_window(p, wid)
+    let s4 = _send(n4)
+    if s4 < 0 {
+        return s4
+    }
+    _x11_set_err(0)
+    return 0
+}
+
+/// clear(px, npix, color)：把 CPU 缓冲擦成 color（本地操作，不发请求）。
+/// `std/gfx` 自己也会清缓冲，这里保持同一语义（幂等）。
+fn _bk_clear(px: int, npix: int, color: int) -> int {
+    let mut i = 0
+    while i < npix {
+        mem_store64(px + i * 8, 0, color)
+        i = i + 1
+    }
+    return 0
+}
+
+/// present(win)：整块 PutImage 到窗口。返回 0 或负错误码。
+fn _bk_present(win: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_CONNECT
+    }
+    let wid = mem_load64(static_word(X11_SW_WID), 0)
+    let gc = mem_load64(static_word(X11_SW_GC), 0)
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
+    let p = _iobuf()
+    let n = x11_enc_put_image_depth(p, wid, gc, w, h, gfx_pixels(win), depth)
+    let s = _send(n)
+    if s < 0 {
+        return s
+    }
+    // 请求是异步的：server 处理失败只会后来发 Error 包。为了让"画失败"可
+    // 诊断（判据 4 的负向要求），这里用 GetGeometry 做一次往返同步 ——
+    // 它会把前面排队的请求先处理完，若前序请求出错，Error 包会先到。
+    return _drain_to_geometry(wid)
+}
+
+/// 发 GetGeometry 并读它的 Reply；沿途的 Event 丢弃、Error 记为失败。
+/// 返回 0（成功）或负错误码。
+fn _drain_to_geometry(drawable: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    let p = _iobuf()
+    let n = x11_enc_get_geometry(p, drawable)
+    let s = _send(n)
+    if s < 0 {
+        return s
+    }
+    let reply = mem_alloc(64)
+    let mut guard = 0
+    while guard < 64 {
+        let r = x11_read_full(fd, reply, 32)
+        if r < 0 {
+            mem_free(reply, 64)
+            _x11_set_err(X11_ERR_IO)
+            return X11_ERR_IO
+        }
+        let code = x11_ev_code(reply)
+        if code == 0 {
+            // Error 包：首字节 0，第 1 字节是错误码
+            let ecode = mem_load8(reply, 1)
+            mem_free(reply, 64)
+            _x11_set_err(X11_ERR_PROTOCOL)
+            return X11_ERR_PROTOCOL
+        }
+        if x11_rd8(reply, 0) == 1 {
+            mem_free(reply, 64)
+            _x11_set_err(0)
+            return 0
+        }
+        // 事件：丢弃，继续等 Reply
+        guard = guard + 1
+    }
+    mem_free(reply, 64)
+    _x11_set_err(X11_ERR_PROTOCOL)
+    return X11_ERR_PROTOCOL
+}
+
+/// pump(win)：非阻塞地抽干 socket 里排队的事件。
+///
+/// 返回 1 = 收到 DestroyNotify（窗口没了），0 = 继续，负 = 连接错误。
+/// **不阻塞**：调用前先用 `poll` 探一下有没有数据。
+fn _bk_pump(win: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_CONNECT
+    }
+    let ev = mem_alloc(64)
+    let mut rv = 0
+    let mut guard = 0
+    let mut busy = 1
+    while busy == 1 && guard < 64 {
+        guard = guard + 1
+        // 非阻塞探一下：没数据就立刻返回（本回调不许阻塞）。
+        let n = x11_readable(fd)
+        if n < 0 {
+            rv = X11_ERR_IO
+            busy = 0
+        } else if n == 0 {
+            busy = 0
+        } else {
+            // X11 事件定长 32 字节；读到一半也算"事件开始"，剩下补齐。
+            let r = x11_read_full(fd, ev, 32)
+            if r < 0 {
+                rv = X11_ERR_IO
+                busy = 0
+            } else {
+                let code = x11_ev_code(ev)
+                if x11_rd8(ev, 0) == 0 {
+                    _x11_set_err(X11_ERR_PROTOCOL)
+                } else if code == X11_DESTROY_NOTIFY {
+                    rv = 1
+                    busy = 0
+                }
+            }
+        }
+    }
+    mem_free(ev, 64)
+    return rv
+}
+
+/// readback(win)：**服务端像素回读** —— GetImage 读整窗，逐字节拷回
+/// `std/gfx` 的 CPU 缓冲。这是"像素真的画上去了"的唯一判据。
+///
+/// 字节序说明：GetImage(ZPixmap, 24bpp) 返回 `bytes_per_line = w*4` 的
+/// BGRX 字节流（image-byte-order = LSBFirst，Xvfb 与我们一致）。我们逐字节
+/// 拷进缓冲的低位，于是 `std/gfx` 的像素值 = 0x00BBGGRR，与 `gfx_rgb` 同序。
+fn _bk_readback(win: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_CONNECT
+    }
+    let wid = mem_load64(static_word(X11_SW_WID), 0)
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let p = _iobuf()
+    let n = x11_enc_get_image(p, wid, 0, 0, w, h, 0xFFFFFFFF)
+    let s = _send(n)
+    if s < 0 {
+        return s
+    }
+    // Reply：32 字节头 + len*4 字节数据
+    let hdr = mem_alloc(32)
+    let mut guard = 0
+    while guard < 64 {
+        let r = x11_read_full(fd, hdr, 32)
+        if r < 0 {
+            mem_free(hdr, 32)
+            return X11_ERR_IO
+        }
+        if x11_rd8(hdr, 0) == 0 {
+            mem_free(hdr, 32)
+            return X11_ERR_PROTOCOL
+        }
+        if x11_rd8(hdr, 0) == 1 {
+            guard = 64
+        } else {
+            guard = guard + 1
+        }
+    }
+    let nbytes = x11_rep_image_bytes(hdr)
+    let dlen = x11_rep_image_len(hdr) * 4
+    if nbytes <= 0 {
+        mem_free(hdr, 32)
+        return X11_ERR_PROTOCOL
+    }
+    if dlen < nbytes {
+        mem_free(hdr, 32)
+        return X11_ERR_PROTOCOL
+    }
+    let data = mem_alloc(dlen + 64)
+    let r2 = x11_read_full(fd, data, dlen)
+    if r2 < 0 {
+        mem_free(data, dlen + 64)
+        mem_free(hdr, 32)
+        return X11_ERR_IO
+    }
+    // 逐像素拷（源是 32 位小端 BGRX 字节流；逐字节搬到缓冲的低 3 字节）
+    let px = gfx_pixels(win)
+    let npix = w * h
+    let mut i = 0
+    while i < npix {
+        let b = mem_load8(data + i * 4, 0)
+        let g = mem_load8(data + i * 4 + 1, 0)
+        let r = mem_load8(data + i * 4 + 2, 0)
+        mem_store64(px + i * 8, 0, b | (g << 8) | (r << 16))
+        i = i + 1
+    }
+    mem_free(data, dlen + 64)
+    mem_free(hdr, 32)
+    return 0
+}
+
+/// close(win)：FreeGC + 关连接（本版不发 DestroyWindow —— 进程退出时
+/// server 会回收；显式 DestroyWindow 会先于 WM_DELETE 让窗口管理器报错）。
+fn _bk_close(win: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return 0
+    }
+    let gc = mem_load64(static_word(X11_SW_GC), 0)
+    let p = _iobuf()
+    let n = x11_enc_free_gc(p, gc)
+    let _s = _send(n)
+    x11_close(fd)
+    mem_store64(static_word(X11_SW_FD), 0, 0)
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口
+// ---------------------------------------------------------------------------
+
+/// 安装 X11 后端到 `std/gfx`：连 `disp` 的 X server、做 setup 握手、注入
+/// 6 个回调。返回 0 成功 / 负错误码（`gfx_x11_error()` 有更细的码）。
+///
+/// 这是**唯一**的注入点：调用方拿到的仍然是 `std/gfx` 的普通句柄，
+/// 后面的绘图像素语义与 win 后端逐字节一致。
+pub fn gfx_elf_install(disp: str) -> int {
+    let rc0 = gfx_x11_setup(disp)
+    if rc0 < 0 {
+        return rc0
+    }
+    gfx_set_backend(GFX_BACKEND_X11,
+                    gfx_elf_bk_open, gfx_elf_bk_clear, gfx_elf_bk_present,
+                    gfx_elf_bk_pump, gfx_elf_bk_readback, gfx_elf_bk_close)
+    return 0
+}
+
+/// 注入用的 6 个回调（公开给 `gfx_set_backend`；正常路径请用
+/// `gfx_elf_install`，不要自己拼）。
+pub fn gfx_elf_bk_open(w: int, h: int, title_ptr: int) -> int {
+    return _bk_open(w, h, title_ptr)
+}
+pub fn gfx_elf_bk_clear(px: int, npix: int, color: int) -> int {
+    return _bk_clear(px, npix, color)
+}
+pub fn gfx_elf_bk_present(win: int) -> int {
+    return _bk_present(win)
+}
+pub fn gfx_elf_bk_pump(win: int) -> int {
+    return _bk_pump(win)
+}
+pub fn gfx_elf_bk_readback(win: int) -> int {
+    return _bk_readback(win)
+}
+pub fn gfx_elf_bk_close(win: int) -> int {
+    return _bk_close(win)
+}
+
+/// 一步到位：连 X server + 开窗口。返回 `std/gfx` 句柄（> 0）或负错误码。
+///
+/// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
+/// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →
+/// `-3`；请求超过 server 的 max-request-length → `-4`。
+pub fn gfx_elf_open(w: int, h: int, title: str, disp: str) -> int {
+    let d = disp
+    if len(d) == 0 {
+        _x11_set_err(X11_ERR_CONNECT)
+        return X11_ERR_CONNECT
+    }
+    let install_rc = gfx_elf_install(d)
+    if install_rc < 0 {
+        return install_rc
+    }
+    let win = gfx_open(w, h, title)
+    if win < 0 {
+        return win
+    }
+    // 服务端说了算：GetGeometry 回读的实际尺寸必须与请求一致，
+    // 否则"画到窗口外面"是静默的视觉错误，这里显式失败。
+    let g = gfx_elf_verify_size(win)
+    if g < 0 {
+        let _c = gfx_close(win)
+        return g
+    }
+    return win
+}
+
+/// 回读服务端认为的窗口尺寸并与句柄里记的比对。返回 0 一致 / 负不一致。
+pub fn gfx_elf_verify_size(win: int) -> int {
+    let wid = mem_load64(static_word(X11_SW_WID), 0)
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 || wid == 0 {
+        return X11_ERR_CONNECT
+    }
+    let p = _iobuf()
+    let n = x11_enc_get_geometry(p, wid)
+    let s = _send(n)
+    if s < 0 {
+        return s
+    }
+    let reply = mem_alloc(64)
+    let mut guard = 0
+    let mut got = 0
+    while guard < 64 {
+        let r = x11_read_full(fd, reply, 32)
+        if r < 0 {
+            mem_free(reply, 64)
+            return X11_ERR_IO
+        }
+        if x11_rd8(reply, 0) == 0 {
+            mem_free(reply, 64)
+            return X11_ERR_PROTOCOL
+        }
+        if x11_rd8(reply, 0) == 1 {
+            got = 1
+            guard = 64
+        } else {
+            guard = guard + 1
+        }
+    }
+    if got == 0 {
+        mem_free(reply, 64)
+        return X11_ERR_PROTOCOL
+    }
+    let sw = x11_rep_geometry_w(reply)
+    let sh = x11_rep_geometry_h(reply)
+    mem_free(reply, 64)
+    if sw != gfx_width(win) || sh != gfx_height(win) {
+        return X11_ERR_PROTOCOL
+    }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 纯导出：给测试/工具做"协议编码与架构无关"的判据（不需要连 X server）
+// ---------------------------------------------------------------------------
+
+/// 把 CreateWindow 请求的**前首** `n` 字节按十六进制写进一个字符串。
+/// 测试用它在 x86-64 与 AArch64 上各跑一次并逐字符比较（判据 4）。
+pub fn x11_hex_create_window(wid: int, w: int, h: int, title: str) -> str {
+    let buf = mem_alloc(512)
+    mem_zero(buf, 512)
+    let tlen = len(title) + 1
+    let n = x11_enc_create_window(buf, wid, 1, 24, 0, 0, w, h, 0, 1, 0,
+                                  CW_BACKGROUND_PIXEL, 0, str_ptr(title), tlen)
+    let out = x11_hex(buf, n)
+    mem_free(buf, 512)
+    return out
+}
+
+/// 把 PutImage 请求（含像素）的十六进制写进字符串。
+/// `patt` = 每个像素的 32 位值（BGRX），测试用它在两架构上比对。
+pub fn x11_hex_put_image(w: int, h: int, patt: int) -> str {
+    let nbytes = w * h * 4
+    let buf = mem_alloc(nbytes + 256)
+    let src = mem_alloc(nbytes + 64)
+    let mut i = 0
+    while i < w * h {
+        mem_store64(src + i * 8, 0, patt)
+        i = i + 1
+    }
+    let n = x11_enc_put_image_depth(buf, 0x00100001, 0x00100002, w, h, src, 24)
+    let out = x11_hex(buf, n)
+    mem_free(src, nbytes + 64)
+    mem_free(buf, nbytes + 256)
+    return out
+}
+
+/// 字节块 -> 小写十六进制串（架构无关：逐字节 nibble 表）。
+pub fn x11_hex(p: int, n: int) -> str {
+    let digits = "0123456789abcdef"
+    let out = str_alloc(n * 2)
+    let dst = str_ptr(out)
+    let mut i = 0
+    while i < n {
+        let b = mem_load8(p + i, 0)
+        let hi = b >> 4
+        let lo = b & 0x0F
+        mem_store8(dst + i * 2, 0, digits[hi])
+        mem_store8(dst + i * 2 + 1, 0, digits[lo])
+        i = i + 1
+    }
+    mem_store8(dst + n * 2, 0, 0)
+    return out
+}

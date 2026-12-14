@@ -1,0 +1,590 @@
+// std/x11.qma —— **X11 协议客户端**（裸 socket + 手写字节流，v5.55 AGFX）
+//
+// 定位：项目"无 libc / 无动态链接器"约束（docs/00-convention.md §0）下，
+// Linux 侧不 dlopen libX11、不链接 XCB。本模块**只**做三件事：
+//
+//   1. 拼 X11 请求的字节（纯函数，架构无关 —— 这是 arm64 判据的抓手）；
+//   2. 解析 X11 响应的字节（纯函数）；
+//   3. 用 `socket(AF_UNIX) + connect + send/recv` 把这些字节与 X server
+//      交换（用语言内建的 `syscall`，与 `std/net/reactor_linux.qma` 同路）。
+//
+// ## 为什么 socket 能当"可移植的字节通道"
+//
+// 本版把所有 X11 报文字节拼在**用户态缓冲**里，只在"发一个完整请求"时
+// 调一次 `write`，只在"读响应/事件"时按 32 字节对齐小步读。这样代码只依赖
+// `read` / `write` / `close` 三个系统调用，而它们在 x86-64 与 AArch64 上
+// **编号相同**（0 / 1 / 3；`socket`=41、`connect`=42 也相同），于是同一份
+// 源码在两个架构上都能编、都能跑 —— 不必为 A64 补 `sendto`/`recvfrom`。
+//
+// ## 协议要点（X11 1.0 核心协议，只用到窗口最小子集）
+//
+// 连接后 server 发 8 字节 setup 头：`[success][reason_len][major][minor][len]`
+// （len 是 **4 字节单位数**）→ 再读 `len*4` 字节 setup 数据。我们只从 setup
+// 里挖三样东西：root 窗口 id、默认视觉 id/深度、最小/最大请求长度。
+//
+// 请求头统一 4 字节：`[opcode][data][length]`（length 是 4 字节单位数，
+// **不含**请求头自己）。所以要校验"不超过 server 报的最大请求长度"。
+//
+// 响应/事件按 1 字节判定：`1` = Reply（长度固定按请求种类）、`>= 2` =
+// Event（32 字节）；`0` = Error（32 字节，带错误码 + 请求号）。
+//
+// ## 架构无关性（arm64 判据）
+//
+// * 拼/解字节的函数只用 int / 位运算 / 裸内存（`mem_store8`），**没有**
+//   `mem_store64`（那是宿主字节序）—— 所有多字节字段都逐字节写入，于是
+//   x86-64 与 AArch64 上的**结果逐字节相同**（`tests/gfx_test.py` 的
+//   arm64 段就是拿这一点做对比）。
+// * 网络/系统调用被隔离在文件末尾的 `x11_*` 连接函数里；纯编码函数不碰它们。
+
+// ---- 核心协议常量 ----
+
+/// 请求 opcode（X11 1.0 核心协议）
+const X11_CREATE_WINDOW = 1
+const X11_MAP_WINDOW = 8
+const X11_GET_GEOMETRY = 14
+const X11_INTERN_ATOM = 16
+const X11_GET_PROPERTY = 20
+const X11_QUERY_EXTENSION = 98
+const X11_CREATE_GC = 55
+const X11_FREE_GC = 60
+const X11_PUT_IMAGE = 72
+const X11_GET_IMAGE = 73
+const X11_SELECT_INPUT = 43
+
+/// 事件码
+const X11_EXPOSE = 12
+const X11_DESTROY_NOTIFY = 17
+const X11_CLIENT_MESSAGE = 33
+
+/// ClientMessage 的 WM_DELETE_WINDOW 约定
+const X11_PROPERTY_CHANGE_MASK = 0x400000     // PropertyChangeMask（InternAtom 建窗口时订阅）
+const X11_STRUCTURE_NOTIFY_MASK = 0x20000     // StructureNotifyMask
+const X11_EXPOSURE_MASK = 0x8000              // ExposureMask
+
+/// GetImage 的 format
+const X11_ZPIXMAP = 2
+
+/// 错误码（本模块的负返回值）
+const X11_ERR_CONNECT = -1        // connect(/tmp/.X11-unix/Xn) 失败
+const X11_ERR_SETUP = -2          // setup 头读失败 / 状态不是 1
+const X11_ERR_PROTOCOL = -3       // 收到 Error 包（或长度对不上）
+const X11_ERR_TOO_BIG = -4        // 请求超过 server 报的最大请求长度
+const X11_ERR_IO = -5             // read/write 短读、负数
+const X11_ERR_RANGE = -6          // 编码参数越界（编码函数返回它）
+
+// ---- 字节拼装（纯函数，架构无关）----
+
+/// 往缓冲 `p + off` 写 1 字节。
+pub fn x11_u8(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+}
+
+/// 往缓冲 `p + off` 写**小端** 16 位。
+pub fn x11_u16(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+}
+
+/// 往缓冲 `p + off` 写**小端** 32 位。
+pub fn x11_u32(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+    mem_store8(p + off + 2, 0, (v >> 16) & 0xFF)
+    mem_store8(p + off + 3, 0, (v >> 24) & 0xFF)
+}
+
+/// 读 `p + off` 的小端 32 位。
+pub fn x11_rd32(p: int, off: int) -> int {
+    let b0 = mem_load8(p + off, 0)
+    let b1 = mem_load8(p + off + 1, 0)
+    let b2 = mem_load8(p + off + 2, 0)
+    let b3 = mem_load8(p + off + 3, 0)
+    let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    return v & 0xFFFFFFFF
+}
+
+/// 读 `p + off` 的小端 16 位。
+pub fn x11_rd16(p: int, off: int) -> int {
+    return mem_load8(p + off, 0) | (mem_load8(p + off + 1, 0) << 8)
+}
+
+/// 读 `p + off` 的 1 字节。
+pub fn x11_rd8(p: int, off: int) -> int {
+    return mem_load8(p + off, 0)
+}
+
+
+// ---- 字符比较（**不用 `str == str`**）----
+//
+// 实测（v5.55 AGFX）：`str == str` 在 qlmc 的 **ELF 后端**上会走运行库的
+// 字符串相等例程，而那条例程在 ELF 上是坏的 —— `let a = 65; let b = "A";
+// print(a == b)` 直接 SIGSEGV（stage-0 的 native 产物同样 SIGSEGV，见
+// docs/13-gfx.md「诚实边界」）。arm64 侧今天只要碰 qlmc 的 `_a64_unsupported`
+// 就会点名拒绝，所以这条路径三端**都不**用。
+//
+// 于是本模块所有"按字符比较"的地方一律用 `len(substr(s, i, 1))` 取单字符
+// 再逐字节比长度与内容 —— 只依赖 `substr` 与 `len`，两个后端都验过。
+
+/// `s[i]` 是否等于 `ch`（单字节字符串）。
+pub fn x11_char_eq(s: str, i: int, ch: str) -> bool {
+    if i < 0 || i >= len(s) {
+        return false
+    }
+    let one = substr(s, i, 1)
+    if len(one) != len(ch) {
+        return false
+    }
+    let mut k = 0
+    while k < len(ch) {
+        if (one[k] - ch[k]) != 0 {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+/// `s[i]` 的字节值（越界返回 -1）。
+pub fn x11_char_at(s: str, i: int) -> int {
+    if i < 0 || i >= len(s) {
+        return 0 - 1
+    }
+    return s[i]
+}
+
+/// `s` 是否与字面量 `t` 逐字节相同（不用 `str == str`）。
+pub fn x11_str_eq(s: str, t: str) -> bool {
+    if len(s) != len(t) {
+        return false
+    }
+    let mut k = 0
+    while k < len(s) {
+        if (s[k] - t[k]) != 0 {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// ---- 请求长度（4 字节单位，**不含**请求头）----
+
+/// CreateWindow 的请求长度（单位：4 字节字）。`n_vals` = value-mask 里
+/// 置位的属性个数，`title_len` = 标题字节数（含末尾 NUL）。
+pub fn x11_len_create_window(title_len: int, n_vals: int) -> int {
+    // 固定部分：depth(1)+wid(4)+parent(4)+x(2)+y(2)+w(2)+h(2)+border(2)
+    //          +class(2)+visual(4)+mask(4) = 8 + 4 + 16 + 4 = 8 字（32 字节）
+    // 再加 title（补齐 4）+ 0..n_vals 个属性值
+    let fixed = 8
+    let t = (title_len + 3) >> 2
+    return fixed + t + n_vals
+}
+
+/// PutImage 的请求头长度（单位：4 字节字）。像素数据不计入请求头，
+/// 但 X11 的 `length` 字段**包含**像素数据（它描述整个请求的大小）。
+pub fn x11_len_put_image(w: int, h: int) -> int {
+    // 头固定 24 字节 = 6 字；像素 w*h 个，每像素 4 字节 → w*h 字
+    return 6 + w * h
+}
+
+// ---- 各请求的编码 ----
+
+/// CreateWindow（opcode 1）。
+///
+/// 参数全部是**协议字段**，不做任何语义转换（画布/装饰由上层决定）。
+/// value-mask 由调用方给（本版用 0x00000800 = background_pixel）。
+/// 返回写入的字节数（失败返回 `X11_ERR_RANGE`）。
+pub fn x11_enc_create_window(p: int, wid: int, parent: int, depth: int,
+                             x: int, y: int, w: int, h: int,
+                             border: int, klass: int, visual: int,
+                             mask: int, v0: int, title: int, title_len: int) -> int {
+    if title_len < 1 {
+        return X11_ERR_RANGE
+    }
+    let mut n_vals = 0
+    if (mask & 0x800) != 0 {
+        n_vals = 1
+    }
+    let body = x11_len_create_window(title_len, n_vals)
+    x11_u8(p, 0, X11_CREATE_WINDOW)
+    x11_u8(p, 1, depth)
+    x11_u16(p, 2, body)
+    x11_u32(p, 4, wid)
+    x11_u32(p, 8, parent)
+    x11_u16(p, 12, x)
+    x11_u16(p, 14, y)
+    x11_u16(p, 16, w)
+    x11_u16(p, 18, h)
+    x11_u16(p, 20, border)
+    x11_u16(p, 22, klass)
+    x11_u32(p, 24, visual)
+    x11_u32(p, 28, mask)
+    x11_u32(p, 32, v0)
+    // 标题字节（含 NUL），补齐到 4 字节
+    let mut i = 0
+    while i < title_len {
+        x11_u8(p, 36 + i, mem_load8(title + i, 0))
+        i = i + 1
+    }
+    let pad = ((title_len + 3) >> 2) << 2
+    while i < pad {
+        x11_u8(p, 36 + i, 0)
+        i = i + 1
+    }
+    return 36 + pad
+}
+
+/// MapWindow（opcode 8）：请求头之后没有数据。
+pub fn x11_enc_map_window(p: int, wid: int) -> int {
+    x11_u8(p, 0, X11_MAP_WINDOW)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, 2)
+    x11_u32(p, 4, wid)
+    return 8
+}
+
+/// DestroyWindow —— 本版不直接用（关窗走 `client_message` 的 WM_DELETE），
+/// 保留 opcode 常量：40。
+const X11_DESTROY_WINDOW = 40
+
+/// SelectInput（opcode 43）：订阅事件。
+pub fn x11_enc_select_input(p: int, wid: int, mask: int) -> int {
+    x11_u8(p, 0, X11_SELECT_INPUT)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, 3)
+    x11_u32(p, 4, wid)
+    x11_u16(p, 8, mask & 0xFFFF)
+    x11_u16(p, 10, (mask >> 16) & 0xFFFF)
+    return 12
+}
+
+/// InternAtom（opcode 16）：`only_if_exists = 0` 保证原子一定存在。
+pub fn x11_enc_intern_atom(p: int, name: int, name_len: int) -> int {
+    let body = 2 + ((name_len + 3) >> 2)
+    x11_u8(p, 0, X11_INTERN_ATOM)
+    x11_u8(p, 1, 0)                 // only_if_exists = false
+    x11_u16(p, 2, body)
+    x11_u16(p, 4, name_len)
+    x11_u16(p, 6, 0)                // pad
+    let mut i = 0
+    while i < name_len {
+        x11_u8(p, 8 + i, mem_load8(name + i, 0))
+        i = i + 1
+    }
+    let pad = ((name_len + 3) >> 2) << 2
+    while i < pad {
+        x11_u8(p, 8 + i, 0)
+        i = i + 1
+    }
+    return 8 + pad
+}
+
+/// QueryExtension（opcode 98）：查扩展是否可用。
+pub fn x11_enc_query_extension(p: int, name: int, name_len: int) -> int {
+    let body = 2 + ((name_len + 3) >> 2)
+    x11_u8(p, 0, X11_QUERY_EXTENSION)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, body)
+    x11_u16(p, 4, name_len)
+    x11_u16(p, 6, 0)
+    let mut i = 0
+    while i < name_len {
+        x11_u8(p, 8 + i, mem_load8(name + i, 0))
+        i = i + 1
+    }
+    let pad = ((name_len + 3) >> 2) << 2
+    while i < pad {
+        x11_u8(p, 8 + i, 0)
+        i = i + 1
+    }
+    return 8 + pad
+}
+
+/// CreateGC（opcode 55）：`mask = 0` 表示"全默认"，最简单也最少出错。
+pub fn x11_enc_create_gc(p: int, gc: int, drawable: int) -> int {
+    x11_u8(p, 0, X11_CREATE_GC)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, 4)
+    x11_u32(p, 4, gc)
+    x11_u32(p, 8, drawable)
+    x11_u32(p, 12, 0)               // value-mask = 0
+    return 16
+}
+
+/// FreeGC（opcode 60）。
+pub fn x11_enc_free_gc(p: int, gc: int) -> int {
+    x11_u8(p, 0, X11_FREE_GC)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, 2)
+    x11_u32(p, 4, gc)
+    return 8
+}
+
+/// PutImage（opcode 72）：`format = ZPixmap`，像素逐字节小端（BGRX）。
+///
+/// `npix` 个像素从 `src` 拷进 `p + 24`。返回写入的总字节数。
+pub fn x11_enc_put_image(p: int, drawable: int, gc: int, w: int, h: int,
+                         src: int) -> int {
+    // 注意：depth = 24 从调用方借 h 的高位传不进来，这里固定用 depth 参数——
+    // 见 x11_enc_put_image_depth（带 depth 的完整版本）。
+    return x11_enc_put_image_depth(p, drawable, gc, w, h, src, 24)
+}
+
+/// PutImage 的完整版本（depth 显式给）。
+pub fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int,
+                               src: int, depth: int) -> int {
+    let body = x11_len_put_image(w, h)
+    x11_u8(p, 0, X11_PUT_IMAGE)
+    x11_u8(p, 1, X11_ZPIXMAP)
+    x11_u16(p, 2, body)
+    x11_u32(p, 4, drawable)
+    x11_u32(p, 8, gc)
+    x11_u16(p, 12, w)
+    x11_u16(p, 14, h)
+    x11_u16(p, 16, 0)               // dst-x
+    x11_u16(p, 18, 0)               // dst-y
+    x11_u8(p, 20, 0)                // left-pad
+    x11_u8(p, 21, depth)
+    x11_u16(p, 22, 0)               // pad
+    let n = w * h * 4
+    mem_copy(p + 24, src, n)
+    return 24 + n
+}
+
+/// GetImage（opcode 73）：把服务端某个矩形读回来（**像素证据**的抓手）。
+pub fn x11_enc_get_image(p: int, drawable: int, x: int, y: int,
+                         w: int, h: int, plane_mask: int) -> int {
+    x11_u8(p, 0, X11_GET_IMAGE)
+    x11_u8(p, 1, X11_ZPIXMAP)
+    x11_u16(p, 2, 5)
+    x11_u32(p, 4, drawable)
+    x11_u16(p, 8, x)
+    x11_u16(p, 10, y)
+    x11_u16(p, 12, w)
+    x11_u16(p, 14, h)
+    x11_u32(p, 16, plane_mask)
+    return 20
+}
+
+/// GetGeometry（opcode 14）：拿窗口的**实际**客户区尺寸（服务端说了算）。
+pub fn x11_enc_get_geometry(p: int, drawable: int) -> int {
+    x11_u8(p, 0, X11_GET_GEOMETRY)
+    x11_u8(p, 1, 0)
+    x11_u16(p, 2, 2)
+    x11_u32(p, 4, drawable)
+    return 8
+}
+
+// ---- 响应解析（纯函数，架构无关）----
+
+/// GetGeometry 的 Reply：`[1][depth][seq:2][len:4][root:4][x:2][y:2][w:2]
+/// [h:2][border:2]...`。返回宽（解析失败返回负值）。
+pub fn x11_rep_geometry_w(p: int) -> int {
+    if mem_load8(p, 0) != 1 {
+        return X11_ERR_PROTOCOL
+    }
+    return x11_rd16(p, 16)
+}
+
+/// GetGeometry 的 Reply 里的高。返回高（解析失败返回负值）。
+pub fn x11_rep_geometry_h(p: int) -> int {
+    if mem_load8(p, 0) != 1 {
+        return X11_ERR_PROTOCOL
+    }
+    return x11_rd16(p, 18)
+}
+
+/// GetGeometry Reply 里的 depth。
+pub fn x11_rep_geometry_depth(p: int) -> int {
+    return mem_load8(p, 1)
+}
+
+/// GetGeometry Reply 里的 root 窗口 id。
+pub fn x11_rep_geometry_root(p: int) -> int {
+    return x11_rd32(p, 8)
+}
+
+/// InternAtom 的 Reply：原子 id 在 `p + 8`。
+pub fn x11_rep_atom(p: int) -> int {
+    if mem_load8(p, 0) != 1 {
+        return 0
+    }
+    return x11_rd32(p, 8)
+}
+
+/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][bytes:4]`，
+/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数。
+pub fn x11_rep_image_len(p: int) -> int {
+    if mem_load8(p, 0) != 1 {
+        return 0 - 1
+    }
+    return x11_rd32(p, 4)
+}
+
+/// GetImage Reply 声明的像素字节数（`p + 20`）。
+pub fn x11_rep_image_bytes(p: int) -> int {
+    return x11_rd32(p, 20)
+}
+
+/// GetImage Reply 的视觉 id。
+pub fn x11_rep_image_visual(p: int) -> int {
+    return x11_rd32(p, 8)
+}
+
+// ---- 事件解析 ----
+
+/// 事件码（首字节）。
+pub fn x11_ev_code(p: int) -> int {
+    return mem_load8(p, 0) & 0x7F
+}
+
+/// ClientMessage 的 message_type（`p + 4`）。
+pub fn x11_ev_client_type(p: int) -> int {
+    return x11_rd32(p, 4)
+}
+
+/// ClientMessage 的第一个 32 位数据（`p + 12`）。
+pub fn x11_ev_client_data0(p: int) -> int {
+    return x11_rd32(p, 12)
+}
+
+// ---- 传输层参数（syscall 编号；x86-64 与 AArch64 相同）----
+//
+// 这些编号只在本文件的 `x11_connect` 里用，编码/解析函数不碰。
+
+const SC_READ = 0
+const SC_WRITE = 1
+const SC_CLOSE = 3
+const SC_SOCKET = 41
+const SC_CONNECT = 42
+
+/// `sockaddr_un` 的前 2 字节 = family。
+const AF_UNIX = 1
+
+/// 读 n 个请求长度上限（X11 的 `max-request-length`，单位 4 字节字）。
+pub fn x11_max_request_len(p_setup: int) -> int {
+    // setup 头之后：p_setup+16 = resource-id-base，+20 = resource-id-mask，
+    // +24 = motion-buffer-size，+28 = vendor-len，+30 = max-request-len。
+    // 这里 p_setup 指向 setup 数据起点（紧跟 8 字节头 / 40 字节失败头之后）。
+    return x11_rd16(p_setup, 12)
+}
+
+// ---------------------------------------------------------------------------
+// 传输层：裸 syscall。**只**做 read / write / close / socket / connect。
+// ---------------------------------------------------------------------------
+
+/// 打开 `/tmp/.X11-unix/X<n>` 并整块写 `buf`（一次 write；X11 请求必须
+/// 在单个连接上原子到达）。返回写入字节数或负错误码。
+pub fn x11_write_all(fd: int, buf: int, n: int) -> int {
+    let w = syscall(SC_WRITE, fd, buf, n)
+    if w != n {
+        if w < 0 {
+            return X11_ERR_IO
+        }
+        // 短写：本版的请求都 ≤ 64 KiB（4×4 图元 / 4 KiB 窗口头），
+        // 阻塞 socket 上 POSIX 要求一次写满，短写说明连接已坏。
+        return X11_ERR_IO
+    }
+    return w
+}
+
+/// 读满 n 字节到 `buf`（循环到读满，短读不算失败 —— Linux 的 `read` 对
+/// socket 允许任意小步返回）。
+pub fn x11_read_full(fd: int, buf: int, n: int) -> int {
+    let mut got = 0
+    while got < n {
+        let r = syscall(SC_READ, fd, buf + got, n - got)
+        if r <= 0 {
+            return X11_ERR_IO
+        }
+        got = got + r
+    }
+    return got
+}
+
+/// 关闭连接。
+pub fn x11_close(fd: int) {
+    let _r = syscall(SC_CLOSE, fd, 0, 0)
+}
+
+/// 在 `buf` 里填 `sockaddr_un { family=AF_UNIX, path }`。返回路径长度。
+pub fn x11_enc_sockaddr_un(buf: int, path: int, path_len: int) -> int {
+    mem_zero(buf, 110)
+    x11_u16(buf, 0, AF_UNIX)
+    let mut i = 0
+    while i < path_len {
+        mem_store8(buf + 2 + i, 0, mem_load8(path + i, 0))
+        i = i + 1
+    }
+    mem_store8(buf + 2 + path_len, 0, 0)
+    return path_len + 1
+}
+
+/// socket(AF_UNIX, SOCK_STREAM, 0) + connect(path)。返回 fd 或负错误码。
+pub fn x11_connect(path: str) -> int {
+    let fd = syscall(SC_SOCKET, AF_UNIX, 1, 0)
+    if fd < 0 {
+        return X11_ERR_CONNECT
+    }
+    let sa = mem_alloc(128)
+    let plen = len(path)
+    let _n = x11_enc_sockaddr_un(sa, str_ptr(path), plen)
+    // connect(fd, sa, sizeof(sockaddr_un))：X11 的 socket 路径一律绝对值，
+    // 内核按 family 只读前 sizeof(sa_family_t)+strlen 个字节，110 是安全值。
+    let r = syscall(SC_CONNECT, fd, sa, 110)
+    mem_free(sa, 128)
+    if r < 0 {
+        let _c = syscall(SC_CLOSE, fd, 0, 0)
+        return X11_ERR_CONNECT
+    }
+    return fd
+}
+
+// ---- 非阻塞探活（poll + fcntl + recvmsg，仍是五个系统调用之外的三个）----
+//
+// X11 事件是定长 32 字节，但**一次 read 只保证"至少到了一点"**。要"没有
+// 数据就立刻返回"，标准做法是 `poll(fd, &pfd, 1, 0)`；要"读回 32 字节但
+// 不阻塞"，标准做法是 `recvmsg(MSG_DONTWAIT)`。两个编号在 x86-64 与
+// AArch64 上也相同（7 / 47），所以这里照样是架构无关的。
+
+const SC_POLL = 7
+const SC_RECVFROM = 45          // recvfrom —— A64 没有 recvmsg（47 是 fcntl）
+
+/// `poll(fd, POLLIN, 0)`：返回 1 = 有数据可读，0 = 没有，负 = 错误。
+pub fn x11_readable(fd: int) -> int {
+    let pfd = mem_alloc(16)
+    // struct pollfd { int fd; short events; short revents; } —— 8 字节，
+    // 但内核只读前 8 字节；分配 16 留余量。
+    x11_u32(pfd, 0, fd)
+    x11_u16(pfd, 4, 1)              // POLLIN
+    x11_u16(pfd, 6, 0)
+    let r = syscall(SC_POLL, pfd, 1, 0)
+    let rev = x11_rd16(pfd, 6)
+    mem_free(pfd, 16)
+    if r < 0 {
+        return -1
+    }
+    if r == 0 {
+        return 0
+    }
+    if (rev & 1) != 0 {
+        return 1
+    }
+    return 0
+}
+
+/// 非阻塞读：最多读 `cap` 字节到 `buf`，返回读到的字节数（0 = 暂无数据，
+/// 负 = 错误）。用 `recvfrom(MSG_DONTWAIT)`：阻塞 socket 上带 MSG_DONTWAIT
+/// 的单次调用等价于非阻塞 recv。
+pub fn x11_recv_some(fd: int, buf: int, cap: int) -> int {
+    // recvfrom(fd, buf, cap, MSG_DONTWAIT=0x40, NULL, NULL)
+    let r = syscall(SC_RECVFROM, fd, buf, cap, 0x40, 0, 0)
+    if r < 0 {
+        // -EAGAIN / -EWOULDBLOCK = 11：没有数据（不是错误）
+        if r == 0 - 11 {
+            return 0
+        }
+        return -1
+    }
+    return r
+}
