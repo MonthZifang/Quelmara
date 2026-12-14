@@ -806,6 +806,9 @@ CASES = [
     #
     # 同批扫描里 45 条有真分叉（PE/ELF 至少一侧 DIFF）或能力分叉
     # （一侧编译失败），故**不注册**，见 BACKLOG 的 ❌ 记录。
+    #
+    # elf_diff 侧也过了一遍（CASES 是它唯一的用例来源）：12/12
+    # `逐字节一致`（8~45 字节, rc=0），不是只比 stdout。
     ("t100_interp", "tests/t100_interp.qma"),               # 解释器表达式求值
     ("t144_licm_bytes", "tests/t144_licm_bytes.qma"),       # LICM 字节级搬运
     ("t145_licm_multiedge", "tests/t145_licm_multiedge.qma"),  # LICM 多边支配
