@@ -14,12 +14,12 @@
 |---|---|
 | `s22_f64print`：stage-0 native / qlmc PE / qlmc ELF | stdout **逐字节相同**（173 B，md5 `2157…`），三者 rc=0 |
 | `tests/elf_diff.py s22_f64print` | **PASS**（`1/257`）；`KNOWN_RED` 已清空 |
-| `tests/elf_diff.py` 全量 | **PASS=253 SKIP=4 KNOWN-RED=0 FAIL=0**（257/257，rc=0；见 §3.3） |
+| `tests/elf_diff.py` 全量 | **通过 253 项 SKIP 4 项 KNOWN-RED 0 项 失败 0 项**（257/257，rc=0；见 §3.3） |
 | `tools/dev/check_bad.py` | **PASS**：102/102 负向用例两侧按预期编不过（36 条两侧同文） |
 | `tools/dev/product_ab.py` | PE **0 差异**；ELF 唯一差异 = `s22_f64print`（rc 2→0，本次目标）；删掉该例后 116 夹具 ×2 目标 **PASS** |
 | 冷编不动点 | stage-1 = stage-2 = stage-3 = `803e881b…`（1545578 B） |
 | 注释扰动 | 产物 md5 与未扰动**完全相同** |
-| A64 | `tests/a64_arch_test.py` PASS=11 FAIL=0；A64 仍按旧口径拒绝运行期 f64 字面量 |
+| A64 | `tests/a64_arch_test.py` 通过 11 项 失败 0 项；A64 仍按旧口径拒绝运行期 f64 字面量 |
 | `std/f64.qma` / `std/math.qma` `--target elf -lib` | 可编（20428 B / 25419 B），修前硬失败 |
 
 ## 1. 复现与根因（修前原样输出）
@@ -158,7 +158,7 @@ C 夹具直接 `call __fparse`，把结果与 `strtod` 的 64 位位模式比较
 ```console
 $ WINEPREFIX=… python3 tests/elf_diff.py
 ----------------------------------------------------
-PASS=253 SKIP=4 KNOWN-RED=0 FAIL=0（用例 257/257）
+通过 253 项 SKIP 4 项 KNOWN-RED 0 项 失败 0 项（用例 257/257）
 EXIT=0
 ```
 
@@ -235,7 +235,7 @@ $ ./cold2 build bootstrap/qlmc/qlmc.qma --target elf -o cold3
 
 ```console
 $ python3 tests/a64_arch_test.py --qlmc build/qlmc.exe
-PASS=11 FAIL=0
+通过 11 项 失败 0 项
 ```
 
 - A64 运行库、`--target elf`/`pe` 容器、`target_arch()` 六条判据全 PASS；

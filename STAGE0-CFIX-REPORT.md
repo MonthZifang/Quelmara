@@ -10,7 +10,7 @@
 
 | 项 | 改前（70ac72e 完整树） | 改后（cfix2） |
 |---|---|---|
-| `tests/run_native_tests.sh` | **PASS=166 FAIL=3** | **PASS=169 FAIL=0** |
+| `tests/run_native_tests.sh` | **通过 166 项 失败 3 项** | **通过 169 项 失败 0 项** |
 | `[8] t10 双后端不一致` | ❌ | ✅ |
 | `[9] C 后端 game_loop 失败` | ❌ | ✅ |
 | `[9] C 后端 prime_parallel 失败` | ❌ | ✅ |
@@ -62,7 +62,7 @@ ValueError: too many values to unpack (expected 5, got 7)
 44:  ❌ C 后端 game_loop 失败
 50:  ❌ C 后端 prime_parallel 失败
 ----------------------------------------
-PASS=166 FAIL=3
+通过 166 项 失败 3 项
 ```
 
 ## 2. 根因
@@ -152,11 +152,11 @@ $ bash tests/run_native_tests.sh
 [8] ... ✅ t10 退出码 0 / ✅ t10 双后端输出全等
 [9] ... ✅ C 后端 game_loop 自校验通过 / ✅ C 后端 prime_parallel 自校验通过
 ----------------------------------------
-PASS=169 FAIL=0          （退出码 0）
+通过 169 项 失败 0 项          （退出码 0）
 ```
 
 诚实记录一次**环境噪声**：首跑（`/tmp/cf2/native_after.log`）是
-`PASS=168 FAIL=1`，唯一红项为
+`通过 168 项 失败 1 项`，唯一红项为
 
 ```text
 ❌ TCP 发送超时 rc=1 [quelmara: tcp_bind() failed (fail-fast)]
@@ -164,7 +164,7 @@ PASS=169 FAIL=0          （退出码 0）
 
 这不是代码回归：同一产物单跑 `./build/nat_sendto` 输出 `send timeout ok`、
 rc=0；当时机器上还有同会话其它工作树的任务在并行跑，端口被占。
-复跑整脚本即 `PASS=169 FAIL=0`（`/tmp/cf2/native_after2.log`）。
+复跑整脚本即 `通过 169 项 失败 0 项`（`/tmp/cf2/native_after2.log`）。
 
 ### 4.3 其它 stage-0 门禁（不退化）
 
