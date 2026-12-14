@@ -16,13 +16,13 @@ opcode 在发射期编译期点名拒绝。所以本门禁判的是两条边界�
 * **正边界**：H 档源在 `--target arm64` 下必须产出 `e_machine=183` / `ET_DYN`
   / `e_entry=0x400078` 的 ELF —— **不能**是 x86 产物冒充（最坏的失败模式：
   静默产出一个 x86-64 产物冒充 arm64，那样后续所有差分都会"绿"，产品全错）。
-* **负边界**：未实现的档（v5.50 起用 `"a" + "b"`：字符串拼接降级出 `CALLRT`，
-  属 S 档 / 块 3）必须 rc=2 + 诊断点名 + **目标文件不存在**。绝不允许"实现了
-  一半就产出 ELF"—— 那样拿到的是一个跑不动的产品，比编译期报错难查十倍。
-* **棘轮**：块 2 后半把 F 档放行之后，原来拿 `i = i + 2` 当负边界的判据 3
-  **已经翻绿**。按 v5.49 立的规矩（"旧负断言失效时棘轮前移，而不是留着过期的
-  负断言"）：负边界前移到 S 档，同时新增 **3e 正向断言**（`i = i + 2` 现在必须
-  产出 AArch64 ELF）防"悄悄退回编译期拒绝"。
+* **负边界**：未实现的档（v5.56 块 4 起用 `print(1.5)`：f64 属块 7）必须
+  rc=2 + 诊断点名 + **目标文件不存在**。绝不允许"实现了一半就产出 ELF"——
+  那样拿到的是一个跑不动的产品，比编译期报错难查十倍。
+* **棘轮**：v5.56 块 4 把 S 档（`"a"+"b"` → CALLRT/str_cat）、`print(bool)`、
+  栈形参/窄化/动态清零都放行之后，原来拿它们当负边界的判据 3/3c **已经翻绿**。
+  按 v5.49 立的规矩（"旧负断言失效时棘轮前移，而不是留着过期的负断言"）：
+  负边界前移到 **f64**，3/3c 翻成**正向断言**（必须真的产出 AArch64 ELF）。
 * 容器轴（elf / pe）不能被 arch 轴带坏。
 * arch 轴必须真的进了**降级期**语义：`target_arch()` 在 arm64 下是常量 2。
 
@@ -32,10 +32,11 @@ opcode 在发射期编译期点名拒绝。所以本门禁判的是两条边界�
 |---|---|---|
 | 1 | `--target arm64`（H 档）：rc=0 + `e_machine=183`/`ET_DYN`/`0x400078` | 放行必须真的产出 A64 容器 |
 | 2 | `--target aarch64`（别名）同判据 | 别名不能只对一半生效 |
-| 3 | S 档未实现的 opcode（`"a" + "b"` → `CALLRT`，块 3）：rc=2 + 诊断含「尚未实现」+ **无产物** | 棘轮：未实现的档编译期就拒；F 档放行后负边界前移到这里 |
-| 3c | `print(true)`（PRINT 的 bool 形态）：rc=2 + 无产物 | 同上；print(int) 已放行，负边界随之前移 |
+| 3 | `"a" + "b"`（S 档 CALLRT/str_cat，块 3/4 已放行）：**rc=0 + AArch64 ELF** | 棘轮正向面：放行后不许悄悄退回编译期拒 |
+| 3c | `print(true)`（PRINT 的 bool 形态，块 4 已放行）：**rc=0 + AArch64 ELF** | 同上 |
 | 3d | `print(1)`（块 2-a 已放行）：**rc=0 + AArch64 ELF** | 放行的能力必须真的产出容器，不许回退成"编译期拒" |
 | 3e | `i = i + 2`（块 2 后半已放行：ADD/BINI）：**rc=0 + AArch64 ELF** | 本版棘轮的正向面：F 档放行后不许悄悄退回编译期拒绝 |
+| 3f | f64（`print(1.5)`，块 7 未实现）：rc=2 + 诊断含「尚未实现」+ **无产物** | v5.56 块 4 负边界（从 S 档前移） |
 | 3b | 一条函数都没有的 `-lib` 源也 rc=2 + 无产物 | 不留"没有发射路径"的冒充文件 |
 | 4 | `--target elf` 仍产出合法 ELF，`e_machine=62` | 容器轴未被污染 |
 | 5 | `--target pe` 仍产出合法 PE，`machine=0x8664` | 默认路径未被污染 |
@@ -307,16 +308,24 @@ PROBE_FTIER = ("fn main() {\n"
                "    i = i + 2\n"
                "    print(i)\n"
                "}\n")
-# S 档 opcode（块 3）：`"a" + "b"` 降级出 `CALLRT`（str_cat），**未实现**。
-# 判据 3 的新负边界（前移自 F 档；F 档已放行，留着它当负断言必然假红）。
+# S 档 opcode：`"a" + "b"` 降级出 `CALLRT`（str_cat）。**块 3/4 起已放行** ——
+# 判据 3 从"负边界"翻成"必须真的产出 AArch64 ELF"（棘轮正向面）。
 PROBE_STIER = ("fn main() {\n"
                "    let s = \"a\" + \"b\"\n"
                "    print(s)\n"
                "}\n")
 # `print(int)`：块 2-a 起**已放行**（`RT_PINT`），判据从"编译期拒"翻成"必须产容器"。
 PROBE_PINT = "fn main() {\n    print(1)\n}\n"
-# `print(true)`：PRINT 的 bool 形态（`print_bool`）仍属块 2 后半，必须编译期被拒。
+# `print(true)`：块 4 起已放行（`RT_PBOOL` 接线），判据 3c 同样翻成正向。
 PROBE_PBOOL = "fn main() {\n    print(true)\n}\n"
+# f64：**块 7 未实现**，是 v5.56 块 4 之后的负边界（S 档已翻绿，负断言随之前移）。
+# 用 `1.5 + 2.0` 而不是裸字面量：前者降级出 `OP_FBIN`（opcode 67），走
+# `_a64_unsupported` 的通用诊断（含「尚未实现 opcode」+「--target arm64」）；
+# 裸字面量会先撞 `_a64_fail` 的"f64 搬运算码器"分支，文案里只有「A64」。
+PROBE_F64 = ("fn main() {\n"
+             "    let x = 1.5 + 2.0\n"
+             "    print(x)\n"
+             "}\n")
 PROBE_LIB = "pub fn a640_lib() -> int {\n    return 1\n}\n"
 # 一条函数都没有的库：`_emit_fn` 一次都不会被调用，所以拦它的不是发射器。
 # 这条钉的是"任何路径都不许留下一个冒充 arm64 的文件"。
@@ -333,14 +342,16 @@ def make_probes():
     nofn_src = os.path.join(BUILD, "arch_nofn.qma")
     pint_src = os.path.join(BUILD, "arch_pint.qma")
     pbool_src = os.path.join(BUILD, "arch_pbool.qma")
+    f64_src = os.path.join(BUILD, "arch_f64.qma")
     for path, body in ((main_src, PROBE_MAIN), (hi_src, PROBE_HI),
                        (ftier_src, PROBE_FTIER), (stier_src, PROBE_STIER),
                        (lib_src, PROBE_LIB), (nofn_src, PROBE_NOFN),
-                       (pint_src, PROBE_PINT), (pbool_src, PROBE_PBOOL)):
+                       (pint_src, PROBE_PINT), (pbool_src, PROBE_PBOOL),
+                       (f64_src, PROBE_F64)):
         with open(path, "w", encoding="utf-8") as f:
             f.write(body)
     return (main_src, hi_src, ftier_src, stier_src, lib_src, nofn_src,
-            pint_src, pbool_src)
+            pint_src, pbool_src, f64_src)
 
 
 # ---------------------------------------------------------------------------
@@ -364,17 +375,20 @@ class Ledger:
 def run_checks(exe, name):
     led = Ledger()
     (main_src, hi_src, ftier_src, stier_src, _lib_src, nofn_src, pint_src,
-     pbool_src) = make_probes()
+     pbool_src, f64_src) = make_probes()
     print(f"== arch 轴门禁：{name} ==")
     led.record("1  --target arm64（H 档）产出 AArch64 ELF",
                *probe_a64_product(exe, hi_src, "main"))
     led.record("2  --target aarch64 别名同判据",
                *probe_a64_product(exe, hi_src, "alias", target="aarch64"))
-    # v5.50 棘轮**前移**：F 档已放行（判据 3e），负边界挪到 S 档（CALLRT/str_cat）。
-    led.record("3  S 档 opcode（CALLRT，\"a\"+\"b\"）编译期点名拒绝、无产物",
-               *probe_tier_gate(exe, stier_src, "stier"))
-    led.record("3c print(bool)（PRINT 的 bool 形态）编译期拒绝、无产物",
-               *probe_no_product(exe, pbool_src, "pbool"))
+    # v5.56 棘轮**再次前移**：S 档（CALLRT/str_cat）与 print(bool) 已放行，
+    # 它们翻成正向断言；负边界挪到 f64（块 7）。
+    led.record("3  S 档 opcode（CALLRT，\"a\"+\"b\"）已放行 → 产出 AArch64 ELF",
+               *probe_a64_product(exe, stier_src, "stier"))
+    led.record("3c print(bool)（PRINT 的 bool 形态）已放行 → 产出 AArch64 ELF",
+               *probe_a64_product(exe, pbool_src, "pbool"))
+    led.record("3f f64（print(1.5)，块 7 未实现）编译期点名拒绝、无产物",
+               *probe_tier_gate(exe, f64_src, "f64"))
     # 块 2-a 的棘轮：print(int) 已经放行，就必须**真的产出** AArch64 ELF。
     # 这一条防的是"某次改动把它悄悄退回编译期拒绝"（门禁只减不增是退化）。
     led.record("3d print(int)（块 2-a 已放行）产出 AArch64 ELF",
@@ -478,7 +492,7 @@ def _write_pe_head(machine):
 def self_test():
     led = Ledger()
     (main_src, hi_src, ftier_src, stier_src, _lib, _nofn, _pint,
-     _pbool) = make_probes()
+     _pbool, f64_src) = make_probes()
     print("== --self-test：判据必须能抓住伪造的假编译器 ==")
     # 正边界（判据 1/2）：静默产 x86 冒充必须红，合格的 AArch64 头必须绿。
     for mode, want_ok, why in [
@@ -494,7 +508,7 @@ def self_test():
         ("msg_none",     False, "rc=2 但没有明确诊断"),
         ("good",         True,  "rc=2 + 诊断齐全 + 无产物"),
     ]:
-        ok, detail = probe_tier_gate(_fake(mode), stier_src, "st_" + mode)
+        ok, detail = probe_tier_gate(_fake(mode), f64_src, "st_" + mode)
         led.record(f"判据3 对 {mode}（{why}）→ 期望{'绿' if want_ok else '红'}",
                    ok == want_ok, detail)
     # 别名判据：假编译器不看 --target，所以 arm64/aarch64 结论应一致；

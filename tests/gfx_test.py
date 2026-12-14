@@ -15,7 +15,13 @@
       且 stderr 有明确诊断（不崩溃、不死等）
   [4] 像素证据：elf 端 PutImage 画 4×4 后 GetImage 读回，CPU 缓冲与
       设备读回的校验和必须相等（X server 自己是裁判）
-  [5] 可复跑：本脚本自身
+  [5] arm64 可跑（v5.56 块 4 起）：同一份 gfx_hello 用 `--target arm64` 编、
+      qemu-aarch64 + Xvfb 跑，stdout 与 x86-64 **逐字节相同**；另有
+      gfx_x11_enc 的请求字节对拍与"无 socket → 明确失败"的负向判据
+  [6] 可复跑：本脚本自身
+
+编译器默认 `build/qlmc.exe`（wine）；可用环境变量 `GFX_QLMC` 指向任意
+qlmc（ELF 直接执行、PE 走 wine），便于在 Linux 上用原生编译器复跑。
 
 缺 Xvfb / wine / qemu-aarch64 时该条记 **SKIP**（不是 FAIL）——项目里
 `tests/` 的门禁约定（见 docs/11-agent-rules.md R4）。
@@ -34,7 +40,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
-QLMC = os.path.join(BUILD, "qlmc.exe")
+QLMC = os.environ.get("GFX_QLMC") or os.path.join(BUILD, "qlmc.exe")
 FIX = os.path.join(ROOT, "tests", "gfx")
 ENV = dict(os.environ, WINEDEBUG="-all")
 
@@ -61,9 +67,25 @@ def have(tool):
     return shutil.which(tool) is not None
 
 
+def tool_cmd(path):
+    """qlmc 的 argv 前缀：ELF 直接跑、.py 用 python、其余（PE）走 wine。"""
+    ab = os.path.abspath(path)
+    if ab.endswith(".py"):
+        return [sys.executable, ab]
+    try:
+        with open(ab, "rb") as f:
+            is_elf = f.read(4) == b"\x7fELF"
+    except OSError:
+        is_elf = False
+    if is_elf:
+        return [ab]
+    return ["wine", ab]
+
+
 def build(src, target, out):
     """用 qlmc 编一个夹具；返回 (rc, 输出)。"""
-    rc, out, err = run(["wine", QLMC, "build", src, "--target", target, "-o", out])
+    rc, out, err = run(tool_cmd(QLMC) + ["build", src, "--target", target,
+                                         "-o", out])
     ok = (rc == 0 and os.path.exists(out))
     return (0 if ok else rc), (out + err).strip()
 
@@ -100,30 +122,17 @@ def crit_compile(tmp):
     else:
         record("[1] 三端可编", "PASS",
                "%d 个 (夹具, 后端) 组合全部 rc=0 且有产物" % sum(len(t) for _, t in COMPILE_MATRIX))
-    # arm64：单独记录（qlmc 的 A64 发射层当前对 @ffi / syscall / mem_load8 都会
-    # 点名拒绝，这里如实记 FAIL 并打印 opcode 原文）
+    # arm64：**只看编译**（执行判据在 [5]，那里有 DISPLAY 与 x86 对拍）。
     if have("qemu-aarch64"):
         out = os.path.join(tmp, "arm64_hello")
         rc, txt = build("tests/gfx/gfx_hello.qma", "arm64", out)
-        print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target arm64 -o {out}")
+        print(f"    $ qlmc build tests/gfx/gfx_hello.qma --target arm64 -o {out}")
         print("    " + txt.replace("\n", "\n    "))
         if rc == 0 and os.path.exists(out):
-            rc2, o2, e2 = run(["qemu-aarch64", out], timeout=60)
-            print(f"    $ qemu-aarch64 {out}   -> rc={rc2}")
-            print("    " + (o2 + e2).strip().replace("\n", "\n    "))
-            record("[1b] arm64 可编", "PASS" if rc2 == 0 else "FAIL", f"qemu rc={rc2}")
+            record("[1b] arm64 可编", "PASS", f"{os.path.getsize(out)} 字节")
         else:
-            m = re.search(r"opcode (\d+)", txt)
-            op = m.group(1) if m else "?"
-            # arm64 不在本任务（elf 端 X11 收口）范围：qlmc 的 A64 发射层
-            # **明确点名拒绝**未实现的 opcode（不是静默错编），按门禁约定
-            # 记 SKIP 并写原因；等 A64 补齐后这里会自动变成真判据。
-            if "尚未实现 opcode" in txt:
-                record("[1b] arm64 可编", "SKIP",
-                       "arm64 不在本任务范围；qlmc 明确报未实现 opcode %s" % op)
-            else:
-                record("[1b] arm64 可编", "FAIL",
-                       "qlmc 拒绝：opcode %s（原文见上）" % op)
+            record("[1b] arm64 可编", "FAIL", "编译失败：" + txt.splitlines()[0][:120]
+                   if txt else "编译失败")
     else:
         record("[1b] arm64 可编", "SKIP", "缺 qemu-aarch64")
 
@@ -278,6 +287,101 @@ def crit_elf(tmp):
             proc.kill()
 
 
+def crit_arm64(tmp):
+    """[5] arm64 执行判据：qemu-aarch64 + Xvfb，与 x86-64 **逐字节**对拍。
+
+    这是 v5.56 块 4 新增的判据：x86 侧一直是"elf 能跑"的判据，arm64 侧过去
+    被 qlmc 的发射层拒绝（记 SKIP）。现在 S 档 + 栈形参/窄化/动态清零 +
+    I64FMT/CAT/syscall 都通了，同一份 `gfx_hello.qma` 在两端的 stdout 必须
+    逐字节相同 —— 只比 rc 不够（图形判据的**数字**才是证据）。
+    """
+    if not have("qemu-aarch64"):
+        record("[5] arm64 可跑", "SKIP", "缺 qemu-aarch64")
+        return
+    exe_x = os.path.join(tmp, "hello_elf_arm")
+    exe_a = os.path.join(tmp, "hello_a64")
+    rc_x, txt_x = build("tests/gfx/gfx_hello.qma", "elf", exe_x)
+    rc_a, txt_a = build("tests/gfx/gfx_hello.qma", "arm64", exe_a)
+    if rc_x != 0 or rc_a != 0:
+        record("[5] arm64 可跑", "FAIL", f"编译失败 elf={rc_x} arm64={rc_a}")
+        if txt_a:
+            print("    " + txt_a.replace("\n", "\n    "))
+        return
+    os.chmod(exe_x, 0o755)
+    os.chmod(exe_a, 0o755)
+    proc, disp = start_xvfb()
+    if proc is None:
+        record("[5] arm64 可跑", "SKIP", "缺 Xvfb")
+        return
+    try:
+        env2 = dict(ENV, DISPLAY=disp)
+        print(f"    $ DISPLAY={disp} {exe_x}")
+        rx, out_x, err_x = run([exe_x], timeout=60, env=env2)
+        print(f"    $ DISPLAY={disp} qemu-aarch64 {exe_a}")
+        ra, out_a, err_a = run(["qemu-aarch64", exe_a], timeout=120, env=env2)
+        print(f"    rc: elf={rx} arm64={ra}")
+        print("    -- x86-64 --")
+        print("    " + (out_x or "").strip().replace("\n", "\n    "))
+        print("    -- arm64 --")
+        print("    " + (out_a or "").strip().replace("\n", "\n    "))
+        if err_a.strip():
+            print("    stderr: " + err_a.strip().replace("\n", "\n    "))
+        if rx == 0 and ra == 0 and out_x == out_a and "client=" in out_a:
+            record("[5] arm64 可跑（与 x86-64 逐字节相同）", "PASS",
+                   f"{len(out_a.splitlines())} 行 stdout 相同（DISPLAY={disp}）")
+        else:
+            record("[5] arm64 可跑（与 x86-64 逐字节相同）", "FAIL",
+                   f"rc elf={rx}/arm64={ra}")
+        # 像素证据（arm64 侧自证：CPU 缓冲 vs X server 的 GetImage 读回）
+        cs = re.search(r"cpu_cs=(\d+)", out_a)
+        ds = re.search(r"dc_cs=(\d+)", out_a)
+        if cs and ds and cs.group(1) == ds.group(1):
+            record("[5b] arm64 像素证据（PutImage→GetImage）", "PASS",
+                   f"cpu_cs == dc_cs == {cs.group(1)}")
+        else:
+            record("[5b] arm64 像素证据（PutImage→GetImage）", "FAIL",
+                   "arm64 输出里没有相等的校验和")
+        # 负向：DISPLAY 指向不存在的 socket → rc≠0 + 明确诊断。
+        # 这条是"别拿罐头输出糊弄"的负控：真的连上 server 才有像素读回。
+        bad = ":%d" % 199
+        env3 = dict(ENV, DISPLAY=bad)
+        t0 = time.time()
+        rc3, out3, err3 = run(["qemu-aarch64", exe_a], timeout=60, env=env3)
+        dt = time.time() - t0
+        if err3.strip():
+            print("    stderr: " + err3.strip().replace("\n", "\n    "))
+        if rc3 not in (0, -9) and ("x11" in err3 or "connect" in err3):
+            record("[5c] arm64 无 socket → 明确失败", "PASS",
+                   f"rc={rc3} 用时 {dt:.2f}s")
+        else:
+            record("[5c] arm64 无 socket → 明确失败", "FAIL",
+                   f"rc={rc3} 用时 {dt:.2f}s（期望非 0、非超时、有诊断）")
+        # [5d] X11 协议编码对拍：纯函数部分两端必须逐字节相同
+        enc_x = os.path.join(tmp, "enc_x")
+        enc_a = os.path.join(tmp, "enc_a")
+        rc1, _ = build("tests/gfx/gfx_x11_enc.qma", "elf", enc_x)
+        rc2, _ = build("tests/gfx/gfx_x11_enc.qma", "arm64", enc_a)
+        if rc1 == 0 and rc2 == 0:
+            os.chmod(enc_x, 0o755)
+            os.chmod(enc_a, 0o755)
+            r1, o1, _ = run([enc_x], timeout=60)
+            r2, o2, _ = run(["qemu-aarch64", enc_a], timeout=120)
+            if r1 == 0 and r2 == 0 and o1 == o2:
+                record("[5d] arm64 X11 协议编码逐字节相同", "PASS",
+                       f"{len(o1.splitlines())} 行 request 字节相同")
+            else:
+                record("[5d] arm64 X11 协议编码逐字节相同", "FAIL",
+                       f"rc elf={r1}/arm64={r2}")
+        else:
+            record("[5d] arm64 X11 协议编码逐字节相同", "FAIL", "编译失败")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
 def main():
     print("== 三端图形接口判据（AGFX）==")
     print("cwd=%s" % ROOT)
@@ -289,6 +393,7 @@ def main():
         crit_compile(tmp)
         crit_win(tmp)
         crit_elf(tmp)
+        crit_arm64(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
