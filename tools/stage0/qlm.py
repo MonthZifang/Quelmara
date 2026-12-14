@@ -3083,14 +3083,18 @@ class Parser:
                 self._immut.declare(_pname, True)
             body = self.parse_block()
             body_line = self._block_first_line   # v5.23：见 parse_block
+            # v5.55：逐语句起始行（与 body 一一对应），见 parse_block
+            body_stmt_lines = self._block_stmt_lines
             self._immut.end_function()
         else:
             # 无函数体：仅 @extern("C") 声明允许（parse_program 校验注解存在）
             body = None
             body_line = fn_tok.line
+            body_stmt_lines = []
         self._cur_tparams = saved_tp
         fd = {"name": name, "params": params, "ret": ret, "body": body,
-              "line": fn_tok.line, "body_line": body_line}
+              "line": fn_tok.line, "body_line": body_line,
+              "stmt_lines": body_stmt_lines}
         if self._doc_by_line:
             doc = self._doc_by_line.get(fn_tok.line)
             if doc:
@@ -3114,11 +3118,19 @@ class Parser:
         # 本块的 defer 队列，块尾按 LIFO 做不可变检查。
         self._immut.push_block()
         stmts = []
+        stmt_lines = []
         while not self.at("SYM", "}"):
+            stmt_lines.append(self.peek().line)
             stmts.append(self.parse_stmt())
         self.eat("SYM", "}")
         self._immut.pop_block()
         self._block_first_line = first_line
+        # v5.55（§4.16 第 1 条）：块的**逐语句起始行**，与 `stmts` 一一对应。
+        # `parse_fn` 把它挂到 `fd["stmt_lines"]` 上（dict 加键不影响任何按
+        # 位置解包），`qlm_native._stmt` 用 `(函数体列表, 语句下标)` 查。
+        # 为什么不用 `id(语句元组)` 当 key：AST 在 `with_test_runner` /
+        # 泛型实例化之后会被**重建**，id 对不上（实测登记了 3 条、查不到）。
+        self._block_stmt_lines = stmt_lines
         return stmts
 
     def _parse_loop_block(self, var):
