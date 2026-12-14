@@ -10772,3 +10772,22 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
   262 夹具 × ELF/PE **520/520 产物逐字节相同**；冷编不动点。
 - 残余：f64 临时值落 XMM6-15 时无保存槽（调用方 XMM6+ 被踩），
   `XMM-ALLOC-REPORT.md` §6 单列、未修。
+
+## v5.57 最终门禁实测（HEAD `175dd5d` 之后，编译器 md5 `7ab13158…`）
+
+| 门禁 | 结果 | 说明 |
+|---|---|---|
+| `check_docs` | PASS | 过期断言 / 索引 / 版本目录 / 数字单一来源 / 版本号同源 |
+| `check_cases --strict --max-gap 108` | PASS | 108 个已知缺口 = 基线（无新增；新增夹具 a64_atomic/a64_f64/f64_elf/a64_xchg 全部登记为真差分） |
+| `check_static_words` | PASS | std 66 个槽位 + qlmc 19 个 SW_* |
+| `check_bad` | PASS | 107 个负向用例（41 条两侧正文逐字相同，0 单侧分叉） |
+| `qlmc_test --qlmc build/qlmc.exe` | 657 通过 / 8 失败 | 8 条**全部**是 wine 无显示环境把 `err:winediag:nodrv_CreateWindow`/`err:hid:*` 写进 stderr 首行的噪声（与基线同类），不是源码回归 |
+| 自举不动点 | PASS | 新 qlmc 编自己两次逐字节相同（q1==q2） |
+| `elf_diff` | 259 通过 / 4 跳过 / 0 已知红 / 0 失败 | 263/263；`KNOWN_RED` 已清空（s22 与 5 条负载下抖动均为环境噪声，复跑干净） |
+| `gfx_test` | 25 通过 / 0 失败 / 1 跳过 | SKIP 是既有 `[2b]`（win 无显示不可复现） |
+| `run_a64_gates.sh`（8 级） | **8 通过 / 0 失败 / 0 跳过** | a64_mem 41 / a64_arch 22 / a64_prologue 5 / gfx 25（+1 SKIP）/ ucore_parity 10 / a64_str2int 48 / toml_serial 64 / a64_f64 44 |
+
+> 备注：`gate_all` 在 2026-12-14T22:48Z 的整轮运行里出现过 5 条 `elf_diff` 失败
+> 与 8 条 qlmc_test 的 `write_text() failed`；清掉 /tmp 里 agent 遗留的 4G 中间产物
+> 后按同一命令复跑，`elf_diff` 263/263 全过、`qlmc_test` 只剩 8 条 wine 噪声 ——
+> 归类为环境噪声（/tmp 空间 + wine 并发），不是源码回归。

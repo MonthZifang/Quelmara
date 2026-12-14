@@ -93,3 +93,16 @@ python3 tools/win_ab_compare.py    --base /root/Quelmara/wt-mx/build/qlmc.exe --
    口径；v5.57 的集成证据是七级 A64 门禁 + 分项套件 + 两组基准。
    `qlmc_test` 的 5 条版本差与 wine `XDG_RUNTIME_DIR` 噪声已知红仍在，
    **不是本轮引入**，逐条归类见 `GATE-BASELINE.md`。
+
+## 三、最终门禁（HEAD，编译器 md5 `7ab13158…`）
+
+| 门禁 | 结果 |
+|---|---|
+| `check_docs` / `check_static_words` / `check_bad` | 全 PASS（107 条负向用例、41 条两侧同文） |
+| `check_cases --strict --max-gap 108` | PASS（108/108，无新增缺口） |
+| 自举不动点 | PASS（新 qlmc 编自己两次逐字节相同） |
+| `elf_diff` | 259 通过 / 4 跳过 / 0 已知红 / 0 失败（263/263） |
+| `qlmc_test` | 657 通过 / 8 失败（8 条全是 wine 无显示 stderr 噪声，非回归） |
+| `tests/gfx_test.py` | 25 通过 / 0 失败 / 1 跳过（SKIP = win 无显示不可复现） |
+| `tools/dev/run_a64_gates.sh`（8 级） | 8 通过 / 0 失败 / 0 跳过 |
+| 复跑 | `python3 tools/dev/gate_all.py --compiler build/qlmc.exe` |
