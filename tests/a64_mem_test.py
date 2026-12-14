@@ -12,6 +12,9 @@
 要求 **stdout 逐字节相同 + 退出码相同**。这是"两个后端语义一致"的唯一
 有说服力的判据：只证明"能编出 AArch64 ELF"很容易，能跑出同样的字节才是对。
 
+stdout 之外**stderr 也比对**：`assert` 失败（`RT_CAT`+`RT_DIE`）与
+`eprint`（`RT_EPRINT`）的输出全在 fd 2，只比 stdout 会把这两条例程漏掉。
+
 覆盖的例程（A64-BLOCK3-REPORT.md §2 的接线清单）：
 
 | 夹具 | 压到的 RT |
@@ -22,6 +25,8 @@
 | `tests/a64_memmove.qma` | `RT_MEMMOVE`（x86 是**无条件反向**，A64 必须同形） |
 | `tests/a64_memcmp.qma`  | `RT_MEMCMP` |
 | `tests/a64_pbool.qma`   | `RT_PBOOL`（`print(bool)`） |
+| `tests/a64_assert.qma`  | `RT_CAT` + `RT_DIE`（stderr + rc=1） |
+| `tests/a64_eprint.qma`  | `RT_EPRINT`（stderr + stdout 混合） |
 
 ## 负控（`--gates`，默认开）
 
@@ -59,6 +64,8 @@ FIXTURES = [
     ("memmove", "tests/a64_memmove.qma"),
     ("memcmp", "tests/a64_memcmp.qma"),
     ("pbool", "tests/a64_pbool.qma"),
+    ("assert", "tests/a64_assert.qma"),
+    ("eprint", "tests/a64_eprint.qma"),
 ]
 
 # 负控：spawn 在 A64 上没有线程运行库（块 8），必须编译期拒绝。
@@ -215,12 +222,17 @@ def main():
         pe = run(tool_cmd(elf_out))
         pq = run([qemu, a64_out])
         same_out = pe.stdout == pq.stdout
+        same_err = pe.stderr == pq.stderr
         same_rc = pe.returncode == pq.returncode
         detail = (f"x86 rc={pe.returncode} {len(pe.stdout)}B / "
                   f"qemu rc={pq.returncode} {len(pq.stdout)}B")
         if not same_out:
             detail += f"\n       x86={pe.stdout!r}\n       a64={pq.stdout!r}"
         led.record(f"{tag}: stdout 逐字节", same_out, detail)
+        edetail = (f"x86 {len(pe.stderr)}B / qemu {len(pq.stderr)}B")
+        if not same_err:
+            edetail += f"\n       x86={pe.stderr!r}\n       a64={pq.stderr!r}"
+        led.record(f"{tag}: stderr 逐字节", same_err, edetail)
         led.record(f"{tag}: 退出码一致", same_rc, detail)
 
     if not args.no_gates:

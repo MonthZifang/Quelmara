@@ -6,8 +6,9 @@
 > `print(bool)` 接上 `RT_PBOOL`。接线过程中按**指令级证据**修掉 3 类真 bug
 > （`stp/ldp` 被当成 pre/post-index、`memmove` 方向语义与 x86 不一致、
 > `rt_pos` 被末尾发射的 x86 例程覆盖回死字节），并补上 `OP_ZERON` 发射。
-> 6 个最小夹具 × {`--target elf`, `--target arm64`+qemu} **stdout 逐字节 + rc
-> 相同（25/25 PASS）**；更大范围 41 个 selfhost 夹具扫描 **22 same / 0 diff /
+> 8 个最小夹具 × {`--target elf`, `--target arm64`+qemu} **stdout/stderr
+> 逐字节 + rc 相同（41/41 PASS）**；更大范围 41 个 selfhost 夹具扫描
+> **22 same / 0 diff /
 > 19 显式编译期拒绝**；x86 A/B **28/28 same**；冷编不动点与注释扰动门禁通过。
 
 - 工作树：`/root/Quelmara/wt-a64b3`（分支 `a64b3`，基线 `c2810c2`）
@@ -95,16 +96,18 @@ $ python3 tests/a64_mem_test.py --qlmc /tmp/b3/qlmc_new2
 PASS=25 FAIL=0 SKIP=0
 ```
 
-| 夹具 | x86-64 stdout | stdout 字节 | A64 产物 |
-|---|---|---|---|
-| `a64_strcat` | `abcd 4 abcdef 6 0` + 空行 | 19 B | 6044 B |
-| `a64_strcmp` | 12 行 `true/false` | 64 B | 6658 B |
-| `a64_zero` | `0×9 9` | 20 B | 6614 B |
-| `a64_memmove` | 31 行（见 §3.2） | 91 B | 6618 B |
-| `a64_memcmp` | `-1 1 0 0 0 247` | 15 B | 6426 B |
-| `a64_pbool` | 12 行 `true/false` | 65 B | 5978 B |
+| 夹具 | x86-64 stdout | stdout | stderr | rc | A64 产物 |
+|---|---|---|---|---|---|
+| `a64_strcat` | `abcd 4 abcdef 6 0` + 空行 | 19 B | 空 | 0 | 6044 B |
+| `a64_strcmp` | 12 行 `true/false` | 64 B | 空 | 0 | 6658 B |
+| `a64_zero` | `0×9 9` | 20 B | 空 | 0 | 6614 B |
+| `a64_memmove` | 31 行（见 §3.2） | 91 B | 空 | 0 | 6618 B |
+| `a64_memcmp` | `-1 1 0 0 0 247` | 15 B | 空 | 0 | 6426 B |
+| `a64_pbool` | 12 行 `true/false` | 65 B | 空 | 0 | 5978 B |
+| `a64_assert` | `1` | 2 B | `assert failed: boom` + 换行 | **1** | 5940 B |
+| `a64_eprint` | `7` | 2 B | `warn` + `second` 各带换行 | 0 | 5678 B |
 
-每个夹具的每项都跑了两条判据：`stdout` 逐字节相同 + `rc` 相同；
+每个夹具的每项都跑三条判据：`stdout` 逐字节 + `stderr` 逐字节 + `rc` 相同；
 另加容器判据（`e_machine=183`、`e_entry=0x400078`）。负控：`spawn` 程序
 `--target arm64` 必须 rc=2、stderr 含 `尚未实现运行库例程 RT_`、且**不产出
 文件**（实测 `RT_32`，产物不存在）。
@@ -330,7 +333,7 @@ cd /root/Quelmara/wt-a64b3
 /tmp/sub_c.exe build bootstrap/qlmc/qlmc.qma --target elf -o /tmp/b3/qlmc_new2
 chmod +x /tmp/b3/qlmc_new2
 
-# 主判据（25 项：6 夹具 × 编译/容器/stdout/rc + 负控）
+# 主判据（41 项：8 夹具 × 编译/容器/stdout/stderr/rc + 负控）
 python3 tests/a64_mem_test.py --qlmc /tmp/b3/qlmc_new2
 
 # 既有 A64 门禁

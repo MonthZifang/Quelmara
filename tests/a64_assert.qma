@@ -1,0 +1,14 @@
+// a64_assert.qma —— A64 块 3：断言失败（RT_CAT + RT_DIE）最小夹具
+//
+// `assert(cond, msg)` 的 lowering 是：
+//   "assert failed: " + msg  -> RT_CAT（拼出完整消息）
+//   RT_DIE                   -> write(2, msg, len) + 换行 + exit_group(1)
+// 所以这一条同时压到 CAT 与 DIE，并且**必须比对 stderr 与退出码**。
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）的 stdout、stderr、
+// rc 三者逐字节相同。
+fn main() {
+    print(1)
+    assert(1 == 2, "boom")
+    print(2)
+}
