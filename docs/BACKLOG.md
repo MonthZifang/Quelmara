@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=270 prereq=134 done=103
+direct=270 prereq=134 done=104
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -26,9 +26,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 83 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 10 | 6 | 14 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 10 | 6 | 15 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **270** | **134** | **103** |
+| **合计** | | **404** | **270** | **134** | **104** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -183,7 +183,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B005 | B-diff | `tests/dbg2.qma`（10 行） | `python3 tools/dev/diff_sweep.py tests/dbg2.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致，已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B006 | B-diff | `tests/divmod.qma`（14 行） | `python3 tools/dev/diff_sweep.py tests/divmod.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1246（引用） 等 4 处；四格 stdout+rc 全一致（498 字节），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B007 | B-diff | `tests/extern_decl.qma`（11 行） | `python3 tools/dev/diff_sweep.py tests/extern_decl.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L313（sh）；平台标记：@ffi/extern | PRE-B | S | ⬜ |
-| B008 | B-diff | `tests/kv_fixture.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/kv_fixture.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B008 | B-diff | `tests/kv_fixture.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/kv_fixture.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用；四格实测：PE rc1/rc1（夹具需要 `<db路径> <模式>` 两个 argv，运行器不传参 → 两侧都走 assert 用法分支），ELF 两侧都编不出（`std/kv` 走 `CreateFileA` @ffi，ELF 后端无外部符号）；横向 - | — | S | ❌ 无有效差分：夹具是多进程、带 argv 的 `std/kv` 场景，diff_sweep/qlmc_test 都不传参；ELF 侧 @ffi 结构两侧都 SKIP；留待带 argv 的专用门禁，本批不硬注册 |
 | B009 | B-diff | `tests/log_streams.qma`（15 行） | `python3 tools/dev/diff_sweep.py tests/log_streams.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L967（stage-0 build）；diff_sweep/qlmc_test 的 stdout 判据加带日期 ISO 时间戳归一化（只抹时间戳，数字不抹），四格 stdout+rc 全一致，已进 CASES（286bfa3） | — | S | ✅ 286bfa3 |
 | B010 | B-diff | `tests/map_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/map_bounds.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L233（sh） 等 2 处；四格 stdout+rc 全一致（缺键 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B011 | B-diff | `tests/net_connect_linux.qma`（13 行） | `python3 tools/dev/diff_sweep.py tests/net_connect_linux.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_native_tests.sh:L367（sh）；平台标记：网络/socket | PRE-B | S | ⬜ |
@@ -504,7 +504,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ❌ 不可执行：依赖 PRE-D（vreg 编号控制器）尚未实现；缺陷只在改变编译器内部 vreg 分配顺序时触发，无独立最小复现；本轮不动编译器核心且不冷编，无法验证或收口 |
 | D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（✅ 已修 v5.13：空块补 S_NOP，IR 变 `CALL imm=0`；夹具 s104 进 CASES；IR 断言计数修正 191fab6）；✅ c43fdd3 | — | M | ✅ |
 
-## 7. E-gate（16 项：10 直接 + 6 前置；已完成 14、不可执行 2、剩 0）
+## 7. E-gate（16 项：10 直接 + 6 前置；已完成 15、不可执行 1、剩 0）
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -517,7 +517,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E07 | E-gate | `tools/dev/check_status_doc.py` | `python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py` | tools/dev/check_status_doc.py；`--self-test`；✅ 574f425 | — | S | ✅ |
 | E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py` | tools/dev/check_type_annot.py；`--self-test`（真编坏样本）；✅ 5c9e9ee | — | S | ✅ |
 | E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 qlmc 产物 / wine） | tools/dev/qlmc_coverage.py；**bl6 实测 PASS**：`qlmc 覆盖 std/: 72 / 72`（`BASELINE=72`，排除 2 个平台专用模块 `std/net/reactor_linux.qma`、`std/park_linux.qma`），耗时 7m5s，退出码 0；用 v5.35 编译器产物（`fdd9119`，md5 `cf6ed5e5…`）跑，`build/_qlmc_cov.exe` 由门禁自己用 stage-0 现编（不是复用陈旧二进制）；CI 同一命令两步都跑 | — | M | ✅ fdd9119 |
-| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 stage-2 产物 / wine） | tests/parallel_j4_gate.py；**bl6 实测不可判定**：默认夹具 `examples/sse_demo.qma` 把非 `pub` 的 `on_sub` 当回调传给 std，**stage-0 rc=0，qlmc 血统的 stage2 rc=2**（`sse.qma: 引用了非 pub 声明（1 处）：'on_sub' <- sse_demo.qma`），连 `-j1` 参考产物都出不来（`--stage2 /root/Quelmara/wt-a64p/build/bootstrap/stage2.exe --runs 60 --target win` 首步即 rc=2）；仓里现有 stage2 产物都比该 pub 检查旧/新不一，重建 stage2 要整轮 bootstrap | — | M | ❌ 判据当前不成立：夹具 `sse_demo` 在 qlmc 血统编译器上编不过（stage-0 能编 → 又是能力分叉），`-j4` 确定性无从测；先对齐 `on_sub` 的 pub 口径或改夹具，本项不硬做 |
+| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 stage-2 产物 / wine） | tests/parallel_j4_gate.py；**bl6 当时不可判定**：默认夹具 `examples/sse_demo.qma` 的 `on_sub` 被 qlmc 血统 stage2 判非 pub（rc=2）；该误报已由 v5.40（**0dc468d**）修好。bl9 用 v5.49 血统 stage-2（源 HEAD=e861096，`wt-sle/build/bootstrap/stage2.exe`）实测 `--runs 60 --target win`：**60/60 PASS**（参考 md5 `5495df40…`，无崩溃、无产物分叉） | — | M | ✅ 0dc468d |
 | E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；真仓库基线全绿（数字见 06-status/CI）；✅ 005ce5c | PRE-C | M | ✅ |
 | E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py --self-test && python3 tests/lexdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/lexdiff.py；`--self-test`（7 条伪造 token 差异：同 KIND 异文 / 行号 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ adcf3e3 | PRE-C | M | ✅ |
 | E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py --self-test && python3 tests/parsediff.py`（只需 stage-0，无需 qlmc/wine） | tests/parsediff.py；`--self-test`（8 条伪造声明差异：字段重排 / 声明换序 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ 1522c3c | PRE-C | M | ✅ |
