@@ -348,7 +348,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B170 | B-diff | `tests/t71_rsa.qma`（38 行） | `python3 tools/dev/diff_sweep.py tests/t71_rsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1847（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B171 | B-diff | `tests/t72_rsa2048.qma`（12 行） | `python3 tools/dev/diff_sweep.py tests/t72_rsa2048.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1848（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B172 | B-diff | `tests/t73_ghash.qma`（32 行） | `python3 tools/dev/diff_sweep.py tests/t73_ghash.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1849（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B173 | B-diff | `tests/t74_set_deque.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t74_set_deque.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1850（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B173 | B-diff | `tests/t74_set_deque.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t74_set_deque.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1850（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（ok t74_set_deque），已进 CASES（a04cd04）；elf_diff 逐字节一致（17 字节 rc=0） | — | S | ✅ a04cd04 |
 | B174 | B-diff | `tests/t76_codec.qma`（79 行） | `python3 tools/dev/diff_sweep.py tests/t76_codec.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1852（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B175 | B-diff | `tests/t77_cli.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t77_cli.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1748（stage-0 build） | — | S | ⬜ |
 | B176 | B-diff | `tests/t78_lru.qma`（94 行） | `python3 tools/dev/diff_sweep.py tests/t78_lru.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1853（case_selfcheck，仅 stage-0） | — | S | ⬜ |
