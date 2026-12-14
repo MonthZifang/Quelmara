@@ -25,6 +25,9 @@
 //   槽 55 x11_iobuf           请求/回读共用缓冲（惰性分配）
 //   槽 56 x11_errn           最近一次失败码（诊断用）
 //   槽 69 x11_idmask          server 分配的 resource-id-mask
+//   槽 70 x11_wm_protocols    InternAtom("WM_PROTOCOLS") 的原子 id
+//   槽 71 x11_wm_delete       InternAtom("WM_DELETE_WINDOW") 的原子 id
+//   槽 72 x11_close_req       关闭标志（1 = 已收到 WM_DELETE_WINDOW）
 //
 // 窗口的**客户区尺寸**由 `std/gfx` 的控制块持有（它是权威值），本模块在
 // `gfx_x11_open` 里回读一次服务端尺寸做校验 —— 不一致就返回错误而不是
@@ -48,6 +51,9 @@ const X11_SW_VISUAL = 52
 const X11_SW_IDBASE = 53      // v5.56：server 的 resource-id-base
 const X11_SW_REQ = 54
 const X11_SW_IDMASK = 69      // v5.56：server 的 resource-id-mask
+const X11_SW_WM_PROTOCOLS = 70  // v5.57：InternAtom("WM_PROTOCOLS")
+const X11_SW_WM_DELETE = 71     // v5.57：InternAtom("WM_DELETE_WINDOW")
+const X11_SW_CLOSE_REQ = 72     // v5.57：关闭标志（0/1）
 
 // ---- 协议参数 ----
 const CW_GLASS = 1              // WindowClass: InputOutput
@@ -345,6 +351,7 @@ fn _read_reply(fd: int, buf: int) -> int {
 /// 这个回调只拿得到 w/h/title（`std/gfx` 的注入形状），窗口句柄在注入成功后
 /// 由 `gfx_elf_open` 自己建 —— 见文件末尾的 `gfx_elf_open`。
 /// 形参 `title` 是 `str` 的**数据指针**（见 `gfx_str_len_at`）。
+/// 建窗 + Map 之后**无条件**做 ICCCM 关闭协商（见 `_setup_close_negotiation`）。
 fn _bk_open(w: int, h: int, title: int) -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     if fd == 0 {
@@ -461,7 +468,90 @@ fn _bk_open(w: int, h: int, title: int) -> int {
             return s7
         }
     }
+    // ---- 6. 关闭协商（ICCCM WM_PROTOCOLS / WM_DELETE_WINDOW，v5.57）----
+    // 与标题无关、无条件执行：空标题的窗口同样要有"关闭"语义。
+    // 判据见 `tests/gfx/x11_close.py`（独立 Python 客户端从 server 读回
+    // WM_PROTOCOLS 属性再发 ClientMessage）。
+    let s6c = _setup_close_negotiation(wid, p)
+    if s6c < 0 {
+        return s6c
+    }
     _x11_set_err(0)
+    return 0
+}
+
+/// 建窗后的 ICCCM 关闭协商（v5.57）：
+///
+///   InternAtom("WM_PROTOCOLS")     → atom_wp（属性名）
+///   InternAtom("WM_DELETE_WINDOW") → atom_wd（协议名）
+///   ChangeProperty(wid, atom_wp, type=ATOM(4), format=32, nitems=1,
+///                  data = atom_wd)
+///
+/// 之后窗口管理器（或任何客户端）发
+/// `ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`
+/// 就表示"用户要关这个窗口"；`_bk_pump` 用同一对 atom id 识别它并返回 1。
+///
+/// 两个 atom id 存进 `static_word` 槽 70/71（`_bk_pump` 跨调用要用），
+/// 关闭标志槽 72 清 0。返回 0 或负错误码；server 回 Error / 空 atom 都
+/// 显式失败（不假装协商成功）。
+fn _setup_close_negotiation(wid: int, p: int) -> int {
+    let fd = mem_load64(static_word(X11_SW_FD), 0)
+    if fd == 0 {
+        return X11_ERR_CONNECT
+    }
+    let rbuf = mem_alloc(64)
+    // InternAtom("WM_PROTOCOLS")：Reply 必须读走，否则它会把下一次
+    // GetGeometry 的 Reply 顶掉（与 WM_NAME 的同一条纪律）。
+    let name_wp = X11_WM_PROTOCOLS
+    let len_wp = len(name_wp)
+    let n8 = x11_enc_intern_atom(p, str_ptr(name_wp), len_wp)
+    let s8 = _send(n8)
+    if s8 < 0 {
+        mem_free(rbuf, 64)
+        return s8
+    }
+    let r8 = _read_reply(fd, rbuf)
+    if r8 < 0 {
+        mem_free(rbuf, 64)
+        _x11_set_err(r8)
+        return r8
+    }
+    let atom_wp = x11_rep_atom(rbuf)
+    // InternAtom("WM_DELETE_WINDOW")
+    let name_wd = X11_WM_DELETE_WINDOW
+    let len_wd = len(name_wd)
+    let n9 = x11_enc_intern_atom(p, str_ptr(name_wd), len_wd)
+    let s9 = _send(n9)
+    if s9 < 0 {
+        mem_free(rbuf, 64)
+        return s9
+    }
+    let r9 = _read_reply(fd, rbuf)
+    if r9 < 0 {
+        mem_free(rbuf, 64)
+        _x11_set_err(r9)
+        return r9
+    }
+    let atom_wd = x11_rep_atom(rbuf)
+    mem_free(rbuf, 64)
+    if atom_wp == 0 || atom_wd == 0 {
+        _x11_set_err(X11_ERR_PROTOCOL)
+        return X11_ERR_PROTOCOL
+    }
+    // ChangeProperty 的数据区：format=32 时是 1 个 CARD32，逐字节小端写
+    // （`x11_w32`，架构无关）。nitems=1 → nbytes=4 → 请求 28 字节。
+    let adata = mem_alloc(8)
+    mem_zero(adata, 8)
+    x11_w32(adata, 0, atom_wd)
+    let n10 = x11_enc_change_property(p, wid, atom_wp, X11_ATOM_ATOM, 32, 1, adata)
+    let s10 = _send(n10)
+    mem_free(adata, 8)
+    if s10 < 0 {
+        return s10
+    }
+    mem_store64(static_word(X11_SW_WM_PROTOCOLS), 0, atom_wp)
+    mem_store64(static_word(X11_SW_WM_DELETE), 0, atom_wd)
+    mem_store64(static_word(X11_SW_CLOSE_REQ), 0, 0)
     return 0
 }
 
@@ -593,13 +683,25 @@ fn _drain_to_geometry(drawable: int) -> int {
 
 /// pump(win)：非阻塞地抽干 socket 里排队的事件。
 ///
-/// 返回 1 = 收到 DestroyNotify（窗口没了），0 = 继续，负 = 连接错误。
-/// **不阻塞**：调用前先用 `poll` 探一下有没有数据。
+/// 返回 1 = 收到关闭请求（DestroyNotify，或 ICCCM 的
+/// `ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`），
+/// 0 = 继续，负 = 连接错误。**不阻塞**：调用前先用 `poll` 探一下有没有数据。
+///
+/// 收到关闭请求后**关闭标志**（槽 72）置位，后续调用直接返回 1（幂等），
+/// 直到下一次建窗（`_setup_close_negotiation` 清 0）。Expose / MapNotify /
+/// PropertyNotify 等其它事件仍然只是"读走丢弃"，不改变返回值 —— 与 v5.56
+/// 的行为一致。
 fn _bk_pump(win: int) -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     if fd == 0 {
         return X11_ERR_CONNECT
     }
+    // 关闭标志已经置位：不依赖 socket 里是否还有事件。
+    if mem_load64(static_word(X11_SW_CLOSE_REQ), 0) == 1 {
+        return 1
+    }
+    let wm_protocols = mem_load64(static_word(X11_SW_WM_PROTOCOLS), 0)
+    let wm_delete = mem_load64(static_word(X11_SW_WM_DELETE), 0)
     let ev = mem_alloc(64)
     let mut rv = 0
     let mut guard = 0
@@ -624,8 +726,17 @@ fn _bk_pump(win: int) -> int {
                 if x11_rd8(ev, 0) == 0 {
                     _x11_set_err(X11_ERR_PROTOCOL)
                 } else if code == X11_DESTROY_NOTIFY {
+                    mem_store64(static_word(X11_SW_CLOSE_REQ), 0, 1)
                     rv = 1
                     busy = 0
+                } else if code == X11_CLIENT_MESSAGE {
+                    // ICCCM 关闭请求：message_type=WM_PROTOCOLS 且
+                    // data[0]=WM_DELETE_WINDOW → 置关闭标志并返回 1。
+                    if x11_ev_is_wm_delete(ev, wm_protocols, wm_delete) == 1 {
+                        mem_store64(static_word(X11_SW_CLOSE_REQ), 0, 1)
+                        rv = 1
+                        busy = 0
+                    }
                 }
             }
         }
@@ -774,6 +885,12 @@ pub fn gfx_elf_bk_close(win: int) -> int {
 /// `InternAtom(WM_NAME/STRING) + ChangeProperty`，X server 上可以直接用
 /// `GetProperty(WM_NAME)` 读回（判据见 `tests/gfx/x11_wmname.py`）；
 /// 空标题跳过（窗口没有 WM_NAME）。
+///
+/// 建窗后**无条件**做 ICCCM 关闭协商（`InternAtom(WM_PROTOCOLS /
+/// WM_DELETE_WINDOW)` + `ChangeProperty(WM_PROTOCOLS, ATOM[], format=32)`）：
+/// 任何客户端向窗口发
+/// `ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`
+/// 都会让 `gfx_pump` 返回 1（判据见 `tests/gfx/x11_close.py`）。
 ///
 /// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
 /// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →
@@ -1012,6 +1129,11 @@ fn _elf_environ(cap: int) -> str {
 /// 诊断用：当前窗口 id（0 = 还没建）。
 pub fn gfx_elf_wid() -> int {
     return mem_load64(static_word(X11_SW_WID), 0)
+}
+
+/// 诊断用：关闭标志（1 = 已收到 WM_DELETE_WINDOW 或 DestroyNotify）。
+pub fn gfx_elf_close_requested() -> int {
+    return mem_load64(static_word(X11_SW_CLOSE_REQ), 0)
 }
 
 /// 诊断用：当前连接 fd。

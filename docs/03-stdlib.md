@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**821 个公开函数**（另有 605 个内部函数）
+78 个模块，**824 个公开函数**（另有 606 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -27,7 +27,7 @@
 | `std/fs` | 文件读写（open/read/write/seek/size/sync/close/rename；Windows PE，@ffi 直调 kernel32） | 11 / 20 |
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
-| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 40 |
+| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 26 / 42 |
 | `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 25 / 63 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
@@ -87,7 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
-| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 59 / 59 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 61 / 61 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -578,6 +578,11 @@ fn gfx_elf_bk_close(win: int) -> int
 /// `InternAtom(WM_NAME/STRING) + ChangeProperty`，X server 上可以直接用
 /// `GetProperty(WM_NAME)` 读回（判据见 `tests/gfx/x11_wmname.py`）；
 /// 空标题跳过（窗口没有 WM_NAME）。
+/// 建窗后**无条件**做 ICCCM 关闭协商（`InternAtom(WM_PROTOCOLS /
+/// WM_DELETE_WINDOW)` + `ChangeProperty(WM_PROTOCOLS, ATOM[], format=32)`）：
+/// 任何客户端向窗口发
+/// `ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`
+/// 都会让 `gfx_pump` 返回 1（判据见 `tests/gfx/x11_close.py`）。
 /// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
 /// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →
 /// `-3`；请求超过 server 的 max-request-length → `-4`。
@@ -605,6 +610,8 @@ fn x11_hex(p: int, n: int) -> str
 fn gfx_elf_env(name: str) -> str
 /// 诊断用：当前窗口 id（0 = 还没建）。
 fn gfx_elf_wid() -> int
+/// 诊断用：关闭标志（1 = 已收到 WM_DELETE_WINDOW 或 DestroyNotify）。
+fn gfx_elf_close_requested() -> int
 /// 诊断用：当前连接 fd。
 fn gfx_elf_fd() -> int
 /// 诊断：单独发一条 CreateWindow（定位 server 报的 Error 是哪一条请求）。
@@ -2828,10 +2835,25 @@ fn x11_rep_image_bytes(p: int) -> int
 fn x11_rep_image_visual(p: int) -> int
 /// 事件码（首字节）。
 fn x11_ev_code(p: int) -> int
-/// ClientMessage 的 message_type（`p + 4`）。
+/// ClientMessage 的 message_type（`p + 8`）。
+/// 布局（X11 1.0 §11.1，`ClientMessage`）：
+///   +0 type(1)=33  +1 format(1)  +2 sequence(2)  +4 window(4)
+///   +8 message_type(4)  +12 data[5]×4
+/// **v5.57 修正**：此前读 `p + 4`（那是 window），真接上关闭判据时
+/// `message_type == WM_PROTOCOLS` 会永远不成立。该函数此前没有调用点，
+/// 所以这个偏移错误一直没有暴露（见 GFX-WMDELETE-REPORT.md §2）。
 fn x11_ev_client_type(p: int) -> int
 /// ClientMessage 的第一个 32 位数据（`p + 12`）。
 fn x11_ev_client_data0(p: int) -> int
+/// 事件是否是 ClientMessage（event code 33）。1 = 是，0 = 不是。
+fn x11_ev_is_client_message(p: int) -> int
+/// 事件是否是 ICCCM 的 `WM_DELETE_WINDOW` 关闭请求。
+/// 判据（三条都要成立）：event code = 33（ClientMessage）、
+/// `message_type == wm_protocols`、`data[0] == wm_delete`。
+/// 是 → 1；不是（含对方还没协商 WM_PROTOCOLS、atom 为 0）→ 0。
+/// 两个 atom id 都是**运行期值**（server 分配），由 `std/gfx_elf` 建窗时
+/// InternAtom 后存在 static_word 槽里传进来 —— 本函数保持纯函数、架构无关。
+fn x11_ev_is_wm_delete(p: int, wm_protocols: int, wm_delete: int) -> int
 /// `read(fd, buf, n)`（跨架构；见上面的编号表）。
 fn x11_sys_read(fd: int, buf: int, n: int) -> int
 /// `write(fd, buf, n)`。

@@ -39,6 +39,14 @@
       用 `GetProperty(WM_NAME)` 从 X server 把标题**读回来**，要求与传入的
       title 逐字节相同；另测空标题时窗口**没有** WM_NAME（跳过生效）。
       缺 Xvfb / qemu-aarch64 时记 SKIP 并写原因。
+  [8b] 关闭语义 WM_DELETE_WINDOW（v5.57）：`tests/gfx/gfx_close.qma` 在 elf 与
+      arm64 上各开一次窗，**独立纯 Python X11 客户端**（`tests/gfx/x11_close.py`）
+      先从 X server 用 `GetProperty(WM_PROTOCOLS)` 读回属性（必须是 ATOM[]、
+      format=32、且含 WM_DELETE_WINDOW），再发
+      `ClientMessage(WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`；夹具的
+      `gfx_pump` 必须返回 1（stdout `pump_close=1` + `close_requested=1`）、
+      进程 rc=0，且 elf 与 arm64 的 stdout **逐字节相同**；另测"空标题也
+      照样协商关闭"。缺 Xvfb / qemu-aarch64 时记 SKIP 并写原因。
 
 编译器默认 `build/qlmc.exe`（wine）；可用环境变量 `GFX_QLMC` 指向任意
 qlmc（ELF 直接执行、PE 走 wine），便于在 Linux 上用原生编译器复跑。
@@ -124,6 +132,7 @@ COMPILE_MATRIX = [
     ("tests/gfx/gfx_prims.qma", ["elf"]),
     ("tests/gfx/gfx_prims_win.qma", ["win"]),
     ("tests/gfx/gfx_bigwin.qma", ["elf"]),
+    ("tests/gfx/gfx_close.qma", ["elf", "arm64"]),
 ]
 
 
@@ -616,6 +625,153 @@ def crit_title(tmp):
 
 
 # ---------------------------------------------------------------------------
+# [8b] 关闭语义 WM_DELETE_WINDOW（elf + arm64，独立客户端发 ClientMessage）
+# ---------------------------------------------------------------------------
+CLOSE_PROBE = os.path.join(FIX, "x11_close.py")
+
+
+def _close_probe(disp):
+    """跑独立 Python X11 客户端；返回 (rc, stdout)。"""
+    cmd = [sys.executable, CLOSE_PROBE, "--display", disp]
+    print("    $ " + " ".join(cmd[1:]))
+    rc, out, err = run(cmd, timeout=45)
+    print("    " + (out or "").strip().replace("\n", "\n    "))
+    if err.strip():
+        print("    stderr: " + err.strip().replace("\n", "\n    "))
+    return rc, out
+
+
+def _close_evidence(pout):
+    """从探针输出里摘关键行（属性读回 / 事件投递 / 窗口消失）。"""
+    keys = ("window=", "sent=", "window_gone=")
+    return "；".join(ln for ln in pout.splitlines() if ln.startswith(keys))
+
+
+def _close_events_ok(evidence):
+    """探针输出必须同时出现：属性含 WM_DELETE_WINDOW、已发送、窗口已消失。"""
+    for field in ("contains_wm_delete=True", "sent=1", "window_gone=1"):
+        if field not in evidence:
+            return False
+    return True
+
+
+def _close_end(cmd, disp, empty_title):
+    """跑一个端：起关闭夹具 → 独立客户端发 ClientMessage → 等夹具退出。
+
+    返回 `(ok, detail, evidence, fixture_stdout)`。
+    """
+    env2 = dict(ENV, DISPLAY=disp)
+    if empty_title:
+        env2["GFX_CLOSE_EMPTY"] = "1"
+    print("    $ DISPLAY=%s %s" % (disp, " ".join(cmd)))
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env2)
+    try:
+        time.sleep(0.4)
+        if proc.poll() is not None:
+            o, e = proc.communicate(timeout=5)
+            return (False, "夹具提前退出 rc=%d stderr=%r"
+                    % (proc.returncode, (e or "").strip()), "", o or "")
+        rc_p, pout = _close_probe(disp)
+        ev = _close_evidence(pout)
+        try:
+            out, err = proc.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            return (False, "探针 rc=%d；夹具 90s 未退出" % rc_p, ev, out or "")
+        print("    " + (out or "").strip().replace("\n", "\n    "))
+        if err.strip():
+            print("    stderr: " + err.strip().replace("\n", "\n    "))
+        ok = (rc_p == 0 and proc.returncode == 0
+              and "pump_close=1" in out
+              and "close_requested=1" in out
+              and "close=0" in out)
+        return (ok, "夹具 rc=%d 探针 rc=%d"
+                % (proc.returncode, rc_p), ev, out)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+
+
+def crit_close(tmp):
+    """[8b] 关闭语义：WM_PROTOCOLS 协商 + ClientMessage 投递 + pump 返回 1。
+
+    **X server 是裁判**：独立纯 Python 客户端（`tests/gfx/x11_close.py`，
+    不 import qlmc/std）从 server 读回 `WM_PROTOCOLS` 属性（必须是 ATOM[]、
+    format=32、含 `WM_DELETE_WINDOW`），再按 ICCCM 发
+    `ClientMessage(WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`；qlmc 夹具的
+    stdout（`pump_close=1`、`close_requested=1`）证明 `gfx_pump` 真的返回
+    了 1。elf 与 arm64 的 stdout 逐字节相同 = 两端关闭语义一致；空标题端
+    再跑一次，证明关闭协商不依赖 WM_NAME 分支。缺 Xvfb / qemu-aarch64 /
+    探针脚本时 SKIP 并写原因。
+    """
+    name = ("[8b] 关闭语义 WM_DELETE_WINDOW"
+            "（elf + arm64，独立客户端发 ClientMessage）")
+    if not have("Xvfb"):
+        record(name, "SKIP", "缺 Xvfb（apt-get install -y xvfb 后复跑）")
+        return
+    if not have("qemu-aarch64"):
+        record(name, "SKIP", "缺 qemu-aarch64（arm64 端必须实跑，不能只测 elf）")
+        return
+    if not os.path.exists(CLOSE_PROBE):
+        record(name, "SKIP", "缺 tests/gfx/x11_close.py")
+        return
+    exe_x = os.path.join(tmp, "close_elf")
+    exe_a = os.path.join(tmp, "close_a64")
+    rc_x, txt_x = build("tests/gfx/gfx_close.qma", "elf", exe_x)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_close.qma "
+          f"--target elf -o {exe_x}")
+    print("    " + (txt_x or "").replace("\n", "\n    "))
+    rc_a, txt_a = build("tests/gfx/gfx_close.qma", "arm64", exe_a)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_close.qma "
+          f"--target arm64 -o {exe_a}")
+    print("    " + (txt_a or "").replace("\n", "\n    "))
+    if rc_x != 0 or rc_a != 0:
+        record(name, "FAIL", "编译失败 elf=%d arm64=%d" % (rc_x, rc_a))
+        return
+    os.chmod(exe_x, 0o755)
+    os.chmod(exe_a, 0o755)
+    proc, disp = start_xvfb()
+    if proc is None:
+        record(name, "SKIP", "缺 Xvfb（启动失败）")
+        return
+    try:
+        ok_x, det_x, ev_x, out_x = _close_end([exe_x], disp, False)
+        print("    [elf]   %s；%s" % (det_x, ev_x))
+        ok_a, det_a, ev_a, out_a = _close_end(
+            ["qemu-aarch64", exe_a], disp, False)
+        print("    [arm64] %s；%s" % (det_a, ev_a))
+        ok_e, det_e, ev_e, out_e = _close_end([exe_x], disp, True)
+        print("    [空标题] %s；%s" % (det_e, ev_e))
+        same = (out_x == out_a)
+        same_e = (out_e == out_x)
+        ev_ok = (_close_events_ok(ev_x) and _close_events_ok(ev_a)
+                 and _close_events_ok(ev_e))
+        if ok_x and ok_a and ok_e and same and same_e and ev_ok:
+            record(name, "PASS",
+                   "WM_PROTOCOLS 属性读回为 ATOM[] 且含 WM_DELETE_WINDOW；"
+                   "ClientMessage 投递后 elf/arm64 的 gfx_pump 均返回 1"
+                   "（pump_close=1、close_requested=1），两端 stdout 逐字节"
+                   "相同；空标题端同样成立")
+        else:
+            record(name, "FAIL",
+                   "elf(%s) arm64(%s) 空标题(%s) stdout同=%s 空标题同=%s "
+                   "事件=%s"
+                   % (det_x, det_a, det_e, same, same_e, ev_ok))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+# ---------------------------------------------------------------------------
 # [6] 绘图原语回归扩面（clear / fill_rect / line / circle）
 # ---------------------------------------------------------------------------
 PRIM_STEPS = ("clear", "fillrect", "line", "circle")
@@ -987,6 +1143,7 @@ def main():
         crit_prims(tmp)
         crit_present_chunks(tmp)
         crit_title(tmp)
+        crit_close(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
