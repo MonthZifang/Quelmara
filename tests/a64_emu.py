@@ -434,7 +434,13 @@ class A64:
                     return
                 self.out += data
             self.put(0, cnt if fd == 1 else 0)
-        elif num == 93:                        # exit
+        elif num == 93:                        # exit（只退当前线程）
+            self.exit_code = self.sext(self.get(0), 64)
+        elif num == 94:                        # exit_group（A64 运行库用；x86 是 231）
+            # A64-1 块 1 起，`_start` 用 exit_group 结束进程（与 x86 ELF 侧的
+            # `SYS_EXIT_GROUP` 同口径）。**93 与 94 都实现**：单线程下两者等价，
+            # 只实现一个会让门禁"只测了 94"或"只测了 93"，见
+            # docs/handoff/A64-EMIT-IR-DESIGN.md §6.7 / §9.6。
             self.exit_code = self.sext(self.get(0), 64)
         elif num == 222:                       # mmap（__alloc 用）：线性 bump，返回 x0
             size = (self.get(1) + 15) & ~15
