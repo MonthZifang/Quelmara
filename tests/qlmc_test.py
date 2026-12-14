@@ -1055,6 +1055,16 @@ CASES = [
     # ELF / PE 四份产物，无参 stdout 逐字节相同、rc=0；再逐阶段用 argv 跑，
     # 7/7 的 stdout+stderr+rc 全等。所以它是**真差分**（2 元组），不是 qlmc-only。
     ("a64_str2int", "tests/a64_str2int.qma"),
+    # ---- v5.57（M01）：容器做归约初值的 f64 拒绝的**正向对照** ----
+    # 同一批形状（定长数组元素 / vec 元素 / vec.get / struct 字段 /
+    # map.get / 形参容器）只要元素/字段是 int，两侧都必须继续编过且
+    # stdout+rc 逐字节相同 —— 负向夹具
+    # `parfor_f64_{vecelem,arrelem,field,get,mapget}` 锁**拒绝面**，
+    # 这条锁**不误伤面**（"拿不准不拒"的失败方向）。
+    ("parfor_int_container", "tests/selfhost/s117_parfor_container_init.qma"),
+    # v5.57（A64 块 8a）：原子加/CAS 夹具；stage-0 native 与 qlmc ELF
+    # 均 rc=0 且 stdout 逐字节相同（10/15/15/...）。
+    ("a64_atomic", "tests/a64_atomic.qma"),
 ]
 
 
@@ -1225,6 +1235,33 @@ NEGATIVE_BOTH_SIDES = [
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
     ("parfor_f64_body", "tests/bad/parfor_f64_body.qma", 1, 2,
      "line 20: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    # ---- v5.58（M01）：归约初值来自**容器**（S2-WIDEN §4.1 的最后一类残差）----
+    #
+    # 判据面 = 解析期已有的三张表：`let` 的**声明类型**（`p.letty`：显式标注 /
+    # `vec[T].new(...)` 的 parse 期类型码 / struct 字面量 / 形参）、vec 元素
+    # 类型表、struct 字段表 —— 见 qlmc 的 `_decl_ty`。形状：
+    #   ① `vec[f64]` 元素 —— `parfor_f64_vecelem`（修前 qlmc 编过、打印 1.5）；
+    #   ② 定长 `[2]f64` 元素 —— `parfor_f64_arrelem`（同前）；
+    #   ③ struct 的 f64 字段 —— `parfor_f64_field`（同前）；
+    #   ④ `vec[f64].get(i)` —— `parfor_f64_get`（`pop()` 同一个分支）；
+    #   ⑤ `map[K]f64.get(k)` —— `parfor_f64_mapget`。
+    # 行号仍取 `parfor` 区间行（stage-0 的 `s[5]`）；失败方向"拿不准不拒"
+    # 的仍放行清单见 `S2-M01-REPORT.md`。
+    ("parfor_f64_vecelem", "tests/bad/parfor_f64_vecelem.qma", 1, 2,
+     "line 22: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_arrelem", "tests/bad/parfor_f64_arrelem.qma", 1, 2,
+     "line 16: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_field", "tests/bad/parfor_f64_field.qma", 1, 2,
+     "line 21: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_get", "tests/bad/parfor_f64_get.qma", 1, 2,
+     "line 18: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_mapget", "tests/bad/parfor_f64_mapget.qma", 1, 2,
+     "line 17: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
 ]
 

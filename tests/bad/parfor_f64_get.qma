@@ -1,0 +1,22 @@
+// parfor_f64_get —— 归约初值取自 **vec[f64].get(i)** 必须编译期拒绝（v5.58，M01）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 与 `parfor_f64_vecelem` 同一条判据面：`get` 的元素类型照样来自 vec 的
+// parse 期类型码。修前 qlmc 编过、rc=0、打印 `1.5`（应为 `4951.5`）。
+// `pop()` 走同一个 `_decl_ty` 分支（临时夹具验证过，正文与 `get` 相同）。
+//
+// 判据（两侧同文）：`line N: parfor 归约变量必须是 int（s 是 f64）：…`，
+// N = `parfor i in 0..100 {` 那一行。
+module parfor_f64_get
+
+fn main() {
+    let v = vec[f64].new(2)
+    v.push(1.5)
+    v.push(2.5)
+    let mut s = v.get(0)
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}

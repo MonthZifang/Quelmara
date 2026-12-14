@@ -1,0 +1,25 @@
+// parfor_f64_field —— 归约初值取自 **struct 的 f64 字段** 必须编译期拒绝（v5.58，M01）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 与 vec/数组元素同族：类型来自 **struct 字段表**（`stt` 里字段名 → 字段
+// 类型）。`let mut s = p.x` 的 `p` 是 `P`、`x` 是 `f64` 时能确定 → 拒绝。
+// 修前 qlmc 编过、rc=0、打印 `1.5`（应为 `4951.5`）—— 静默错值。
+//
+// 判据（两侧同文）：`line N: parfor 归约变量必须是 int（s 是 f64）：…`，
+// N = `parfor i in 0..100 {` 那一行。
+module parfor_f64_field
+
+struct P {
+    x: f64,
+    n: int,
+}
+
+fn main() {
+    let p = P { x: 1.5, n: 3 }
+    let mut s = p.x
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}
