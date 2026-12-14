@@ -951,6 +951,49 @@ CASES = [
     ("t42_crypto", "tests/t42_crypto.qma"),
     ("t99_regex", "tests/t99_regex.qma"),
 
+    # ---- BACKLOG B-diff（bl10）：12 条直接档根夹具 ----
+    #
+    # 这 12 条是 bl9 交付里点名"四格已验、按 8-12 上限留给下一批"的候选。
+    # 本批不盲信：每条都用 v5.53 的 `build/qlmc.exe` 重跑
+    # `tools/dev/diff_sweep.py <file>` 四格（PE①/PE②/ELF③/ELF④），
+    # 12 条全部 PE OK + ELF OK + 横向 same、零分叉；随后逐条
+    # `tests/elf_diff.py <name>` 确认 ELF 侧 stdout+rc 逐字节一致。
+    #
+    # `win_assert` 的 rc=1 是**设计**（assert 失败路径），两侧同为 1、
+    # stdout 同为 `before assert\n`，所以差分判据照样成立 —— 登记它
+    # 钉的是"两侧都拒绝"，不是"必须 rc=0"。
+    ("t122_syncport", "tests/t122_syncport.qma"),
+    ("t161_p384chain", "tests/t161_p384chain.qma"),
+    ("t179_arg_types", "tests/t179_arg_types.qma"),
+    ("t180_qlmc_builtins", "tests/t180_qlmc_builtins.qma"),
+    ("t200_qlmc_args", "tests/t200_qlmc_args.qma"),
+    ("t48_aes", "tests/t48_aes.qma"),
+    ("t66_tls13", "tests/t66_tls13.qma"),
+    ("t68_x509", "tests/t68_x509.qma"),
+    ("t69_tls_client", "tests/t69_tls_client.qma"),
+    ("t79_sse", "tests/t79_sse.qma"),
+    ("win_assert", "tests/win_assert.qma"),
+    ("win_utf8", "tests/win_utf8.qma"),
+    # ---- BACKLOG B097（原 ❌，v5.53 解锁）----
+    #
+    # v5.53 前 ELF 格必红：`qlmc: 内部错误：ELF 目标上出现了 IAT 调用
+    # （槽 48）` —— std/http 传递导入的 net/reactor 里不可达的 `@ffi`
+    # 函数体仍被发射。v5.53 的「ELF 上跳过不可达且直接调 @ffi 的函数体」
+    # 修好后，同一条夹具四格 PE OK / ELF OK / 横向 same。
+    # 本行原文判 ❌ 的理由（"qlmc ELF 缺该内建分支"）随之失效，按棘轮
+    # 改成登记差分 —— 判据见 `docs/BACKLOG.md` B097 的现状证据。
+    ("t176_slot0_share", "tests/t176_slot0_share.qma"),
+    # ---- BACKLOG B098/B099/B100（原 ❌，同一根因被 v5.53 解锁）----
+    #
+    # 三条的 ❌ 理由都是「qlmc ELF 后端在 IAT 槽 38/48 上能力分叉」：
+    # `std/tls_net` / `std/ws` / `std/sse` 传递导入的 net/reactor 里不可达
+    # 的 `@ffi` 函数体被 ELF 后端发射。v5.53 的 `_elf_skip_mask` 修好后
+    # 三条四格全部 PE OK / ELF OK / 横向 same；用 v5.53 的 HEAD 产物
+    # （`91d70e3` 冷编）复核仍全 OK、elf_diff 逐字节一致。
+    ("t176_tls_policy", "tests/t176_tls_policy.qma"),
+    ("t177_tls_cv_gate", "tests/t177_tls_cv_gate.qma"),
+    ("t177_ws_sse", "tests/t177_ws_sse.qma"),
+
     # ---- B055（v5.50）：pub 检查过严的第三个实例 ----
     #
     # 表面症状是 `引用了非 pub 声明 'h'`，但根因不是跨模块引用：`std/http`
