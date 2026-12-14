@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**806 个公开函数**（另有 589 个内部函数）
+78 个模块，**807 个公开函数**（另有 590 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -27,7 +27,7 @@
 | `std/fs` | 文件读写（open/read/write/seek/size/sync/close/rename；Windows PE，@ffi 直调 kernel32） | 11 / 20 |
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
-| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 38 |
+| `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 25 / 39 |
 | `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 24 / 48 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
@@ -87,7 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
-| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 45 / 45 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 46 / 46 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -2665,11 +2665,12 @@ fn ws_close(fd: int, code: int) -> int
 X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号）
 
 ```quelmara
-/// 写**一个非零**字节：`p[off] = v & 0xFF`（`v` 为 0 时**不调用**，见下）。
-/// 实测约束（docs/07-gaps.md §4.16）：qlmc 的 ELF 后端把
-/// "运行期为 0 的 `mem_store8`"编成不写；同一函数里连写多条 `mem_store8`
-/// 也会丢。所以编码层按"**显式清 4 字节 + 只写非零字节**"的结构工作：
-///   `x11_w32` = `mem_zero(a, 4)`（清）+ 逐字节"非零才写"。
+/// 写 1 字节：`p[off] = v & 0xFF`（含 0）。
+/// **历史与现状（v5.56 复核，docs/07-gaps.md §4.16）**：v5.55 曾按"运行期为 0
+/// 的 `mem_store8` 不落盘"的观察写成"只写非零字节"，但该缺陷在 v5.55 的
+/// 复测里**不成立**（`tests` 里的 store-0 最小用例全绿）。本版恢复为无条件
+/// 写：协议里的 pad 字节（PutImage 的 left-pad 等）必须真的是 0，靠
+/// `mem_zero` + 跳过 0 会让复用的 I/O 缓冲把上一请求的残留字节当 pad 发出去。
 fn x11_w8(p: int, off: int, v: int)
 /// 写 2 字节小端：先清 2 字节，再写非零的高字节。
 fn x11_w16(p: int, off: int, v: int)
@@ -2697,28 +2698,39 @@ fn x11_char_eq(s: str, i: int, ch: str) -> bool
 fn x11_char_at(s: str, i: int) -> int
 /// `s` 是否与字面量 `t` 逐字节相同（不用 `str == str`）。
 fn x11_str_eq(s: str, t: str) -> bool
-/// CreateWindow 的请求长度（4 字节字）。
-/// **X11 1.0 §9（CreateWindow）的 `length` 不含 4 字节请求头** —— 与
-/// GetGeometry / MapWindow 那几个"表里只有固定 length 值"的请求相反
-/// （MapWindow=2 含头、GetGeometry=2、CreateGC=4、PutImage=6+n 都含头）。
-/// 实测：同一份字段，length=10（含头）→ `BadLength(16)`；length=9（不含头）
-/// → 成功建窗、GetGeometry 回 64×48。所以这里按"**不含头**"算：
-/// 固定 8 字（32 字节字段）+ title 补齐字数 + n_vals。
+/// CreateWindow 的请求长度（4 字节字，**含** 4 字节请求头）。
+/// = 固定 8 字（32 字节）+ 属性值个数 `n_vals`。`title` 不参与 ——
+/// CreateWindow 协议里没有名字字段（见上）。第一个形参保留是为了不破坏
+/// 调用点/文档，本版不再使用。
 fn x11_len_create_window(title_len: int, n_vals: int) -> int
 /// PutImage 的请求长度（4 字节字，**含** 4 字节头）：头 24 字节 = 6 字 +
-/// 每像素 1 字（这条按协议表是"含头"口径，与 CreateWindow 相反 —— 实测
-/// 依据见 docs/13-gfx.md「协议口径」）。
+/// 每像素 1 字（24bpp。与所有 X11 请求一样，length 含 4 字节请求头）。
 fn x11_len_put_image(w: int, h: int) -> int
-/// value-mask 里置位的属性个数（本版只处理 background-pixel / event-mask）。
-/// 独立成函数而不是内联 if：qlmc 对"顺序两个 if 改同一变量"会丢掉第一个。
+/// value-mask 里置位的属性个数。
+/// 本编码器只支持**一个**属性值 `v0`，且只处理 `CWBackPixel`（0x2）——
+/// `CWEventMask`（0x800）走 `x11_enc_change_attrs`（Xlib 的 XSelectInput
+/// 也是这么发的）。独立成函数而不是内联 if：qlmc 对"顺序两个 if 改同一
+/// 变量"会丢掉第一个（v5.55 的观察，未再复现，保守保留）。
 fn x11_count_vals(mask: int) -> int
-/// CreateWindow（opcode 1）。返回写入的字节数（title 为空时返回 -6）。
+/// CreateWindow（opcode 1）。返回写入的字节数（32 + 4*n_vals）。
 /// 参数全部是**协议字段**，不做语义转换（画布/装饰由上层决定）。
-/// `mask` 本版只用 0x800（background-pixel），对应 1 个属性值 `v0`。
+/// `mask` 本版只支持 0x2（background-pixel），对应 1 个属性值 `v0`。
+/// **`title`/`title_len` 不再写进请求**：X11 核心协议的 CreateWindow 没有
+/// 名字字段（v5.56 用纯 Python 逐字节对照 + `xev` 的请求流确认）。传进来
+/// 只为保持调用点稳定；窗口标题走 `ChangeProperty(WM_NAME)`，本版未接。
 fn x11_enc_create_window(p: int, wid: int, parent: int, depth: int, x: int, y: int, w: int, h: int, border: int, klass: int, visual: int, mask: int, v0: int, title: int, title_len: int) -> int
 /// MapWindow（opcode 8）：请求头之后没有数据。
 fn x11_enc_map_window(p: int, wid: int) -> int
-/// SelectInput（opcode 43）：订阅事件。
+/// ChangeWindowAttributes（opcode 2）：改窗口属性。
+/// **Xlib 的 `XSelectInput(win, mask)` 发的就是这条**：
+/// `value-mask = CWEventMask(0x800)`，`value = mask`。核心协议里没有名为
+/// "SelectInput" 的 opcode —— 43 是 GetInputFocus（v5.55 把两者弄混，
+/// server 回 `BadLength(16)`；v5.56 用纯 Python + `xev` 请求流实测纠正）。
+/// 本函数只做"单属性值"形态：`mask` 是 value-mask（如 0x800），`value`
+/// 是该属性的值（如事件掩码 0x428000）。
+fn x11_enc_change_attrs(p: int, wid: int, mask: int, value: int) -> int
+/// 兼容名（v5.55 的调用点）：现在转发到正确的 ChangeWindowAttributes 编码。
+/// 参数语义即 Xlib 的 XSelectInput；`mask` 直接当事件掩码用。
 fn x11_enc_select_input(p: int, wid: int, mask: int) -> int
 /// InternAtom（opcode 16）：`only_if_exists = 0` 保证原子一定存在。
 fn x11_enc_intern_atom(p: int, name: int, name_len: int) -> int
@@ -2748,10 +2760,16 @@ fn x11_rep_geometry_depth(p: int) -> int
 fn x11_rep_geometry_root(p: int) -> int
 /// InternAtom 的 Reply：原子 id 在 `p + 8`。
 fn x11_rep_atom(p: int) -> int
-/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][bytes:4]`，
-/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数。
+/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][20 字节 pad]`，
+/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数（= 像素字节数/4）。
 fn x11_rep_image_len(p: int) -> int
-/// GetImage Reply 声明的像素字节数（`p + 20`）。
+/// GetImage Reply 的像素数据总字节数。
+/// **v5.56 实测修正**：GetImage 的 Reply 头是 32 字节定长
+/// （`[1][depth][seq:2][length:4][visual:4][20 字节 pad]`），**没有**单独的
+/// "size of image data" 字段 —— 旧实现读 `p + 20` 恒得 0，于是
+/// `_bk_readback` 一律判 `X11_ERR_PROTOCOL`（即使像素已经画对）。
+/// 数据字节数 = reply 的 `length`（4 字节字数）× 4。纯 Python 客户端对照
+/// 实测：64×48×24bpp → length=3072 字 → 12288 字节，与 `w*h*4` 相等。
 fn x11_rep_image_bytes(p: int) -> int
 /// GetImage Reply 的视觉 id。
 fn x11_rep_image_visual(p: int) -> int
@@ -2761,7 +2779,11 @@ fn x11_ev_code(p: int) -> int
 fn x11_ev_client_type(p: int) -> int
 /// ClientMessage 的第一个 32 位数据（`p + 12`）。
 fn x11_ev_client_data0(p: int) -> int
-/// 读 n 个请求长度上限（X11 的 `max-request-length`，单位 4 字节字）。
+/// 读 server 的 `max-request-length` 上限（单位 4 字节字）。
+/// `p_setup` 指向 setup 数据起点（紧跟 8 字节 setup 头之后）。布局
+/// （X11 1.0 §8.1，v5.56 用 X11::Protocol 的解析式交叉核对）：
+///   +0 release(4)  +4 resource-id-base(4)  +8 resource-id-mask(4)
+///   +12 motion-buffer-size(4)  +16 vendor-len(2)  +18 max-request-len(2)
 fn x11_max_request_len(p_setup: int) -> int
 /// 打开 `/tmp/.X11-unix/X<n>` 并整块写 `buf`（一次 write；X11 请求必须
 /// 在单个连接上原子到达）。返回写入字节数或负错误码。

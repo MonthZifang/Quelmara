@@ -1,9 +1,9 @@
 # 13. 三端图形接口（AGFX）—— `std/gfx` / `std/gfx_win` / `std/x11` + `std/gfx_elf`
 
-> 状态：v5.55 首版。**win 端已实测出像素；elf 端编译通、协议握手通、
-> 建窗在服务端被拒（BadMatch），像素证据未达成；arm64 端被 qlmc 的 A64
-> 发射层拒绝。** 逐条证据见 [`../gfx/REPORT.md`](../gfx/REPORT.md)，
-> 本文只写**接口、支持矩阵、诚实边界**。
+> 状态：v5.56。**win 端已实测出像素；elf 端 v5.56 起在 Xvfb 下实测跑通
+> （建窗 + PutImage → GetImage 像素证据）；arm64 端被 qlmc 的 A64 发射层拒绝
+> （不在本任务范围，SKIP 并写原因）。** 逐条原始输出见
+> [`../gfx/REPORT.md`](../gfx/REPORT.md)，本文只写**接口、支持矩阵、诚实边界**。
 
 ## 1. 分层
 
@@ -79,7 +79,7 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 失败码：`-1` 无显示设备、`-4` `GetDC` 失败、`-8` 请求尺寸超过屏幕。
 
 **形状说明**：本版**不建 HWND**，而是拿屏幕设备上下文（`GetDC(NULL)`）
-当客户区（左上角 (8,8)）。原因见 §4「wine 的窗口创建通路」——那是本环境的
+当客户区（左上角 (8,8)）。原因见 §5「wine 的窗口创建通路」——那是本环境的
 实测事实，不是设计偏好。
 
 ### 2.3 elf / arm64 后端（`std/x11` + `std/gfx_elf`）
@@ -88,32 +88,50 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 `gfx_elf_env(name)`（读环境变量）、`gfx_elf_socket_path(disp)`。
 
 `std/x11` 的编码/解析全是纯函数（`x11_enc_*` / `x11_rd*`），不碰 socket；
-传输层只有 `read/write/close/socket/connect/select` 六个系统调用，
-它们的编号在 x86-64 与 AArch64 上相同 —— 所以 arm64 与 elf 共用同一份
-协议代码（前提是能编出来，见 §3）。
+传输层只用 `read/write/close/socket/connect` 五个系统调用（0/1/3/41/42），
+`pump` 再额外用 `poll`（7）与 `recvfrom`（45），`gfx_elf_env` 用
+`openat`（257）读 `/proc/self/environ`。这些编号在 x86-64 与 AArch64 上
+相同 —— 所以 arm64 与 elf 共用同一份协议代码（前提是能编出来，见 §3/§5）。
+
+**句柄与资源**：后端在 setup 里从 server 拿 `resource-id-base/mask`，
+窗口/GC 的 id 由 `base | (seq & mask)` 派生（X11 1.0 §8.2）。**不能**用
+固定 id —— 实测 server 会对越界 id 回 `IDChoice(14)`。
 
 ## 3. 三端支持矩阵（**以实测为准**）
 
 | 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64） |
 |---|---|---|---|
-| 能编译 | ✅ rc=0 | ✅ rc=0 | ❌ `qlmc: --target arm64 尚未实现 opcode 29/53/54`（见下） |
-| 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §4） | ❌ X server 回 `BadMatch(8)` → `gfx_elf_open` 返回 -3 | — |
-| 客户区尺寸 | ✅ `client=64x48` | — | — |
+| 能编译 | ✅ rc=0 | ✅ rc=0 | ⏭ SKIP：`qlmc: --target arm64 尚未实现 opcode 53`（不在本任务范围） |
+| 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | — |
+| 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | — |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | — |
-| present 到设备 | ✅ `StretchDIBits` | ❌（无窗口） | — |
-| 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ❌（未达成） | — |
-| 屏幕可见像素 | ⚠️ `GetPixel(screenDC)` 返回 `CLR_INVALID`（wine 无窗口管理器） | ❌ | — |
-| 无 socket → 明确失败 | ✅（`DISPLAY=""` 在本机不可复现，见 §4） | ✅ `rc=1` + `gfx: x11 open failed` | — |
+| present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | — |
+| 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ✅ X server 的 `GetImage`：`dc_cs == cpu_cs == 3375135557`，`pix=16711935`(0x00FF00FF) | — |
+| 屏幕可见像素 | ⚠️ `GetPixel(screenDC)` 返回 `CLR_INVALID`（wine 无窗口管理器） | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | — |
+| 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | — |
 
-arm64 被拒的 opcode（`_a64_unsupported` 点名，原文见 REPORT）：
-* `opcode 29`（`OP_LOAD`）、`opcode 53`（`OP_LOAD8`）、`opcode 54`（`OP_STORE8`）
-  —— 只要代码里出现一次 `mem_load8`/`mem_store8` 就撞上；
-* 另外单独测过：`opcode 18`（`OP_CALLRT`，运行库调用）与 `opcode 54`。
-A64 发射层正在被另一条轨道（`docs/handoff/A64-EMIT-IR-DESIGN.md`）补齐；
-补齐后本仓的 `tests/gfx/gfx_x11_enc.qma` 可以直接作为"协议编码逐字节与
-x86-64 相同"的判据（它只打印十六进制，不连 server）。
+判据脚本一次真实运行：**6 PASS / 0 FAIL / 2 SKIP**（SKIP = arm64 不在范围 +
+win 无显示不可复现，均写原因）；其中 `[4b]` 是与 qlmc/std 无关的**纯 Python
+X11 客户端对拍**（`tests/gfx/x11_probe.py`）。原始输出见 `gfx/REPORT.md`。
 
-## 4. 诚实边界（**没做到 / 没实测**）
+## 4. X11 协议层实测口径（v5.56 修正，别再踩）
+
+v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路径。证据见
+`gfx/REPORT.md`（纯 Python X11 客户端 + `strace -xx` 抓产物字节）。
+
+| 项 | 正确值 | v5.55 错在哪 |
+|---|---|---|
+| CreateWindow `length` | `8 + n_vals`（**含** 4 字节头） | 把 title 也算进来 → 10 字；实际请求体 40 字节里含 title |
+| CreateWindow 名字 | **协议里没有名字字段**（标题走 `ChangeProperty(WM_NAME)`） | 把 title 字节写进请求体尾部 |
+| SelectInput | `ChangeWindowAttributes`（opcode **2**）+ `CWEventMask(0x800)` | 用 opcode 43（实为 `GetInputFocus`）→ `BadLength(16)` |
+| 资源 id | `resource-id-base \| (自选 & resource-id-mask)`，Xvfb 实测 base=`0x200000` | 固定 `0x00100000` 起 → `IDChoice(14)` |
+| CreateWindow value-mask | `CWBackPixel=0x2` | 写成 `0x800`（那是 `CWEventMask`），背景实际没设 |
+| GetImage Reply 数据量 | Reply 头 32 字节定长，数据 = `reply.length * 4` | 读 `p+20`（不存在的 size 字段）恒 0 |
+| PutImage 像素流 | `std/gfx` 8 字节/像素 → 逐像素取低 4 字节的连续 BGRX | 直接 `mem_copy` 4 字节/像素 → 像素错位 |
+| Setup 的 Screen 偏移 | `32 + pad4(vendor_len) + n_formats*8` | 硬编码 `28+24`，只在 Xvfb vendor=20 时巧合正确 |
+| 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage ≤ 65529 像素 | 未检查，大图会写穿 256 KiB I/O 缓冲 |
+
+## 5. 诚实边界（**没做到 / 没实测**）
 
 1. **win 端不是真窗口**。本机 wine-10.0 + 无窗口管理器上，`CreateWindowExW`
    与 `CreateWindowExA` 恒返回 0、`GetLastError()=1400`；用 **mingw 编译的
@@ -124,32 +142,40 @@ x86-64 相同"的判据（它只打印十六进制，不连 server）。
 2. **win 端屏幕可见性未验证**：`GetPixel(screenDC, ...)` 在本环境恒返回
    `CLR_INVALID`（0xFFFFFFFF），屏幕抓图也拍不到（无合成器）。
    "像素进了设备（内存 DC）"是实测的，"用户肉眼能看见"**没有证据**。
-3. **win 端"无显示设备"的负向判据未复现**：`DISPLAY=""` / 不设 `DISPLAY`
-   时 wine 仍报 `GetSystemMetrics=1024x768` 且 `GetDC(NULL)` 成功 ——
-   本机 `/tmp/.X11-unix` 有别的会话的 X server，wine 退回去连上了。
-   要真正复现需要独占的 mount namespace（把 `/tmp/.X11-unix` 藏掉），
-   本任务没做。
-4. **elf 端建窗失败**：X server 对 `CreateWindow` 回 `BadMatch(8)`。
-   请求字段已逐项对齐（`x11_enc_create_window` 的 40 字节在纯 Python 复算
-   下逐字节正确），怀疑与 qlmc ELF 后端的写路径（§5）或服务端状态有关，
-   **没有定位完**。因此 elf 端的 `present`/`GetImage` 像素证据**未达成**。
-5. **elf 端的字节写路径不可信**（见 `docs/07-gaps.md` §4.16）：手写字节流
-   依赖"连续 store / 值为 0 的 store / 多字节字段"，这些形态在 qlmc ELF
-   后端上会被静默丢写。协议编解码改用"字段表 + emit"，但实测 emit 循环里
-   仍会丢——所以 elf 侧的 X11 请求**不能当正确产物**用。
-6. **X11 的 `length` 口径按实测**：`CreateWindow` 的 `length` **不含** 4 字节
-   请求头（实测 L=9 建窗成功、L=10 回 `BadLength`），而 `PutImage` 等按
-   "含头"算（协议表口径）。两套口径并存是因为前者是实测结论、后者未
-   单独验证，已分别注释。
-7. **没有做的功能**：光标/键盘事件、窗口管理器协议（`WM_DELETE_WINDOW`
-   只在 `std/x11` 里编了 InternAtom 的编码函数，没有接进帧循环）、
-   字体/文本、缩放、双缓冲、多窗口、X11 授权（`~/.Xauthority`）。
+3. **win 端"无显示设备"的负向判据未复现**：`DISPLAY=""` 时 wine 仍报
+   `rc=0`（`GetDC(NULL)` 成功）—— 本机无法在不动 mount namespace 的前提下
+   真正把显示藏掉；具体走了哪条回退路径**没有定位**。这条判据在报告里
+   记 SKIP，不是 PASS。
+4. **elf 端标题未实现**：`gfx_elf_open` 的 `title` 参数本版**不生效**。
+   X11 核心协议的 CreateWindow 没有名字字段；正确做法是建窗后发
+   `ChangeProperty(WM_NAME)`，本版没接。窗口因此没有标题（Xvfb 下不影响像素）。
+5. **elf 端只支持默认 visual/depth**：直接采用 setup 里 root 的
+   visual/depth（本环境 24bpp TrueColor）。8/16/32bpp 或非默认 visual 的
+   选择、colormap 协商**没做**。
+6. **elf 端屏幕可见像素未单独验证**：判据是 server 侧 `GetImage`（X server
+   是裁判），没有做"root window GetImage / 截图"级别的可见性验证。
+   窗口已成功 Map，`pump` 实测收到 MapNotify/Expose。
+7. **elf 端关闭语义只测到 pump 非阻塞**：`pump` 已实测收到事件且不阻塞；
+   但 `WM_DELETE_WINDOW` 协商未接（本环境无窗口管理器），"用户点关闭 →
+   `gfx_pump` 返回 1"的端到端语义**未验证**。
+8. **arm64 不在本任务范围**：qlmc 的 A64 发射层对
+   `mem_load8/mem_store8/OP_CALLRT` 等仍点名拒绝（原文见 REPORT），
+   `--target arm64` 记 SKIP 而不是 PASS。
+9. **elf 端单次 present 有请求长度上限**：本服务端 `max-request-length`
+   = 65535 字，且本版**没启用 BIG-REQUESTS**；PutImage 头 6 字 + 每像素 1 字，
+   所以单次 present 最多 65529 像素（255×256 可以，256×256 会返回 `-4`）。
+   `_bk_present` 在越界时**显式报错**，不会写穿 I/O 缓冲。
+10. **没有做的功能**：光标/键盘事件、字体/文本、缩放、双缓冲、多窗口、
+   X11 授权（`~/.Xauthority`；setup 用空认证，需要授权的 server 连不上）。
 
-## 5. 判据怎么复跑
+## 6. 判据怎么复跑
 
 ```bash
 python3 tests/gfx_test.py      # 全部判据，缺 Xvfb/wine 时 SKIP 不 FAIL
+python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不经过 qlmc）
 ```
 
-三条命令的输出（含 rc、stdout、stderr）会原样打印，并汇总
+脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
+arm64 那一条：qlmc 明确报"尚未实现 opcode"时记 **SKIP + 原因**（不是假绿：
+编译器自己声明了该目标未实现），补齐后会自动变成真判据。

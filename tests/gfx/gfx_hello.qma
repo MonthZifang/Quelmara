@@ -28,14 +28,21 @@ fn main() {
     let disp = gfx_elf_env("DISPLAY")
     let win = gfx_elf_open(64, 48, "gfx", disp)
     if win < 0 {
-        eprint("gfx: x11 open failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        // 诊断按失败层分开：-1 是连不上 socket（判据 3 负向要求这条
+        // 明确写 "connect"），其余是 setup / 建窗 / 回读层。
+        if win == 0 - 1 {
+            eprint("gfx: x11 connect failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        } else {
+            eprint("gfx: x11 open failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        }
         exit(1)
     }
     print("client=" + gfx_width(win).to_str() + "x" + gfx_height(win).to_str())
 
     gfx_clear(win, gfx_rgb(0, 0, 0))
     gfx_fill_rect(win, 4, 4, 4, 4, gfx_rgb(255, 0, 255))
-    print("cpu_cs=" + gfx_checksum_rect(win, 4, 4, 4, 4).to_str())
+    let cpu_cs = gfx_checksum_rect(win, 4, 4, 4, 4)
+    print("cpu_cs=" + cpu_cs.to_str())
 
     let pr = gfx_present(win)
     print("present=" + pr.to_str())
@@ -54,7 +61,9 @@ fn main() {
     let dc = gfx_checksum_rect(win, 4, 4, 4, 4)
     print("dc_cs=" + dc.to_str())
     print("pix=" + gfx_get_pixel(win, 4, 4).to_str())
-    print("mismatch=" + (gfx_checksum_rect(win, 4, 4, 4, 4) != dc).to_str())
+    // 真判据：设备读回 vs **present 之前的 CPU 缓冲**（旧写法在 readback
+    // 之后重算同一个缓冲，恒为 false，等于没判）。
+    print("mismatch=" + (cpu_cs != dc).to_str())
 
     print("close=" + gfx_close(win).to_str())
 }

@@ -20,10 +20,11 @@
 //   槽 50 x11_root            root 窗口 id（GetGeometry 回读的实际尺寸也写这里）
 //   槽 51 x11_depth           默认深度
 //   槽 52 x11_visual          默认视觉 id
-//   槽 53 x11_wm_delete        WM_DELETE_WINDOW 原子
+//   槽 53 x11_idbase          server 分配的 resource-id-base（资源 id 必须落在这里）
 //   槽 54 x11_req_base        下一个请求 id（X11 要求单调递增）
 //   槽 55 x11_iobuf           请求/回读共用缓冲（惰性分配）
 //   槽 56 x11_errn           最近一次失败码（诊断用）
+//   槽 69 x11_idmask          server 分配的 resource-id-mask
 //
 // 窗口的**客户区尺寸**由 `std/gfx` 的控制块持有（它是权威值），本模块在
 // `gfx_x11_open` 里回读一次服务端尺寸做校验 —— 不一致就返回错误而不是
@@ -44,12 +45,17 @@ const X11_SW_GC = 49
 const X11_SW_ROOT = 50
 const X11_SW_DEPTH = 51
 const X11_SW_VISUAL = 52
-const X11_SW_WM_DELETE = 53   // v5.55：已声明但**当前未使用**（WM_DELETE 协商留待后续），故不进 REGISTRY
+const X11_SW_IDBASE = 53      // v5.56：server 的 resource-id-base
 const X11_SW_REQ = 54
+const X11_SW_IDMASK = 69      // v5.56：server 的 resource-id-mask
 
 // ---- 协议参数 ----
 const CW_GLASS = 1              // WindowClass: InputOutput
-const CW_BACKGROUND_PIXEL = 0x800
+// **CreateWindow 的 value-mask 位值（X11 1.0 §9，X.h）**：
+//   CWBackPixel = 0x0002，CWEventMask = 0x0800。
+// v5.55 把 background-pixel 写成 0x800，实际是 event-mask（值是 0）——
+// server 不报错，但窗口背景并未被设置；v5.56 实测纠正。
+const CW_BACKGROUND_PIXEL = 0x2
 const CW_EVENT_MASK = 0x800
 const EVC_EXPOSURE = X11_EXPOSURE_MASK
 const EVC_STRUCTURE = X11_STRUCTURE_NOTIFY_MASK
@@ -216,10 +222,23 @@ pub fn gfx_x11_setup(disp: str) -> int {
     //   +28 vendor（补齐到 4）
     //   +28+vpad  pixmap-formats：`n-formats × 8` 字节
     //   +28+vpad+8*nformats  Screen 列表（每项 40 字节固定部分 + 深度表）
+    // 固定头部 v5.56 重核（X11 1.0 §8.1 + X11::Protocol 的解析式交叉验证）：
+    //   +0 release(4)  +4 resource-id-base(4)  +8 resource-id-mask(4)
+    //   +12 motion-buffer-size(4)  +16 vendor-len(2)  +18 max-req-len(2)
+    //   +20 n-screens(1)  +21 n-formats(1)  ...  +27 pad(1)
+    //   +28 .. +31 是 4 字节 pad（固定头共 **32** 字节），vendor 从 +32 起。
+    // v5.55 把 vendor 起点写成 +28、又硬编码 `vpad = 24` 来凑 100 ——
+    // 在 Xvfb（vendor="The X.Org Foundation"，20 字节）上刚好抵消，
+    // 换一个 vendor 长度就会把 Screen 解析到错误偏移。这里按定义算：
+    //   roots_off = 32 + ceil4(vendor_len) + nformats*8
+    let idbase = x11_rd32(buf, 4)
+    let idmask = x11_rd32(buf, 8)
     let vendor_len = x11_rd16(buf, 16)
-    let vpad = 24
+    let mut vpad = vendor_len + 3
+    vpad = vpad >> 2
+    vpad = vpad << 2
     let nformats = x11_rd8(buf, 21)
-    let roots_off = 28 + vpad + nformats * 8
+    let roots_off = 32 + vpad + nformats * 8
     let nroots = x11_rd8(buf, 20)
     if nroots < 1 {
         _x11_set_err(X11_ERR_SETUP)
@@ -239,9 +258,16 @@ pub fn gfx_x11_setup(disp: str) -> int {
     let root = x11_rd32(buf, roots_off)
     let root_visual = x11_rd32(buf, roots_off + 32)
     let root_depth = x11_rd8(buf, roots_off + 38)
+    if idbase == 0 {
+        mem_free(hdr, 8)
+        _x11_set_err(X11_ERR_SETUP)
+        return X11_ERR_SETUP
+    }
     mem_store64(static_word(X11_SW_ROOT), 0, root)
     mem_store64(static_word(X11_SW_VISUAL), 0, root_visual)
     mem_store64(static_word(X11_SW_DEPTH), 0, root_depth)
+    mem_store64(static_word(X11_SW_IDBASE), 0, idbase)
+    mem_store64(static_word(X11_SW_IDMASK), 0, idmask)
     mem_store64(static_word(X11_SW_REQ), 0, 1)
     mem_free(hdr, 8)
     _x11_set_err(0)
@@ -300,17 +326,24 @@ fn _bk_open(w: int, h: int, title: int) -> int {
     let root = mem_load64(static_word(X11_SW_ROOT), 0)
     let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
     let visual = mem_load64(static_word(X11_SW_VISUAL), 0)
-    if root == 0 {
+    let idbase = mem_load64(static_word(X11_SW_IDBASE), 0)
+    let idmask = mem_load64(static_word(X11_SW_IDMASK), 0)
+    if root == 0 || idbase == 0 {
         return X11_ERR_SETUP
     }
     let p = _iobuf()
 
     // ---- 1. CreateWindow ----
-    // 注意 X11 的 id 不是指针：本版固定占一段 id 空间（0x00100000 起），
-    // 与 server 分给我们的 resource-id-base 无关 —— 这是**有意**的简化：
-    // 我们是唯一客户端，不会与 server 自己的 id 撞（它按 mask 分配）。
-    let wid = 0x00100000 + (mem_load64(static_word(X11_SW_REQ), 0) & 0xFFFF)
-    let gc = wid + 1
+    // **资源 id 必须由 server 分配的空间派生**（X11 1.0 §8.2：
+    // resource-id = resource-id-base | (客户端自选 & resource-id-mask)）。
+    // v5.55 固定用 0x00100000 起 —— 实测 server 回 **IDChoice(14)**
+    // （bad_value=0x100001，major=CreateWindow），这是"建窗失败"的第一层
+    // 根因，与 X11 字段编码无关。现在从 setup 里取 base/mask 再分配。
+    let seq = mem_load64(static_word(X11_SW_REQ), 0)
+    let lo = (seq << 1) & idmask
+    let wid = idbase | lo
+    let gc = idbase | (lo + 1)
+    mem_store64(static_word(X11_SW_REQ), 0, seq + 1)
     let tlen = gfx_str_len_at(title) + 1
     let n = x11_enc_create_window(p, wid, root, depth, 0, 0, w, h, 0,
                                   CW_GLASS, visual, CW_BACKGROUND_PIXEL,
@@ -322,8 +355,9 @@ fn _bk_open(w: int, h: int, title: int) -> int {
     mem_store64(static_word(X11_SW_WID), 0, wid)
     mem_store64(static_word(X11_SW_GC), 0, gc)
 
-    // ---- 2. SelectInput（要 Expose；WM_DELETE 由 pump 用 ClientMessage 判）----
-    let n2 = x11_enc_select_input(p, wid, EVC_EXPOSURE | EVC_STRUCTURE | EVC_PROPERTY)
+    // ---- 2. SelectInput（要 Expose；Xlib 的发法是 ChangeWindowAttributes）----
+    let n2 = x11_enc_change_attrs(p, wid, CW_EVENT_MASK,
+                                  EVC_EXPOSURE | EVC_STRUCTURE | EVC_PROPERTY)
     let s2 = _send(n2)
     if s2 < 0 {
         return s2
@@ -358,6 +392,12 @@ fn _bk_clear(px: int, npix: int, color: int) -> int {
 }
 
 /// present(win)：整块 PutImage 到窗口。返回 0 或负错误码。
+///
+/// **像素重打包**：`std/gfx` 的画布缓冲是 **8 字节/像素**（`mem_store64`），
+/// 而 X11 ZPixmap 24bpp 要的是 **4 字节/像素** 的小端 BGRX 流。v5.55 直接
+/// `mem_copy(p+24, gfx_pixels(win), w*h*4)` —— 连续 4 字节/像素拷贝会按
+/// 8 字节步长切错：实测 4×4 方块从 (4,4) 漂到 (8,8) 且只剩偶数列
+/// （server 读回 16 个非零像素、坐标全错）。v5.56 改为逐像素取低 4 字节。
 fn _bk_present(win: int) -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     if fd == 0 {
@@ -369,8 +409,19 @@ fn _bk_present(win: int) -> int {
     let h = gfx_height(win)
     let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
     let p = _iobuf()
-    let n = x11_enc_put_image_depth(p, wid, gc, w, h, gfx_pixels(win), depth)
+    let npix = w * h
+    // 单请求上限：本服务端 max-request-length=65535 字（未启用 BIG-REQUESTS），
+    // PutImage 头 6 字 + 每像素 1 字。超了直接报错，**不**写穿 I/O 缓冲。
+    // 本版上限 = 65529 像素（例如 255×256 可以，256×256 不行）。
+    if npix + 6 > 65535 {
+        _x11_set_err(X11_ERR_TOO_BIG)
+        return X11_ERR_TOO_BIG
+    }
+    let raw = _pack_bgrx(gfx_pixels(win), npix)
+    let rawsz = npix * 4 + 64
+    let n = x11_enc_put_image_depth(p, wid, gc, w, h, raw, depth)
     let s = _send(n)
+    mem_free(raw, rawsz)
     if s < 0 {
         return s
     }
@@ -378,6 +429,23 @@ fn _bk_present(win: int) -> int {
     // 诊断（判据 4 的负向要求），这里用 GetGeometry 做一次往返同步 ——
     // 它会把前面排队的请求先处理完，若前序请求出错，Error 包会先到。
     return _drain_to_geometry(wid)
+}
+
+/// 8 字节/像素 → 4 字节/像素小端 BGRX（PutImage 的 `src` 形状）。
+/// 返回新分配的块（大小 `npix*4 + 64`，调用方 `mem_free`）。
+fn _pack_bgrx(px: int, npix: int) -> int {
+    let rawsz = npix * 4 + 64
+    let raw = mem_alloc(rawsz)
+    let mut i = 0
+    while i < npix {
+        let v = mem_load64(px + i * 8, 0)
+        mem_store8(raw + i * 4, 0, v & 0xFF)
+        mem_store8(raw + i * 4 + 1, 0, (v >> 8) & 0xFF)
+        mem_store8(raw + i * 4 + 2, 0, (v >> 16) & 0xFF)
+        mem_store8(raw + i * 4 + 3, 0, 0)
+        i = i + 1
+    }
+    return raw
 }
 
 /// 发 GetGeometry 并读它的 Reply；沿途的 Event 丢弃、Error 记为失败。
@@ -502,20 +570,20 @@ fn _bk_readback(win: int) -> int {
             guard = guard + 1
         }
     }
+    // v5.56：GetImage 的 Reply 头没有独立的字节数字段，数据长度就是
+    // reply 的 length（4 字节字）× 4；按 `w*h*4` 校验下限（旧实现读
+    // `p+20` 恒为 0 → 读回一律报协议错）。
     let nbytes = x11_rep_image_bytes(hdr)
-    let dlen = x11_rep_image_len(hdr) * 4
-    if nbytes <= 0 {
+    let need = w * h * 4
+    if nbytes < need {
         mem_free(hdr, 32)
+        _x11_set_err(X11_ERR_PROTOCOL)
         return X11_ERR_PROTOCOL
     }
-    if dlen < nbytes {
-        mem_free(hdr, 32)
-        return X11_ERR_PROTOCOL
-    }
-    let data = mem_alloc(dlen + 64)
-    let r2 = x11_read_full(fd, data, dlen)
+    let data = mem_alloc(nbytes + 64)
+    let r2 = x11_read_full(fd, data, nbytes)
     if r2 < 0 {
-        mem_free(data, dlen + 64)
+        mem_free(data, nbytes + 64)
         mem_free(hdr, 32)
         return X11_ERR_IO
     }
@@ -530,7 +598,7 @@ fn _bk_readback(win: int) -> int {
         mem_store64(px + i * 8, 0, b | (g << 8) | (r << 16))
         i = i + 1
     }
-    mem_free(data, dlen + 64)
+    mem_free(data, nbytes + 64)
     mem_free(hdr, 32)
     return 0
 }
@@ -692,12 +760,18 @@ pub fn x11_hex_create_window(wid: int, w: int, h: int, title: str) -> str {
 /// 把 PutImage 请求（含像素）的十六进制写进字符串。
 /// `patt` = 每个像素的 32 位值（BGRX），测试用它在两架构上比对。
 pub fn x11_hex_put_image(w: int, h: int, patt: int) -> str {
-    let nbytes = w * h * 4
+    let npix = w * h
+    let nbytes = npix * 4
     let buf = mem_alloc(nbytes + 256)
     let src = mem_alloc(nbytes + 64)
     let mut i = 0
-    while i < w * h {
-        mem_store64(src + i * 8, 0, patt)
+    while i < npix {
+        // 4 字节/像素的小端 BGRX（与 OnWire 形状一致；旧实现按 8 字节步长
+        // 写会连缓冲区一起写穿，且不是 PutImage 要的字节流）
+        mem_store8(src + i * 4, 0, patt & 0xFF)
+        mem_store8(src + i * 4 + 1, 0, (patt >> 8) & 0xFF)
+        mem_store8(src + i * 4 + 2, 0, (patt >> 16) & 0xFF)
+        mem_store8(src + i * 4 + 3, 0, (patt >> 24) & 0xFF)
         i = i + 1
     }
     let n = x11_enc_put_image_depth(buf, 0x00100001, 0x00100002, w, h, src, 24)
@@ -845,7 +919,7 @@ pub fn gfx_elf_dbg_create(wid: int) -> int {
     let p = _iobuf()
     let title = "gfx"
     let n = x11_enc_create_window(p, wid, root, depth, 0, 0, 64, 48, 0,
-                                   1, visual, 0x800, 0, str_ptr(title), 4)
+                                   1, visual, CW_BACKGROUND_PIXEL, 0, str_ptr(title), 4)
     return _send(n)
 }
 
