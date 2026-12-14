@@ -9439,6 +9439,32 @@ fn _ret_diag(fc: FnCtx, fi: int) {
     _die(2)
 }
 
+/// v5.9/v5.36：跨模块引用非 pub 函数 -> 编译期拒绝（stage-0 v1.43 的
+/// 「非 pub 声明跨模块不可见」）。
+///
+/// **只在该引用真的被当成函数时调用**：直接调用、`spawn` 目标、函数值。
+/// 不能在 `_fn_index` 里顺手报错 —— 它也是"这个名字是不是函数"的**探针**
+/// （类型推断、E_VAR 的"先查函数再查局部"），探针命中**被形参/局部变量
+/// 遮蔽**的同名全局函数时，那并不是本次引用。v5.35 实测：`std/sse` 的
+/// 形参 `on_sub` 与用户模块的函数 `on_sub` 同名，E_VAR 探针把形参当成
+/// 跨模块引用，`examples/sse_demo.qma` 被误拒（stage-0 一直接受）。
+/// stage-0 的口径同样是"引用位 + 遮蔽豁免"（`qlm.py` 的 `_collect` + `bound`）。
+fn _chk_pub_ref(fc: FnCtx, fi: int) {
+    if fi < 0 || fi >= len(fc.fns) {
+        return
+    }
+    let fmod = fc.cells.get(C_FMOD)
+    let om = fc.stt.get(FMOD_BASE + fi)
+    if om != fmod && fmod >= 0 && fmod < 128 &&
+       om >= 0 && om < 128 && fc.fns.get(fi).nbody == 0 {
+        let who = fc.names.get(fc.stt.get(MLBL_BASE + fmod))
+        let what = fc.names.get(fc.stt.get(MLBL_BASE + om))
+        _err(who + ": 引用了非 pub 声明（1 处）：'" +
+             fc.names.get(fc.fns.get(fi).name) + "' <- " + what +
+             "。请在对方声明前加 pub 导出，或改在本模块内使用")
+    }
+}
+
 /// 查函数序号；**按模块作用域解析**（v3.62）。
 ///
 /// 规则与 `_struct_index` 一致：
@@ -9470,19 +9496,6 @@ fn _fn_index(fc: FnCtx, nid: int) -> int {
         i = i + 1
     }
     if cnt == 1 {
-        // v5.9：跨模块引用非 pub 函数 -> 编译期拒绝（stage-0 v1.43）。
-        // 这是 parse 后 AST 扫描的**精确替代**：`_fn_index` 是唯一真正
-        // 解析跨模块函数引用的地方，能排除同名局部/字段/变量误报。
-        let fmod = fc.cells.get(C_FMOD)
-        let om = fc.stt.get(FMOD_BASE + hit)
-        if om != fmod && fmod >= 0 && fmod < 128 &&
-           om >= 0 && om < 128 && fc.fns.get(hit).nbody == 0 {
-            let who = fc.names.get(fc.stt.get(MLBL_BASE + fmod))
-            let what = fc.names.get(fc.stt.get(MLBL_BASE + om))
-            _err(who + ": 引用了非 pub 声明（1 处）：'" +
-                 fc.names.get(nid) + "' <- " + what +
-                 "。请在对方声明前加 pub 导出，或改在本模块内使用")
-        }
         return hit
     }
     return -1
@@ -10606,6 +10619,9 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             vi0 = _try_var(fc, nd.a)
         }
         if fni0 >= 0 && vi0 < 0 {
+            // 这里才是**真正的函数值引用**（没有局部变量遮蔽）；非 pub
+            // 跨模块检查只在这里报，探针阶段不报（见 `_chk_pub_ref`）。
+            _chk_pub_ref(fc, fni0)
             let dfn = _vnew(fc)
             fc.vty.set(dfn, TY_INT)
             _ir_emit(fc, OP_LEAFN, dfn, 0, 0, fni0)
@@ -10836,6 +10852,8 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             eprint("qlmc: 未定义函数 " + fc.names.get(nd.a))
             _die(2)
         }
+        // 直接调用是真正的函数引用（含内联路径：检查放在内联分派之前）。
+        _chk_pub_ref(fc, fi)
         let fret = fc.fns.get(fi).ret_t
         let mut argbase = 0
         let mut sret = 0
@@ -23599,6 +23617,8 @@ fn _lower_spawn(fc: FnCtx, nd: Node) -> int {
         eprint("qlmc: spawn 的目标必须是用户函数")
         _die(2)
     }
+    // spawn 的目标也是真正的函数引用。
+    _chk_pub_ref(fc, fi)
     let f = fc.fns.get(fi)
     if f.body < 0 {
         eprint("qlmc: spawn 的目标不能是 @ffi 声明")

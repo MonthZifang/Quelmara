@@ -1,0 +1,14 @@
+// pub_hidden_cb/main.qma —— v5.36：跨模块把非 pub 函数**当值/回调**传，
+// 与直接调用同罪。v5.11 的检查一度写宽（把形参遮蔽误报），但这条口径
+// 本身是 stage-0 一直有的，必须由两侧共同拒绝。
+module pub_hidden_cb
+
+import pub_hidden_cb_lib
+
+fn take(f: int) {
+}
+
+fn main() {
+    // hidden_cb 在 pub_hidden_cb_lib.qma 里没有 pub —— 当值传递同样不可见
+    take(hidden_cb)
+}
