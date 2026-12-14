@@ -954,6 +954,8 @@ CASES = [
 
     ("t114_path", "tests/t114_path.qma"),
 
+    ("t115_uuid", "tests/t115_uuid.qma"),
+
 ]
 
 
