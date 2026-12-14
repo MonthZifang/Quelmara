@@ -18,7 +18,12 @@
   [5] arm64 可跑（v5.56 块 4 起）：同一份 gfx_hello 用 `--target arm64` 编、
       qemu-aarch64 + Xvfb 跑，stdout 与 x86-64 **逐字节相同**；另有
       gfx_x11_enc 的请求字节对拍与"无 socket → 明确失败"的负向判据
-  [6] 可复跑：本脚本自身
+  [6] 绘图原语回归扩面：同一份 `tests/gfx/gfx_prims.qma` 分别编 elf / arm64，
+      对 clear / fill_rect / line / circle 四组逐组做「CPU 缓冲校验和 vs
+      X server `GetImage` 读回校验和」对拍，并要求两端 stdout **逐字节相同**；
+      另有 win 端 CPU 侧（`gfx_prims_win.qma`）与独立 Python 参考实现
+      （`tests/gfx/prims_ref.py`）两条对拍，挡住"两端一起画错还通过"
+  [7] 可复跑：本脚本自身
 
 编译器默认 `build/qlmc.exe`（wine）；可用环境变量 `GFX_QLMC` 指向任意
 qlmc（ELF 直接执行、PE 走 wine），便于在 Linux 上用原生编译器复跑。
@@ -101,6 +106,8 @@ COMPILE_MATRIX = [
     ("tests/gfx/gfx_x11_enc.qma", ["elf"]),
     ("tests/gfx/gfx_hello.qma", ["elf"]),
     ("tests/gfx/gfx_hello_win.qma", ["win"]),
+    ("tests/gfx/gfx_prims.qma", ["elf"]),
+    ("tests/gfx/gfx_prims_win.qma", ["win"]),
 ]
 
 
@@ -122,17 +129,24 @@ def crit_compile(tmp):
     else:
         record("[1] 三端可编", "PASS",
                "%d 个 (夹具, 后端) 组合全部 rc=0 且有产物" % sum(len(t) for _, t in COMPILE_MATRIX))
-    # arm64：**只看编译**（执行判据在 [5]，那里有 DISPLAY 与 x86 对拍）。
+    # arm64：**只看编译**（执行判据在 [5]/[6b]/[6c]，那里有 DISPLAY 与 x86 对拍）。
     if have("qemu-aarch64"):
-        out = os.path.join(tmp, "arm64_hello")
-        rc, txt = build("tests/gfx/gfx_hello.qma", "arm64", out)
-        print(f"    $ qlmc build tests/gfx/gfx_hello.qma --target arm64 -o {out}")
-        print("    " + txt.replace("\n", "\n    "))
-        if rc == 0 and os.path.exists(out):
-            record("[1b] arm64 可编", "PASS", f"{os.path.getsize(out)} 字节")
+        sizes = []
+        fails = []
+        for src in ("tests/gfx/gfx_hello.qma", "tests/gfx/gfx_prims.qma"):
+            out = os.path.join(tmp, "arm64_" + os.path.basename(src))
+            rc, txt = build(src, "arm64", out)
+            print(f"    $ qlmc build {src} --target arm64 -o {out}")
+            print("    " + txt.replace("\n", "\n    "))
+            if rc == 0 and os.path.exists(out):
+                sizes.append("%s=%d 字节" % (os.path.basename(src), os.path.getsize(out)))
+            else:
+                fails.append(src)
+        if fails:
+            record("[1b] arm64 可编", "FAIL", "编译失败：" + ", ".join(fails))
         else:
-            record("[1b] arm64 可编", "FAIL", "编译失败：" + txt.splitlines()[0][:120]
-                   if txt else "编译失败")
+            record("[1b] arm64 可编", "PASS",
+                   "%d 个夹具：" % len(sizes) + "，".join(sizes))
     else:
         record("[1b] arm64 可编", "SKIP", "缺 qemu-aarch64")
 
@@ -382,6 +396,226 @@ def crit_arm64(tmp):
             proc.kill()
 
 
+# ---------------------------------------------------------------------------
+# [6] 绘图原语回归扩面（clear / fill_rect / line / circle）
+# ---------------------------------------------------------------------------
+PRIM_STEPS = ("clear", "fillrect", "line", "circle")
+PRIM_CMP_RE = re.compile(r"^(?:clear|fillrect|line|circle)_(?:cpu_cs|probe_bad)=\d+$")
+PRIM_CPU_RE = re.compile(r"^(?:clear|fillrect|line|circle)_cpu_cs=\d+$")
+
+
+def _prim_field(out, key):
+    """取一行 `key=value` 的 value（没有就返回 None）。"""
+    m = re.search(r"(?m)^" + re.escape(key) + r"=(\S+)$", out)
+    return m.group(1) if m else None
+
+
+def _prim_cmp_lines(out):
+    """原语夹具 stdout 里可跨端比较的行（CPU 校验和 + 语义探针）。"""
+    return [ln for ln in out.splitlines() if PRIM_CMP_RE.match(ln)]
+
+
+def _prim_cpu_lines(out):
+    """只取 `*_cpu_cs=` 四行（win CPU 侧 / Python 参考实现对拍用）。"""
+    return [ln for ln in out.splitlines() if PRIM_CPU_RE.match(ln)]
+
+
+def _first_diff(a, b):
+    """逐行找第一处不同，返回人可读的说明（用于 FAIL 细节）。"""
+    la, lb = a.splitlines(), b.splitlines()
+    for i in range(max(len(la), len(lb))):
+        x = la[i] if i < len(la) else "<EOF>"
+        y = lb[i] if i < len(lb) else "<EOF>"
+        if x != y:
+            return "第 %d 行 左=%r / 右=%r" % (i + 1, x, y)
+    return "行内容相同但行数/结尾不同"
+
+
+def _prims_selfcheck(out):
+    """检查一份原语夹具输出；返回 (ok, detail)。
+
+    每步都必须成立：
+      * `<step>_present=0`、`<step>_readback=0`（设备往返没报错）
+      * `<step>_mismatch=false`（present 前的 CPU 缓冲 == 设备读回）
+      * `<step>_probe_bad=0`（语义探针全对 —— 挡住"两端一起画空"）
+      * `<step>_cpu_cs == <step>_dc_cs`（数字层面的同一件事）
+      * `bad_total=0`
+    """
+    problems = []
+    for step in PRIM_STEPS:
+        c = _prim_field(out, step + "_cpu_cs")
+        d = _prim_field(out, step + "_dc_cs")
+        if c is None or d is None:
+            problems.append("%s 缺 checksum" % step)
+        elif c != d:
+            problems.append("%s cpu_cs=%s != dc_cs=%s" % (step, c, d))
+        for key, want in (("present", "0"), ("readback", "0"),
+                          ("mismatch", "false"), ("probe_bad", "0")):
+            got = _prim_field(out, step + "_" + key)
+            if got is None:
+                problems.append("%s 缺 %s" % (step, key))
+            elif got != want:
+                problems.append("%s_%s=%s（期望 %s）" % (step, key, got, want))
+    bt = _prim_field(out, "bad_total")
+    if bt is None:
+        problems.append("缺 bad_total")
+    elif bt != "0":
+        problems.append("bad_total=%s（期望 0）" % bt)
+    return (not problems), "；".join(problems)
+
+
+def crit_prims(tmp):
+    """[6] 绘图原语：clear / fill_rect / line / circle 四组逐组对拍。
+
+    与 [3]/[4] 的 hello 像素证据同一条通路：每组画完先算 CPU 缓冲校验和，
+    `gfx_present` 后 `gfx_readback`（X server 的 GetImage）再算设备侧校验和；
+    两边必须相等。然后同一份源码编出的 elf 与 arm64 产物 stdout **逐字节
+    相同** —— 只比 rc 不够，图形判据的**数字**才是证据。
+
+    另有两条补充对拍：
+      * [6d] win 端 CPU 侧（同样一段绘图代码）：三端 CPU 缓冲校验和相同；
+      * [6e] 独立 Python 参考实现（tests/gfx/prims_ref.py）：挡住"两端一起
+        画错但彼此一致"的假绿。
+    """
+    names = ("[6] 绘图原语（elf 自证）",
+             "[6b] 绘图原语（arm64 自证）",
+             "[6c] 原语 stdout elf/arm64 逐字节相同",
+             "[6d] 原语三端 CPU 缓冲一致（win CPU 侧）",
+             "[6e] 原语独立 Python 参考实现对拍")
+    if not have("Xvfb"):
+        for nm in names:
+            record(nm, "SKIP", "缺 Xvfb（apt-get install -y xvfb 后复跑）")
+        return
+
+    exe_x = os.path.join(tmp, "prims_elf")
+    rc_x, txt_x = build("tests/gfx/gfx_prims.qma", "elf", exe_x)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_prims.qma --target elf -o {exe_x}")
+    print("    " + txt_x.replace("\n", "\n    "))
+    out_x = ""
+    rx = -1
+    proc, disp = start_xvfb()
+    if proc is None:
+        for nm in names:
+            record(nm, "SKIP", "缺 Xvfb（启动失败）")
+        return
+    try:
+        # --- elf：编译 + 执行 + 自证 ---
+        if rc_x != 0:
+            record(names[0], "FAIL", "编译失败：" + (txt_x or ""))
+        else:
+            os.chmod(exe_x, 0o755)
+            env2 = dict(ENV, DISPLAY=disp)
+            print(f"    $ DISPLAY={disp} {exe_x}")
+            rx, out_x, err_x = run([exe_x], timeout=60, env=env2)
+            print("    rc=%d" % rx)
+            print("    " + (out_x or "").strip().replace("\n", "\n    "))
+            if err_x.strip():
+                print("    stderr: " + err_x.strip().replace("\n", "\n    "))
+            ok, det = _prims_selfcheck(out_x)
+            if rx == 0 and ok:
+                record(names[0], "PASS",
+                       "clear/fillrect/line/circle 四组 cpu_cs==dc_cs、探针 0 失败"
+                       "（DISPLAY=%s）" % disp)
+            else:
+                record(names[0], "FAIL", "rc=%d；%s" % (rx, det))
+
+        # --- arm64：编译 + 执行 + 自证 + 与 elf 逐字节 ---
+        if not have("qemu-aarch64"):
+            record(names[1], "SKIP", "缺 qemu-aarch64")
+            record(names[2], "SKIP", "缺 qemu-aarch64")
+        else:
+            exe_a = os.path.join(tmp, "prims_a64")
+            rc_a, txt_a = build("tests/gfx/gfx_prims.qma", "arm64", exe_a)
+            print(f"    $ qlmc build tests/gfx/gfx_prims.qma --target arm64 -o {exe_a}")
+            print("    " + txt_a.replace("\n", "\n    "))
+            if rc_a != 0:
+                record(names[1], "FAIL", "编译失败：" + (txt_a or ""))
+                record(names[2], "FAIL", "编译失败")
+            else:
+                os.chmod(exe_a, 0o755)
+                env2 = dict(ENV, DISPLAY=disp)
+                print(f"    $ DISPLAY={disp} qemu-aarch64 {exe_a}")
+                ra, out_a, err_a = run(["qemu-aarch64", exe_a], timeout=120, env=env2)
+                print("    rc=%d" % ra)
+                print("    " + (out_a or "").strip().replace("\n", "\n    "))
+                if err_a.strip():
+                    print("    stderr: " + err_a.strip().replace("\n", "\n    "))
+                ok_a, det_a = _prims_selfcheck(out_a)
+                if ra == 0 and ok_a:
+                    record(names[1], "PASS",
+                           "clear/fillrect/line/circle 四组 cpu_cs==dc_cs、探针 0 失败"
+                           "（DISPLAY=%s）" % disp)
+                else:
+                    record(names[1], "FAIL", "rc=%d；%s" % (ra, det_a))
+                if rx == 0 and ra == 0 and out_a and out_x == out_a:
+                    record(names[2], "PASS",
+                           "%d 行 stdout 逐字节相同（DISPLAY=%s）"
+                           % (len(out_a.splitlines()), disp))
+                else:
+                    record(names[2], "FAIL",
+                           "rc elf=%d/arm64=%d；%s" % (rx, ra, _first_diff(out_x, out_a)))
+
+        # --- [6d] win 端 CPU 侧：同一段绘图代码，三端 CPU 缓冲应一致 ---
+        if not have("wine"):
+            record(names[3], "SKIP", "缺 wine")
+        elif len(_prim_cmp_lines(out_x)) < 2 * len(PRIM_STEPS):
+            record(names[3], "SKIP",
+                   "elf 原语输出不完整（%d/%d 行），无法对拍"
+                   % (len(_prim_cmp_lines(out_x)), 2 * len(PRIM_STEPS)))
+        else:
+            exe_w = os.path.join(tmp, "prims_win.exe")
+            rc_w, txt_w = build("tests/gfx/gfx_prims_win.qma", "win", exe_w)
+            print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_prims_win.qma --target win -o {exe_w}")
+            print("    " + txt_w.replace("\n", "\n    "))
+            if rc_w != 0:
+                record(names[3], "FAIL", "编译失败：" + (txt_w or ""))
+            else:
+                print(f"    $ wine {exe_w}")
+                rw, out_w, err_w = run(["wine", exe_w], timeout=120)
+                print("    " + (out_w or "").strip().replace("\n", "\n    "))
+                if err_w.strip():
+                    print("    stderr: " + err_w.strip().replace("\n", "\n    "))
+                lx = _prim_cmp_lines(out_x)
+                lw = _prim_cmp_lines(out_w)
+                if rw == 0 and lx == lw and len(lw) == 2 * len(PRIM_STEPS):
+                    record(names[3], "PASS",
+                           "win/elf 的 %d 行（cpu_cs+probe_bad）逐字节相同" % len(lx))
+                else:
+                    record(names[3], "FAIL",
+                           "rc=%d；elf %d 行 / win %d 行；%s"
+                           % (rw, len(lx), len(lw),
+                              _first_diff("\n".join(lx), "\n".join(lw))))
+
+        # --- [6e] 独立 Python 参考实现：挡"两端一起画错" ---
+        ref = os.path.join(FIX, "prims_ref.py")
+        if len(_prim_cpu_lines(out_x)) < len(PRIM_STEPS):
+            record(names[4], "SKIP", "elf 原语输出不完整（%d/%d 行），无法对拍"
+                   % (len(_prim_cpu_lines(out_x)), len(PRIM_STEPS)))
+        elif not os.path.exists(ref):
+            record(names[4], "SKIP", "缺 tests/gfx/prims_ref.py")
+        else:
+            print(f"    $ python3 {ref}")
+            rr, out_r, err_r = run([sys.executable, ref], timeout=30)
+            print("    " + (out_r or "").strip().replace("\n", "\n    "))
+            if err_r.strip():
+                print("    stderr: " + err_r.strip().replace("\n", "\n    "))
+            wx = _prim_cpu_lines(out_x)
+            wr = _prim_cpu_lines(out_r)
+            if rr == 0 and wr == wx and len(wr) == len(PRIM_STEPS):
+                record(names[4], "PASS",
+                       "四组 cpu_cs 与独立 Python 参考实现逐字节相同（%s）"
+                       % " ".join(x.split("=")[1] for x in wr))
+            else:
+                record(names[4], "FAIL",
+                       "rc=%d；%s" % (rr, _first_diff("\n".join(wx), "\n".join(wr))))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
 def main():
     print("== 三端图形接口判据（AGFX）==")
     print("cwd=%s" % ROOT)
@@ -394,6 +628,7 @@ def main():
         crit_win(tmp)
         crit_elf(tmp)
         crit_arm64(tmp)
+        crit_prims(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -1,0 +1,131 @@
+// tests/gfx/gfx_prims_win.qma —— 绘图原语回归夹具（win 端，**只做 CPU 侧**）
+//
+// 与 `gfx_prims.qma`（elf / arm64）是**同一段业务代码**：同样的 clear /
+// fill_rect / line / circle 序列、同样的语义探针；区别只在装配行
+// （`gfx_win_open`）以及不做 present + 设备侧 readback —— win 端的设备像素
+// 证据仍由 `gfx_hello_win.qma` 的 GetDIBits 通路负责（本夹具不重复）。
+//
+// 这条夹具的用途：让"平台无关核心在三端产出同一块 CPU 缓冲"有**第三个端**
+// 的实测数字（win 的 CPU 缓冲校验和必须与 elf / arm64 的逐字节相同）。
+//
+// 输出（机器可读，逐行）：
+//   client=WxH
+//   <step>_cpu_cs=<n>       CPU 缓冲整窗校验和（clear/fillrect/line/circle）
+//   <step>_probe_bad=<n>    语义探针失败数（0 = 形状符合预期）
+//   bad_total=<n>           探针失败总数（非 0 → exit(1)）
+//
+// `@ffi` 只在 PE 后端可用，所以这份装配行不能与 `gfx_prims.qma` 合并
+// （docs/13-gfx.md §1「为什么不是一份源码」）。
+import std.gfx
+import std.gfx_win
+
+/// 一个像素探针：相等返回 0，不等返回 1。
+fn px(win: int, x: int, y: int, c: int) -> int {
+    let v = gfx_get_pixel(win, x, y)
+    if v == c {
+        return 0
+    }
+    return 1
+}
+
+fn main() {
+    let win = gfx_win_open(64, 48, "gfxcov")
+    if win < 0 {
+        eprint("gfx: win open failed (code=" + win.to_str() + " err=" + gfx_win_error().to_str() + ")")
+        exit(1)
+    }
+    print("client=" + gfx_win_client_w().to_str() + "x" + gfx_win_client_h().to_str())
+
+    // 颜色：低位 R，值 0x00BBGGRR。
+    let bg = gfx_rgb(16, 32, 48)
+    let c1 = gfx_rgb(255, 0, 0)
+    let c2 = gfx_rgb(0, 255, 0)
+    let c3 = gfx_rgb(0, 0, 255)
+    let c4 = gfx_rgb(255, 255, 255)
+
+    let mut bad = 0
+
+    // ---- 原语 1：gfx_clear ----
+    gfx_clear(win, bg)
+    print("clear_cpu_cs=" + gfx_checksum(win).to_str())
+    let a0 = px(win, 0, 0, bg)
+    let a1 = px(win, 63, 47, bg)
+    let a2 = px(win, 32, 24, bg)
+    print("clear_probe_bad=" + (a0 + a1 + a2).to_str())
+    bad = bad + a0 + a1 + a2
+
+    // ---- 原语 2：gfx_fill_rect（多块 + 边界裁剪）----
+    // R1 (2,2,6,6)；R2 (20,4,16,10)；R3 (-4,-4,8,8) 左上被裁成 4×4；
+    // R4 (60,44,8,8) 右下越界 —— 本版核心语义是整块丢弃（不画半块）。
+    gfx_fill_rect(win, 2, 2, 6, 6, c1)
+    gfx_fill_rect(win, 20, 4, 16, 10, c2)
+    gfx_fill_rect(win, 0 - 4, 0 - 4, 8, 8, c3)
+    gfx_fill_rect(win, 60, 44, 8, 8, c4)
+    print("fillrect_cpu_cs=" + gfx_checksum(win).to_str())
+    let b0 = px(win, 6, 6, c1)
+    let b1 = px(win, 34, 12, c2)
+    let b2 = px(win, 2, 2, c3)
+    let b3 = px(win, 3, 3, c3)
+    let b4 = px(win, 4, 4, c1)
+    let b5 = px(win, 0, 4, bg)
+    let b6 = px(win, 60, 44, bg)
+    let b7 = px(win, 63, 47, bg)
+    let b8 = px(win, 1, 1, c3)
+    print("fillrect_probe_bad=" + (b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8).to_str())
+    bad = bad + b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8
+
+    // ---- 原语 3：gfx_line（横 / 竖 / 斜；端点含）----
+    gfx_line(win, 0, 20, 30, 20, c1)
+    gfx_line(win, 40, 0, 40, 30, c2)
+    gfx_line(win, 2, 45, 20, 27, c3)
+    gfx_line(win, 58, 2, 50, 40, c4)
+    print("line_cpu_cs=" + gfx_checksum(win).to_str())
+    let d0 = px(win, 0, 20, c1)
+    let d1 = px(win, 30, 20, c1)
+    let d2 = px(win, 15, 20, c1)
+    let d3 = px(win, 31, 20, bg)
+    let d4 = px(win, 40, 0, c2)
+    let d5 = px(win, 40, 30, c2)
+    let d6 = px(win, 40, 15, c2)
+    let d7 = px(win, 41, 15, bg)
+    let d8 = px(win, 2, 45, c3)
+    let d9 = px(win, 11, 36, c3)
+    let d10 = px(win, 20, 27, c3)
+    let d11 = px(win, 2, 46, bg)
+    let d12 = px(win, 58, 2, c4)
+    let d13 = px(win, 54, 20, c4)
+    let d14 = px(win, 50, 40, c4)
+    let d15 = px(win, 50, 3, bg)
+    print("line_probe_bad=" + (d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15).to_str())
+    bad = bad + d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 + d14 + d15
+
+    // ---- 原语 4：gfx_circle（小半径，八分对称，只画轮廓）----
+    gfx_circle(win, 16, 32, 7, c1)
+    gfx_circle(win, 48, 16, 9, c2)
+    print("circle_cpu_cs=" + gfx_checksum(win).to_str())
+    let e0 = px(win, 9, 32, c1)
+    let e1 = px(win, 23, 32, c1)
+    let e2 = px(win, 16, 25, c1)
+    let e3 = px(win, 16, 39, c1)
+    let e4 = px(win, 14, 25, c1)
+    let e5 = px(win, 18, 39, c1)
+    let e6 = px(win, 16, 32, bg)
+    let e7 = px(win, 16, 26, bg)
+    let e8 = px(win, 39, 16, c2)
+    let e9 = px(win, 57, 16, c2)
+    let e10 = px(win, 48, 7, c2)
+    let e11 = px(win, 48, 25, c2)
+    let e12 = px(win, 44, 8, c2)
+    let e13 = px(win, 52, 24, c2)
+    let e14 = px(win, 48, 16, bg)
+    let e15 = px(win, 48, 17, bg)
+    print("circle_probe_bad=" + (e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11 + e12 + e13 + e14 + e15).to_str())
+    bad = bad + e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7 + e8 + e9 + e10 + e11 + e12 + e13 + e14 + e15
+
+    print("bad_total=" + bad.to_str())
+    print("close=" + gfx_close(win).to_str())
+    if bad > 0 {
+        eprint("gfx: primitive self-check failed (bad=" + bad.to_str() + ")")
+        exit(1)
+    }
+}
