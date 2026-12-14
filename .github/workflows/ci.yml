@@ -273,6 +273,9 @@ jobs:
             python tests/a64_hello_test.py --qlmc build/qlmc.exe
             python tests/a64_frame_slot_test.py --qlmc build/qlmc.exe
             python tests/a64_fn_prologue_test.py --qlmc build/qlmc.exe
+            # v5.50（块 2 后半）：fib(25)=75025 —— F 档的总判据。
+            # 条件码映射/分支回填/三档立即数/ALIGN 都在 objdump 层逐条钉。
+            python tests/a64_fib_test.py --qlmc build/qlmc.exe
           else
             echo "::warning title=A64 序言门禁降级::缺交叉 binutils，objdump / GNU as 两层显式 SKIP"
             echo "[SKIP] A64 序言门禁第 3/4 层 —— 缺 binutils-aarch64-linux-gnu（见安装步骤）"
@@ -288,6 +291,10 @@ jobs:
           # CI 无 qemu → `--no-qemu`；无 binutils 时 objdump 两层显式 SKIP。
           python tests/a64_frame_slot_test.py --self-test
           python tests/a64_frame_slot_test.py --qlmc build/qlmc.exe --no-qemu
+          # v5.50（块 2 后半）：fib 的 L2/L1/L5 层（无 qemu / 无 binutils 也能跑；
+          # objdump 层缺工具时显式 [SKIP]，不静默通过）。
+          python tests/a64_fib_test.py --self-test
+          python tests/a64_fib_test.py --qlmc build/qlmc.exe --no-qemu
 
   windows:
     runs-on: windows-latest
