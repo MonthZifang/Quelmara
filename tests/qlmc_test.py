@@ -932,6 +932,14 @@ CASES = [
     # stderr 均空。**登记的是"输出语义"，不是把时间戳当契约** ——
     # 归一化只抹 ISO 墙钟，正文 `id=7` / `user=quelmara` 仍逐字节比。
     ("t62_pool_log", "tests/t62_pool_log.qma"),
+    # ---- BACKLOG B-diff（bl9）：12 条直接档根夹具 ----
+    #
+    # 与前七批同口径：逐条先跑 `tools/dev/diff_sweep.py` 四格
+    # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），stdout + rc
+    # 全一致才登记；注册后每条再跑 `tests/elf_diff.py <name>` 确认
+    # ELF 侧产物逐字节一致（diff_sweep 只比 stdout + rc）。
+    ("t106_weblib", "tests/t106_weblib.qma"),
+
 ]
 
 
