@@ -35847,16 +35847,31 @@ fn _walk_live_expr(nodes: vec[Node], e: int, out: vec[int], clos: vec[int]) {
         _walk_live_expr(nodes, nd.b, out, clos)
         return
     }
-    if nd.op == E_FIELD || nd.op == E_INDEX || nd.op == E_SLICE ||
-       nd.op == E_METHOD {
+    if nd.op == E_FIELD {
+        // 只有 a 是表达式：b 是**字段名 id**（不是节点 id）。
+        _walk_live_expr(nodes, nd.a, out, clos)
+        return
+    }
+    if nd.op == E_INDEX || nd.op == E_SLICE {
         _walk_live_expr(nodes, nd.a, out, clos)
         _walk_live_expr(nodes, nd.b, out, clos)
         _walk_live_expr(nodes, nd.c, out, clos)
         return
     }
-    if nd.op == E_VECNEW || nd.op == E_MAPNEW {
-        _walk_live_expr(nodes, nd.b, out, clos)
+    if nd.op == E_METHOD {
+        // a = 接收者，b = 方法名 id，c = 实参（不是节点 id 的 b 不能递归）。
+        _walk_live_expr(nodes, nd.a, out, clos)
         _walk_live_expr(nodes, nd.c, out, clos)
+        return
+    }
+    if nd.op == E_VECNEW {
+        // a = 元素类型；只有 b（容量表达式）是节点。
+        _walk_live_expr(nodes, nd.b, out, clos)
+        return
+    }
+    if nd.op == E_MAPNEW {
+        // a / c 都是**类型 id**，只有 b（容量表达式）是节点。
+        _walk_live_expr(nodes, nd.b, out, clos)
         return
     }
     if nd.op == E_ENUMCTOR {
@@ -35922,7 +35937,11 @@ fn _walk_live_stmt(nodes: vec[Node], head: int, out: vec[int], clos: vec[int]) {
                 _walk_live_expr(nodes, nodes.get(arm).c, out, clos)
                 arm = nodes.get(arm).nx
             }
-        } else if nd.op == S_ASG_FIELD || nd.op == S_ASG_INDEX {
+        } else if nd.op == S_ASG_FIELD {
+            // a = 基址，b = 字段名 id（不是节点），c = 值。
+            _walk_live_expr(nodes, nd.a, out, clos)
+            _walk_live_expr(nodes, nd.c, out, clos)
+        } else if nd.op == S_ASG_INDEX {
             _walk_live_expr(nodes, nd.a, out, clos)
             _walk_live_expr(nodes, nd.b, out, clos)
             _walk_live_expr(nodes, nd.c, out, clos)
