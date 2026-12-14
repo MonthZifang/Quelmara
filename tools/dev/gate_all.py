@@ -464,6 +464,12 @@ def main():
             else:
                 verdict = "PASS"
                 note = "rc=0"
+        # 兜底：工具自己报 FAIL>0 却退出 0 时不静默放过。
+        if verdict == "PASS" and item["counts"] \
+                and item["counts"].get("fail", 0) > 0:
+            verdict = "FAIL"
+            note = "子项 FAIL=%d（工具退出码为 0，按子项判红）" \
+                   % item["counts"]["fail"]
         item["verdict"] = verdict
         item["note"] = note
 
