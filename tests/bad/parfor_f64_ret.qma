@@ -9,18 +9,14 @@
 //   parfor i in 0..100 { s += i }  // 体里全是整数
 //
 // 修前两侧分叉：stage-0 拿 env 里的 vreg 浮点标记 → 拒绝；qlmc 解析期
-// 没有这条判据 → 合成 int worker 后**崩**在降低期（`vec index out of
-// bounds`，实测）。本版 qlmc 从 `p.fns` 的 `Fn.ret_t` 拿返回类型，两侧
-// 同文拒绝。
+// 没有这条判据 → **编过、rc=0、打印 0.25**（应为 4950.25）—— 静默错值。
+// 本版 qlmc 从 `p.fns` 的 `Fn.ret_t` 拿返回类型，两侧同文拒绝
+// （S2 v1 的 qlmc 产物实测，elf，归约整段丢失）。
 //
-// 函数必须写在 `main` **之前**：qlmc 的 `p.fns` 是顺序增长的，解析到
-// `let` 时后面的函数还看不见（这是本版保守判据的已知边界，见
-// S2-WIDEN-REPORT.md）。
+// 函数刻意写在 `main` **之后**：qlmc 的 `p.fns` 是顺序增长的，解析到 `let`
+// 时后面的函数还看不见 —— 本版用一次 token 预扫描（`_prescan_f64_fns`）
+// 补上这一窗口。只认同模块、非泛型模板（边界见 S2-WIDEN-REPORT.md）。
 module parfor_f64_ret
-
-fn mk_f64(x: int) -> f64 {
-    return 0.25
-}
 
 fn main() {
     let mut s = mk_f64(0)
@@ -28,4 +24,8 @@ fn main() {
         s += i
     }
     print(s)
+}
+
+fn mk_f64(x: int) -> f64 {
+    return 0.25
 }

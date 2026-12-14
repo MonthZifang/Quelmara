@@ -1135,6 +1135,13 @@ struct P {
     // 带 `: f64` 标注 / 浮点字面量初值 / 已解析函数的 `ret_t == f64` /
     // 四则运算任一侧 f64 / 被 f64 表达式赋过值的变量。拿不准一律不记。
     letty: vec[int]
+    // v5.55+（S2+）：**预扫描**的"返回类型是 f64"的顶层函数（名字 + 模块号，
+    // 平行、等长）。`p.fns` 是顺序增长的：`fn main` 写在前面时，后面函数的
+    // 返回类型在解析 `let` 时还看不见 —— 预扫描补上这个窗口
+    // （`parfor_f64_ret` 的"函数必须写在 main 之前"边界由此关闭）。
+    // 只存名字字符串 / 模块号，不提前碰 `_name_id`（避免扰动名字表顺序）。
+    f64fnname: vec[str]
+    f64fnmod: vec[int]
 }
 
 // ---------------------------------------------------------------------------
@@ -2951,9 +2958,10 @@ fn _parfor_check_captures(p: P, pos: vec[int], loopname: int, red: int, body: in
 ///   * 变量：`p.letty` 里已记成 f64（标注 / 字面量 / 赋值传播）；
 ///   * 调用：`p.fns` 里**已经解析过**的函数且 `Fn.ret_t == TY_F64`。
 ///
-/// 边界（诚实标注）：词法上出现在**后面**的函数还不在 `p.fns` 里，此判据
-/// 返回 0（保守不拒）；泛型实例化 / 导入模块的函数按解析顺序处理，导入
-/// 模块先 parse，所以在主文件里能看见。
+/// 边界（诚实标注）：`p.fns` 里没有的函数交给 `_prescan_f64_fns` 的签名表
+/// （同文件、同模块、非泛型模板）。仍判不出的是**数组元素 / 结构体字段**
+/// 之类的值（解析期没有元素类型），以及其他表达式形态 —— 返回 0（保守
+/// 不拒，残差见 S2-WIDEN-REPORT.md）。导入模块先 parse，其函数在 `p.fns`。
 fn _expr_f64(p: P, e: int) -> int {
     if e < 0 || e >= len(p.nodes) { return 0 }
     let nd = p.nodes.get(e)
@@ -2991,12 +2999,72 @@ fn _expr_f64(p: P, e: int) -> int {
     return 0
 }
 
+/// v5.55+（S2+）：**预扫描**本文件顶层函数签名，记下"返回类型是 f64"的名字。
+///
+/// 为什么要预扫描：`p.fns` 是**顺序**增长的，`fn main` 写在前面（很常见的
+/// 风格）时，`let mut s = mk_f64(0)` 解析的那一刻后面函数还不存在 ——
+/// 修前这条形状在 qlmc 上**编过、静默错值**（`s` 是 f64 而 worker 的累加器
+/// 是 int，归约整段丢失；实测打印 0.25 而不是 4950.25）。
+///
+/// 扫法：只认**花括号深度 0** 的 `fn 名字 ( … ) -> f64`，且名字后面紧跟
+/// `(`（`fn 名[T]` 的泛型模板类型参数要等实例化，保守跳过）。字符串 /
+/// 注释在词法期已经消掉，`fn(…)` 闭包字面量的 `fn` 后面不是名字，天然排除。
+/// 存名字字符串 + 当前模块号，**不提前调用 `_name_id`**，避免名字表顺序
+/// 被预扫描扰动。
+fn _prescan_f64_fns(p: P) {
+    let mut depth = 0
+    let mut i = 0
+    while i < len(p.toks) {
+        let t = p.toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACE {
+            if depth > 0 { depth = depth - 1 }
+        } else if depth == 0 && t.k == T_KW && t.n == K_FN && i + 2 < len(p.toks) {
+            let nm = p.toks.get(i + 1)
+            if nm.k == T_NAME {
+                let lp = p.toks.get(i + 2)
+                if lp.k == T_PUNCT && lp.n == P_LPAREN {
+                    // 配平形参表（形参类型里可能有 `fn(int)->int` 这样的括号）。
+                    let mut pd = 0
+                    let mut k = i + 2
+                    let mut close = 0 - 1
+                    while k < len(p.toks) {
+                        let tk = p.toks.get(k)
+                        if tk.k == T_PUNCT && tk.n == P_LPAREN {
+                            pd = pd + 1
+                        } else if tk.k == T_PUNCT && tk.n == P_RPAREN {
+                            pd = pd - 1
+                            if pd == 0 {
+                                close = k
+                                k = len(p.toks)
+                            }
+                        }
+                        k = k + 1
+                    }
+                    if close >= 0 && close + 2 < len(p.toks) {
+                        let ar = p.toks.get(close + 1)
+                        let rt = p.toks.get(close + 2)
+                        if ar.k == T_PUNCT && ar.n == P_ARROW && rt.k == T_NAME &&
+                           (rt.s == "f64" || rt.s == "float") {
+                            p.f64fnname.push(nm.s)
+                            p.f64fnmod.push(_cur_mod())
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 /// v5.55+（S2+）：被调函数是否**确定返回 f64**。
 ///
 /// 作用域口径照抄降低期的 `_fn_index`：先找**同模块**同名函数，找不到再
 /// 看全表是否**唯一**同名函数 —— 只有唯一命中才敢拿 `ret_t` 下判断
 /// （不同模块可以有同名私有函数、返回类型不同）。
 ///
+/// `p.fns` 里没有（后面才声明的）时查预扫描表 `p.f64fnname`（同模块）。
 /// `to_float` / `to_f64` 是编译器内建（不在 `p.fns` 里），固定返回 f64。
 fn _p_fn_ret_f64(p: P, nid: int) -> int {
     if nid >= 0 && nid < len(p.names) {
@@ -3012,6 +3080,16 @@ fn _p_fn_ret_f64(p: P, nid: int) -> int {
             return 0
         }
         i = i + 1
+    }
+    // 还没解析到的**本文件**函数：查预扫描表（同模块、同名 → 返回 f64）。
+    // 只认同模块，避免"别的模块有同名 f64 函数"造成误拒。
+    if nid >= 0 && nid < len(p.names) {
+        let nm = p.names.get(nid)
+        let mut q = 0
+        while q < len(p.f64fnname) {
+            if p.f64fnmod.get(q) == mcur && p.f64fnname.get(q) == nm { return 1 }
+            q = q + 1
+        }
     }
     let mut hit = 0 - 1
     let mut cnt = 0
@@ -5711,7 +5789,11 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     let p = P { toks: toks, nodes: nodes, stmtline: stmtline, names: names,
                 strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
-                cisk: cisk, cstr: cstr, letty: vec[int].new(32) }
+                cisk: cisk, cstr: cstr, letty: vec[int].new(32),
+                f64fnname: vec[str].new(1), f64fnmod: vec[int].new(1) }
+    // v5.55+（S2+）：先扫一遍本文件的函数签名（返回 f64 的名字/模块）。
+    // 必须在主循环之前：`let` 的 f64 判据要能看到**后面**声明的函数。
+    _prescan_f64_fns(p)
     let pos = vec[int].new(1)
     pos.push(0)
     let mut pending_pub = 0

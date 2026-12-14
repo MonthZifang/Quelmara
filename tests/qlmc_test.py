@@ -1189,7 +1189,7 @@ NEGATIVE_BOTH_SIDES = [
      "line 19: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
     ("parfor_f64_ret", "tests/bad/parfor_f64_ret.qma", 1, 2,
-     "line 27: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "line 23: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
     ("parfor_f64_ret_multi", "tests/bad/parfor_f64_ret_multi.qma", 1, 2,
      "line 23: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
