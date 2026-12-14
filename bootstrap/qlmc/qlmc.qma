@@ -21678,7 +21678,10 @@ fn _emit_ir_a64_print(fc: FnCtx, ins: Ir) {
     if ins.imm != TY_STR {
         eprint("qlmc: --target arm64 的 print 只实现了 TY_STR / TY_INT（当前 TY="
                + ins.imm.to_str() + "）")
-        eprint("       print_bool / f64 的 print 属 A64-1 块 2 后半与块 7。")
+        // 块 2 后半（fib）不做 print_bool，所以这里**不能**再写"属块 2 后半"
+        // —— 那会让诊断指向一个已经收口的块（v5.49 的文案已过期）。
+        eprint("       print_bool 仍未实现（需要 RT_PBOOL 运行库）；"
+               + "f64 的 print 属块 7（D 档）。")
         _die(2)
     }
     _a64_to_reg(fc, 0, ins.a)
