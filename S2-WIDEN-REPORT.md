@@ -152,11 +152,11 @@ $ md5sum p_new2 p_new3 p_new4
 6. `f32`：qlmc 解析期直接报 `未知类型 f32`，不适用本判据；stage-0 的 f32 归约本轮未纳入。
 7. **全套差分**：`python3 tests/qlmc_test.py --qlmc build/qlmc.exe` 跑了两轮，**没有一条失败与本次改动
    有关**：
-   * 首轮 `PASS=616 FAIL=5`：4 条是 wine 把 `error: XDG_RUNTIME_DIR …` 写进 stderr 首行、而用例
+   * 首轮 `616 项通过、5 项失败`：4 条是 wine 把 `error: XDG_RUNTIME_DIR …` 写进 stderr 首行、而用例
      只比首行（`_diag_body`）—— 环境噪声（同样的 `10 / 0` 用 S2 v1 的 PE 复验，报文正确）；
      另 1 条是本报告更新 `parfor_f64_red.qma` 注释时多写了一行、把 `parfor` 从 line 23 挤到 24
      （**已恢复，行号回到 23**，该夹具重新逐字相同）。
-   * 带 `XDG_RUNTIME_DIR=/tmp/xdg` 重跑：到收尾时 `PASS=258 FAIL=7`，7 条**全部**是
+   * 带 `XDG_RUNTIME_DIR=/tmp/xdg` 重跑：到收尾时 `258 项通过、7 项失败`，7 条**全部**是
      `winediag:nodrv_CreateWindow` 占住 stderr 首行的同类环境噪声（除零 / arity / substr / lexer
      行号这些只比 stderr 首行的用例），**不含任何 `parfor`/f64 归约用例**；
      **36 条 `NEGATIVE_BOTH_SIDES` 全绿**（单独复跑：`entries: 36 / FAILS: 0`）。
