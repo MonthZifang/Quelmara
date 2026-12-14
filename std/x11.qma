@@ -23,7 +23,9 @@
 // 里挖三样东西：root 窗口 id、默认视觉 id/深度、最小/最大请求长度。
 //
 // 请求头统一 4 字节：`[opcode][data][length]`（length 是 4 字节单位数，
-// **不含**请求头自己）。所以要校验"不超过 server 报的最大请求长度"。
+// **含**请求头自己 —— 这是 X11 1.0 §2 的口径；写成"不含"会让 server 回
+// BadLength，v5.55/v5.56 踩过，见下文 x11_len_* 一节）。所以要校验
+// "不超过 server 报的最大请求长度"。
 //
 // 响应/事件按 1 字节判定：`1` = Reply（长度固定按请求种类）、`>= 2` =
 // Event（32 字节）；`0` = Error（32 字节，带错误码 + 请求号）。
@@ -279,6 +281,26 @@ pub fn x11_len_put_image(w: int, h: int) -> int {
     return body
 }
 
+// 单次 PutImage 的像素上限：`length` 是 16 位**字数**且含 6 字头，
+// 65535 - 6 = **65529** 像素（24bpp 下每像素 1 字）。
+// 窗口大于这个数时一次 PutImage 放不下（320x240 = 76800 → 必须分块）。
+// 分块方案见 `x11_put_image_rows` 与 `std/gfx_elf.qma` 的 `_bk_present`。
+pub const X11_PUT_IMAGE_MAX_PIX = 65529
+
+/// 宽度 `w` 时单次 PutImage **每块最多几行**（≤ 65529 / w）。
+///
+/// 例：320 列 → 204 行 = 65280 像素（≤ 65529）；255 列 → 257 行 = 65535，
+/// 超过上限，所以是 256 行 = 65280；64 列 → 1023 行（但窗口没这么高）。
+/// `w <= 0` 或**单行就超上限**（`w > 65529`）时返回 0 —— 调用方按
+/// `X11_ERR_TOO_BIG` 明确失败，不要静默截断。
+pub fn x11_put_image_rows(w: int) -> int {
+    let mut r = 0
+    if w > 0 {
+        r = X11_PUT_IMAGE_MAX_PIX / w
+    }
+    return r
+}
+
 // ---- 各请求的编码 ----
 //
 // **口径（实测踩出来的，别改）**：
@@ -451,9 +473,14 @@ pub fn x11_enc_put_image(p: int, drawable: int, gc: int, w: int, h: int,
     return x11_enc_put_image_depth(p, drawable, gc, w, h, src, 24)
 }
 
-/// PutImage 的完整版本（depth 显式给）。
-pub fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int,
-                               src: int, depth: int) -> int {
+/// PutImage 的完整版本（depth 与**目标位置**都显式给）。
+///
+/// `dst_x` / `dst_y` 是目标矩形左上角（窗口坐标）。**分块 present 靠它**：
+/// 每块携带自己的首行号，server 按块拼回整窗。`w`/`h` 是这一块自己的宽高
+/// （`h` 是块行数，不是整窗高），像素流仍是逐行连续的 `w*h` 个 BGRX。
+pub fn x11_enc_put_image_depth_at(p: int, drawable: int, gc: int, w: int, h: int,
+                                  src: int, depth: int,
+                                  dst_x: int, dst_y: int) -> int {
     let body = x11_len_put_image(w, h)
     x11_u8(p, 0, X11_PUT_IMAGE)
     x11_u8(p, 1, X11_ZPIXMAP)
@@ -462,14 +489,20 @@ pub fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int,
     x11_u32(p, 8, gc)
     x11_u16(p, 12, w)
     x11_u16(p, 14, h)
-    x11_u16(p, 16, 0)               // dst-x
-    x11_u16(p, 18, 0)               // dst-y
+    x11_u16(p, 16, dst_x)           // dst-x
+    x11_u16(p, 18, dst_y)           // dst-y
     x11_u8(p, 20, 0)                // left-pad
     x11_u8(p, 21, depth)
     x11_u16(p, 22, 0)               // pad
     let n = w * h * 4
     mem_copy(p + 24, src, n)
     return 24 + n
+}
+
+/// PutImage 的完整版本（depth 显式给；目标位置固定 (0,0)，整块语义）。
+pub fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int,
+                               src: int, depth: int) -> int {
+    return x11_enc_put_image_depth_at(p, drawable, gc, w, h, src, depth, 0, 0)
 }
 
 /// GetImage（opcode 73）：把服务端某个矩形读回来（**像素证据**的抓手）。

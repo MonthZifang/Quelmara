@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**815 个公开函数**（另有 590 个内部函数）
+78 个模块，**817 个公开函数**（另有 590 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -87,7 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
-| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 54 / 54 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 56 / 56 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -2710,6 +2710,12 @@ fn x11_len_create_window(title_len: int, n_vals: int) -> int
 /// PutImage 的请求长度（4 字节字，**含** 4 字节头）：头 24 字节 = 6 字 +
 /// 每像素 1 字（24bpp。与所有 X11 请求一样，length 含 4 字节请求头）。
 fn x11_len_put_image(w: int, h: int) -> int
+/// 宽度 `w` 时单次 PutImage **每块最多几行**（≤ 65529 / w）。
+/// 例：320 列 → 204 行 = 65280 像素（≤ 65529）；255 列 → 257 行 = 65535，
+/// 超过上限，所以是 256 行 = 65280；64 列 → 1023 行（但窗口没这么高）。
+/// `w <= 0` 或**单行就超上限**（`w > 65529`）时返回 0 —— 调用方按
+/// `X11_ERR_TOO_BIG` 明确失败，不要静默截断。
+fn x11_put_image_rows(w: int) -> int
 /// value-mask 里置位的属性个数。
 /// 本编码器只支持**一个**属性值 `v0`，且只处理 `CWBackPixel`（0x2）——
 /// `CWEventMask`（0x800）走 `x11_enc_change_attrs`（Xlib 的 XSelectInput
@@ -2747,7 +2753,12 @@ fn x11_enc_free_gc(p: int, gc: int) -> int
 /// PutImage（opcode 72）：`format = ZPixmap`，像素逐字节小端（BGRX）。
 /// `npix` 个像素从 `src` 拷进 `p + 24`。返回写入的总字节数。
 fn x11_enc_put_image(p: int, drawable: int, gc: int, w: int, h: int, src: int) -> int
-/// PutImage 的完整版本（depth 显式给）。
+/// PutImage 的完整版本（depth 与**目标位置**都显式给）。
+/// `dst_x` / `dst_y` 是目标矩形左上角（窗口坐标）。**分块 present 靠它**：
+/// 每块携带自己的首行号，server 按块拼回整窗。`w`/`h` 是这一块自己的宽高
+/// （`h` 是块行数，不是整窗高），像素流仍是逐行连续的 `w*h` 个 BGRX。
+fn x11_enc_put_image_depth_at(p: int, drawable: int, gc: int, w: int, h: int, src: int, depth: int, dst_x: int, dst_y: int) -> int
+/// PutImage 的完整版本（depth 显式给；目标位置固定 (0,0)，整块语义）。
 fn x11_enc_put_image_depth(p: int, drawable: int, gc: int, w: int, h: int, src: int, depth: int) -> int
 /// GetImage（opcode 73）：把服务端某个矩形读回来（**像素证据**的抓手）。
 fn x11_enc_get_image(p: int, drawable: int, x: int, y: int, w: int, h: int, plane_mask: int) -> int
