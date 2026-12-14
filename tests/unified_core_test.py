@@ -18,6 +18,7 @@ CASES = {
     'explicit': (TOTAL, True),
     'spawn': ('144\n', True),
     'effect': ('1000000\n' + TOTAL, False),
+    'small': ('499503\n', False),   # span=1000 < AUTO_MIN_SPAN：不许提升
 }
 
 

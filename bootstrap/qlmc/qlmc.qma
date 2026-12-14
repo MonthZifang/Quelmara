@@ -4573,60 +4573,7 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
                                     n: body, slot: -1, ty: -1, nx: -1 })
             return id0
         }
-        let wname = "__parfor_" + len(p.fns).to_str()
-        let wnid = _name_id(p, wname)
-        // worker(lo: int, hi: int) -> int：返回该块自己的累加值
-        let wpbase = len(p.nodes)
-        let lo_nid = _name_id(p, wname + "_lo")
-        let hi_nid = _name_id(p, wname + "_hi")
-        _node(p, E_FPARAM, lo_nid, TY_INT, -1)
-        _node(p, E_FPARAM, hi_nid, TY_INT, -1)
-        // **必须深拷贝用户体**：同一个 AST 子树不能被两个函数共享，否则
-        // 降低时两边都遍历它，`_lower_block` 会顺着 `nx` 链走出函数边界
-        // （实测：编译器死循环）。拷贝后两个函数各有一份独立节点。
-        let body2 = _clone_list(p, body)
-        // worker 体：`let mut acc = 0; for <iv> in lo..hi { 拷贝的体 }; return acc`
-        //
-        // **累加器必须用独立名字**（不是外层那个 `red`）：否则 worker 里的
-        // `let mut s = 0` 会和外层 `s` 撞同一个名字 id，而 worker 的体里
-        // 写的是 `s = s + ...` —— 降低期会把两个不同作用域的 `s` 当成同一个，
-        // 语义直接错（更糟的是 `_var_id` 找不到会崩）。
-        // 所以在拷贝出来的体里，把归约变量的名字 id 换成 worker 自己的。
-        let acc_nid = _name_id(p, wname + "_acc")
-        _rename_in_list(p, body2, red, acc_nid)
-        let zero = _node(p, E_NUM, 0, -1, -1)
-        let lz = _node(p, S_LET, acc_nid, zero, -1)
-        p.nodes.set(lz, Node { op: S_LET, a: acc_nid, b: zero, c: -1, n: 1,
-                               slot: 0, ty: TY_INT, nx: -1 })
-        let flo = _node(p, E_VAR, lo_nid, -1, -1)
-        let fhi = _node(p, E_VAR, hi_nid, -1, -1)
-        let ffor = _node(p, S_FOR, _name_id(p, nm.s), flo, fhi)
-        p.nodes.set(ffor, Node { op: S_FOR, a: _name_id(p, nm.s), b: flo, c: fhi,
-                                 n: body2, slot: 0, ty: TY_INT, nx: -1 })
-        p.nodes.set(lz, Node { op: S_LET, a: acc_nid, b: zero, c: -1, n: 1,
-                               slot: 0, ty: TY_INT, nx: ffor })
-        let rv = _node(p, E_VAR, acc_nid, -1, -1)
-        let retn = _node(p, S_RETURN, rv, -1, -1)
-        p.nodes.set(ffor, Node { op: S_FOR, a: p.nodes.get(ffor).a,
-                                 b: p.nodes.get(ffor).b, c: p.nodes.get(ffor).c,
-                                 n: body2, slot: 0, ty: TY_INT, nx: retn })
-        let wfi = len(p.fns)
-        p.stt.set(FMOD_BASE + wfi, _cur_mod())
-        p.fns.push(Fn { name: wnid, np: 2, pbase: wpbase,
-                        ret_t: TY_INT, body: lz, nbody: 0, nlocals: -1 })
-        if DBG_PARFOR == 1 {
-            eprint("[parfor] worker fi=" + wfi.to_str() + " name=" + wname
-                   + " body=" + lz.to_str() + " nodes=" + len(p.nodes).to_str())
-        }
-        let id = _node(p, S_PARFOR, _name_id(p, nm.s), lo, hi)
-        // nx 存 worker 函数下标（-1 表示"没有 worker，退化为串行"）
-        // **worker 下标存 ty 槽**，不能存 nx —— nx 是语句链指针，
-        // `_block` 的 `_set_nx(p, last, id)` 会把下一条语句写进去。
-        // 早期版本存 nx，结果 parfor 之后的第一条语句把它覆盖成节点下标
-        // （实测 `print(s)` 让 nx 从 0 变成 21）。
-        p.nodes.set(id, Node { op: S_PARFOR, a: _name_id(p, nm.s), b: lo, c: hi,
-                               n: body, slot: red, ty: wfi, nx: -1 })
-        return id
+        return _make_reduction(p, _name_id(p, nm.s), lo, hi, body, red)
     }
     if t.k == T_KW && t.n == K_FOR {
         _adv(pos)
@@ -4777,6 +4724,117 @@ fn _tail_expr_to_return(p: P, head: int) {
     }
 }
 
+/// 合成 parfor 的 worker 函数，返回替换循环后的 `S_PARFOR` 节点。
+///
+/// 显式 `parfor`（`_stmt_body`）与自动提升（`_auto_reduction`）共用这
+/// 一条路径 —— 两者的并行降级完全一致，避免"自动提升"造出显式 parfor
+/// 造不出的 AST 形状。
+fn _make_reduction(p: P, iv: int, lo: int, hi: int, body: int, red: int) -> int {
+    let wname = "__parfor_" + len(p.fns).to_str()
+    let wnid = _name_id(p, wname)
+    // worker(lo: int, hi: int) -> int：返回该块自己的累加值
+    let wpbase = len(p.nodes)
+    let lo_nid = _name_id(p, wname + "_lo")
+    let hi_nid = _name_id(p, wname + "_hi")
+    _node(p, E_FPARAM, lo_nid, TY_INT, -1)
+    _node(p, E_FPARAM, hi_nid, TY_INT, -1)
+    // **必须深拷贝用户体**：同一个 AST 子树不能被两个函数共享，否则
+    // 降低时两边都遍历它，`_lower_block` 会顺着 `nx` 链走出函数边界
+    // （实测：编译器死循环）。拷贝后两个函数各有一份独立节点。
+    let body2 = _clone_list(p, body)
+    // worker 体：`let mut acc = 0; for <iv> in lo..hi { 拷贝的体 }; return acc`
+    //
+    // **累加器必须用独立名字**（不是外层那个 `red`）：否则 worker 里的
+    // `let mut s = 0` 会和外层 `s` 撞同一个名字 id，而 worker 的体里
+    // 写的是 `s = s + ...` —— 降低期会把两个不同作用域的 `s` 当成同一个，
+    // 语义直接错（更糟的是 `_var_id` 找不到会崩）。
+    // 所以在拷贝出来的体里，把归约变量的名字 id 换成 worker 自己的。
+    let acc_nid = _name_id(p, wname + "_acc")
+    _rename_in_list(p, body2, red, acc_nid)
+    let zero = _node(p, E_NUM, 0, -1, -1)
+    let lz = _node(p, S_LET, acc_nid, zero, -1)
+    p.nodes.set(lz, Node { op: S_LET, a: acc_nid, b: zero, c: -1, n: 1,
+                           slot: 0, ty: TY_INT, nx: -1 })
+    let flo = _node(p, E_VAR, lo_nid, -1, -1)
+    let fhi = _node(p, E_VAR, hi_nid, -1, -1)
+    let ffor = _node(p, S_FOR, iv, flo, fhi)
+    p.nodes.set(ffor, Node { op: S_FOR, a: iv, b: flo, c: fhi,
+                             n: body2, slot: 0, ty: TY_INT, nx: -1 })
+    p.nodes.set(lz, Node { op: S_LET, a: acc_nid, b: zero, c: -1, n: 1,
+                           slot: 0, ty: TY_INT, nx: ffor })
+    let rv = _node(p, E_VAR, acc_nid, -1, -1)
+    let retn = _node(p, S_RETURN, rv, -1, -1)
+    p.nodes.set(ffor, Node { op: S_FOR, a: p.nodes.get(ffor).a,
+                             b: p.nodes.get(ffor).b, c: p.nodes.get(ffor).c,
+                             n: body2, slot: 0, ty: TY_INT, nx: retn })
+    let wfi = len(p.fns)
+    p.stt.set(FMOD_BASE + wfi, _cur_mod())
+    // 坑：`fns.push` 之后立刻读 `len(p.fns)` / 元素在 qlmc 自编产物上会
+    // 越界。这里 push 之后**不读任何 vec**，只把下标写进外层节点。
+    p.fns.push(Fn { name: wnid, np: 2, pbase: wpbase,
+                    ret_t: TY_INT, body: lz, nbody: 0, nlocals: -1 })
+    let id = _node(p, S_PARFOR, iv, lo, hi)
+    // worker 下标存 **ty 槽**，不能存 nx —— nx 是语句链指针，
+    // `_block` 会把下一条语句写进去。
+    p.nodes.set(id, Node { op: S_PARFOR, a: iv, b: lo, c: hi,
+                           n: body, slot: red, ty: wfi, nx: -1 })
+    return id
+}
+
+/// 只接受不可能触发异常或读写外部状态的整数表达式：iv / 整数字面量 /
+/// `+ - * & | ^` 的递归组合。未知节点一律拒绝（宁可漏提升，不许错提升）。
+fn _pure_index(p: P, idx: int, iv: int) -> bool {
+    if idx < 0 { return false }
+    let x = p.nodes.get(idx)
+    if x.op == E_VAR { return x.a == iv }
+    if x.op == E_NUM { return x.ty == TY_INT }
+    if x.op != E_BIN { return false }
+    if x.a != P_PLUS && x.a != P_MINUS && x.a != P_STAR &&
+       x.a != P_AMP && x.a != P_PIPE && x.a != P_CARET { return false }
+    return _pure_index(p, x.b, iv) && _pure_index(p, x.c, iv)
+}
+
+/// 自动提升的最小迭代次数（2^20）。小于它的循环并行开销不划算，也保证
+/// "小 span 不提升"有可测的负向判据。
+const AUTO_MIN_SPAN = 1048576
+
+/// 匹配 `let mut acc = <整数字面量>` 紧跟
+/// `for i in <整数字面量>..<整数字面量> { acc = acc + <纯 i 表达式> }`。
+///
+/// **只做语法字面量判定**（不依赖类型推断）：初值/上下界都必须是 `E_NUM`
+/// 且 `ty == TY_INT`；`let` 必须无类型标注（`slot == 0`）、`mut`（`n == 1`）。
+/// 体必须是**单条** `acc = acc + expr`，且 expr 只含 iv / 整数字面量 /
+/// `+ - * & | ^` —— 保证拆分求和与串行结果逐位相同（模 2^64 下加法结合）。
+fn _auto_reduction(p: P, prev: int, id: int) -> int {
+    let loop = p.nodes.get(id)
+    if loop.op != S_FOR || loop.n < 0 || prev < 0 { return id }
+    if _serial_mode() || _cur_arch() != ARCH_X64 { return id }
+    let init = p.nodes.get(prev)
+    if init.op != S_LET || init.n != 1 || init.slot != 0 || init.b < 0 { return id }
+    let seed = p.nodes.get(init.b)
+    if seed.op != E_NUM || seed.ty != TY_INT || init.a == loop.a { return id }
+    let lo = p.nodes.get(loop.b)
+    let hi = p.nodes.get(loop.c)
+    if lo.op != E_NUM || hi.op != E_NUM || lo.ty != TY_INT || hi.ty != TY_INT {
+        return id
+    }
+    if lo.a < 0 || hi.a < lo.a || hi.a - lo.a < AUTO_MIN_SPAN { return id }
+    let put = p.nodes.get(loop.n)
+    if put.op != S_ASSIGN || put.nx >= 0 || put.a != init.a { return id }
+    let sum = p.nodes.get(put.b)
+    if sum.op != E_BIN || sum.a != P_PLUS { return id }
+    let lhs = p.nodes.get(sum.b)
+    if lhs.op != E_VAR || lhs.a != init.a || !_pure_index(p, sum.c, loop.a) {
+        return id
+    }
+    // `_stmt` 已经恢复外层行号；让合成的 worker 继续指向用户循环那一行。
+    let saved = mem_load64(static_word(SW_STMTLINE), 0)
+    mem_store64(static_word(SW_STMTLINE), 0, p.stmtline.get(id))
+    let promoted = _make_reduction(p, loop.a, loop.b, loop.c, loop.n, init.a)
+    mem_store64(static_word(SW_STMTLINE), 0, saved)
+    return promoted
+}
+
 fn _block(p: P, pos: vec[int]) -> int {
     _eat_p(p, pos, P_LBRACE)
     let mut head = -1
@@ -4785,7 +4843,7 @@ fn _block(p: P, pos: vec[int]) -> int {
         if _cur(p, pos).k == T_EOF {
             _fail(p, pos, "块未闭合")
         }
-        let id = _stmt(p, pos)
+        let id = _auto_reduction(p, prev, _stmt(p, pos))
         if head < 0 {
             head = id
         } else {

@@ -1015,14 +1015,18 @@ CASES = [
     # 但没人引用"的夹具判红，而并行夹具恰恰是最需要两侧逐字节对拍的形状
     # （parfor / spawn / 自动并行的候选/非候选）。四条都只用 S1 子集。
     #
-    # 注意 `ordinary`：它**不是** parfor，而是一个"看起来能自动并行"的
-    # 普通循环。v5.55 的自动并行 pass 对它**什么都不改**（候选只在
-    # `let mut acc = 字面量` + 字面量区间 + span ≥ 2^20 + 单语句纯索引
-    # 归约时才提升），所以两侧产物必须逐字节相同 —— 这条夹具就是所在。
+    # 注意 `ordinary`：它**不是** parfor。S1 自动提升只在这个形状上生效
+    # （`let mut acc = 字面量` + 字面量区间 + span ≥ 2^20 + 单语句纯索引
+    # 归约），qlmc 会把它提升成 parfor —— 本条差分判据因此钉的是
+    # "stage-0 串行产物与 qlmc 并行产物的 stdout/rc 逐位相同"（P1）。
+    # `small`（span=1000）则是**不匹配形状**的负向对照：不许提升。
     ("unified_core_ordinary", "tests/unified_core/ordinary.qma"),
     ("unified_core_explicit", "tests/unified_core/explicit.qma"),
     ("unified_core_spawn", "tests/unified_core/spawn.qma"),
     ("unified_core_effect", "tests/unified_core/effect.qma"),
+    # span=1000 < AUTO_MIN_SPAN：形状像候选但**不许**提升（qlmc 产物与
+    # 基线逐字节相同），两侧 stdout/rc 仍逐位相同。
+    ("unified_core_small", "tests/unified_core/small.qma"),
     # ---- v5.55（S1-B / 候选 0）：`--serial` 的两个并行入口 ----
     # 这两个夹具本身没写任何特殊语法：`parfor_serial` 是普通 parfor、
     # `spawn_serial` 是普通 spawn。注册它们是为了让**默认构建**的产物

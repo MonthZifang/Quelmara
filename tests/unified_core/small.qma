@@ -1,0 +1,7 @@
+// span 只有 1000，低于 AUTO_MIN_SPAN（2^20）：形状看着像候选，但**不许提升**。
+// 默认构建产物必须零 clone，stdout 与串行逐位相同（3 + 499500 = 499503）。
+fn main() {
+    let mut acc = 3
+    for i in 0..1000 { acc = acc + i }
+    print(acc)
+}
