@@ -1033,6 +1033,19 @@ CASES = [
     # 两侧逐字节对拍（`--serial` 产物另由 `S1-REPORT.md` 的 clone 判据锁）。
     ("parfor_serial", "tests/parfor_serial.qma"),
     ("spawn_serial", "tests/spawn_serial.qma"),
+    # ---- v5.55（A64 块 3）：运行库接线夹具 ----
+    # 8 个两侧都能跑（stage-0 native 与 qlmc ELF 的 stdout/rc 逐位相同）。
+    # `a64_zero` 原稿带 `let mut arr: [4]int`（无初值定长数组，stage-0 的
+    # 语法不支持），集成时把该段移到块 3 报告的 qlmc-only 证据里，夹具只留
+    # `mem_zero` 的编译期/运行期两条清零路径 —— 这样它仍是真差分。
+    ("a64_assert", "tests/a64_assert.qma"),
+    ("a64_eprint", "tests/a64_eprint.qma"),
+    ("a64_memcmp", "tests/a64_memcmp.qma"),
+    ("a64_memmove", "tests/a64_memmove.qma"),
+    ("a64_pbool", "tests/a64_pbool.qma"),
+    ("a64_strcat", "tests/a64_strcat.qma"),
+    ("a64_strcmp", "tests/a64_strcmp.qma"),
+    ("a64_zero", "tests/a64_zero.qma"),
 ]
 
 

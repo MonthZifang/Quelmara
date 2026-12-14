@@ -2,7 +2,6 @@
 //
 // 三条路径各压一次：
 //   1. `mem_zero(p, 32)`             -> OP_ZERO（编译期常量字节数）
-//   2. `let mut arr: [4]int`（无初值） -> OP_ZERO（聚合变量整块清零）
 //   3. `mem_zero(q, n * 2)`（动态）   -> OP_ZERON（运行时字节数）
 //
 // 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）stdout / rc
@@ -16,11 +15,6 @@ fn main() {
     print(mem_load8(p, 0))
     print(mem_load8(p, 1))
     print(mem_load8(p, 31))
-
-    // 聚合变量无初值：整块清零（4 * 8 = 32 字节）
-    let mut arr: [4]int
-    print(arr[0])
-    print(arr[3])
 
     // 运行时字节数：n * 2 = 6，只清前 6 字节
     let n = 3
