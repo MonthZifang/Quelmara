@@ -20,6 +20,9 @@
 #   7. toml_serial  python3 tests/toml_serial_test.py --qlmc <qlmc>
 #                   （v5.56 统一核心 G5：Quelmara.toml [core] 单核 = --serial，
 #                    主判据是 strace 的 clone 计数 + 产物逐字节）
+#   8. a64_f64      python3 tests/a64_f64_test.py --qlmc <qlmc> [--no-qemu]
+#                   （v5.57 A64 块 7：f64 编码/发射/print —— 64 行精确 golden
+#                     + 5 条最小夹具，x86 vs qemu 三通道逐字节）
 #
 # 判据约定（与 tools/dev/gate_all.py、docs/11-agent-rules.md R4 同口径）：
 #   * 退出码 0 = 没有 FAIL；1 = 有 FAIL；2 = 环境不满足（缺编译器/参数错）。
@@ -68,7 +71,8 @@ REBUILD_REF=0
 LIST=0
 SUMMARY_OUT=""
 
-GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial)
+GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
+          a64_f64)
 GATE_TITLES=(
   "A64 运行库接线（qemu-aarch64 对拍）"
   "A64 指令/arch 轴（含门禁自测）"
@@ -77,11 +81,12 @@ GATE_TITLES=(
   "统一核心两侧对拍（stage-0 native vs qlmc ELF）"
   "A64 块 5：str.to_int 运行库（x86 vs qemu 三通道）"
   "统一核心 G5：Quelmara.toml [core] 单核（clone + 逐字节）"
+  "A64 块 7：f64（编码/发射/print，x86 vs qemu 三通道）"
 )
 # 每项的命令超时（秒）。超时按 FAIL（标 TIMEOUT），不按 SKIP。
 declare -A GATE_TIMEOUTS=(
   [a64_mem]=1200 [a64_arch]=900 [a64_prologue]=900 [gfx]=1800 [ucore_parity]=1800
-  [a64_str2int]=900 [toml_serial]=1200
+  [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900
 )
 
 usage() {
@@ -100,6 +105,7 @@ usage() {
   -h, --help         显示本帮助
 
 清单：a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
+      a64_f64
 退出码：0 = 没有 FAIL（允许显式 SKIP）；1 = 有 FAIL；2 = 环境/参数错误。
 EOF
 }
@@ -357,7 +363,7 @@ parse_counts() {
   local id=$1 log=$2
   C_PASS=""; C_FAIL=""; C_SKIP=""
   case "$id" in
-    a64_mem|a64_prologue|a64_str2int)
+    a64_mem|a64_prologue|a64_str2int|a64_f64)
       local line
       line=$(grep -E '^PASS=[0-9]+ FAIL=[0-9]+ SKIP=[0-9]+$' "$log" | tail -n 1)
       if [ -n "$line" ]; then
@@ -429,7 +435,7 @@ counts_text() {
 #   子项 PASS=0 且 SKIP>0        → SKIP（整项什么都没验成）
 #   其余                         → PASS
 # 另外：缺"该门禁主判据所必需的外部工具"时由各分支显式改判 SKIP（不是 FAIL）：
-#   a64_mem / a64_str2int 缺 qemu-aarch64（对拍层消失）、gfx 缺 Xvfb/qemu
+#   a64_mem / a64_str2int / a64_f64 缺 qemu-aarch64（对拍层消失）、gfx 缺 Xvfb/qemu
 #   （执行级判据消失）、toml_serial 缺 strace（clone 证据 = 主判据）。
 #   只在个别项里"少一层证据"的（a64_prologue 缺 objdump / GNU as、
 #   ucore_parity 缺 strace）判据仍成立 → 记 PASS + 备注，不降级。
@@ -672,6 +678,32 @@ for id in "${selected[@]}"; do
         fi
       else
         run_log "$log" "$PYTHON" tests/a64_str2int_test.py --qlmc "$QLMC_ABS"
+        G_RC=$?
+        parse_counts "$id" "$log"
+        verdict_from_rc
+      fi
+      ;;
+
+    a64_f64)
+      # 块 7（v5.57）：f64 编码/发射/print。主判据是同一个 qlmc 编出的两份
+      # 产物（x86-64 ELF vs AArch64 ELF）在 64 行主夹具 + 5 条最小夹具上的
+      # stdout/stderr/rc 三通道逐字节相同；缺 qemu 时只能验编译 + A64 容器层
+      # → 降级跑 + SKIP（同 a64_str2int 口径）。
+      if [ "$CAN_RUN_QLMC" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      elif [ "$QEMU_OK" = 0 ]; then
+        run_log "$log" "$PYTHON" tests/a64_f64_test.py --qlmc "$QLMC_ABS" --no-qemu
+        G_RC=$?
+        parse_counts "$id" "$log"
+        verdict_from_rc
+        if [ "$G_VERDICT" = PASS ]; then
+          G_VERDICT=SKIP
+          G_NOTE="缺 qemu-aarch64：三通道对拍与 fdiv 判据跳过（只验编译/容器层）"
+        fi
+      else
+        run_log "$log" "$PYTHON" tests/a64_f64_test.py --qlmc "$QLMC_ABS"
         G_RC=$?
         parse_counts "$id" "$log"
         verdict_from_rc
