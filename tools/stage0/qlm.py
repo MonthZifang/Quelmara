@@ -8149,7 +8149,13 @@ class Codegen:
 
     # ---- parfor ----
     def gen_parfor(self, s, env, ind, ret_t):
-        _, var, lo_e, hi_e, body = s
+        # v5.55（S2）：`for`/`parfor` 的 AST 元组尾部多了第 6 元（区间源码
+        # 行号）与第 7 元（显式 `reduce v` 变量名，None = 没有），形状从
+        # 5 元变成 7 元。C 后端只用前 5 元，所以**按位置取**而不是按长度
+        # 解包：既兼容旧的 5 元形状（其它 pass/调试钩子可能重写），也接受
+        # 新的 7 元形状。行号/归约名目前 C 后端不用（诊断由 qlmc 负责），
+        # 按需读 `s[5]`/`s[6]` 即可，不要写成 `len(s) == 5` 的硬判。
+        var, lo_e, hi_e, body = s[1], s[2], s[3], s[4]
         lo, _ = self.gen_expr(lo_e, env)
         hi, _ = self.gen_expr(hi_e, env)
 
