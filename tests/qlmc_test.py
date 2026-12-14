@@ -860,10 +860,12 @@ CASES = [
     # 不做 B009 的 ISO 时间戳归一化，两侧 wall clock 必然差 1ms → 不能
     # 冒充逐字节一致，故不登记（工具口径问题，不是夹具问题）。
     #
-    # 编译器产物是 v5.41 侧分支构建（bd923c2，9,342,464 字节，md5
-    # 6d4d49d0…）：主树 build/qlmc.exe 是 v4.260 陈旧二进制，不用。
-    # 这批夹具都不含 pub / import std.gen，因此不受同时合入的 pub 修复
-    # 影响；本批不冷编，也不改编译器。
+    # 编译器产物用 v5.41 全量构建（HEAD=a8ec02d；bootstrap/tools/stage0
+    # 与 wt-a641b 的 4b75da2 无差异，9,345,536 字节，md5 b83d6616…）。
+    # 主树 build/qlmc.exe 是 v4.260 陈旧二进制，不用；起初拿侧分支
+    # bd923c2 的旧产物（md5 6d4d49d0…）跑过一遍，发现它缺 v5.39/v5.40
+    # 的 return/pub 修复（qlmc_test 3 红），换成 v5.41 全量产物后 12 条
+    # 重跑四格 + elf_diff 仍全一致。本批不冷编，也不改编译器。
     ("t181_qlmc_lib", "tests/t181_qlmc_lib.qma"),          # qlmc -lib + mem_chr
     ("t182_qlmc_memdiff", "tests/t182_qlmc_memdiff.qma"),  # mem_diff / mem_xchg
     ("t183_qlmc_vecpop", "tests/t183_qlmc_vecpop.qma"),    # vec.pop 语义
