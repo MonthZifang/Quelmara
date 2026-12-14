@@ -1,0 +1,11 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// v5.35 登记的反向分叉：数组**字面量**直接 return 到 `[]T` 走 S_RETURN 的 E_ARRLIT 特判
+// 分支（与变量形态不同的一条降级路径），同样必须拒绝 —— 这条单独钉住那个
+// 分支，避免只修了变量形态。
+fn make() -> []int {
+    return [1, 2, 3]
+}
+fn main() {
+    let s = make()
+    print(len(s))
+}
