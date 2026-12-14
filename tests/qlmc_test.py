@@ -856,9 +856,15 @@ CASES = [
     # t50_simd/t51_rc/t56_generic/t81/t82/t83/t86/t9/t90/t93），一侧编不过
     # 或输出不同，故不注册，见 BACKLOG 的 ❌ 记录。
     #
-    # t62_pool_log 也过了 diff_sweep 四格，但 elf_diff 是**裸字节**比较、
-    # 不做 B009 的 ISO 时间戳归一化，两侧 wall clock 必然差 1ms → 不能
-    # 冒充逐字节一致，故不登记（工具口径问题，不是夹具问题）。
+    # t62_pool_log 也过了 diff_sweep 四格。bl7 当时拒绝登记的理由是
+    # "elf_diff 是裸字节比较、没接 B009 的时间戳归一化"——**那个理由现在
+    # 已不成立**：v5.46 把 `qlm_stdout_norm.compare_stdout` 接到了 elf_diff
+    # 的 `judge_run`（见 tests/elf_diff.py 的 §v5.46）。实测（同一 v5.41
+    # 产物）：elf_diff 连跑 t62 十次 = 10/10 PASS（5 次 `same`、5 次
+    # `ts_same`；另十次用旧裸字节判据则是 6 PASS / 4 FAIL 的硬币）；
+    # diff_sweep 四格 ×5 次全 OK；PE/ELF 两侧 stderr 均为空（故 qlmc_test
+    # 的诊断判据也是 same）。**BACKLOG B160 的 ⬜ 现在可以登记**；此处只
+    # 更新理由、不顺手注册（登记动作不在 v5.46 的 elf_diff 修复范围内）。
     #
     # 编译器产物用 v5.41 全量构建（HEAD=a8ec02d；bootstrap/tools/stage0
     # 与 wt-a641b 的 4b75da2 无差异，9,345,536 字节，md5 b83d6616…）。
