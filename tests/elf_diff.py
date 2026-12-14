@@ -7,7 +7,13 @@
 编译器都能产出**可直接 execve** 的静态可执行文件，跑起来是毫秒级，所以这里
 用 ELF 做"语义探针"。
 
-判据：stage-0 native 与 qlmc elf 两侧可执行文件的 stdout + 退出码**逐字节相同**。
+判据：stage-0 native 与 qlmc elf 两侧可执行文件的 stdout + 退出码**逐字节相同**；
+stdout 里的 ISO 墙钟时间戳**归一化后**再比（v5.46，见下 §"v5.46"）。
+
+**比的不是产物文件的字节**。这里 `outa`/`outb` 是 `run_exe()` 跑出来的
+`r.stdout`（运行期输出）；两侧目标本就不同（native / elf），产物 ELF/PE
+字节永远不相等，从来不在判据里。所以"输出"与"产物"要分清：能归一化的
+只有前者。
 
 无法比较的情形（记 SKIP，不算失败）：
   * 两侧都编不出 —— 多半是夹具用了 @ffi / spawn / thread（ELF 侧结构不支持，
@@ -20,6 +26,23 @@
 yml/sh/py 调用它，于是 **ELF 侧运行时差分在 CI 里一直缺席**，而 PE 侧有
 qlmc_test.py。v4.271 起由 `.github/workflows/ci.yml` 的 `elfdiff` job 调用。
 （本文件运行需要 `build/qlmc.exe` + wine —— qlmc 本身只有 PE 产物。）
+
+## v5.46：stdout 时间戳归一化（BACKLOG B009 的第三个消费点）
+
+B009 的时间戳归一化（`tests/qlm_stdout_norm.py`，v5.28）只接在
+`tools/dev/diff_sweep.py` 和 `tests/qlmc_test.py` 的 stdout 判据里，
+**本文件的 `judge_run` 漏了** —— 于是任何"输出带墙钟"的夹具在这里
+**必然随机红**：两侧各跑一次，时间戳差几十毫秒，`outa == outb` 永远假。
+
+实际受害案例：`tests/t62_pool_log.qma`（`log_kv`/`log_info` 打 ISO 时间戳）
+在 diff_sweep 四格全 OK，但 `elf_diff` 逐字节判红，bl7 因此拒绝把它登记
+进 CASES（见 `tests/qlmc_test.py` 的 B-diff 段注释）。
+
+修法就是复用同一份表：`compare_stdout(outa, outb)` 得
+`same` / `ts_same` / `diff`，`ts_same` 记 PASS 并在消息里标"仅 ISO
+时间戳不同"。**不新写归一化**（v4.279 的教训：两份归一化表必然分叉）。
+数字、正文、顺序仍逐字节比 —— `print(1)` vs `print(2)` 必须判红，
+自测里钉了这条。
 
 ## 已知红（`--allow-known-red`，CI 用）
 
@@ -63,6 +86,13 @@ PY = sys.executable
 CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
 QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 BUILD = os.path.join(ROOT, "build")
+
+# v5.46：复用 diff_sweep / qlmc_test 用的**同一份**归一化表，不另写。
+# 只抹"带日期的 ISO 墙钟时刻"，路径/十进制数/空白一律不动；边界见
+# `tests/qlm_stdout_norm.py` 头。注意这里归一化的是**运行期 stdout**，
+# 不是产物字节 —— 产物 ELF/PE 的字节不在任何判据里。
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from qlm_stdout_norm import compare_stdout  # noqa: E402
 
 # 已知红：用例名 → (原因, 登记章节)。**只放"已登记、有明确修复归属"的缺口**，
 # 不许把普通回归塞进来充数。
@@ -149,9 +179,22 @@ def judge_build(name, ok0, ok1, msg0, msg1):
 
 
 def judge_run(name, rca, outa, rcb, outb):
-    """运行期判据（纯函数）：stdout + rc 必须逐字节相同。"""
-    if rca == rcb and outa == outb:
-        return "PASS", f"{name}: 逐字节一致（{len(outa)} 字节, rc={rca}）"
+    """运行期判据（纯函数）：rc 相同 + stdout **归一化后**逐字节相同。
+
+    比的是产物**跑出来的 stdout**（`run_exe` 的 `r.stdout`），不是产物文件
+    的字节：两侧目标分别是 native / elf，文件字节本来就不可能相等，也从来
+    不在判据里。所以 B009 的时间戳归一化适用于这一处。
+
+    `ts_same`（只差 ISO 墙钟）记 PASS 并在消息里标明；其余任何字节差异
+    （正文、数字、顺序、长度）仍是 FAIL —— 归一化只收时间戳这一个字段。
+    """
+    if rca == rcb:
+        out_cmp = compare_stdout(outa, outb)
+        if out_cmp == "same":
+            return "PASS", f"{name}: 逐字节一致（{len(outa)} 字节, rc={rca}）"
+        if out_cmp == "ts_same":
+            return "PASS", (f"{name}: stdout 仅 ISO 时间戳不同（归一化后一致，"
+                            f"{len(outa)}/{len(outb)} 字节, rc={rca}）")
     return "FAIL", (f"{name}: 输出不同 rc {rca} vs {rcb}\n"
                     f"      stage0={outa[:200]!r}\n      qlmc  ={outb[:200]!r}")
 
@@ -210,6 +253,18 @@ def self_test():
     expect("stdout 不同 → FAIL", st == "FAIL" and "输出不同" in msg, msg)
     st, msg = judge_run("a", 0, b"x\n", 1, b"x\n")
     expect("rc 不同 → FAIL", st == "FAIL", msg)
+    # v5.46：时间戳归一化只抹 ISO 墙钟 —— 该绿的绿、该红的红（两个方向都验）
+    ts1 = b"[INFO] 2026-12-13T22:19:41.617+00:00 out-line\n"
+    ts2 = b"[INFO] 2026-12-13T22:19:41.813+00:00 out-line\n"
+    st, msg = judge_run("a", 0, ts1, 0, ts2)
+    expect("仅 ISO 时间戳不同 → PASS（ts_same）",
+           st == "PASS" and "时间戳" in msg, msg)
+    st, msg = judge_run("a", 0, b"1\n", 0, b"2\n")
+    expect("普通数字不同**不得**被抹 → FAIL", st == "FAIL", msg)
+    st, msg = judge_run("a", 0, ts1, 0, ts2.replace(b"out-line", b"err-line"))
+    expect("时间戳之外正文不同 → FAIL", st == "FAIL", msg)
+    st, msg = judge_run("a", 0, ts1, 1, ts2)
+    expect("仅时间戳不同但 rc 不同 → FAIL", st == "FAIL", msg)
     # 编译期：一侧编出一侧编不出 → FAIL；两侧都编不出 → SKIP；都编出 → 无判定
     st, msg = judge_build("a", True, False, "", "qlmc: 未定义函数 x")
     expect("能力分叉（qlmc 编不出）→ FAIL",
