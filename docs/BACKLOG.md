@@ -66,18 +66,26 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 > 环境假设：`build/qlmc.exe` 由 CI/本地构建；它不阻塞“可直接执行”的分类（审计口径同样如此），只阻塞 E 类 8 个产物门禁。
 
-## 3. A-ports（74 项：63 直接 + 11 前置 —— 60 由门禁覆盖 / 14 已声明失败）
+## 3. A-ports（74 项：63 直接 + 11 前置 —— 门禁实扫 78 个模块：65 必过 / 13 已声明失败）
 
 判据统一为 qlmc 的 ELF 库编译：`build/qlmc.exe build <mod> --target elf -lib -o build/stdelf/<mod>.bin`；编译期硬失败即红。`@ffi` 闭包模块先等 PRE-A。
 
-> **60 个可编项由一条门禁统一覆盖（本轮新增）**：
-> [`tools/dev/check_std_elf_lib.py`](../tools/dev/check_std_elf_lib.py) 对 74 个模块
-> 逐条跑 `--target elf -lib`，真实分档 = **60 必过 / 14 已知不支持**。
-> 60 项**不逐条标 ✅** —— 逐条标只证明“文档提交那一刻是绿的”，之后没有任何
-> 回归保护，SHA 也只能指文档提交的绿格；现在状态列统一写“⬜ 由门禁覆盖”，
-> 任何回归直接红门禁（CI：`--strict --max-gap 14`）。14 个失败项各自标 ❌
-> 并写明原因（11 个 PRE-A 的 `@ffi` 闭包 / f64 与 math 无运行时 strtod /
-> net/udp6 无 ELF 后端）。
+> **A-ports 74 项全部由一条门禁统一覆盖**：
+> [`tools/dev/check_std_elf_lib.py`](../tools/dev/check_std_elf_lib.py) 对
+> `std/**/*.qma` 逐条跑 `--target elf -lib`，当前分档 =
+> **65 必过 / 13 已知不支持**（`REQUIRED_FLOOR = 65`；CI：
+> `--strict --max-gap 13`）。扫描集是 **78 个模块** = 本表 74 项 + 后加的
+> 4 个 gfx 模块（`std/gfx` / `std/gfx_elf` / `std/x11` 进必过，
+> `std/gfx_win` 因 win32/GDI 只有 PE 后端进已声明）—— 所以本表自身口径是
+> **62 必过 / 12 已声明**，加上 4 个 gfx 模块才是门禁的 65/13。
+> 65 项**不逐条标 ✅** —— 逐条标只证明“文档提交那一刻是绿的”，之后没有
+> 任何回归保护，SHA 也只能指文档提交的绿格；现在状态列统一写
+> “⬜ 由门禁覆盖”，任何回归直接红门禁。13 个失败项各自标 ❌ 并写明原因
+> （11 个 PRE-A 的 `@ffi` 闭包 / `std/gfx_win` 的 win32+GDI /
+> `std/net/udp6` 无 ELF 后端）。`std/f64` 与 `std/math` 已从“无运行时
+> strtod”移出：ELF 运行期 f64 解析（`bootstrap/qlmc/fparse_elf.S`）落地后
+> 两者都在必过档（见 `07-gaps.md` §4.6b、`docs/versions/v5.57/CHANGELOG.md`
+> §五）。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -91,7 +99,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A08 | A-ports | `std/csv.qma`（142 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/csv.qma --target elf -lib -o build/stdelf/csv.bin` | std/csv.qma:L1-142；docs/03-stdlib.md:L23；1 个调用方 import（tests/t113_csv.qma） | — | S | ⬜ 由门禁覆盖 |
 | A09 | A-ports | `std/deque.qma`（207 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/deque.qma --target elf -lib -o build/stdelf/deque.bin` | std/deque.qma:L1-207；docs/03-stdlib.md:L24；1 个调用方 import（tests/t74_set_deque.qma） | — | M | ⬜ 由门禁覆盖 |
 | A10 | A-ports | `std/ds.qma`（194 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/ds.qma --target elf -lib -o build/stdelf/ds.bin` | std/ds.qma:L1-194；docs/03-stdlib.md:L25；2 个调用方 import（tests/selfhost/s91_csubns_spill.qma） | — | S | ⬜ 由门禁覆盖 |
-| A11 | A-ports | `std/f64.qma`（393 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/f64.qma --target elf -lib -o build/stdelf/f64.bin` | std/f64.qma:L1-393；docs/03-stdlib.md:L26；实测 `--target elf -lib` 编译期硬失败：ELF 无运行时 strtod，3 类 f64 字面量（有效数字 >2^53 / 正指数 5^r 溢出 64 位 / 指数 >400）算不出 IEEE 位模式（07-gaps §4.6b）；同模块 `--target pe -lib` 可编（19456 B） | — | M | ❌ ELF 无运行时 strtod：f64 字面量编译期算不出 IEEE 位模式（docs/07-gaps.md §4.6b） |
+| A11 | A-ports | `std/f64.qma`（393 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/f64.qma --target elf -lib -o build/stdelf/f64.bin` | std/f64.qma:L1-393；docs/03-stdlib.md:L26；**v5.57 起 `--target elf -lib` 可编**（ELF 运行期 f64 解析 `bootstrap/qlmc/fparse_elf.S` + 19 位字面量残差收口，见 07-gaps §4.6b / STD-F64-ELF-REPORT.md）；门禁必过档覆盖（REQUIRED_FLOOR=65） | — | M | ⬜ 由门禁覆盖 |
 | A12 | A-ports | `std/fs.qma`（228 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/fs.qma --target elf -lib -o build/stdelf/fs.bin` | std/fs.qma:L1-228；docs/03-stdlib.md:L27；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ❌ 依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A |
 | A13 | A-ports | `std/gen.qma`（103 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gen.qma --target elf -lib -o build/stdelf/gen.bin` | std/gen.qma:L1-103；docs/03-stdlib.md:L28；2 个调用方 import（tests/t105_strorder.qma） | — | S | ⬜ 由门禁覆盖 |
 | A14 | A-ports | `std/gzip.qma`（1009 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/gzip.qma --target elf -lib -o build/stdelf/gzip.bin` | std/gzip.qma:L1-1009；docs/03-stdlib.md:L29；2 个调用方 import（tests/t47_gzip.qma） | — | L | ⬜ 由门禁覆盖 |
@@ -107,7 +115,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | A24 | A-ports | `std/log.qma`（347 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/log.qma --target elf -lib -o build/stdelf/log.bin` | std/log.qma:L1-347；docs/03-stdlib.md:L39；6 个调用方 import（tests/log_streams.qma） | — | M | ⬜ 由门禁覆盖 |
 | A25 | A-ports | `std/logfile.qma`（312 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/logfile.qma --target elf -lib -o build/stdelf/logfile.bin` | std/logfile.qma:L1-312；docs/03-stdlib.md:L40；1 个调用方 import（tests/t131_log.qma） | PRE-A | M | ❌ 依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A |
 | A26 | A-ports | `std/lru.qma`（291 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/lru.qma --target elf -lib -o build/stdelf/lru.bin` | std/lru.qma:L1-291；docs/03-stdlib.md:L41；1 个调用方 import（tests/t78_lru.qma） | — | M | ⬜ 由门禁覆盖 |
-| A27 | A-ports | `std/math.qma`（825 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/math.qma --target elf -lib -o build/stdelf/math.bin` | std/math.qma:L1-825；docs/03-stdlib.md:L42；2 个调用方 import（tests/t64_math.qma）；实测 `--target elf -lib` 与 A11 同因硬失败（f64 字面量 + 无运行时 strtod）；`--target pe -lib` 可编（24576 B） | — | L | ❌ ELF 无运行时 strtod：f64 字面量编译期算不出 IEEE 位模式（docs/07-gaps.md §4.6b） |
+| A27 | A-ports | `std/math.qma`（825 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/math.qma --target elf -lib -o build/stdelf/math.bin` | std/math.qma:L1-825；docs/03-stdlib.md:L42；2 个调用方 import（tests/t64_math.qma）；**v5.57 起 `--target elf -lib` 可编**（与 A11 同因：ELF 运行期 f64 解析落地）；门禁必过档覆盖（REQUIRED_FLOOR=65） | — | L | ⬜ 由门禁覆盖 |
 | A28 | A-ports | `std/md5.qma`（301 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/md5.qma --target elf -lib -o build/stdelf/md5.bin` | std/md5.qma:L1-301；docs/03-stdlib.md:L43；1 个调用方 import（tests/t80_md5.qma） | — | M | ⬜ 由门禁覆盖 |
 | A29 | A-ports | `std/mem.qma`（439 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mem.qma --target elf -lib -o build/stdelf/mem.bin` | std/mem.qma:L1-439；docs/03-stdlib.md:L44；3 个调用方 import（tests/t143_parshard.qma） | — | M | ⬜ 由门禁覆盖 |
 | A30 | A-ports | `std/mime.qma`（215 行） | `mkdir -p build/stdelf && build/qlmc.exe build std/mime.qma --target elf -lib -o build/stdelf/mime.bin` | std/mime.qma:L1-215；docs/03-stdlib.md:L45；1 个调用方 import（tests/t106_weblib.qma） | — | M | ⬜ 由门禁覆盖 |
@@ -337,7 +345,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B159 | B-diff | `tests/t61_udp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t61_udp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1830（case_selfcheck，仅 stage-0）；平台标记：网络/socket+时钟/定时器 | PRE-B | S | ⬜ |
 | B160 | B-diff | `tests/t62_pool_log.qma`（33 行） | `python3 tools/dev/diff_sweep.py tests/t62_pool_log.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1831（case_selfcheck，仅 stage-0）；四格 PE OK/ELF OK/横向 same；elf_diff 10/10 PASS（9 `ts_same` + 1 `same`，v5.46 归一化后不再随机红）；已进 CASES（fc14281） | — | S | ✅ fc14281 |
 | B161 | B-diff | `tests/t63_inflate.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t63_inflate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1832（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致，已进 CASES（8dfa31c）；elf_diff 逐字节一致（15 字节 rc=0） | — | S | ✅ 8dfa31c |
-| B162 | B-diff | `tests/t64_math.qma`（85 行） | `python3 tools/dev/diff_sweep.py tests/t64_math.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1833（case_selfcheck，仅 stage-0） 等 3 处；四格实测：PE 侧一致；ELF 侧 qlmc 报 `这个 f64 字面量编译期算不出 IEEE 位模式，而 ELF 后端没有运行时 strtod`（stage-0 可编可跑）| — | S | ❌ qlmc ELF 后端缺 f64 字面量兜底（无 strtod），四格无法全一致，不能注册差分 |
+| B162 | B-diff | `tests/t64_math.qma`（85 行） | `python3 tools/dev/diff_sweep.py tests/t64_math.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1833（case_selfcheck，仅 stage-0） 等 3 处；**v5.57 起 ELF 阻塞已移除**（ELF 运行期 f64 解析，见 07-gaps §4.6b）；复测四格全一致（PE ①=②、ELF ③=④、横向 same，退出码 0），尚未登记进 `CASES` | — | S | ⬜ 待注册差分（原 ❌ 的 ELF 无 strtod 前提已不成立） |
 | B163 | B-diff | `tests/t65_x25519.qma`（71 行） | `python3 tools/dev/diff_sweep.py tests/t65_x25519.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1834（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致，已进 CASES（2073d8f）；elf_diff 逐字节一致（14 字节 rc=0） | — | S | ✅ 2073d8f |
 | B164 | B-diff | `tests/t66_tls13.qma`（151 行） | `python3 tools/dev/diff_sweep.py tests/t66_tls13.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1835（case_selfcheck，仅 stage-0）；四格 PE OK/ELF OK/横向 same，已进 CASES（f50c13d）；elf_diff 逐字节一致（13 字节 rc=0） | — | S | ✅ f50c13d |
 | B165 | B-diff | `tests/t67_ecdsa.qma`（63 行） | `python3 tools/dev/diff_sweep.py tests/t67_ecdsa.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1836（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致，已进 CASES（a38df36）；elf_diff 逐字节一致（13 字节 rc=0） | — | S | ✅ a38df36 |
@@ -691,4 +699,3 @@ python3 tools/dev/check_cases.py --strict
 ```
 
 各项总数由 `<!-- BACKLOG-META -->` 声明，`backlog_status.py` 同时校验“声明值 == 实际行数 == 分类小计”；声明值与实际不一致就红，防止有人只改表头数字。
-

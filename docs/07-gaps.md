@@ -154,6 +154,59 @@ v5.55 留下的"X11 `CreateWindow` 回 `BadMatch` / window-id 低字节丢写"�
 > 结论：把"库层观察"直接登记成"编译器缺陷"会误导排期 —— 本次的教训是
 > **先抓产物实际发出的字节**，再怀疑编译器。
 
+### 4.17 🟡 已知未修（v5.57 登记）：qlmc f64 局部跨循环被分到同一 XMM —— 阈值被循环体临时值覆盖，循环不终止
+
+**发现**：std/f64 收口时（`STD-F64-ELF-REPORT.md` §5）从"阈值内联 vs 先算进
+局部变量"的对照里挖出，**与 std/f64 改动无关、不是本次引入**。共享板
+`task-27` 跟踪修复；修完本节改 ✅ 并指向 `XMM-ALLOC-REPORT.md`。
+
+**最小复现**（`b1.qma`：算好的 f64 局部跨循环）：
+
+```quelmara
+fn count_div(x: f64) -> int {
+    let mut v = x
+    let mut e = 0
+    let big = 4294967296.0 * 2147483648.0
+    while v >= big {
+        v = v / 2.0
+        e = e + 1
+        if e > 1100 { return -1 }
+    }
+    return e
+}
+fn main() { print(count_div(1.0e300)) }
+```
+
+| 编译路径 | `b1`（局部跨循环） | `b2`（同值内联在条件里） |
+|---|---|---|
+| stage-0 native | 934 | 934 |
+| qlmc `--target elf` | **-1**（循环 1101 轮都没退出；去掉 `e > 1100` 守卫就是死循环） | 934 |
+| qlmc `--target win` | **-1** | 934 |
+
+**根因（IR 级）**：`big`（vreg 6，算一次、跨循环活跃）与循环体里的
+`v / 2.0` 临时值（vreg 10）被分到**同一个物理位置**（`--irdump` 里两者
+同标 `r63`，即 XMM0 档）。于是第 2 轮起比较用的是 `v_prev/2`，阈值永远
+追着 `v` 跑 → `0 >= 0` 恒真。
+
+**入口与影响面**：
+
+* 分配器在 `bootstrap/qlmc/qlmc.qma` 的 `_alloc`（`qlmc.qma:17882`）；
+  位置编码 `vloc >= XLOC` → XMM（`const XLOC = 64`，`qlmc.qma:8329`，
+  编码注释 `:8324`），f64 临时池 XMM0-XMM3（`_alloc` 内 `:17967` 一带）；
+* **PE / ELF 两个 x86-64 后端同病**，stage-0 正常；截至本快照
+  （master `93e6f92`）A64 尚未实现 f64（块 7），本缺陷在 A64 落地后
+  必须一起验；
+* 任何用户代码把"先算好的 f64 表达式"存进局部变量、再在循环条件或
+  循环体里跨迭代使用，都可能踩到（阈值、步长、边界值）。`std/f64.qma`
+  已按报告的处置把阈值**内联进 `while` 条件**并用注释钉住；这是绕开，
+  不是修复。
+
+**修复方向（不在本文实施）**：`_alloc` 的 f64 活区间必须让"跨回边活跃
+的变量"与"循环体内临时值"不共享 XMM；修完判据 = `b1` 与 `b2` 都等于
+stage-0 的 934（PE / ELF 各一次），并把两条形态加进回归夹具与 x86 A/B。
+同族旧账：§7.64（vreg 编号位移触发的 f64 潜伏错值）、§7.33（f64 形参
+分配）。
+
 ### 4.1 C99 交叉验证后端（`--target c`）
 
 **不是产品链路**，只用来做自举对拍与"同一份源码在 gcc 上应该是什么结果"的参照。
@@ -331,7 +384,7 @@ v4.243 把剩下的情况改成**编译期拒绝**；本分支给 x86-64 ELF 补
 将来若要补，应该在 `_addfix(..., FK_IAT)` 处判 `ctx.target == 1` ——
 那才是所有 IAT 引用的唯一入口。
 
-### 4.6b ✅ 已修（ELF-strtod 分支，x86-64）：ELF 补上运行时十进制 f64 解析（`__fparse`）
+### 4.6b ✅ 已修（v5.57 / ELF-strtod 分支，x86-64）：ELF 补上运行时十进制 f64 解析（`__fparse`，入口 `bootstrap/qlmc/fparse_elf.S`）
 
 **状态**：`tests/selfhost/s22_f64print.qma` 在 `--target elf` 下与
 stage-0 native / qlmc PE 的 **stdout + rc 逐字节一致**；
@@ -375,7 +428,21 @@ stage-0 native / qlmc PE 的 **stdout + rc 逐字节一致**；
   本来就不同（`1_000.5` → 1000.5），属既有的跨编译器词法分叉，不在本条内。
 
 验证记录（机器码随机对拍、三格 stdout 对比、elf_diff / check_bad /
-product_ab / 冷编不动点 / 注释扰动）见 `ELF-STRTOD-REPORT.md`。
+product_ab / 冷编不动点 / 注释扰动）见 `ELF-STRTOD-REPORT.md`；
+运行期解析本体见 `docs/versions/v5.57/CHANGELOG.md` §五。
+
+**std/f64 的字面量残差（M30）已另收口（v5.57）**：`std/f64.qma` 的
+`_decompose` 阈值原写成 19 位字面量 `9223372036854775808.0`，ELF 上折不出
+IEEE 位模式，于是每个 `import std.f64` 的程序都多背一次运行期 `strtod`。
+现改成 `4294967296.0 * 2147483648.0`（2^32 × 2^31，两个因子都 ≤15 位有效
+数字、乘积 IEEE 精确），**编译期折叠、IR 里 `RT_FPARSE` 调用点为 0**；
+`--target elf` / `--target win` 的 stdout 与 rc 逐字节相同，公开 API 与
+stage-0 native 对拍一致。判据 `tests/f64_elf_test.py`（整个程序逐函数扫
+`RT_FPARSE`），细节见 `STD-F64-ELF-REPORT.md`。
+
+**AArch64 仍受块 7 限制**：`std/f64` 本身不再触发 19 位字面量诊断，但
+f64 opcode / 运行库未落地，`--target arm64` 编译停在 `尚未实现 opcode 68`
+（夹具里记 SKIP，不是通过）。块 7 的施工图见 `A64-F64-DESIGN.md`。
 
 ---
 
@@ -2814,7 +2881,7 @@ quelmara: vec index out of bounds (fail-fast)
 而"奇数长度"正是嵌套循环里内层刚 pop 完的常态。已改成 `> d * 2 + 1`
 并在长度不足时补齐到偶数。
 
-### 7.39 已修（v3.52）：qlmc 不支持**跨模块 const**
+### 7.39 ✅ 已修（v3.52）：qlmc 不支持**跨模块 const**
 
 **现象**：`import m` 之后引用 `m` 里声明的 `pub const MX = 42`，qlmc 报
 `未定义变量 MX`。`std/ws`（`ST_H0`）、`std/sse`（`ST_H0`）两个模块卡在这里。
@@ -2835,9 +2902,25 @@ stage-0 用**两遍解析**解决（`load_program` 第一遍收集各文件 cons
 stage-2 产物与 stage-1 不等价，且它编任何文件都报 `编译缓冲不够`。
 改成 upsert 后恢复。
 
-**顺带发现**：stage-0 本身**不支持**跨模块 const（连 `pub const` 都不认），
-所以这个特性是 qlmc 独有的，只能做自检不能做差分（见 `tests/modconst_test.py`）。
-方向很重要：这里 qlmc 比 stage-0 强，不为"能差分"把它弄坏。
+**顺带发现（v5.57 补正口径）**：stage-0 对跨模块 const 的支持是**分裂**的，
+不能笼统写成"不支持跨模块 const"：
+
+| 形态 | stage-0 | 说明 |
+|---|---|---|
+| `fn` 体内引用别的模块 const | ✅ | `load_program` 两遍解析：第一遍收集各文件 const，第二遍把全集灌进 `Parser(consts=…)` |
+| `const` 初值里引用别的模块 const | ❌ | 第一遍 `_consts_of` 逐文件独立解析；`const A = K`（K 来自 `import m`）报 `const A 的算术引用了未声明的 'K'（const 按声明序求值）` |
+| `pub const` | ❌ | stage-0 的 `pub` 只支持 fn/struct/enum/interface，`pub const` 连解析都不过 |
+
+v5.57 的 std 分档收口就是按这个边界绕开的：`std/x11.qma` 的三个事件掩码
+保持**模块私有**，`std/gfx_elf.qma` 在 `gfx_elf_bk_open` 的**函数体内**
+引用它们，不再写成 `const EVC_* = X11_*_MASK`。原始报错与修法见
+`STD-RED-REPORT.md` §6.3、`docs/06-status.md` §3.102；`std/x11.qma` 的
+const 段注释也钉住了这三条。
+
+所以"跨模块 const"这个特性仍是 qlmc 独有的强项（qlmc 的 `_prescan_consts`
+能处理 import 进来的 const），只能做自检不能做差分（见
+`tests/modconst_test.py`）；方向不变：不为"能差分"把 qlmc 弄坏。
+版本记录：`docs/versions/v3.52/CHANGELOG.md`。
 
 ### 7.40 已修（v3.55）：qlmc 不支持 `for k in <map>`
 
