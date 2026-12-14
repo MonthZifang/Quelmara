@@ -13,10 +13,9 @@
 // 消息正文逐字相同（见 tools/stage0/qlm_native.py 的 PARFOR_F64_MSG 与
 // bootstrap/qlmc/qlmc.qma 的 `_red_must_be_int`）。
 //
-// 边界（诚实标注）：S2 第一版只覆盖"标注 `: f64`"与"初值是浮点字面量"
-// 两类。S2+ 已扩宽到函数返回 f64 / 后续赋值成 f64 / 归约体里写 f64
-// （见同目录的 parfor_f64_fnum / _ret / _ret_multi / _assign / _body）。
-// 仍不保证的残差写在 S2-WIDEN-REPORT.md（例如函数声明在 main 之后）。
+// 边界（诚实标注）：S2 第一版只覆盖"标注 `: f64`"与"浮点字面量初值"两类；
+// S2+ 扩宽到函数返回 f64 / 后续赋值 / 归约体写 f64（同目录 parfor_f64_*），
+// 残差（如 f64 数组元素初值）见 S2-WIDEN-REPORT.md。
 module parfor_f64_red
 
 fn main() {
