@@ -905,6 +905,15 @@ NEGATIVE_BOTH_SIDES = [
      "line 8: 返回类型不匹配：函数 f 声明返回 int，但 return 没有返回值"),
     ("return_missing", "tests/bad/return_missing.qma", 1, 2,
      "line 7: 返回类型不匹配：函数 f 声明返回 int，但函数结尾缺少 return"),
+    # ---- v5.35 登记的反向分叉：返回 `[]T` 不接受定长数组（逃逸语义，两侧同文）----
+    # 类型检查的放行表允许数组作为 `[]T` 的来源（`slice_of(数组)`），但
+    # **返回处**构造视图会指向本帧数组，RET 后悬垂 —— stage-0 在降级阶段
+    # 拒绝，qlmc 以前漏了这条，按聚合值把 a[0]/a[1] 当 {ptr,len}（静默错值）。
+    # 两条分别钉 S_RETURN 的变量路径与 E_ARRLIT 特判路径。
+    ("return_array_to_slice", "tests/bad/return_array_to_slice.qma", 1, 2,
+     "函数返回类型是切片，return 的表达式类型不匹配"),
+    ("return_arrlit_to_slice", "tests/bad/return_arrlit_to_slice.qma", 1, 2,
+     "函数返回类型是切片，return 的表达式类型不匹配"),
 ]
 
 

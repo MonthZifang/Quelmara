@@ -251,8 +251,18 @@ v4.263（`vec[Struct].pop()` 的类型推断）与 v4.278（`E_MATCH` 漏取址�
 读成 `ptr`/`len`（读 `s[i]` 就是从元素值当地址解引用）。stage-0 在实参编组处
 构造（`tools/stage0/qlm.py:7241` 的 `((QlmSliceX){ base, n })`），qlmc 在
 `_lower_arr_view`（v5.32；此前 `E_CALL` 直接 `_lower_expr`，`tests/t21_slice.qma`
-因此 ELF SIGSEGV / PE `page fault read 0x65`）。`E_CALLR`（无签名）与赋值 /
-返回不在隐式转换口径内，保持原行为。
+因此 ELF SIGSEGV / PE `page fault read 0x65`）。`E_CALLR`（无签名）不在隐式
+转换口径内。
+
+**返回处是"拒绝"，不是"转换"**：调用点的视图指向**调用方**的存储，调用期间
+一定存活；`return a`（`[N]T` → `[]T`）的视图会指向**本帧**数组，RET 之后立即
+悬垂。stage-0 一直拒绝（"函数返回类型是切片，return 的表达式类型不匹配"，
+它的所有权检查对 `return slice_of(局部数组)` 另有悬垂诊断）；qlmc 以前按聚合值
+`RETAGG` 把 `a[0]`/`a[1]` 当 `{ptr, len}` —— 编译通过、len 静默错、下标页错误。
+现在两侧同文拒绝，夹具 `tests/bad/return_array_to_slice.qma` /
+`return_arrlit_to_slice.qma` 进 `NEGATIVE_BOTH_SIDES`。赋值
+（`let s: []int = a`）仍不在隐式转换口径内：qlmc 编译期拒绝、stage-0 接受，
+是已登记的另一处口径（优先级低）。
 
 ## 4. 优化 pass
 
