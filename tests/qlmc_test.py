@@ -796,6 +796,7 @@ CASES = [
     # 只有两编译器逐字节对拍能抓住；单独一条断言见 main() 的
     # "数组实参 → []T 形参" 块。
     ("t21_slice", "tests/t21_slice.qma"),
+<<<<<<< HEAD
     # ---- BACKLOG B-diff（bl6）：12 条直接档根夹具 ----
     #
     # 同一形状：夹具只被 `run_win_tests.py` 的 stage-0 轨道引用，qlmc 侧
@@ -821,6 +822,17 @@ CASES = [
     ("t155_interp_struct", "tests/t155_interp_struct.qma"),  # 解释器 struct
     ("t156_interp_enum", "tests/t156_interp_enum.qma"),     # 解释器 enum/match
     ("t178_phi_copy", "tests/t178_phi_copy.qma"),           # phi 处 COPY 消解
+=======
+    # v5.36：**跨模块回调 + 形参遮蔽**（v5.11 pub 检查过宽的回归）。
+    #
+    # 形状：用户模块把自己**同模块**的非 pub 函数当回调传给 pub 接口，
+    # 而接口的形参恰好与回调同名（`std/sse` 的 `on_sub` 就是这样）。
+    # stage-0 一直接受；qlmc v5.11 把非 pub 检查塞进 `_fn_index` 探针，
+    # 探针把接口的**形参**解析成用户模块的同名全局函数 → 误报 rc=2，
+    # 连带 `parallel_j4_gate` 的 `sse_demo` 参考产物都编不出。
+    # **必须是差分用例**：只有两侧对拍能证明"遮蔽豁免"口径一致。
+    ("s116_cbpub", "tests/selfhost/s116_cbpub.qma"),
+>>>>>>> pub
 ]
 
 
@@ -891,6 +903,12 @@ NEGATIVE_BOTH_SIDES = [
      "——请在它开头写 module <名字> \"x.y.z\""),
     ("pub_hidden", "tests/bad/pub_hidden/main.qma", 1, 2,
      "main.qma: 引用了非 pub 声明（1 处）：'hidden_fn' <- pub_hidden_lib.qma。"
+     "请在对方声明前加 pub 导出，或改在本模块内使用"),
+    # v5.36：**当值/回调传递**与直接调用同罪（stage-0 v1.43 的 `name` 叶子
+    # 口径）。v5.11 修 sse_demo 误报时不能把这条一起放宽 —— 放宽就是新的
+    # 反向分叉（qlmc 接受 / stage-0 拒绝）。
+    ("pub_hidden_cb", "tests/bad/pub_hidden_cb/main.qma", 1, 2,
+     "main.qma: 引用了非 pub 声明（1 处）：'hidden_cb' <- pub_hidden_cb_lib.qma。"
      "请在对方声明前加 pub 导出，或改在本模块内使用"),
     ("neg_str", "tests/bad/neg_str.qma", 1, 2,
      "一元 - 不能用于 str（需先 to_int 或加括号）"),

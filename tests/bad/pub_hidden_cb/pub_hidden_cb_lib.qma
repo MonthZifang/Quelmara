@@ -1,0 +1,7 @@
+// pub_hidden_cb_lib.qma —— 非 pub 函数（回调）的提供方：
+// hidden_cb 故意不加 pub——把它当值/回调传到别的模块同样必须编译失败。
+module pub_hidden_cb_lib
+
+fn hidden_cb(n: int) -> int {
+    return n * 2
+}
