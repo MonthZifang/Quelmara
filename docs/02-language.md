@@ -1290,8 +1290,10 @@ print(area_of(Sq { n: 4 }).to_str())              // 静态可判定处直接调
 | 边界 | 只比**程序输出**，不比产物字节：`--serial` 不发射线程入口，产物会更小 |
 | 不变 | 归约形状诊断先于单核降级，`--serial` **不能**绕过 f64 / 多归约 / 无归约的拒绝 |
 
-`--serial` 是 **qlmc 的 CLI 开关**（`qlmc build ... --serial`）；stage-0 侧同类行为走
-`Quelmara.toml` 的 `[core] multicore = false`（两侧差异见 `09-unified-core.md` §1.3）。
+`--serial` 是 **qlmc 的 CLI 开关**（`qlmc build ... --serial`）。v5.56 起 qlmc **也读**
+项目根 `Quelmara.toml` 的 `[core]`：`multicore = false` 或 `threads = 1` 与 `--serial`
+**等价**（产物逐字节相同、0 clone），CLI 显式 `--serial` 优先；stage-0 侧走同一份配置
+（细节与证据见 `09-unified-core.md` §1.3，夹具 `tests/toml_serial_test.py`）。
 
 **`--target arm64` 不提升**：AArch64 后端没有线程（§8.5 表），所以解析期就按串行 `for` 处理，
 产物里没有 worker 函数。这是当前后端的能力边界，不是"以后补上就行"。
@@ -1331,7 +1333,7 @@ print(area_of(Sq { n: 4 }).to_str())              // 静态可判定处直接调
 |---|---|
 | 运行期 span 守卫 | 未做也不必要：只接受常量区间，span 在编译期判定；非常量边界一律不提升 |
 | `@serial` 函数级开关 | **未实现**（`09-unified-core.md` §2.2 里它是目标，不是现状）。逐语句关闭最稳的写法是给累加器加类型标注；整体关闭用 `--serial` |
-| `Quelmara.toml` 的 `[core] multicore` | qlmc 没有配置解析器，`multicore = false` 对 qlmc **无效**；要单核就传 `--serial` |
+| `Quelmara.toml` 的 `[core]` 其它键 | 只认 `multicore` 与 `threads` 两个键（v5.56；`multicore = false` / `threads = 1` ≡ `--serial`）。`[build]` / `[net]` / `[memory]` 等段 qlmc 仍不读；`threads > 1` 也不改变产物的并行度（qlmc 的块数在运行期由 `cores()` 与 span 决定，grain 4096） |
 | 并行体读外层变量 / 对容器做 map | 不支持：worker 不接上下文实参；显式 `parfor` 引用外层变量会编译报错 |
 | 更宽的归约形状（f64 / 多归约） | 拒绝（见上）；本版不提供 |
 | AArch64 上的自动并行 | 无线程 ⇒ 不提升 |
