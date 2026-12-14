@@ -796,6 +796,28 @@ CASES = [
     # 只有两编译器逐字节对拍能抓住；单独一条断言见 main() 的
     # "数组实参 → []T 形参" 块。
     ("t21_slice", "tests/t21_slice.qma"),
+    # ---- BACKLOG B-diff（bl6）：12 条直接档根夹具 ----
+    #
+    # 同一形状：夹具只被 `run_win_tests.py` 的 stage-0 轨道引用，qlmc 侧
+    # 没有任何差分门禁看它。逐条先跑 `tools/dev/diff_sweep.py` 四格
+    # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），stdout + rc 全一致
+    # 后才注册；不是批量猜绿。12 条连跑两次（-j4 全量扫描 + -j2 复跑）
+    # 均 48/48 格 OK。
+    #
+    # 同批扫描里 45 条有真分叉（PE/ELF 至少一侧 DIFF）或能力分叉
+    # （一侧编译失败），故**不注册**，见 BACKLOG 的 ❌ 记录。
+    ("t100_interp", "tests/t100_interp.qma"),               # 解释器表达式求值
+    ("t144_licm_bytes", "tests/t144_licm_bytes.qma"),       # LICM 字节级搬运
+    ("t145_licm_multiedge", "tests/t145_licm_multiedge.qma"),  # LICM 多边支配
+    ("t146_const_div", "tests/t146_const_div.qma"),         # 常量除法强度削减
+    ("t147_itoa_magic", "tests/t147_itoa_magic.qma"),       # itoa 魔数乘法
+    ("t149_store_back", "tests/t149_store_back.qma"),       # 写回 / store-forwarding
+    ("t150_flag_loop", "tests/t150_flag_loop.qma"),         # 标志位循环提升
+    ("t152_interp_control", "tests/t152_interp_control.qma"),  # 解释器控制流
+    ("t153_interp_fn", "tests/t153_interp_fn.qma"),         # 解释器函数值
+    ("t155_interp_struct", "tests/t155_interp_struct.qma"),  # 解释器 struct
+    ("t156_interp_enum", "tests/t156_interp_enum.qma"),     # 解释器 enum/match
+    ("t178_phi_copy", "tests/t178_phi_copy.qma"),           # phi 处 COPY 消解
 ]
 
 
