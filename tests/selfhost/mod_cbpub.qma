@@ -1,0 +1,15 @@
+// mod_cbpub.qma —— s116_cbpub 的依赖模块（v5.36）
+//
+// 形参故意与调用方的回调函数同名（on_sub）。stage-0 的 pub 检查对
+// **被形参/局部变量遮蔽**的名字豁免；qlmc v5.11 把检查塞在 `_fn_index`
+// 探针里，探针命中同名全局函数就把形参误报成跨模块非 pub 引用
+// （`examples/sse_demo.qma` 的真实形状）。本模块钉住"形参遮蔽不误报"。
+module mod_cbpub
+
+pub fn serve(on_sub: int) -> int {
+    // 形参做值引用（不是调用）—— 这正是探针路径。
+    if on_sub == 0 {
+        return 0
+    }
+    return 42
+}

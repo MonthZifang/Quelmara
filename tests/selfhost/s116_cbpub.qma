@@ -1,0 +1,15 @@
+// s116_cbpub.qma —— 跨模块把本模块的非 pub 函数当值（回调）传给 pub 接口
+// （v5.36，`examples/sse_demo.qma` 的最小形状）。
+//
+// 判据是差分的：stage-0 与 qlmc 都必须接受并打出 42。qlmc v5.11 的
+// `_fn_index` 探针会把 mod_cbpub 的形参 on_sub 误判成对本模块 on_sub 的
+// 跨模块非 pub 引用，于是 rc=2 —— 这条夹具就是那个误报的回归。
+import mod_cbpub
+
+fn on_sub(fd: int) -> int {
+    return 1
+}
+
+fn main() {
+    print(serve(on_sub))
+}
