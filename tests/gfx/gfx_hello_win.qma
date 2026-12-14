@@ -15,6 +15,9 @@ fn main() {
         exit(1)
     }
     print("client=" + gfx_win_client_w().to_str() + "x" + gfx_win_client_h().to_str())
+    // 真窗口判据：有显示会话时 > 0（真 HWND）；0 = 回退到屏幕 DC 路径
+    // （wine 无显示驱动时 CreateWindowExW 恒 0/1400，见 docs/13-gfx.md §4）。
+    print("hwnd=" + gfx_win_hwnd().to_str())
 
     gfx_clear(win, gfx_rgb(0, 0, 0))
     gfx_fill_rect(win, 4, 4, 4, 4, gfx_rgb(255, 0, 255))
@@ -33,9 +36,9 @@ fn main() {
         print("pix=" + gfx_get_pixel(win, 4, 4).to_str())
     }
 
-    // 屏幕 DC 的像素探针（`GetPixel`）：读到 `16000` 级的值说明屏幕 DC
-    // 真的画上去了；`-1` = `CLR_INVALID`（wine 无窗口管理器时屏幕 DC 的
-    // GetPixel 不可用，见 docs/13-gfx.md「诚实边界」）。
+    // DC 像素探针（`GetPixel`）：真窗口路径是 `GetPixel(hwndDC, 4, 4)`
+    // = 16711935（0x00FF00FF，品红真的进了窗口 DC）；回退屏幕 DC 路径
+    // 在本环境读到 -1 = `CLR_INVALID`（见 docs/13-gfx.md「诚实边界」）。
     let sp = gfx_win_get_pixel(gfx_win_view_x() + 4, gfx_win_view_y() + 4)
     print("screen_pix=" + sp.to_str())
 

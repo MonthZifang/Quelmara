@@ -10,7 +10,11 @@
 它做什么（每条判据都打印**真实命令**与**真实输出**）：
 
   [1] 三端可编：tests/gfx/*.qma 在 win / elf / arm64 三个目标上 rc=0 且有产物
-  [2] win 可跑：wine 下 gfx_hello_win.exe rc=0 且 stdout 有 `client=WxH`
+  [2] win 可跑（回退屏幕 DC 路径）：无 DISPLAY 时 wine 下 gfx_hello_win.exe
+      rc=0、stdout 有 `client=WxH`（wine 无图形驱动 → CreateWindowExW 0/1400）
+  [2c] win 真窗口（v5.57 新增）：Xvfb + 独立轻量 wine 前缀下，stdout 的
+      `hwnd=` 必须非 0，且 `screen_pix=16711935`（从窗口 DC 逐点读回品红）
+      缺 Xvfb 时 SKIP
   [3] elf 可跑：Xvfb 下 gfx_hello rc=0；DISPLAY 指向不存在的 socket 时 rc≠0
       且 stderr 有明确诊断（不崩溃、不死等）
   [4] 像素证据：elf 端 PutImage 画 4×4 后 GetImage 读回，CPU 缓冲与
@@ -154,6 +158,35 @@ def crit_compile(tmp):
 # ---------------------------------------------------------------------------
 # [2] win 可跑
 # ---------------------------------------------------------------------------
+def make_win_prefix(tmp):
+    """建一个**轻量 wine 前缀**（`drive_c` 软链到默认前缀，只复制注册表）。
+
+    为什么需要独立前缀：wine 的图形驱动在 **wineserver 会话创建时**绑定桌面；
+    如果机器上已有别的 wine 进程在无显示环境下建了会话（nodrv），新进程会
+    沿用同一个会话，即使带了 `DISPLAY` 也只会拿到 1400。独立前缀 = 独立
+    wineserver 会话，真窗口判据就不会被别人的 wine 会话污染。
+
+    返回前缀路径；默认前缀不存在（没有 `drive_c`）时返回 None（退回默认前缀，
+    此时真窗口判据可能 SKIP/FAIL，原因会打在输出里）。
+    """
+    base = os.environ.get("WINEPREFIX") or os.path.expanduser("~/.wine")
+    drive = os.path.join(base, "drive_c")
+    if not os.path.isdir(drive):
+        return None
+    wp = os.path.join(tmp, "winprefix")
+    try:
+        os.makedirs(os.path.join(wp, "dosdevices"), exist_ok=True)
+        os.symlink(drive, os.path.join(wp, "drive_c"))
+        os.symlink("../drive_c", os.path.join(wp, "dosdevices", "c:"))
+        for name in ("system.reg", "user.reg", "userdef.reg", ".update-timestamp"):
+            src = os.path.join(base, name)
+            if os.path.exists(src):
+                shutil.copyfile(src, os.path.join(wp, name))
+    except OSError:
+        return None
+    return wp
+
+
 def crit_win(tmp):
     if not have("wine"):
         record("[2] win 可跑", "SKIP", "缺 wine")
@@ -163,16 +196,70 @@ def crit_win(tmp):
     if rc != 0:
         record("[2] win 可跑", "FAIL", "编译失败：\n" + txt)
         return
-    print(f"    $ WINEDEBUG=-all wine {exe}")
-    rc2, out, err = run(["wine", exe], timeout=120)
+
+    # --- [2] 基线（回退路径）：显式没有 DISPLAY — wine 只走 GetDC(NULL) ---
+    env0 = dict(ENV, DISPLAY="")
+    print(f"    $ (无 DISPLAY) WINEDEBUG=-all wine {exe}")
+    rc2, out, err = run(["wine", exe], timeout=120, env=env0)
     print("    " + (out or "").strip().replace("\n", "\n    "))
     if err.strip():
         print("    stderr: " + err.strip().replace("\n", "\n    "))
     m = re.search(r"client=(\d+)x(\d+)", out)
     if rc2 == 0 and m:
-        record("[2] win 可跑", "PASS", f"rc=0 client={m.group(1)}x{m.group(2)}")
+        hw = re.search(r"hwnd=(\d+)", out)
+        record("[2] win 可跑（回退屏幕 DC）", "PASS",
+               "rc=0 client=%sx%s hwnd=%s"
+               % (m.group(1), m.group(2), hw.group(1) if hw else "?"))
     else:
-        record("[2] win 可跑", "FAIL", f"rc={rc2}（期望 0，且 stdout 有 client=WxH）")
+        record("[2] win 可跑（回退屏幕 DC）", "FAIL",
+               f"rc={rc2}（期望 0，且 stdout 有 client=WxH）")
+
+    # --- [2c] 真窗口：Xvfb + 独立轻量前缀（自己的 wineserver 会话） ---
+    xproc, disp = start_xvfb()
+    wprefix = None
+    try:
+        if disp is None:
+            record("[2c] win 真窗口（hwnd 非 0）", "SKIP",
+                   "缺 Xvfb（真窗口需要 X server；回退屏幕 DC 路径仍 PASS）")
+        else:
+            wprefix = make_win_prefix(tmp)
+            env2 = dict(ENV, DISPLAY=disp)
+            if wprefix:
+                env2["WINEPREFIX"] = wprefix
+            print("    $ WINEPREFIX=%s DISPLAY=%s wine %s"
+                  % (wprefix or "(default)", disp, exe))
+            rcw, outw, errw = run(["wine", exe], timeout=180, env=env2)
+            print("    " + (outw or "").strip().replace("\n", "\n    "))
+            if errw.strip():
+                print("    stderr: " + errw.strip().replace("\n", "\n    "))
+            hw = re.search(r"hwnd=(\d+)", outw)
+            sp = re.search(r"screen_pix=(-?\d+)", outw)
+            cw = re.search(r"client=(\d+)x(\d+)", outw)
+            ok_client = bool(cw and cw.group(1) == "64" and cw.group(2) == "48")
+            ok_hwnd = bool(hw and int(hw.group(1)) > 0)
+            ok_pix = bool(sp and sp.group(1) == "16711935")
+            if rcw == 0 and ok_client and ok_hwnd and ok_pix:
+                record("[2c] win 真窗口（hwnd 非 0）", "PASS",
+                       "hwnd=%s client=64x48 screen_pix=16711935"
+                       "（窗口 DC 读回品红；DISPLAY=%s）"
+                       % (hw.group(1), disp))
+            else:
+                record("[2c] win 真窗口（hwnd 非 0）", "FAIL",
+                       "rc=%d hwnd=%s client=%s screen_pix=%s"
+                       "（Xvfb+独立前缀下期望 hwnd≠0 且 screen_pix=16711935）"
+                       % (rcw, hw.group(1) if hw else "?",
+                          "%sx%s" % (cw.group(1), cw.group(2)) if cw else "?",
+                          sp.group(1) if sp else "?"))
+    finally:
+        if wprefix and have("wineserver"):
+            run(["wineserver", "-k"], timeout=15,
+                env=dict(ENV, WINEPREFIX=wprefix))
+        if xproc is not None:
+            xproc.terminate()
+            try:
+                xproc.wait(timeout=5)
+            except Exception:
+                xproc.kill()
 
     # 负向：**没有显示设备**时必须 rc≠0 + 明确诊断。
     #
@@ -183,8 +270,8 @@ def crit_win(tmp):
     # "无显示"需要独占的 X 命名空间（Linux mount namespace 里 hide 掉
     # `/tmp/.X11-unix`），本脚本不越权做 —— 所以这条判据只记"未复现"，
     # 见 docs/13-gfx.md「诚实边界」。**绝不写"应该能跑"**。
-    env2 = dict(ENV, DISPLAY="")
-    rc3, out3, err3 = run(["wine", exe], timeout=120, env=env2)
+    env3 = dict(ENV, DISPLAY="")
+    rc3, out3, err3 = run(["wine", exe], timeout=120, env=env3)
     print(f"    $ (无 DISPLAY) wine {exe}   -> rc={rc3}")
     if err3.strip():
         print("    stderr: " + err3.strip().replace("\n", "\n    "))
