@@ -1,6 +1,7 @@
 # Quelmara CI —— 每次推送 / PR 自动跑双平台矩阵
 #
 # Linux：门禁（改名/原创性）+ 自举对拍四件套 + 五套回归（gcc / 自研 ELF / io_uring）
+# a64gates：v5.55/v5.56 的 A64 运行/指令/图形/统一核心门禁（qemu-aarch64 + Xvfb + wine）
 # Windows：门禁 + Windows PE 回归 + 词法/声明级对拍
 # perf：性能回归门禁（同机 A/B：base 分支 vs 本次改动；独立 job 免得抢 CPU）
 #
@@ -295,6 +296,87 @@ jobs:
           # objdump 层缺工具时显式 [SKIP]，不静默通过）。
           python tests/a64_fib_test.py --self-test
           python tests/a64_fib_test.py --qlmc build/qlmc.exe --no-qemu
+
+  # v5.56（CI 接线）：A64 / 三端图形 / 统一核心对拍门禁。
+  #
+  # 为什么单独一个 job（与 elfdiff 同理）：
+  #   * 五条门禁都要 **同一份 build/qlmc.exe + wine**；`linux` job 不构建
+  #     qlmc，`elfdiff` 的 qlmc 产物也不跨 job 传递；
+  #   * 它们还要 qemu-aarch64 / Xvfb / strace / 交叉 binutils，安装走与
+  #     `linux`/`elfdiff` 相同的 apt 回退链，但失败归因要独立（这里红 =
+  #     门禁或工具链，不是别的回归）；
+  #   * 预算：qlmc 冷编（本地 ~5 min，2 核 runner 约 8–12 min）+ 五条门禁
+  #     （本地 13 s；runner 上偏慢）→ 给 40 分钟，宁可宽一点。
+  a64gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 与 `linux` / `elfdiff` job 同一套 apt 回退链（winehq 官方源在 GitHub
+      # runner 上有签名/依赖问题，只能走发行版包）。区别在口径：本 job 的
+      # 工具**缺一不可** —— 它的意义就是"真的跑起来"，装不上就红，不静默
+      # SKIP（与 elfdiff 的 wine 口径一致）。本地脚本的 SKIP 是给没有
+      # qemu/Xvfb/wine 的开发机用的，不是给 CI 用的。
+      - name: 安装门禁环境（qemu-user / Xvfb / strace / 交叉 binutils / wine）
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends \
+            qemu-user xvfb strace binutils-aarch64-linux-gnu || true
+          sudo apt-get install -y -qq --no-install-recommends wine64 || \
+            sudo apt-get install -y -qq --no-install-recommends wine || \
+            sudo apt-get install -y -qq --no-install-recommends wine-stable || true
+          WINE=$(command -v wine || command -v wine64 || true)
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine64/wine ] && WINE=/usr/lib/wine/wine64/wine
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine ] && WINE=/usr/lib/wine/wine
+          [ -n "$WINE" ] && { command -v wine >/dev/null || sudo ln -sf "$WINE" /usr/local/bin/wine; }
+          missing=""
+          for t in wine qemu-aarch64 Xvfb strace \
+                   aarch64-linux-gnu-objdump aarch64-linux-gnu-as; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "ok: $t -> $(command -v "$t")"
+            else
+              missing="$missing $t"
+              echo "::error title=缺 $t::$t 装不上，A64 门禁无法执行（不允许静默跳过）"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            {
+              echo "### ❌ A64 门禁环境不完整"
+              echo ""
+              echo "缺：\`$missing\`。本 job 不降级、不 SKIP —— 缺工具时门禁等于没有。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          timeout 120 wine wineboot --init || true
+          wine --version
+
+      - name: 构建 qlmc（stage-0 → PE，五条门禁共用这一份）
+        run: |
+          python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
+            --target win -o build/qlmc.exe
+
+      # 一条命令跑 5 项（判据/口径见脚本头与 CI-A64-REPORT.md）：
+      #   tests/a64_mem_test.py、tests/a64_arch_test.py、
+      #   tests/a64_fn_prologue_test.py、tests/gfx_test.py、
+      #   tools/dev/check_ucore_parity.py
+      # 脚本自己起 Xvfb（90–119 号显示，避开 runner 上可能存在的 :0/:99）；
+      # SKIP 单独计数、不算 PASS；摘要同时写进 job summary。
+      - name: A64 / 三端图形 / 统一核心门禁（tools/dev/run_a64_gates.sh）
+        run: |
+          bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe --workdir /tmp/ci
+
+      - name: 失败归档门禁日志（每项完整 stdout/stderr）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a64-gates-logs
+          path: /tmp/ci/logs/
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest
