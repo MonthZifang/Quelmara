@@ -984,6 +984,19 @@ NEGATIVE_BOTH_SIDES = [
      "函数返回类型是切片，return 的表达式类型不匹配"),
     ("return_arrlit_to_slice", "tests/bad/return_arrlit_to_slice.qma", 1, 2,
      "函数返回类型是切片，return 的表达式类型不匹配"),
+    # ---- v5.42：v1.84 所有权检查（视图生命周期 / 写别名）在 qlmc 侧补齐 ----
+    # 三条都是 v5.39 §六登记的既有反向分叉（stage-0 拒绝、qlmc 接受）。
+    # stage-0 的这两条诊断**不带行号**，所以正文从 `fn:` 开始；两侧正文逐字
+    # 相同，只有 CLI 前缀各留。
+    ("own_alias_write", "tests/bad/own_alias_write.qma", 1, 2,
+     "main: 视图 `s` 与 `t` 指向同一底层存储（a），范围可能重叠且二者都被写入"
+     "（别名写）"),
+    ("own_nested_match", "tests/bad/own_nested_match.qma", 1, 2,
+     "pick: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
+     " → 悬垂"),
+    ("own_slice_escape", "tests/bad/own_slice_escape.qma", 1, 2,
+     "tail: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
+     " → 悬垂"),
 ]
 
 
