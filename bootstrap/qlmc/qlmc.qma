@@ -21319,12 +21319,128 @@ fn _a64_adrp_add_seq(ctx: Ctx, rd: int, id: int, tk: int) {
     _addfix(ctx.fixes, at, id, _a64_fixkind(2, tk))
 }
 
+// ---------------------------------------------------------------------------
+// A64-1 块 2 后半：条件码映射 + 立即数安全形态
+//
+// 条件码表**按 `cc & 0x0F` 索引**（施工图 §3.8 难点 7：x86 的 jcc 与 setcc
+// 只差 0x10 —— 混用就是"条件整个反过来"，所以两条入口各自做范围校验，
+// 再共用同一张低位映射表）。
+//
+// **没有 parity**：x86 的 JP/JNP（0x8A/0x8B、0x9A/0x9B）在 AArch64 上没有
+// 对应条件码（N/Z/C/V 里没有奇偶）。它们在 lowering 里只出现在 `_emit_f64`
+// 的 FCMP 序列内部（`:18554-18565`），而 A64 的 f64 整段重写（块 7）——
+// 所以这里遇到就**编译期拒绝**，绝不猜一个条件出来。
+// ---------------------------------------------------------------------------
+
+/// x86 条件码的**低 4 位** → AArch64 cond（4 位）。
+///
+/// | x86 低 4 位 | jcc / setcc | A64 cond | 数值 |
+/// |---:|---|---|---:|
+/// | `0x4` | JE / SETE | EQ | 0 |
+/// | `0x5` | JNE / SETNE | NE | 1 |
+/// | `0x2` | JB / SETB | LO/CC | 3 |
+/// | `0x3` | JAE / SETAE | HS/CS | 2 |
+/// | `0x7` | JA / SETA | HI | 8 |
+/// | `0x6` | JBE / SETBE | LS | 9 |
+/// | `0xC` | JL / SETL | LT | 11 |
+/// | `0xD` | JGE / SETGE | GE | 10 |
+/// | `0xE` | JLE / SETLE | LE | 13 |
+/// | `0xF` | JG / SETG | GT | 12 |
+///
+/// 其余（`0x0/0x1` 溢出、`0x8/0x9` 符号、`0xA/0xB` 奇偶）一律 `_die(2)`。
+fn _a64_cond_of_low(k: int, cc: int) -> int {
+    if k == 0x4 { return 0 }     // EQ
+    if k == 0x5 { return 1 }     // NE
+    if k == 0x2 { return 3 }     // LO / CC
+    if k == 0x3 { return 2 }     // HS / CS
+    if k == 0x7 { return 8 }     // HI
+    if k == 0x6 { return 9 }     // LS
+    if k == 0xC { return 11 }    // LT
+    if k == 0xD { return 10 }    // GE
+    if k == 0xE { return 13 }    // LE
+    if k == 0xF { return 12 }    // GT
+    _a64_fail("x86 条件码 " + cc.to_str()
+              + " 在 AArch64 上没有对应的 cond（无 parity / OF）")
+    return 0
+}
+
+/// `JCMP` / `JCMPI` 的 jcc 码（0x80..0x8F）→ A64 cond。
+fn _a64_cond_of_jcc(cc: int) -> int {
+    if cc < 0x80 || cc > 0x8F {
+        _a64_fail("JCMP/JCMPI 的条件码必须是 jcc（0x80..0x8F），拿到 " + cc.to_str())
+    }
+    return _a64_cond_of_low(cc & 0x0F, cc)
+}
+
+/// `CMP` / `CMPI` 的 setcc 码（0x90..0x9F）→ A64 cond。
+fn _a64_cond_of_setcc(cc: int) -> int {
+    if cc < 0x90 || cc > 0x9F {
+        _a64_fail("CMP/CMPI 的条件码必须是 setcc（0x90..0x9F），拿到 " + cc.to_str())
+    }
+    return _a64_cond_of_low(cc & 0x0F, cc)
+}
+
+/// `ADD/SUB Xd, Xn, #imm` 的**安全形态** —— 禁止任何 `imm & 0xFFF` 手写截断
+/// （施工图 §3.8 难点 1，本块最容易"编得过、跑错值"的一处）。
+///
+/// 三档：
+///   ① `imm ∈ [0,4095]` → 一条 imm12；
+///   ② `imm > 4095` 且低 12 位为 0、高 12 位 ≤ 4095 → 一条 `imm12 << 12`；
+///   ③ 其余（**负数**、>24 位、低 12 位非零的大数）→ `movz/movk` 造进
+///      IP0（x16）再寄存器运算。
+///
+/// **会踩 x16**（`A64_SCR2`）：调用方保证 `rn` 不是 x16（发射层里恒为 x17
+/// 或某个 `vloc` 寄存器，`_a64_reg_of` 不会返回 16/17）。
+fn _a64_addsub_imm_op(code: vec[int], is_sub: int, rd: int, rn: int, imm: int) {
+    let mut imm12 = 0
+    let mut lsl12 = 0
+    let mut direct = 0
+    if imm >= 0 && imm <= 4095 {
+        imm12 = imm
+        direct = 1
+    } else if imm > 4095 && (imm & 0xFFF) == 0 && (imm >> 12) <= 4095 {
+        imm12 = imm >> 12
+        lsl12 = 1
+        direct = 1
+    }
+    if direct == 1 {
+        if is_sub == 1 {
+            _a64_put(code, _a64_sub_imm(rd, rn, imm12, lsl12))
+        } else {
+            _a64_put(code, _a64_add_imm(rd, rn, imm12, lsl12))
+        }
+        return
+    }
+    _a64_mov_imm(code, A64_SCR2, imm)
+    if is_sub == 1 {
+        _a64_put(code, _a64_sub_reg(rd, rn, A64_SCR2, 0))
+    } else {
+        _a64_put(code, _a64_add_reg(rd, rn, A64_SCR2, 0))
+    }
+}
+
+/// `CMP Xn, #imm` 的同款三档形态（`CMPI` / `JCMPI` 用）。
+/// **会踩 x16**：调用方保证 `rn` 不是 x16。
+fn _a64_cmp_imm_op(code: vec[int], rn: int, imm: int) {
+    if imm >= 0 && imm <= 4095 {
+        _a64_put(code, _a64_cmp_imm(rn, imm, 0))
+        return
+    }
+    if imm > 4095 && (imm & 0xFFF) == 0 && (imm >> 12) <= 4095 {
+        _a64_put(code, _a64_cmp_imm(rn, imm >> 12, 1))
+        return
+    }
+    _a64_mov_imm(code, A64_SCR2, imm)
+    _a64_put(code, _a64_cmp(rn, A64_SCR2, 0))
+}
+
 /// 未实现的 opcode：**编译期点名 + rc=2**，绝不发占位指令糊过去（施工图 §6.10）。
 fn _a64_unsupported(op: int) {
     eprint("qlmc: --target arm64 尚未实现 opcode " + op.to_str()
-           + "（A64-1 块 1 = H 档 LEA/PRINT(str)/CONST/RET/LAB/NOP/EXIT；"
-           + "块 2-a 追加 PARAM/ARG/CALL/MOV/ADD/PRINT(int)）")
-    eprint("      逐块推进：F 档其余属块 2 后半、S 档块 3、A 档块 4、f64 块 7。")
+           + "（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 "
+           + "PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/"
+           + "CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）")
+    eprint("      逐块推进：S 档块 3、A 档块 4、f64 块 7。")
     eprint("       详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。")
     _die(2)
 }
@@ -21378,6 +21494,49 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     }
     if op == OP_EXIT {
         return _emit_ir_a64_exit(fc, ins)
+    }
+    // ---- 块 2 后半：F 档剩余（fib / while / 位运算 / 条件跳转） ----
+    if op == OP_SUB || op == OP_MUL {
+        return _emit_ir_a64_binop(fc, ins)
+    }
+    if op == OP_NEG {
+        return _emit_ir_a64_neg(fc, ins)
+    }
+    if op == OP_NOT || op == OP_NZ {
+        return _emit_ir_a64_not(fc, ins)
+    }
+    if op == OP_CMP {
+        return _emit_ir_a64_cmp(fc, ins)
+    }
+    if op == OP_CMPI {
+        return _emit_ir_a64_cmpi(fc, ins)
+    }
+    if op == OP_AND || op == OP_OR || op == OP_XOR {
+        return _emit_ir_a64_bit(fc, ins)
+    }
+    if op == OP_SHL || op == OP_SAR || op == OP_SHR {
+        return _emit_ir_a64_shift(fc, ins)
+    }
+    if op == OP_BNOT {
+        return _emit_ir_a64_bnot(fc, ins)
+    }
+    if op == OP_BINI {
+        return _emit_ir_a64_bini(fc, ins)
+    }
+    if op == OP_JMP {
+        return _emit_ir_a64_jmp(fc, ins)
+    }
+    if op == OP_JZ || op == OP_JNZ {
+        return _emit_ir_a64_jz(fc, ins)
+    }
+    if op == OP_JCMP {
+        return _emit_ir_a64_jcmp(fc, ins)
+    }
+    if op == OP_JCMPI {
+        return _emit_ir_a64_jcmpi(fc, ins)
+    }
+    if op == OP_ALIGN {
+        return _emit_ir_a64_align(fc, ins)
     }
     _a64_unsupported(op)
 }
@@ -21519,7 +21678,10 @@ fn _emit_ir_a64_print(fc: FnCtx, ins: Ir) {
     if ins.imm != TY_STR {
         eprint("qlmc: --target arm64 的 print 只实现了 TY_STR / TY_INT（当前 TY="
                + ins.imm.to_str() + "）")
-        eprint("       print_bool / f64 的 print 属 A64-1 块 2 后半与块 7。")
+        // 块 2 后半（fib）不做 print_bool，所以这里**不能**再写"属块 2 后半"
+        // —— 那会让诊断指向一个已经收口的块（v5.49 的文案已过期）。
+        eprint("       print_bool 仍未实现（需要 RT_PBOOL 运行库）；"
+               + "f64 的 print 属块 7（D 档）。")
         _die(2)
     }
     _a64_to_reg(fc, 0, ins.a)
@@ -21565,6 +21727,270 @@ fn _emit_ir_a64_exit(fc: FnCtx, ins: Ir) {
     _a64_to_reg(fc, 0, ins.a)
     _a64_mov_imm(code, 8, 94)
     _a64_put(code, _a64_svc(0))
+}
+
+// ---------------------------------------------------------------------------
+// A64-1 块 2 后半：F 档剩余的发射（SUB/MUL/NEG/NOT/NZ/CMP/CMPI/位运算/
+// 移位/BNOT/BINI/JMP/JZ/JNZ/JCMP/JCMPI/ALIGN）
+//
+// 每个 case 一个函数，理由同块 2-a 的 ADD：**a/b 的落点有 4 种组合**
+// （寄存器×寄存器 / 寄存器×帧槽 / 帧槽×寄存器 / 帧槽×帧槽），统一走
+// `_a64_to_reg` / `_a64_from_reg` 就自动覆盖（含本块 fib 的 `CALL dst=s1`
+// 与 `ADD dst=s0`）。x16/x17 是 IP0/IP1，不在 `vloc` 映射表里，永不冲突。
+// ---------------------------------------------------------------------------
+
+/// `SUB/MUL dst = a <op> b`：与 `_emit_ir_a64_add` 同构。
+///
+/// 别名（`dst == b`）天然安全：a/b 先各落 x17/x16，写 dst 那一刻源已经不在
+/// dst 上了（x86 要借 RAX 中转，见 `_bin_alias` `:17448`）。
+fn _emit_ir_a64_binop(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)                  // x17 = a（槽则 ldr）
+    _a64_to_reg(fc, A64_SCR2, ins.b)                 // x16 = b
+    if ins.op == OP_SUB {
+        _a64_put(fc.code, _a64_sub_reg(A64_SCR2, A64_SCR, A64_SCR2, 0))
+    } else {
+        _a64_put(fc.code, _a64_mul(A64_SCR2, A64_SCR, A64_SCR2))
+    }
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `NEG dst = -a`：`sub x16, xzr, x17`。
+///
+/// 31 在**移位寄存器形态**里就是 XZR —— 正好要它（施工图 §3.3：这里不能
+/// 用 `_a64_mov` 传 31，那是 `orr x16, xzr, xzr` = 0）。
+fn _emit_ir_a64_neg(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_put(fc.code, _a64_sub_reg(A64_SCR2, 31, A64_SCR, 0))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `NOT dst = (a == 0)` / `NZ dst = (a != 0)`：`cmp x17, #0` + `cset x16, cond`。
+///
+/// x86 侧是 `cmp` + `setcc` + **`movzx`**（`:19340`）；A64 的 `cset` 直接写
+/// 64 位 X 寄存器，**不需要** movzx（施工图 §3.8 难点 11：照抄 movzx 反而错）。
+fn _emit_ir_a64_not(fc: FnCtx, ins: Ir) {
+    let mut cond = 0
+    if ins.op == OP_NZ {
+        cond = 1
+    }
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_put(fc.code, _a64_cmp_imm(A64_SCR, 0, 0))
+    _a64_put(fc.code, _a64_cset(A64_SCR2, cond))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `CMP dst = (a <cc> b)`：`cmp` + `cset`。条件码在 `ins.imm`，且必须是
+/// **setcc**（0x90..0x9F）—— 写成 jcc（0x8x）会静默变成"另一个条件"，
+/// 所以 `_a64_cond_of_setcc` 先做范围校验再映射（施工图 §3.8 难点 7）。
+fn _emit_ir_a64_cmp(fc: FnCtx, ins: Ir) {
+    let cond = _a64_cond_of_setcc(ins.imm)
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_to_reg(fc, A64_SCR2, ins.b)
+    _a64_put(fc.code, _a64_cmp(A64_SCR, A64_SCR2, 0))
+    _a64_put(fc.code, _a64_cset(A64_SCR2, cond))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `CMPI dst = (a <cc> imm)`：条件码在 `ins.b`（setcc），常量在 `ins.imm`。
+fn _emit_ir_a64_cmpi(fc: FnCtx, ins: Ir) {
+    let cond = _a64_cond_of_setcc(ins.b)
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_cmp_imm_op(fc.code, A64_SCR, ins.imm)
+    _a64_put(fc.code, _a64_cset(A64_SCR2, cond))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `AND/OR/XOR dst = a <op> b`（x86 的 `_emit_ir_case_bit` `:19739` 同型）。
+fn _emit_ir_a64_bit(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_to_reg(fc, A64_SCR2, ins.b)
+    if ins.op == OP_AND {
+        _a64_put(fc.code, _a64_and_rr(A64_SCR2, A64_SCR, A64_SCR2))
+    } else if ins.op == OP_OR {
+        _a64_put(fc.code, _a64_orr(A64_SCR2, A64_SCR, A64_SCR2))
+    } else {
+        _a64_put(fc.code, _a64_eor(A64_SCR2, A64_SCR, A64_SCR2))
+    }
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `SHL/SAR/SHR dst = a <shift> b`：A64 的变量移位 `LSLV/LSRV/ASRV` 接受
+/// **任意源寄存器**（x86 必须先把计数搬进 CL，`:19302`）。
+///
+/// 语义对齐：x86 的 64 位移位把计数掩成 6 位（`x << 64 == x << 0`），
+/// AArch64 的 LSLV 用 `Rm mod 64` —— **天然一致**，不要自作聪明加范围检查。
+fn _emit_ir_a64_shift(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_to_reg(fc, A64_SCR2, ins.b)
+    if ins.op == OP_SHL {
+        _a64_put(fc.code, _a64_lslv(A64_SCR2, A64_SCR, A64_SCR2))
+    } else if ins.op == OP_SHR {
+        _a64_put(fc.code, _a64_lsrv(A64_SCR2, A64_SCR, A64_SCR2))
+    } else {
+        _a64_put(fc.code, _a64_asrv(A64_SCR2, A64_SCR, A64_SCR2))
+    }
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `BNOT dst = ~a`：`orn x16, xzr, x17`（objdump 显示成 `mvn x16, x17`）。
+fn _emit_ir_a64_bnot(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_put(fc.code, _a64_orn(A64_SCR2, 31, A64_SCR))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `BINI dst = a <sub> imm`：**子操作码在 `ins.b`**、常量在 `ins.imm`。
+///
+/// `b` 槽不是 vreg 是 R4 的隐式契约（`_opt_b_vreg` 与 `:13865` 的注释都
+/// 按它写）。只放行 x86 `_emit_ir_case_bini` 的 9 个子操作；其余
+/// （DIV/MOD/CSUBNS 之流）显式点名拒绝，**绝不"默认当加法"** ——
+/// v2.46 就是这样把 `% 13` 变成 `+ 13` 的。
+fn _emit_ir_a64_bini(fc: FnCtx, ins: Ir) {
+    let sub = ins.b
+    if sub != OP_ADD && sub != OP_SUB && sub != OP_AND && sub != OP_OR &&
+       sub != OP_XOR && sub != OP_SHL && sub != OP_SAR && sub != OP_SHR &&
+       sub != OP_MUL {
+        _a64_fail("BINI 的子操作码 " + sub.to_str() + " 尚未实现（S 档属块 3）")
+    }
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    if sub == OP_ADD || sub == OP_SUB {
+        let mut is_sub = 0
+        if sub == OP_SUB {
+            is_sub = 1
+        }
+        _a64_addsub_imm_op(fc.code, is_sub, A64_SCR2, A64_SCR, ins.imm)
+    } else if sub == OP_MUL {
+        _a64_mov_imm(fc.code, A64_SCR2, ins.imm)
+        _a64_put(fc.code, _a64_mul(A64_SCR2, A64_SCR, A64_SCR2))
+    } else if sub == OP_SHL || sub == OP_SAR || sub == OP_SHR {
+        // x86 的 `_shift_imm`（`:8346`）在编码时就把计数掩成 6 位（`v & 63`）；
+        // A64 的立即数移位只有 0..63 的形态 —— 照抄同一口径，这不是截断。
+        let sh = ins.imm & 63
+        if sub == OP_SHL {
+            _a64_put(fc.code, _a64_lsl_i(A64_SCR2, A64_SCR, sh))
+        } else if sub == OP_SHR {
+            _a64_put(fc.code, _a64_lsr_i(A64_SCR2, A64_SCR, sh))
+        } else {
+            _a64_put(fc.code, _a64_asr_i(A64_SCR2, A64_SCR, sh))
+        }
+    } else {
+        // A64 **没有"简单立即数"形态的 AND/ORR/EOR**（bitmask immediate 的
+        // 编码复杂，现有 101 个编码器里没有）→ 一律 movz/movk 造进 IP0 再
+        // 寄存器运算（施工图 §3.3 的"本块最脏的一格"）。
+        _a64_mov_imm(fc.code, A64_SCR2, ins.imm)
+        if sub == OP_AND {
+            _a64_put(fc.code, _a64_and_rr(A64_SCR2, A64_SCR, A64_SCR2))
+        } else if sub == OP_OR {
+            _a64_put(fc.code, _a64_orr(A64_SCR2, A64_SCR, A64_SCR2))
+        } else {
+            _a64_put(fc.code, _a64_eor(A64_SCR2, A64_SCR, A64_SCR2))
+        }
+    }
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR2)
+}
+
+/// `JMP imm`：`b` 占位（imm26=0）+ 整字回填（form 0 / `FK_LAB`）。
+///
+/// 回填器按占位字的 bit31:26 区分 B（0x14）与 BL（0x94）—— 这里必须是 B，
+/// 写成 `_a64_bl` 会把链接寄存器写成"跳转点的下一条"，`ret` 直接飞出函数。
+fn _emit_ir_a64_jmp(fc: FnCtx, ins: Ir) {
+    let at = len(fc.code)
+    _a64_put(fc.code, 0x14000000)               // b 占位（imm26=0）
+    _addfix(fc.fixes, at, ins.imm, _a64_fixkind(0, FK_LAB))
+}
+
+/// `JZ/JNZ a, imm`：**`cbz/cbnz` 一条**（省掉 x86 的 `cmp a,0` + `jcc` 两条）。
+///
+/// CBZ/CBNZ 与 B.cond 的 imm19 位域相同（23:5），共用 form 1 回填器；
+/// 回填**只换 imm19**，opcode/Rt 保留（`_a64_apply_fix`）。
+fn _emit_ir_a64_jz(fc: FnCtx, ins: Ir) {
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    let at = len(fc.code)
+    if ins.op == OP_JZ {
+        _a64_put(fc.code, _a64_cbz(A64_SCR))
+    } else {
+        _a64_put(fc.code, _a64_cbnz(A64_SCR))
+    }
+    _addfix(fc.fixes, at, ins.imm, _a64_fixkind(1, FK_LAB))
+}
+
+/// `JCMP dst=cc, a, b, imm=label`：`cmp` + `b.cond` 占位 + imm19 回填。
+///
+/// 条件码在 **`ins.dst`**（这是 `Ir.dst` 的复用，不是 bug —— x86
+/// `:20210` 同形：`OP_JCMP` 的 `dst` 是 jcc 码、`imm` 是目标标签）。
+fn _emit_ir_a64_jcmp(fc: FnCtx, ins: Ir) {
+    let cond = _a64_cond_of_jcc(ins.dst)
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_to_reg(fc, A64_SCR2, ins.b)
+    _a64_put(fc.code, _a64_cmp(A64_SCR, A64_SCR2, 0))
+    let at = len(fc.code)
+    _a64_put(fc.code, _a64_bcond_ph(cond))
+    _addfix(fc.fixes, at, ins.imm, _a64_fixkind(1, FK_LAB))
+}
+
+/// `JCMPI dst=cc, a, b=imm, imm=label`：`cmp a, #imm` + `b.cond` 占位。
+///
+/// 两种形态（与 x86 `_emit_jcmpi` `:19003` 逐条对齐）：
+///  * 普通：`cc` = 0x80..0x8F，`ins.b` 是**比较常量**、`ins.imm` 是目标标签；
+///  * FLAG_TEST（`_opt_and_test` 融合 `(a & b) == 0`）：`cc` = 0x180..0x18F，
+///    先 `movz/movk` 造掩码 → `and` → `cmp #0`。
+///
+/// **立即数可能 > 12 位**（实测 `examples/hello.qma` 有 `imm=67108864`）：
+/// 一律走 `_a64_cmp_imm_op` 的三档形态，禁止 `& 0xFFF` 截断（施工图 §3.8 #1）。
+///
+/// FLAG_TEST 只允许 EQ/NE：`cmp x, #0` 的 CF 与 x86 `test` 不同（CF=1 vs 0），
+/// 无符号条件在两种形态下**语义不等价** —— 遇到就编译期拒绝，不发一条
+/// "看起来能跑"的指令。lowering 实际只发 `(a & M) == 0` → JE。
+fn _emit_ir_a64_jcmpi(fc: FnCtx, ins: Ir) {
+    let mut cc = ins.dst
+    let mut istest = 0
+    if cc >= 0x180 && cc <= 0x18F {
+        istest = 1
+        cc = cc - 0x100
+    }
+    let cond = _a64_cond_of_jcc(cc)
+    if istest == 1 && (cc & 0x0F) != 0x4 && (cc & 0x0F) != 0x5 {
+        _a64_fail("JCMPI 的 FLAG_TEST 形态只支持 EQ/NE（cmp #0 的 CF 与 test 不同）")
+    }
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    if istest == 1 {
+        _a64_mov_imm(fc.code, A64_SCR2, ins.b)
+        _a64_put(fc.code, _a64_and_rr(A64_SCR2, A64_SCR, A64_SCR2))
+        _a64_put(fc.code, _a64_cmp_imm(A64_SCR2, 0, 0))
+    } else {
+        _a64_cmp_imm_op(fc.code, A64_SCR, ins.b)
+    }
+    let at = len(fc.code)
+    _a64_put(fc.code, _a64_bcond_ph(cond))
+    _addfix(fc.fixes, at, ins.imm, _a64_fixkind(1, FK_LAB))
+}
+
+/// `ALIGN imm`：补 **NOP 字**（`0xD503201F`）到 `imm` 字节边界。
+///
+/// 与 x86 `:19382-19414` 的三点差别，都是"指令定长 4 字节"逼出来的：
+///  1. 补的是 4 字节 NOP 字，**不是 0x90 字节**（插 1 字节会把后续指令
+///     整体错位，qemu 第一条就 SIGILL —— 施工图难点 #3）；
+///  2. `len(code) % imm` 的基准仍然是**函数内**偏移，前提是拼装阶段把
+///     每个函数起点对齐到 16（`:36502-36540` 已经按 arch 补 NOP 字）；
+///  3. max-skip 照抄 gcc 的 `-falign-loops=16:8`：要补 > 8 字节就不对齐
+///     （x86 那边这条是为了避免 b78 那种病态落位，A64 保持同一策略）。
+fn _emit_ir_a64_align(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    if ins.imm <= 1 {
+        return
+    }
+    let mut pad = ins.imm - (len(code) % ins.imm)
+    if pad >= ins.imm {
+        pad = 0
+    }
+    if pad > 8 {
+        return
+    }
+    let mut k = 0
+    while k < pad {
+        _a64_put(code, _a64_nop())
+        k = k + 4
+    }
 }
 
 /// 一个 AArch64 函数：序言 + `_emit_ir_a64` 发射的函数体 + 尾声。
