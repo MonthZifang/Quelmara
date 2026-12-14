@@ -28,6 +28,7 @@
 | L1 | `objdump -d`：`str/ldr [x28, #off]` 都在，且 off **逐个等于** `F-8*(i+1)`（`F=align16(frame)`），顺序也必须是 s0→sN | offset 算错（会静默读到别的变量）与槽序错 |
 | L3 | qemu-aarch64 跑：stdout 逐字节相同、rc=0 | 语义/结构错 |
 | L5 | `tests/a64_emu.py`（独立按位解码器）三个固定 bias 同 stdout | 无 qemu 的 CI 层 |
+| L5b | 第三个夹具 `pint`：`print(0/-1/-1234/INT64_MAX)` 逐字节对 | 新写的 `print_i64` 运行库的符号/多位数 |
 | N | `--self-test`：把 irdump/objdump 喂成错的，判据必须**红** | 防「以为在验 X，实际只验了 Y」 |
 
 ## 两个夹具：一个验"能算对"，一个验"offset 错一定看得出来"
@@ -107,6 +108,22 @@ EIGHT_SRC = _MOD.format(body=EIGHT_BODY)
 EIGHT_OUT = "".join(f"{v}\n" for v in EIGHT_VALS).encode()
 EIGHT_FRAME = 56
 EIGHT_SLOTS = 3
+
+# 运行库 `print_i64` 的边角值：0 / 负数 / 多位数 / INT64_MAX。
+# 这些是**符号处理**的反例（A64 的 `fcvtzs` 之类在负数上最容易写错），
+# 而且它们全部是常量 —— 常数折叠后只剩 `CONST + PRINT(int)`，
+# 正好单独验证运行库、不与帧槽路径纠缠。
+PINT_SRC = """module m
+fn main() {
+    print(0)
+    print(7)
+    print(-1)
+    print(-1234)
+    print(1234567890123)
+    print(9223372036854775807)
+}
+"""
+PINT_OUT = b"0\n7\n-1\n-1234\n1234567890123\n9223372036854775807\n"
 
 ELF_BASE = 0x400000
 ELF_ENTRY = 0x400078
@@ -563,6 +580,20 @@ def run_checks(exe, name):
         else:
             ok, detail = probe_qemu(qemu, elf, want_out)
             led.record(f"{tag}: L3 qemu-aarch64 stdout/rc", ok, detail)
+
+    # ---- 运行库 print_i64 的边角值（本版新写的例程）----
+    elf, data = build_fixture(exe, "pint", PINT_SRC)
+    if elf is None:
+        led.record("pint: build", False, data)
+    else:
+        ok, detail = probe_emu(elf, PINT_OUT)
+        led.record("pint: L5 a64_emu print_i64 边角值（0/负数/INT64_MAX）",
+                   ok, detail)
+        if not qemu:
+            led.skip_("pint: L3 qemu", "--no-qemu 或本机没有 qemu-aarch64")
+        else:
+            ok, detail = probe_qemu(qemu, elf, PINT_OUT)
+            led.record("pint: L3 qemu print_i64 边角值", ok, detail)
     return led
 
 
