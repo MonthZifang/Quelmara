@@ -55,8 +55,6 @@ const EVC_EXPOSURE = X11_EXPOSURE_MASK
 const EVC_STRUCTURE = X11_STRUCTURE_NOTIFY_MASK
 const EVC_PROPERTY = X11_PROPERTY_CHANGE_MASK
 
-/// 一次 I/O 缓冲的大小（请求整块拼在这里；200 KiB 足够容纳 4 KiB 窗口的
-/// 一次 PutImage —— 4 KiB 窗口 = 4096 像素 × 4 B = 16 KiB）。
 const X11_IOBUF = 262144
 
 // 惰性分配的 I/O 缓冲与"最近一次失败"（诊断用；不是状态机）
@@ -578,18 +576,23 @@ pub fn gfx_elf_install(disp: str) -> int {
 pub fn gfx_elf_bk_open(w: int, h: int, title_ptr: int) -> int {
     return _bk_open(w, h, title_ptr)
 }
+/// 注入用的 clear 回调。
 pub fn gfx_elf_bk_clear(px: int, npix: int, color: int) -> int {
     return _bk_clear(px, npix, color)
 }
+/// 注入用的 present 回调：整块 `PutImage`。
 pub fn gfx_elf_bk_present(win: int) -> int {
     return _bk_present(win)
 }
+/// 注入用的 pump 回调：非阻塞抽事件。
 pub fn gfx_elf_bk_pump(win: int) -> int {
     return _bk_pump(win)
 }
+/// 注入用的 readback 回调：`GetImage` 读回。
 pub fn gfx_elf_bk_readback(win: int) -> int {
     return _bk_readback(win)
 }
+/// 注入用的 close 回调：FreeGC + 关连接。
 pub fn gfx_elf_bk_close(win: int) -> int {
     return _bk_close(win)
 }
@@ -790,7 +793,6 @@ fn bval(s: str, i: int) -> int {
     return s[i]
 }
 
-/// 环境块读缓冲上限（字节）。Linux 初始环境通常 < 8 KiB；这里给 64 KiB。
 const READ_CAP = 65536
 
 /// 一次 `openat + read(=64 KiB 内) + close` 读 `/proc/self/environ`，
@@ -834,6 +836,7 @@ pub fn gfx_elf_fd() -> int {
 // 诊断用：把建窗的几个请求单独发出去，用来定位 server 报的 Error 是哪一条
 // ---------------------------------------------------------------------------
 
+/// 诊断：单独发一条 CreateWindow（定位 server 报的 Error 是哪一条请求）。
 pub fn gfx_elf_dbg_create(wid: int) -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     let root = mem_load64(static_word(X11_SW_ROOT), 0)
@@ -846,6 +849,7 @@ pub fn gfx_elf_dbg_create(wid: int) -> int {
     return _send(n)
 }
 
+/// 诊断：单独发一条 MapWindow。
 pub fn gfx_elf_dbg_map() -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     let wid = mem_load64(static_word(X11_SW_WID), 0)
@@ -854,6 +858,7 @@ pub fn gfx_elf_dbg_map() -> int {
     return _send(n)
 }
 
+/// 诊断：单独发一条 GetGeometry 并读回 Reply；失败返回 -100-错误码。
 pub fn gfx_elf_dbg_geom() -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     let wid = mem_load64(static_word(X11_SW_WID), 0)

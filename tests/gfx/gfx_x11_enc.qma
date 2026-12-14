@@ -1,0 +1,53 @@
+// tests/gfx/gfx_x11_enc.qma —— X11 协议编码自检（纯函数，不连 server）
+//
+// 判据：同一份源码在 `--target elf` 与 `--target arm64` 上编出来，
+// 打印的**请求字节**逐字符相同（arm64 侧用 qemu-aarch64 跑）。
+// 编码走"字段表 + emit"，只用到 int / vec / 字符串拼接。
+import std.x11
+
+fn hexbytes(p: int, n: int) -> str {
+    let digits = "0123456789abcdef"
+    let out = str_alloc(n * 2 + 1)
+    let d = str_ptr(out)
+    let mut i = 0
+    while i < n {
+        let b = mem_load8(p + i, 0)
+        mem_store8(d + i * 2, 0, digits[b >> 4])
+        mem_store8(d + i * 2 + 1, 0, digits[b & 15])
+        i = i + 1
+    }
+    mem_store8(d + n * 2, 0, 0)
+    return out
+}
+
+fn main() {
+    let p = mem_alloc(512)
+    mem_zero(p, 512)
+
+    // 1. GetGeometry（opcode 14，length 2）
+    let n1 = x11_enc_get_geometry(p, 0x2000001)
+    print("geom=" + hexbytes(p, n1))
+
+    // 2. MapWindow（opcode 8，length 2）
+    let n2 = x11_enc_map_window(p, 0x2000001)
+    print("map=" + hexbytes(p, n2))
+
+    // 3. CreateGC（opcode 55，length 4）
+    let n3 = x11_enc_create_gc(p, 0x2000002, 0x2000001)
+    print("gc=" + hexbytes(p, n3))
+
+    // 4. PutImage（opcode 72）：2x2 像素，每像素 4 字节 BGRX
+    let px = mem_alloc(64)
+    mem_zero(px, 64)
+    mem_store8(px, 0, 0xFF)
+    mem_store8(px, 4, 0x11)
+    mem_store8(px, 5, 0x22)
+    mem_store8(px, 12, 0x33)
+    let n4 = x11_enc_put_image_depth(p, 0x2000001, 0x2000002, 2, 2, px, 24)
+    print("put=" + hexbytes(p, n4))
+
+    // 5. 长度字段口径：CreateWindow 的 length **不含** 4 字节头（实测依据
+    //    见 docs/13-gfx.md「协议口径」），这里钉住公式本身。
+    print("len_cw=" + x11_len_create_window(4, 1).to_str() + "," + x11_len_create_window(8, 0).to_str())
+    print("len_put=" + x11_len_put_image(2, 2).to_str())
+}

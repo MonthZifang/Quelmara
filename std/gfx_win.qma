@@ -594,18 +594,23 @@ pub fn gfx_win_install() {
 pub fn gfx_win_bk_open(w: int, h: int, title: int) -> int {
     return _bk_open(w, h, title)
 }
+/// 注入用的 clear 回调。
 pub fn gfx_win_bk_clear(px: int, npix: int, color: int) -> int {
     return _bk_clear(px, npix, color)
 }
+/// 注入用的 present 回调。
 pub fn gfx_win_bk_present(win: int) -> int {
     return _bk_present(win)
 }
+/// 注入用的 pump 回调（本版恒返回 0）。
 pub fn gfx_win_bk_pump(win: int) -> int {
     return _bk_pump(win)
 }
+/// 注入用的 readback 回调（本版是回填对照）。
 pub fn gfx_win_bk_readback(win: int) -> int {
     return _bk_readback(win)
 }
+/// 注入用的 close 回调。
 pub fn gfx_win_bk_close(win: int) -> int {
     return _bk_close(win)
 }

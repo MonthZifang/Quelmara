@@ -38,7 +38,6 @@
 
 // ---- 核心协议常量 ----
 
-/// 请求 opcode（X11 1.0 核心协议）
 const X11_CREATE_WINDOW = 1
 const X11_MAP_WINDOW = 8
 const X11_GET_GEOMETRY = 14
@@ -51,20 +50,16 @@ const X11_PUT_IMAGE = 72
 const X11_GET_IMAGE = 73
 const X11_SELECT_INPUT = 43
 
-/// 事件码
 const X11_EXPOSE = 12
 const X11_DESTROY_NOTIFY = 17
 const X11_CLIENT_MESSAGE = 33
 
-/// ClientMessage 的 WM_DELETE_WINDOW 约定
 const X11_PROPERTY_CHANGE_MASK = 0x400000     // PropertyChangeMask（InternAtom 建窗口时订阅）
 const X11_STRUCTURE_NOTIFY_MASK = 0x20000     // StructureNotifyMask
 const X11_EXPOSURE_MASK = 0x8000              // ExposureMask
 
-/// GetImage 的 format
 const X11_ZPIXMAP = 2
 
-/// 错误码（本模块的负返回值）
 const X11_ERR_CONNECT = -1        // connect(/tmp/.X11-unix/Xn) 失败
 const X11_ERR_SETUP = -2          // setup 头读失败 / 状态不是 1
 const X11_ERR_PROTOCOL = -3       // 收到 Error 包（或长度对不上）
@@ -170,11 +165,13 @@ pub fn x11_rd32(p: int, off: int) -> int {
     return v & 0xFFFFFFFF
 }
 
+/// 读小端 16 位（走 `x11_rd32` 再截断：两次连续 `mem_load8` 在 qlmc ELF 后端上会读错）。
 pub fn x11_rd16(p: int, off: int) -> int {
     let v = x11_rd32(p, off)
     return v & 0xFFFF
 }
 
+/// 读 1 字节（同样走 `x11_rd32` 再截断）。
 pub fn x11_rd8(p: int, off: int) -> int {
     let v = x11_rd32(p, off)
     return v & 0xFF
@@ -369,8 +366,6 @@ pub fn x11_enc_map_window(p: int, wid: int) -> int {
     return 8
 }
 
-/// DestroyWindow —— 本版不直接用（关窗走 `client_message` 的 WM_DELETE），
-/// 保留 opcode 常量：40。
 const X11_DESTROY_WINDOW = 40
 
 /// SelectInput（opcode 43）：订阅事件。
@@ -584,7 +579,6 @@ const SC_CLOSE = 3
 const SC_SOCKET = 41
 const SC_CONNECT = 42
 
-/// `sockaddr_un` 的前 2 字节 = family。
 const AF_UNIX = 1
 
 /// 读 n 个请求长度上限（X11 的 `max-request-length`，单位 4 字节字）。

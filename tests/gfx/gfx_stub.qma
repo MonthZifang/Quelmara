@@ -1,0 +1,78 @@
+// tests/gfx/gfx_stub.qma —— 注入式后端契约（用纯 Quelmara 桩后端）
+//
+// 判据：六个回调的**形状与调用顺序**对得上 —— `gfx_open` 调 open、
+// `gfx_present` 调 present、`gfx_close` 调 close；绘图原语只写 CPU 缓冲，
+// 不碰后端。桩后端记录被调次数，最后打印出来比对。
+//
+// 三个目标都能编（不含 @ffi / syscall）。
+import std.gfx
+
+const CALLS = 0   // 桩后端把"open 计数"放在静态字 0（本夹具专用，避免与 std 撞车）
+
+fn bk_open(w: int, h: int, title: int) -> int {
+    let n = mem_load64(static_word(CALLS), 0)
+    mem_store64(static_word(CALLS), 0, n + 1)
+    return 0
+}
+
+fn bk_clear(px: int, npix: int, color: int) -> int {
+    return 0
+}
+
+fn bk_present(win: int) -> int {
+    // 读一下句柄头，证明后端拿到的是 gfx 的控制块
+    let w = mem_load64(win, 0)
+    return w
+}
+
+fn bk_pump(win: int) -> int {
+    return 0
+}
+
+fn bk_readback(win: int) -> int {
+    return 0
+}
+
+fn bk_close(win: int) -> int {
+    return 0
+}
+
+fn main() {
+    // 1. 注入桩后端
+    gfx_set_backend(GFX_BACKEND_NONE, bk_open, bk_clear, bk_present,
+                    bk_pump, bk_readback, bk_close)
+    print("has=" + gfx_has_backend().to_str())
+    print("calls0=" + mem_load64(static_word(CALLS), 0).to_str())
+
+    // 2. 开窗：open 回调被调用一次
+    let win = gfx_open(8, 6, "stub")
+    print("win_pos=" + (win > 0).to_str())
+    print("calls1=" + mem_load64(static_word(CALLS), 0).to_str())
+    print("size=" + gfx_width(win).to_str() + "x" + gfx_height(win).to_str())
+
+    // 3. 绘图原语只写缓冲：填充 2x2 之后读回
+    gfx_clear(win, gfx_rgb(0, 0, 0))
+    gfx_fill_rect(win, 3, 2, 2, 2, gfx_rgb(255, 0, 255))
+    print("px32=" + gfx_get_pixel(win, 3, 2).to_str())
+    print("px00=" + gfx_get_pixel(win, 0, 0).to_str())
+    print("px44=" + gfx_get_pixel(win, 4, 3).to_str())
+    print("px35=" + gfx_get_pixel(win, 3, 5).to_str())
+
+    // 4. 画线 / 画圆（端点含、八分对称）
+    gfx_clear(win, 0)
+    gfx_line(win, 0, 5, 7, 5, gfx_rgb(0, 255, 0))
+    print("line_l=" + gfx_get_pixel(win, 0, 5).to_str() + " line_r=" + gfx_get_pixel(win, 7, 5).to_str())
+    gfx_clear(win, 0)
+    gfx_circle(win, 3, 3, 2, gfx_rgb(0, 0, 255))
+    print("circ_top=" + gfx_get_pixel(win, 3, 1).to_str() + " circ_ctr=" + gfx_get_pixel(win, 3, 3).to_str())
+
+    // 5. 越界像素被裁掉（返回 -1），不崩
+    print("oob=" + gfx_get_pixel(win, 0 - 1, 0).to_str())
+
+    // 6. present 返回后端回调的返回值（桩返回宽度，验证句柄传递正确）
+    print("present=" + gfx_present(win).to_str())
+
+    // 7. 关窗后句柄失效
+    print("close=" + gfx_close(win).to_str())
+    print("present_closed=" + gfx_present(win).to_str())
+}

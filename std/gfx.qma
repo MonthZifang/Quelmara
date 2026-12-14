@@ -47,12 +47,10 @@ const GFX_BK_PUMP = 43      // op_pump(h) -> int（1 = 收到关闭请求）
 const GFX_BK_READBACK = 44  // op_readback(h, dst_ptr) -> int
 const GFX_BK_CLOSE = 45     // op_close(h) -> int
 
-/// 后端 id
 const GFX_BACKEND_NONE = 0
 const GFX_BACKEND_WIN = 1
 const GFX_BACKEND_X11 = 2
 
-/// 错误码（负值，`gfx_open` / `gfx_present` / `gfx_readback` 返回）
 const GFX_ERR_NO_BACKEND = -1      // 没注入后端就调了 gfx_open
 const GFX_ERR_BACKEND_FAIL = -2    // 后端初始化失败（win 建窗失败 / X11 连不上）
 const GFX_ERR_SIZE = -3            // 宽高非法
@@ -74,14 +72,21 @@ pub fn gfx_rgb(r: int, g: int, b: int) -> int {
 
 /// 取像素值的 R / G / B 分量（0..255）。
 pub fn gfx_red(c: int) -> int { return c & 0xFF }
+/// 取像素值的 G 分量（0..255）。
 pub fn gfx_green(c: int) -> int { return (c >> 8) & 0xFF }
+/// 取像素值的 B 分量（0..255）。
 pub fn gfx_blue(c: int) -> int { return (c >> 16) & 0xFF }
 
 // 常用颜色
+/// 常用色：黑。
 pub fn gfx_black() -> int { return 0x000000 }
+/// 常用色：白。
 pub fn gfx_white() -> int { return 0xFFFFFF }
+/// 常用色：纯红（注意与 `gfx_red(c)` 拆包函数区分）。
 pub fn gfx_red_c() -> int { return 0x0000FF }
+/// 常用色：纯绿。
 pub fn gfx_green_c() -> int { return 0x00FF00 }
+/// 常用色：纯蓝。
 pub fn gfx_blue_c() -> int { return 0xFF0000 }
 
 /// 从一个 `str` **数据指针**取回字节长度（str 的长度前缀在 `p-8`）。
@@ -185,8 +190,11 @@ pub fn gfx_is_open(win: int) -> int {
 
 /// 客户区宽 / 高 / 行跨字节数 / 像素基址。
 pub fn gfx_width(win: int) -> int { return mem_load64(win, 0) }
+/// 客户区高（像素）。
 pub fn gfx_height(win: int) -> int { return mem_load64(win, 1) }
+/// 行跨字节数（本版恒为 `width*4`）。
 pub fn gfx_stride(win: int) -> int { return mem_load64(win, 2) }
+/// 像素缓冲基址（每像素一个 8 字节槽，值与 `gfx_rgb` 同序）。
 pub fn gfx_pixels(win: int) -> int { return mem_load64(win, 3) }
 
 // ---- 绘图原语（全部只写 CPU 缓冲，零平台调用）----
