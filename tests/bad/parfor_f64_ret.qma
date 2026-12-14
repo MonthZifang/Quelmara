@@ -1,0 +1,31 @@
+// parfor_f64_ret —— 初值经**函数返回 f64**定型的归约变量必须编译期拒绝（v5.55，S2+）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// S2 第一版只认"`: f64` 标注"与"浮点字面量初值"两种写法。这条补的是
+// **函数返回类型**：
+//
+//   let mut s = mk_f64(0)         // s 是 f64（返回类型）
+//   parfor i in 0..100 { s += i }  // 体里全是整数
+//
+// 修前两侧分叉：stage-0 拿 env 里的 vreg 浮点标记 → 拒绝；qlmc 解析期
+// 没有这条判据 → 合成 int worker 后**崩**在降低期（`vec index out of
+// bounds`，实测）。本版 qlmc 从 `p.fns` 的 `Fn.ret_t` 拿返回类型，两侧
+// 同文拒绝。
+//
+// 函数必须写在 `main` **之前**：qlmc 的 `p.fns` 是顺序增长的，解析到
+// `let` 时后面的函数还看不见（这是本版保守判据的已知边界，见
+// S2-WIDEN-REPORT.md）。
+module parfor_f64_ret
+
+fn mk_f64(x: int) -> f64 {
+    return 0.25
+}
+
+fn main() {
+    let mut s = mk_f64(0)
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}

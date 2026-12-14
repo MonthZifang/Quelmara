@@ -1175,6 +1175,31 @@ NEGATIVE_BOTH_SIDES = [
     ("int_str_cmp", "tests/bad/int_str_cmp.qma", 1, 2,
      "line 6: 类型不匹配：int 与 str 不能比较"
      "（用 <int>.to_str() 或 <str>.to_int() 显式转换）"),
+    # ---- v5.55+（S2+）：`parfor` 归约形状**扩宽** —— 两侧同文 ----
+    # S2 第一版只认 `: f64` 标注与浮点字面量初值（而且后者是死分支：
+    # 浮点字面量节点是 `E_FNUM`，代码却查 `E_NUM && ty == TY_F64`）。
+    # 这一批把"能确定是 f64"的另外三类入口补上：
+    #   ① 初值是浮点字面量 —— `parfor_f64_fnum`（修前 qlmc 自己崩）；
+    #   ② 初值经函数返回 f64 —— `parfor_f64_ret`（`Fn.ret_t`）；
+    #   ③ 显式 `reduce v` + 多归约 + f64 的顺序边界 —— `_ret_multi`；
+    #   ④ 后续赋值成 f64 —— `parfor_f64_assign`（stage-0 修前静默错值）；
+    #   ⑤ 归约体里写 f64 —— `parfor_f64_body`（stage-0 修前静默错值）。
+    # 全部按变量名字典序点名，行号取 `parfor` 区间行（与 stage-0 的 s[5] 同口径）。
+    ("parfor_f64_fnum", "tests/bad/parfor_f64_fnum.qma", 1, 2,
+     "line 19: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_ret", "tests/bad/parfor_f64_ret.qma", 1, 2,
+     "line 27: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_ret_multi", "tests/bad/parfor_f64_ret_multi.qma", 1, 2,
+     "line 23: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_assign", "tests/bad/parfor_f64_assign.qma", 1, 2,
+     "line 23: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    ("parfor_f64_body", "tests/bad/parfor_f64_body.qma", 1, 2,
+     "line 20: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
+     "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
 ]
 
 # v5.55（§4.16 第 1 条 / P0）：**只锁“两侧都拒绝”，不要求逐字相同**。

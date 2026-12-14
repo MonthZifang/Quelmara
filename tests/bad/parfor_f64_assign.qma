@@ -1,0 +1,27 @@
+// parfor_f64_assign —— 归约变量**后来被 f64 表达式赋过值**必须编译期拒绝（v5.55，S2+）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 声明时是 int、后面写进 f64：
+//
+//   let mut s = 0
+//   s = s + 0.5          // 用户意图是浮点；stage-0 会按 int 截断成 0
+//   parfor i in 0..100 { s += i }
+//
+// 修前两侧：stage-0 **编过、静默错值**；qlmc 把 s 当 f64 → 降低期
+// `vec index out of bounds` 崩。本版两侧都从"赋值右侧确定是 f64"记账，
+// 同文拒绝。
+//
+// 判据刻意保守：只认能一眼看出的 f64 右侧（浮点字面量 / f64 算术 /
+// 返回 f64 的调用 / 已知 f64 变量）。`s = s + 1` 之类的普通 int 赋值
+// **不会**被记成 f64（回归：`let mut acc = 7` 的普通归约继续能编）。
+module parfor_f64_assign
+
+fn main() {
+    let mut s = 0
+    s = s + 0.5
+    parfor i in 0..100 {
+        s += i
+    }
+    print(s)
+}
