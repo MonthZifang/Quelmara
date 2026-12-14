@@ -1,0 +1,101 @@
+// tests/a64_xchg.qma —— A64 块 8-b：原子交换 mem_xchg（RT_MEMXCHG = 26）
+//
+// ## 语义口径（与 x86 `_gen_memxchg` 逐条对齐）
+//
+//   mem_xchg(addr, val) -> 旧值；写回 val（64 位整字）。
+//
+// x86 的 `mov rax, rdx; xchg [rcx], rax` 把**交换前**的内存值留在 rax，
+// 所以返回值是旧值，不是 1/0 成功位；A64 用 `ldaxr`/`stlxr` 重试循环，
+// 返回的同样是 `ldaxr` 读到的旧值。
+//
+// ## 为什么用 mem_alloc 而不是 static_word
+//
+// `static_word(i)` 是进程级登记槽（`tools/dev/check_static_words.py` 双向
+// 校验），夹具擅自取号会让那道门禁红。原子原语只需要一块可写的 8 字节，
+// `mem_alloc(16)` 就够，顺带压到 A64 的 `__alloc`（块 3 已接线）。
+//
+// ## 为什么按参数分阶段
+//
+// `assert` 失败是 fail-fast（stderr + exit 1），会把进程带走 —— 正向语义
+// 与"故意失败的 assert"必须分进程跑。`args()` 第一项选阶段：
+//
+//   （无参） 正向：返回值/内存结果、旧值为 0、负值、同值交换、64 位
+//            边界（MAX<->MIN）、双地址互换、连续 100 次交换
+//   fail     负向：先证明返回旧值、内存已写，再让 assert 故意失败
+//            -> rc=1 + 固定 stderr（fail-fast 通道）
+//
+// 判据：`--target elf`（x86-64 本机）与 `--target arm64`（qemu-aarch64）
+// 的 stdout / stderr / 退出码三者逐字节相同（tests/a64_xchg_test.py）。
+fn main() {
+    let a = args()
+    if len(a) > 0 {
+        if a[0] == "fail" {
+            // 返回旧值 11、内存变 22；随后故意写错的 assert 触发 fail-fast。
+            let q = mem_alloc(16)
+            mem_store64(q, 0, 11)
+            let got = mem_xchg(q, 22)
+            print(got)                          // 11（旧值）
+            print(mem_load64(q, 0))             // 22（已写入）
+            assert(got == 12, "mem_xchg fail-fast probe")
+            print("unreachable")
+            return
+        }
+        print("unknown phase")
+        return
+    }
+
+    let p = mem_alloc(16)
+    let q = mem_alloc(16)
+
+    // ---- 返回旧值；内存写进新值 ----
+    mem_store64(p, 0, 10)
+    print(mem_xchg(p, 99))                      // 10
+    print(mem_load64(p, 0))                     // 99
+
+    // ---- 新值为 0 ----
+    print(mem_xchg(p, 0))                       // 99
+    print(mem_load64(p, 0))                     // 0
+
+    // ---- 旧值为 0 ----
+    print(mem_xchg(p, 7))                       // 0
+    print(mem_load64(p, 0))                     // 7
+
+    // ---- 负值（新旧都负） ----
+    mem_store64(p, 0, 0 - 7)
+    print(mem_xchg(p, 0 - 123))                 // -7
+    print(mem_load64(p, 0))                     // -123
+
+    // ---- 新旧相同：返回同一个值，内存不变 ----
+    mem_store64(p, 0, 42)
+    print(mem_xchg(p, 42))                      // 42
+    print(mem_load64(p, 0))                     // 42
+
+    // ---- 64 位边界：MAX <-> MIN（整字交换，不截断） ----
+    mem_store64(p, 0, 9223372036854775807)
+    print(mem_xchg(p, 0 - 9223372036854775807 - 1))   // MAX
+    print(mem_load64(p, 0))                     // MIN
+    mem_store64(p, 0, 0 - 9223372036854775807 - 1)
+    print(mem_xchg(p, 9223372036854775807))     // MIN
+    print(mem_load64(p, 0))                     // MAX
+
+    // ---- 双地址互换：把 q 的当前值换进 p，再把 p 的旧值换回 q ----
+    mem_store64(p, 0, 1234)
+    mem_store64(q, 0, 5678)
+    print(mem_xchg(p, mem_load64(q, 0)))        // 1234
+    print(mem_xchg(q, 1234))                    // 5678
+    print(mem_load64(p, 0))                     // 5678
+    print(mem_load64(q, 0))                     // 1234
+
+    // ---- 连续 100 次交换：第 i 次换入 i+1，收集的旧值应为 0..99 ----
+    //      sum = 4950、最终内存 = 100；任何一次"丢交换/返回错值"都会改数。
+    mem_store64(p, 0, 0)
+    let mut sum = 0
+    let mut i = 0
+    while i < 100 {
+        sum = sum + mem_xchg(p, i + 1)
+        i = i + 1
+    }
+    print(sum)                                  // 4950
+    print(mem_load64(p, 0))                     // 100
+    print("ok")
+}

@@ -22566,6 +22566,10 @@ fn _emit_ir_a64_callrt(fc: FnCtx, ins: Ir) {
     if rt == RT_AADD || rt == RT_ACAS {
         ok = 1
     }
+    // 块 8-b：原子交换（同一套 LL/SC 重试循环）。
+    if rt == RT_MEMXCHG {
+        ok = 1
+    }
     // 块 3 **不生成** 的例程（线程/原子/f64/网络…）一律编译期点名 ——
     // 免得产物里出现"bl 到 -1"这种运行期才暴露的东西。
     if ok == 0 {
@@ -22874,11 +22878,11 @@ fn _a64_unsupported_rt(rt: int) {
     // 块 3 起：**这张清单必须与 `_a64_rt_supported` 逐项一致**。
     eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
            + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
-           + "I64FMT(13)/STR2INT(14)/AADD(27)/ACAS(28)/NCORES(33)/MEMMOVE(35)/"
+           + "I64FMT(13)/STR2INT(14)/MEMXCHG(26)/AADD(27)/ACAS(28)/NCORES(33)/MEMMOVE(35)/"
            + "STRCMP(36)/FREE(37)"
            + "（除 PINT/PSTR 外均按需发射）。")
     eprint("      其余（f64 系(15-23)/线程(9,10)/"
-           + "memchr(24)/memxchg(26)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
+           + "memchr(24)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
     _die(2)
 }
 
@@ -35529,6 +35533,48 @@ fn _a64_gen_acas_a64(ctx: Ctx) {
     _a64_put(code, _a64_ret(A64_LR))
 }
 
+// ---------------------------------------------------------------------------
+// A64 块 8-b：原子交换（RT_MEMXCHG = 26）
+//
+// 语义与 x86 `_gen_memxchg`（`mov rax, rdx; xchg [rcx], rax`，隐含 LOCK）
+// 逐条对齐：
+//
+//   * `mem_xchg(addr, val)` -> **旧值**；`[addr] = val`（64 位整字）
+//   * 返回值是**交换前**的值，不是 1/0 成功位
+//
+// AArch64 基线（ARMv8.0，不假设 LSE 的 `SWP`）没有单指令原子交换，所以用
+// 与块 8-a 的 AADD/ACAS 同形的 LL/SC 循环：
+//
+//   .try:
+//       ldaxr x2, [x0]        ; x2 = 旧值（独占读，建立监视器）
+//       stlxr w3, x1, [x0]    ; 尝试写 val；w3 = 0 成功 / 1 失败
+//       cbnz  w3, .try        ; 失败：回循环头**重读**（旧值必须是新的）
+//       mov   x0, x2          ; 返回旧值
+//       ret
+//
+// 失败路径**不需要 `clrex`**：ARMv8 规定 `STLXR` 无论成功还是失败都会清掉
+// 本地独占监视器；成功路径更不需要。CAS 的失败分支要 `clrex` 是因为它
+// 在"比较不等"时**没有执行过** `STLXR`。
+//
+// 寄存器纪律同块 8-a：只用 x0-x3（AAPCS64 全是 caller-saved），不碰
+// x9-x12 临时池 / x19-x23 变量池 / x28 帧基址 / x29 / x30 —— 所以没有
+// 序言、不 `sub sp`，直接 `ret`。
+// ---------------------------------------------------------------------------
+
+/// `mem_xchg`：`x0 = addr、x1 = val` -> `x0 = 旧值`。
+fn _a64_gen_memxchg_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_MEMXCHG, len(code))
+    let ltop = len(code)
+    _a64_put(code, _a64_ldaxr(2, 0))                    // x2 = [x0]（独占读）
+    _a64_put(code, _a64_stlxr(3, 1, 0))                 // [x0] = x1；w3 = 状态
+    let pst = len(code)
+    _a64_put(code, _a64_cbnz(3))                        // 失败 -> .try
+    _a64_cbnz_to(code, pst, ltop)
+    _a64_put(code, _a64_mov(0, 2))                      // 返回旧值
+    _a64_put(code, _a64_ret(A64_LR))
+}
+
 /// `__ncores() -> x0` —— 可用 CPU 数 **恒为 1**。
 ///
 /// x86 走 `sched_getaffinity` + 逐位计数（`_gen_ncores_elf`）。A64 上块 3
@@ -35728,6 +35774,10 @@ fn _a64_rt_supported(rt: int) -> int {
     if rt == RT_AADD || rt == RT_ACAS {
         return 1
     }
+    // 块 8-b：原子交换（`ldaxr`/`stlxr` 重试循环）。
+    if rt == RT_MEMXCHG {
+        return 1
+    }
     return 0
 }
 
@@ -35809,6 +35859,7 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     let need_str2int = _a64_rt_used(arb, nfunc, RT_STR2INT)
     let need_aadd = _a64_rt_used(arb, nfunc, RT_AADD)
     let need_acas = _a64_rt_used(arb, nfunc, RT_ACAS)
+    let need_memxchg = _a64_rt_used(arb, nfunc, RT_MEMXCHG)
     if need_cat == 1 {
         need_memcpy = 1
     }
@@ -35887,6 +35938,11 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     if need_acas == 1 {
         _a64_rt_pad(code)
         _a64_gen_acas_a64(ctx)
+    }
+    // ---- 块 8-b 追加：原子交换 ----
+    if need_memxchg == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_memxchg_a64(ctx)
     }
 }
 
