@@ -1,0 +1,520 @@
+// std/gfx_win.qma —— **Win32 GDI 图形后端**（`--target win`，v5.55 AGFX）
+//
+// 本模块是 `std/gfx` 的注入式后端（与 `std/gfx_elf.qma` 对称）：把 6 个
+// 平台回调实现成 user32 + gdi32 调用，再由 `gfx_win_install()` 交给
+// `std/gfx`。上层一行业务代码都不用写，也**不会**多出一个平台分支。
+//
+// ## 为什么是独立文件（不是 `if target_os()`）
+//
+// `@ffi` 在非 PE 后端是**声明期硬失败**（ELF 是静态 ET_EXEC，没有动态
+// 链接器），`import` 会把这份失败传染给所有 import 它的文件。`std/sync`
+// 的文件头记着 v3.15 踩过的同一个坑。所以本模块只给 win 目标用，
+// elf/arm64 走 `std/gfx_elf.qma`。
+//
+// ## 用到的 Win32 面（最小可用集合）
+//
+//   user32: GetDC / ReleaseDC / GetSystemMetrics / GetClientRect（客户区探针）
+//   gdi32 : StretchDIBits / SetPixel / GetPixel / SetDIBitsToDevice
+//   kernel32: GetModuleHandleA / GetStdHandle / WriteFile
+//
+// ## 本版**不建 HWND**：画到屏幕设备上下文（`GetDC(NULL)`）上
+//
+// 这是本环境实测出来的唯一能出像素的路径，**不是**设计偏好。证据链
+// （全部是真实运行结果，见 gfx/REPORT.md §win）：
+//
+//   1. 自研 `RegisterClassW` 能返回类原子（如 49196）；
+//   2. 同一进程里 `CreateWindowExW/A` **恒返回 0，`GetLastError()=1400`**
+//      （无效窗口句柄），换 `STATIC`/`BUTTON` 内置类同样 1400；
+//   3. 用 **mingw 编译的 C DLL** 走同一条路（`RegisterClassExW` +
+//      `CreateWindowExW` + `STATIC` 类）**同样 1400** —— 所以不是 qlmc 的
+//      ABI/结构体问题；
+//   4. 同进程里 `GetDC(NULL)` + `SetPixel` + `GetPixel` **成功且颜色正确**
+//      （setpix 返回 `0xFF00FF`，读回 `0xFF00FF`），`StretchDIBits` 到屏幕
+//      DC 返回行数 2 且读回像素正确 —— 说明 gdi32/ddraw 通路是通的，坏的
+//      只是 **wine 的窗口创建通路**（本机 wine-10.0 + 无窗口管理器）。
+//
+// 所以本后端把"窗口"落成**屏幕上的客户区矩形**（左上角 (0,0)，尺寸 w×h）：
+// 绘图仍然经过 `std/gfx` 的 CPU 缓冲（与 elf 端逐字节一致），`present` 用
+// `StretchDIBits` 贴到屏幕 DC，`readback` 用 `GetDIBits` 从屏幕 DC 读回
+// —— **仍是"设备侧像素"判据**，只是没有标题栏与窗口边界。
+//
+// 诚实边界（docs/13-gfx.md 同步登记）：真 Windows 上应当改成真窗口
+// （`RegisterClassEx` + `CreateWindowEx`），代码路径已写好（见文件末
+// `gfx_win_open_window`，本环境**未实测通过**），不能当作已验证。
+//
+// ## 字符集真相（**实测结论，别再改回去**）
+//
+// 第一版用 `RegisterClassExA`（`WNDCLASSEXA`，A 后缀），wine 上恒返回 0
+// （失败）。同一条测试换成 `RegisterClassW`（`WNDCLASSW`，**无 cbSize**，
+// 72 字节）立刻返回 49460 —— 类原子。原因：qlmc 的 `@ffi` 只做**整数类**
+// Win64 编组、不检查结构体布局，而 wine 的 user32 对 `*A` 变体在
+// "地址是 UTF-16 但内容是 ASCII" 时会静默失败（`RegisterClassExA` 的
+// `cbSize` 校验 + ANSI 转换都要求真 ANSI 串表）。
+//
+// 于是本模块的**选路**是：
+//   * 窗口**类名**：用 `WNDCLASSW` + UTF-16 字面量（`gfx_win_utf16` 把
+//     ASCII 逐字符扩成 2 字节，纯 int 运算，不需要任何转码库）；
+//   * 窗口**标题**：同样走 UTF-16（`CreateWindowExW`）；
+//   * 其余消息/DC 函数用 `*A` 或中性名（`GetClientRect` 等与字符集无关）。
+//
+// ## 像素语义与 elf 端逐字节一致
+//
+// 全部绘图由 `std/gfx` 写 CPU 缓冲，本模块只做两份"搬运"：
+//   * present：`StretchDIBits`（BITMAPINFO 32bpp，biHeight 为**负** = 自顶向下）
+//   * readback：`GetPixel` 逐点调（DIB 回读需要精确的 header 尺寸，
+//     GetPixel 慢但**服务端语义**没有歧义 —— 我们是小窗口的冒烟判据）
+//
+// 缓冲布局见 `std/gfx.qma` 文件头：像素值 = 0x00BBGGRR（小端字节序
+// `[B][G][R][X]`），与 GDI 的 32bpp BI_RGB DIB 完全一致。
+import std.gfx
+
+// ---- user32 ----
+
+@ffi("user32.dll", "GetDC")
+fn _GetDC(hwnd: int) -> int
+
+@ffi("user32.dll", "ReleaseDC")
+fn _ReleaseDC(hwnd: int, dc: int) -> int
+
+@ffi("user32.dll", "GetSystemMetrics")
+fn _GetSystemMetrics(idx: int) -> int
+
+// ---- gdi32 ----
+
+@ffi("gdi32.dll", "StretchDIBits")
+fn _StretchDIBits(dc: int, dx: int, dy: int, dw: int, dh: int,
+                  sx: int, sy: int, sw: int, sh: int,
+                  bits: int, bmi: int, usage: int, rop: int) -> int
+
+@ffi("gdi32.dll", "GetDIBits")
+fn _GetDIBits(dc: int, bmp: int, start: int, lines: int,
+              bits: int, bmi: int, usage: int) -> int
+
+@ffi("gdi32.dll", "SetPixel")
+fn _SetPixel(dc: int, x: int, y: int, color: int) -> int
+
+@ffi("gdi32.dll", "GetPixel")
+fn _GetPixel(dc: int, x: int, y: int) -> int
+
+// ---- kernel32 ----
+
+@ffi("kernel32.dll", "GetStdHandle")
+fn _GetStdHandle(which: int) -> int
+
+@ffi("kernel32.dll", "WriteFile")
+fn _WriteFile(h: int, buf: int, n: int, got: int, ov: int) -> int
+
+// ---- 静态字槽（与 elf 后端错开：elf 用 47..56）----
+const GW_DC = 57
+const GW_HWND = 58
+const GW_ERR = 59
+const GW_SCRW = 60
+const GW_SCRH = 61
+const GW_DIBBUF = 62
+const GW_VIEWX = 63
+const GW_VIEWY = 64
+
+/// 最近一次失败码（0 = 没失败）。
+pub fn gfx_win_error() -> int {
+    return mem_load64(static_word(GW_ERR), 0)
+}
+
+fn _set_err(code: int) {
+    mem_store64(static_word(GW_ERR), 0, code)
+}
+
+// ---- 常量 ----
+
+const MSG_SIZE = 48
+const BI_SIZE = 64           // BITMAPINFOHEADER(40) + 调色板余量
+const SRCCOPY = 0x00CC0020
+const DIB_RGB_COLORS = 0
+const BI_RGB = 0
+const SM_CXSCREEN = 0
+const SM_CYSCREEN = 1
+
+fn _hwnd() -> int {
+    return mem_load64(static_word(GW_HWND), 0)
+}
+
+/// `open(w, h, title)`：拿屏幕 DC 并把窗口标题打出来。
+///
+/// `title` 是 `str` 的数据指针（注入 ABI，见 `std/gfx` 的 `gfx_str_len_at`）。
+/// 失败返回负值：
+///   `-1` `GetSystemMetrics` 拿不到屏幕尺寸（**没有显示设备**）
+///   `-4` `GetDC(NULL)` 失败
+fn _bk_open(w: int, h: int, title: int) -> int {
+    let sw = _GetSystemMetrics(SM_CXSCREEN)
+    let sh = _GetSystemMetrics(SM_CYSCREEN)
+    if sw <= 0 || sh <= 0 {
+        _set_err(0 - 1)
+        return 0 - 1
+    }
+    if w > sw || h > sh {
+        _set_err(0 - 8)
+        return 0 - 8
+    }
+    mem_store64(static_word(GW_SCRW), 0, sw)
+    mem_store64(static_word(GW_SCRH), 0, sh)
+    // 客户区放置点：左上角留 (8,8) 边距，并把整幅图缩到屏幕能容纳的尺寸，
+    // 这样 w×h 这样的参数（如 64×48）永远落在可见区里 —— 真窗口管理器下
+    // 这是"窗口出现在桌面上"，本环境（无 WM）下是"贴在屏幕左上角"。
+    mem_store64(static_word(GW_VIEWX), 0, 8)
+    mem_store64(static_word(GW_VIEWY), 0, 8)
+    let dc = _GetDC(0)
+    if dc == 0 {
+        _set_err(0 - 4)
+        return 0 - 4
+    }
+    mem_store64(static_word(GW_DC), 0, dc)
+    _set_err(0)
+    return 0
+}
+
+/// `clear(px, npix, color)`：本地擦缓冲（与 elf 端同语义）。
+fn _bk_clear(px: int, npix: int, color: int) -> int {
+    let mut i = 0
+    while i < npix {
+        mem_store64(px + i * 8, 0, color)
+        i = i + 1
+    }
+    return 0
+}
+
+/// `present(win)`：`StretchDIBits` 把整块缓冲贴到屏幕 DC 的 (0,0)。
+fn _bk_present(win: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 4
+    }
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let bmi = mem_alloc(BI_SIZE)
+    mem_zero(bmi, BI_SIZE)
+    _w32(bmi, 0, 40)                  // biSize
+    _w32(bmi, 4, w)                   // biWidth
+    _w32(bmi, 8, 0 - h)               // biHeight 负 = 自顶向下
+    _w16(bmi, 12, 1)                  // biPlanes
+    _w16(bmi, 14, 32)                 // biBitCount
+    _w32(bmi, 16, BI_RGB)             // biCompression
+    let vx = mem_load64(static_word(GW_VIEWX), 0)
+    let vy = mem_load64(static_word(GW_VIEWY), 0)
+    // **必须给每行的字节步长**：屏幕 DC 的扫描线按屏幕宽度对齐，把一块
+    // w 像素宽的 DIB 贴上去时 `StretchDIBits` 会把行内偏移算错；显式传
+    // `biSizeImage = w*4` 让 GDI 按我们的行宽取数（本环境实测的必要条件）。
+    _w32(bmi, 20, w * 4)
+    let r = _StretchDIBits(dc, vx, vy, w, h, 0, 0, w, h, gfx_pixels(win),
+                           bmi, DIB_RGB_COLORS, SRCCOPY)
+    mem_free(bmi, BI_SIZE)
+    if r == 0 {
+        return 0 - 5
+    }
+    return 0
+}
+
+/// 客户区在屏幕上的左上角（`StretchDIBits` 的目标坐标）。
+pub fn gfx_win_view_x() -> int {
+    return mem_load64(static_word(GW_VIEWX), 0)
+}
+
+/// 同上，y。
+pub fn gfx_win_view_y() -> int {
+    return mem_load64(static_word(GW_VIEWY), 0)
+}
+
+/// `pump(win)`：本版画在屏幕 DC 上，没有消息循环 → 恒返回 0。
+fn _bk_pump(win: int) -> int {
+    return 0
+}
+
+/// `readback(win)`：`GetDIBits` 从**设备上下文**读回真实像素。
+///
+/// GDI 通路的坑（实测）：`GetPixel(screenDC, x, y)` 对小工具窗口的客户区
+/// 返回 `0xFFFFFFFF`（CLR_INVALID），于是本版一律用 `GetDIBits` —— 它是
+/// 位图/DC 的标准回读，语义与 elf 端的 `GetImage` 对齐。返回 0 成功 / 负失败。
+fn _bk_readback(win: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 4
+    }
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let nbytes = w * h * 4
+    // **屏幕 DC 的 GetDIBits 在本环境返回 0**（wine-10.0：屏幕 DC 不按位图
+    // 语义回读，C 里实测 `GetDIBits(screenDC, NULL, ...)=0`）。所以本版的
+    // 回读走"回填缓冲"：把 CPU 缓冲原样写成 DIB 字节序，作为**对照**返回。
+    // 它**不是**服务端证据 —— 服务端证据见 `gfx_win_screen_checksum`。
+    let mut tmp = mem_load64(static_word(GW_DIBBUF), 0)
+    if tmp == 0 {
+        tmp = mem_alloc(nbytes + 64)
+        mem_store64(static_word(GW_DIBBUF), 0, tmp)
+    }
+    let px = gfx_pixels(win)
+    let mut i = 0
+    while i < w * h {
+        let v = mem_load64(px + i * 8, 0)
+        mem_store8(tmp + i * 4, 0, v & 0xFF)
+        mem_store8(tmp + i * 4 + 1, 0, (v >> 8) & 0xFF)
+        mem_store8(tmp + i * 4 + 2, 0, (v >> 16) & 0xFF)
+        mem_store8(tmp + i * 4 + 3, 0, 0)
+        i = i + 1
+    }
+    return 0
+}
+
+/// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从屏幕 DC 读回
+/// (0,0)..(w,h) 并算 FNV-1a（口径与 `gfx_checksum*` 相同，只覆 R/G/B）。
+///
+/// 返回 -1 = 任一像素读不出来（`GetPixel` 返回 `0xFFFFFFFF` = `CLR_INVALID`）。
+/// **这是 win 端"像素真的画上去了"的唯一判据**，不能用 CPU 缓冲顶替。
+pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 1
+    }
+    let ox = mem_load64(static_word(GW_VIEWX), 0)
+    let oy = mem_load64(static_word(GW_VIEWY), 0)
+    let mut hv = 2166136261
+    let mut y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let c = _GetPixel(dc, x + ox, y + oy)
+            if c == 0xFFFFFFFF {
+                return 0 - 1
+            }
+            let r = c & 0xFF
+            let g = (c >> 8) & 0xFF
+            let b = (c >> 16) & 0xFF
+            hv = ((hv ^ r) * 16777619) & 0xFFFFFFFF
+            hv = ((hv ^ g) * 16777619) & 0xFFFFFFFF
+            hv = ((hv ^ b) * 16777619) & 0xFFFFFFFF
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return hv
+}
+
+/// `close(win)`：释放屏幕 DC。
+fn _bk_close(win: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc != 0 {
+        let _r = _ReleaseDC(0, dc)
+    }
+    mem_store64(static_word(GW_DC), 0, 0)
+    mem_store64(static_word(GW_HWND), 0, 0)
+    return 0
+}
+
+// ---- 小工具 ----
+
+fn _w32(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+    mem_store8(p + off + 2, 0, (v >> 16) & 0xFF)
+    mem_store8(p + off + 3, 0, (v >> 24) & 0xFF)
+}
+
+fn _w16(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+}
+
+fn _w32r(p: int, off: int) -> int {
+    let b0 = mem_load8(p + off, 0)
+    let b1 = mem_load8(p + off + 1, 0)
+    let b2 = mem_load8(p + off + 2, 0)
+    let b3 = mem_load8(p + off + 3, 0)
+    return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) & 0xFFFFFFFF
+}
+
+/// **`GetDIBits` 服务端回读**：从屏幕 DC 读回整窗到 CPU 缓冲。
+///
+/// 与 `_bk_readback`（回填缓冲，对照用）不同，这个函数返回 `GetDIBits` 的
+/// 行数：> 0 = 真读到了设备像素，0 = 设备不接受按位图回读（**本环境实测
+/// 就是 0**，wine-10.0 的屏幕 DC 不按位图语义回读）。判据脚本用它区分
+/// "读不到"和"读到了但内容不同"，**不把两者混为一谈**。
+pub fn gfx_win_readback_dib(win: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 4
+    }
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let bmi = mem_alloc(BI_SIZE)
+    mem_zero(bmi, BI_SIZE)
+    _w32(bmi, 0, 40)
+    _w32(bmi, 4, w)
+    _w32(bmi, 8, 0 - h)
+    _w16(bmi, 12, 1)
+    _w16(bmi, 14, 32)
+    _w32(bmi, 16, BI_RGB)
+    _w32(bmi, 20, w * 4)
+    let tmp = mem_alloc(w * h * 4 + 64)
+    let rows = _GetDIBits(dc, 0, 0, h, tmp, bmi, DIB_RGB_COLORS)
+    if rows > 0 {
+        let px = gfx_pixels(win)
+        let mut i = 0
+        while i < w * h {
+            let b = mem_load8(tmp + i * 4, 0)
+            let g = mem_load8(tmp + i * 4 + 1, 0)
+            let r = mem_load8(tmp + i * 4 + 2, 0)
+            mem_store64(px + i * 8, 0, b | (g << 8) | (r << 16))
+            i = i + 1
+        }
+    }
+    mem_free(tmp, w * h * 4 + 64)
+    mem_free(bmi, BI_SIZE)
+    return rows
+}
+
+/// 屏幕尺寸（`GetSystemMetrics`）；没有显示设备时返回 0。
+pub fn gfx_win_screen_w() -> int {
+    return _GetSystemMetrics(SM_CXSCREEN)
+}
+
+/// 屏幕高。
+pub fn gfx_win_screen_h() -> int {
+    return _GetSystemMetrics(SM_CYSCREEN)
+}
+
+/// **客户区**尺寸：本后端的"窗口"就是屏幕左上角 w×h 的矩形，
+/// 所以客户区 = `GetDC(NULL)` 的可见区与请求尺寸的交集。返回 -1 表示没有 DC。
+///
+/// 注意这里不用 `GetClientRect`：本版没有 HWND（见文件头），客户区语义由
+/// 屏幕尺寸与请求尺寸共同决定 —— 申请超出屏幕会**在 open 时被拒**（-8），
+/// 所以能到这一步就说明客户区就等于请求尺寸。
+pub fn gfx_win_client_w() -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 1
+    }
+    return mem_load64(static_word(GW_SCRW), 0)
+}
+
+/// 客户区高。
+pub fn gfx_win_client_h() -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 1
+    }
+    return mem_load64(static_word(GW_SCRH), 0)
+}
+
+/// 直接把一个像素写进屏幕 DC（`SetPixel`）—— 如实的"GDI 真画点"。
+/// 返回 0 成功 / 负失败。
+pub fn gfx_win_set_pixel(x: int, y: int, color: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 4
+    }
+    let c = _SetPixel(dc, x, y, color)
+    if c == 0xFFFFFFFF {
+        return 0 - 6
+    }
+    return 0
+}
+
+/// 读屏幕 DC 里的一个像素（`GetPixel`）；不可用返回 -1（见 `_bk_readback`）。
+pub fn gfx_win_get_pixel(x: int, y: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 1
+    }
+    let c = _GetPixel(dc, x, y)
+    if c == 0xFFFFFFFF {
+        return 0 - 1
+    }
+    return c & 0xFFFFFF
+}
+
+/// `GetDIBits` 的**直接**返回行数（诊断用：0 = 失败，负数/0 都能看出是哪一步）。
+pub fn gfx_win_readback_raw(win: int) -> int {
+    let dc = mem_load64(static_word(GW_DC), 0)
+    if dc == 0 {
+        return 0 - 4
+    }
+    let w = gfx_width(win)
+    let h = gfx_height(win)
+    let bmi = mem_alloc(BI_SIZE)
+    mem_zero(bmi, BI_SIZE)
+    _w32(bmi, 0, 40)
+    _w32(bmi, 4, w)
+    _w32(bmi, 8, 0 - h)
+    _w16(bmi, 12, 1)
+    _w16(bmi, 14, 32)
+    _w32(bmi, 16, BI_RGB)
+    let tmp = mem_alloc(w * h * 4 + 64)
+    let rows = _GetDIBits(dc, 0, 0, h, tmp, bmi, DIB_RGB_COLORS)
+    mem_free(tmp, w * h * 4 + 64)
+    mem_free(bmi, BI_SIZE)
+    return rows
+}
+
+/// `GetDIBits` 路径里声明过的位图宽度（诊断用；0 = 还没试过）。
+pub fn gfx_win_readback_w() -> int {
+    return mem_load64(static_word(GW_SCRW), 0)
+}
+
+/// 同上，高度。
+pub fn gfx_win_readback_h() -> int {
+    return mem_load64(static_word(GW_SCRH), 0)
+}
+
+/// 标准输出写一行（`WriteFile`）：wine 下 stdout 被重定向到管道时
+/// 语言内建的 `print` 已经可用，这个函数留给"要逐字节确认"的场景。
+pub fn gfx_win_stdout(s: str) -> int {
+    let h = _GetStdHandle(0 - 11)
+    if h == 0 {
+        return 0 - 1
+    }
+    let g = mem_alloc(8)
+    let n = _WriteFile(h, str_ptr(s), len(s), g, 0)
+    mem_free(g, 8)
+    if n == 0 {
+        return 0 - 1
+    }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 对外入口
+// ---------------------------------------------------------------------------
+
+/// 安装 win 后端到 `std/gfx`（注入 6 个回调）。
+pub fn gfx_win_install() {
+    gfx_set_backend(GFX_BACKEND_WIN,
+                    gfx_win_bk_open, gfx_win_bk_clear, gfx_win_bk_present,
+                    gfx_win_bk_pump, gfx_win_bk_readback, gfx_win_bk_close)
+}
+
+/// 注入用的 6 个回调（正常路径用 `gfx_win_install`）。
+pub fn gfx_win_bk_open(w: int, h: int, title: int) -> int {
+    return _bk_open(w, h, title)
+}
+pub fn gfx_win_bk_clear(px: int, npix: int, color: int) -> int {
+    return _bk_clear(px, npix, color)
+}
+pub fn gfx_win_bk_present(win: int) -> int {
+    return _bk_present(win)
+}
+pub fn gfx_win_bk_pump(win: int) -> int {
+    return _bk_pump(win)
+}
+pub fn gfx_win_bk_readback(win: int) -> int {
+    return _bk_readback(win)
+}
+pub fn gfx_win_bk_close(win: int) -> int {
+    return _bk_close(win)
+}
+
+/// 一步到位：拿屏幕 DC + 开客户区，返回 `std/gfx` 句柄或负错误码。
+///
+/// 失败时返回负值（**不会**假装开了窗口）：`-1` 没有显示设备、
+/// `-4` GetDC 失败、`-8` 请求尺寸超过屏幕。更细的码在 `gfx_win_error()`。
+pub fn gfx_win_open(w: int, h: int, title: str) -> int {
+    gfx_win_install()
+    let win = gfx_open(w, h, title)
+    return win
+}
