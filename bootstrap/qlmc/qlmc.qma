@@ -9519,7 +9519,7 @@ fn _ret_diag(fc: FnCtx, fi: int) {
     _die(2)
 }
 
-/// v5.9/v5.36：跨模块引用非 pub 函数 -> 编译期拒绝（stage-0 v1.43 的
+/// v5.9/v5.36/v5.50：跨模块引用非 pub 函数 -> 编译期拒绝（stage-0 v1.43 的
 /// 「非 pub 声明跨模块不可见」）。
 ///
 /// **只在该引用真的被当成函数时调用**：直接调用、`spawn` 目标、函数值。
@@ -9529,6 +9529,14 @@ fn _ret_diag(fc: FnCtx, fi: int) {
 /// 形参 `on_sub` 与用户模块的函数 `on_sub` 同名，E_VAR 探针把形参当成
 /// 跨模块引用，`examples/sse_demo.qma` 被误拒（stage-0 一直接受）。
 /// stage-0 的口径同样是"引用位 + 遮蔽豁免"（`qlm.py` 的 `_collect` + `bound`）。
+///
+/// v5.50（B055）：遮蔽豁免必须在函数内部**统一**做一遍 —— v5.40 只在
+/// `E_VAR` 调用点加了 `_try_var < 0`，`E_CALL` 的直接调用路径漏了：
+/// `std/http` 的 `let h = ...; h(fd)` 里 `h` 是局部函数指针，`_fn_index`
+/// 的「同名全局唯一」fallback 却把它解析成夹具模块的 `fn h`（非 pub），
+/// 于是 `tests/t130_router_dispatch.qma` 被误拒（stage-0 可编可跑）。
+/// 这里只豁免**检查**，不改变调用解析 —— stage-0 的调用位置同样是函数名
+/// 优先于同名局部变量（两侧实测一致；在这里改解析会新造四格分叉）。
 fn _chk_pub_ref(fc: FnCtx, fi: int) {
     if fi < 0 || fi >= len(fc.fns) {
         return
@@ -9537,6 +9545,10 @@ fn _chk_pub_ref(fc: FnCtx, fi: int) {
     let om = fc.stt.get(FMOD_BASE + fi)
     if om != fmod && fmod >= 0 && fmod < 128 &&
        om >= 0 && om < 128 && fc.fns.get(fi).nbody == 0 {
+        // 放在"即将报错"之前：同模块调用 / 普通直接调用不付 `_try_var` 的扫描成本。
+        if _try_var(fc, fc.fns.get(fi).name) >= 0 {
+            return
+        }
         let who = fc.names.get(fc.stt.get(MLBL_BASE + fmod))
         let what = fc.names.get(fc.stt.get(MLBL_BASE + om))
         _err(who + ": 引用了非 pub 声明（1 处）：'" +
