@@ -913,6 +913,7 @@ CASES = [
     ("t87_callrelax", "tests/t87_callrelax.qma"),    # 调用松弛 / 重定位
     ("t94_slice_narrow", "tests/t94_slice_narrow.qma"),  # 窄切片/元素截断
     ("t95_hash512", "tests/t95_hash512.qma"),        # SHA-512/384 + HMAC
+    ("t97_blake2b", "tests/t97_blake2b.qma"),        # BLAKE2b + keyed
 ]
 
 
