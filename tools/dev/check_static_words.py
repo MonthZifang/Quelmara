@@ -217,6 +217,10 @@ REGISTRY = {
     67: (["std/gfx_win"], "内存 DC（回读用）"),
     68: (["std/gfx_win"], "内存位图"),
     69: (["std/gfx_elf"], "X11 resource-id-mask（server 分配）"),
+    # ---- v5.58 窗口标题 + 关闭消息循环（std/gfx_win）----
+    70: (["std/gfx_win"], "窗口状态位（bit0 关闭请求 / bit1 已销毁 / bit2 标题设成功）"),
+    71: (["std/gfx_win"], "WM_DESTROY 累计次数（close 幂等证据）"),
+    72: (["std/gfx_win"], "MSG 结构体缓冲指针（pump 复用）"),
 }
 
 

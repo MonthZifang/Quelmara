@@ -15,6 +15,16 @@
   [2c] win 真窗口（v5.57 新增）：Xvfb + 独立轻量 wine 前缀下，stdout 的
       `hwnd=` 必须非 0，且 `screen_pix=16711935`（从窗口 DC 逐点读回品红）
       缺 Xvfb 时 SKIP
+  [2d] win 标题 + 关闭消息循环（v5.58 新增）：真窗口路径上
+      `SetWindowTextW` 之后用 `GetWindowTextW` **逐字节**读回标题（UTF-16LE
+      十六进制与 Python 侧 expected 相同，含非 ASCII 标题）；`PostMessageW
+      (hwnd, WM_CLOSE)` 后 `gfx_pump` 必须返回 1 且粘滞，窗口仍活着；
+      `gfx_win_bk_close` 调两次 + `gfx_close` 一次，`gfx_win_destroy_count()`
+      仍必须是 1（不重复销毁）。缺 Xvfb 时 SKIP 并写原因
+  [2e] C 探针校准（v5.58 新增，可选）：`tests/gfx/win_title_probe.c`（mingw
+      C，不经过 qlmc/std）在同一环境里建窗 → `GetWindowTextW` 逐字节 →
+      `PostMessageW(WM_CLOSE)` → 消息循环 → `DestroyWindow` 幂等语义。
+      缺 mingw-w64 时 SKIP
   [3] elf 可跑：Xvfb 下 gfx_hello rc=0；DISPLAY 指向不存在的 socket 时 rc≠0
       且 stderr 有明确诊断（不崩溃、不死等）
   [4] 像素证据：elf 端 PutImage 画 4×4 后 GetImage 读回，CPU 缓冲与
@@ -123,6 +133,7 @@ COMPILE_MATRIX = [
     ("tests/gfx/gfx_hello_win.qma", ["win"]),
     ("tests/gfx/gfx_prims.qma", ["elf"]),
     ("tests/gfx/gfx_prims_win.qma", ["win"]),
+    ("tests/gfx/gfx_title_win.qma", ["win"]),
     ("tests/gfx/gfx_bigwin.qma", ["elf"]),
 ]
 
@@ -199,9 +210,116 @@ def make_win_prefix(tmp):
     return wp
 
 
+# [2d] 的期望值：与 `tests/gfx/gfx_title_win.qma` 里的两个常量逐字节对应。
+WIN_TITLE = "gfx wintitle 57"
+WIN_TITLE_WIDE = "gfx 窗口标题 57"
+# [2e] C 探针（tests/gfx/win_title_probe.c）里的两个标题字面量。
+C_TITLE1 = "QLWinTitleProbe"
+C_TITLE2 = "win \u00e9 \u4e2d\u6587 title"
+
+
+def _win_field(out, key):
+    """取 `key=value` 一行的 value（缺失返回 None；空值返回 ""）。"""
+    m = re.search(r"(?m)^" + re.escape(key) + r"=(.*)$", out)
+    return m.group(1) if m else None
+
+
+def _win_title_selfcheck(out):
+    """[2d] 判据：字段全部来自夹具 stdout，而夹具的读回来自 user32。
+
+    逐项都是"**读回值** vs Python 侧独立期望"，不是"夹具说它对"：
+      * `title_hex` = `GetWindowTextW` 读回的 UTF-16LE 十六进制，
+        与 `title.encode("utf-16-le").hex()` 必须**逐字节**相同（ASCII 与非
+        ASCII 各一个标题）；
+      * `pump_*` = 消息循环的返回值（0 → 1 → 粘滞 1）；
+      * `destroy_count_*` = WNDPROC 里 `WM_DESTROY` 的计数，close 三连之后
+        必须还是 1（不重复销毁）。
+    """
+    hex1 = WIN_TITLE.encode("utf-16-le").hex()
+    hex2 = WIN_TITLE_WIDE.encode("utf-16-le").hex()
+    checks = [
+        ("hwnd_ok", "true"),
+        ("title_set_rc", "1"),
+        ("title_len", str(len(WIN_TITLE))),
+        ("title_hex", hex1),
+        ("pump_idle", "0"),
+        ("close_posted", "1"),
+        ("pump_after_close", "1"),
+        ("pump_again", "1"),
+        ("destroy_count_after_pump", "0"),
+        ("is_window_after_close", "1"),
+        ("close_bk1", "0"),
+        ("close_bk2", "0"),
+        ("destroy_count_after_bk", "1"),
+        ("is_window_after_bk", "0"),
+        ("core_close", "0"),
+        ("destroy_count_after_core", "1"),
+        ("wide_hwnd_ok", "true"),
+        ("wide_title_set_rc", "1"),
+        ("wide_title_len", str(len(WIN_TITLE_WIDE))),
+        ("wide_title_hex", hex2),
+        ("core_close_wide", "0"),
+        ("destroy_count_final", "2"),
+    ]
+    bad = []
+    for key, want in checks:
+        got = _win_field(out, key)
+        if got != want:
+            bad.append("%s=%s（期望 %s）"
+                       % (key, "缺失" if got is None else got, want))
+    if bad:
+        return False, "；".join(bad)
+    return True, ("hwnd=%s title_hex=%s…（%d 码元逐字节相同）；"
+                  "WM_CLOSE→pump 1/1（粘滞）、窗口仍活着；"
+                  "close 三连后 destroy_count 仍为 1（不重复销毁）；"
+                  "非 ASCII 标题 %d 码元逐字节相同"
+                  % (_win_field(out, "hwnd"), hex1[:16], len(WIN_TITLE),
+                     len(WIN_TITLE_WIDE)))
+
+
+def _c_probe_selfcheck(out):
+    """[2e] C 探针判据：wine/user32 的原始事实（不经过 qlmc/std）。"""
+    hex1 = C_TITLE1.encode("utf-16-le").hex()
+    hex2 = C_TITLE2.encode("utf-16-le").hex()
+    checks = [
+        (r"(?m)^title1: get_window_text_w_len=15 want_len=15 match=1$",
+         "CreateWindowExW 后 GetWindowTextW 没逐字节读回 title1"),
+        (r"(?m)^title1_bytes_ok=1$", "title1 不是逐字节相同"),
+        (r"(?m)^title_utf16le_hex=" + hex1 + r"$", "title1 的 UTF-16LE 字节不同"),
+        (r"(?m)^SetWindowTextW: rc=1 err=0$", "SetWindowTextW 失败"),
+        (r"(?m)^title2: get_window_text_w_len=14 want_len=14 match=1$",
+         "SetWindowTextW 后 GetWindowTextW 没逐字节读回 title2"),
+        (r"(?m)^title2_bytes_ok=1$", "title2 不是逐字节相同"),
+        (r"(?m)^title_utf16le_hex=" + hex2 + r"$", "title2 的 UTF-16LE 字节不同"),
+        (r"(?m)^PostMessageW\(WM_CLOSE\)=1 err=0$",
+         "PostMessageW(WM_CLOSE) 失败"),
+        (r"(?m)^pump_after_close=1 close_msgs=1$",
+         "WM_CLOSE 没派发到 WNDPROC（消息循环没跑起来）"),
+        (r"(?m)^is_window_after_close=1$",
+         "WM_CLOSE 之后窗口不该被自动销毁（与 qma 侧 WNDPROC 语义对齐）"),
+        (r"(?m)^destroy_rc=1 err=0$", "DestroyWindow 失败"),
+        (r"(?m)^is_window_after_destroy=0$", "DestroyWindow 之后 IsWindow≠0"),
+        (r"(?m)^destroy_twice=0 err=5$",
+         "第二次 DestroyWindow 的返回值不是 0/err=5（幂等语义的前提变了）"),
+        (r"(?m)^destroy_msgs=1$", "WM_DESTROY 到达次数不是 1"),
+        (r"(?m)^result=ok$", "探针没跑完"),
+    ]
+    bad = [why for pat, why in checks if re.search(pat, out) is None]
+    if bad:
+        return False, "；".join(bad)
+    return True, ("C 探针：title1/title2 的 GetWindowTextW 读回与字面量逐字节相同"
+                  "（含 é/中文）；WM_CLOSE→pump=1、窗口未自动销毁；"
+                  "DestroyWindow 幂等（第二次 rc=0 err=5）")
+
+
 def crit_win(tmp):
     if not have("wine"):
         record("[2] win 可跑", "SKIP", "缺 wine")
+        record("[2c] win 真窗口（hwnd 非 0）", "SKIP", "缺 wine")
+        record("[2d] win 标题 + 关闭消息循环（GetWindowTextW / WM_CLOSE）",
+               "SKIP", "缺 wine")
+        record("[2e] C 探针：GetWindowTextW 逐字节 + WM_CLOSE→pump=1",
+               "SKIP", "缺 wine")
         return
     exe = os.path.join(tmp, "hello_win.exe")
     rc, txt = build("tests/gfx/gfx_hello_win.qma", "win", exe)
@@ -233,6 +351,12 @@ def crit_win(tmp):
         if disp is None:
             record("[2c] win 真窗口（hwnd 非 0）", "SKIP",
                    "缺 Xvfb（真窗口需要 X server；回退屏幕 DC 路径仍 PASS）")
+            record("[2d] win 标题 + 关闭消息循环（GetWindowTextW / WM_CLOSE）",
+                   "SKIP", "缺 Xvfb（真窗口的标题/关闭语义必须在真窗口上测；"
+                   "回退屏幕 DC 路径没有 HWND，不伪造）")
+            record("[2e] C 探针：GetWindowTextW 逐字节 + WM_CLOSE→pump=1",
+                   "SKIP", "缺 Xvfb（C 探针同样要真窗口；无显示时 "
+                   "CreateWindowExW 返回 0+err=1400）")
         else:
             wprefix = make_win_prefix(tmp)
             env2 = dict(ENV, DISPLAY=disp)
@@ -262,6 +386,65 @@ def crit_win(tmp):
                        % (rcw, hw.group(1) if hw else "?",
                           "%sx%s" % (cw.group(1), cw.group(2)) if cw else "?",
                           sp.group(1) if sp else "?"))
+
+            # --- [2d] 真窗口标题 + 关闭消息循环（v5.58）---
+            #
+            # 与 [2c] 同一个 Xvfb + 独立轻量前缀（真窗口环境），但判的是
+            # "标题读回"与"关闭语义"：夹具 `tests/gfx/gfx_title_win.qma` 在
+            # `SetWindowTextW` 之后用 `GetWindowTextW` 读回标题（脚本按
+            # UTF-16LE 十六进制逐字节比），再用 `PostMessageW(hwnd, WM_CLOSE)`
+            # 注入关闭、跑 `gfx_pump` 的消息循环，最后用
+            # `gfx_win_destroy_count()` 证明 close 不重复销毁。
+            tname = "[2d] win 标题 + 关闭消息循环（GetWindowTextW / WM_CLOSE）"
+            tex = os.path.join(tmp, "title_win.exe")
+            rc_t, txt_t = build("tests/gfx/gfx_title_win.qma", "win", tex)
+            print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_title_win.qma --target win -o {tex}")
+            print("    " + (txt_t or "").replace("\n", "\n    "))
+            if rc_t != 0:
+                record(tname, "FAIL", "编译失败：" + (txt_t or ""))
+            else:
+                print("    $ WINEPREFIX=%s DISPLAY=%s wine %s"
+                      % (wprefix or "(default)", disp, tex))
+                rc_t2, out_t, err_t = run(["wine", tex], timeout=180, env=env2)
+                print("    " + (out_t or "").strip().replace("\n", "\n    "))
+                if err_t.strip():
+                    print("    stderr: " + err_t.strip().replace("\n", "\n    "))
+                ok_t, det_t = _win_title_selfcheck(out_t)
+                if rc_t2 == 0 and ok_t:
+                    record(tname, "PASS", det_t)
+                else:
+                    record(tname, "FAIL", "rc=%d；%s" % (rc_t2, det_t))
+
+            # --- [2e] C 探针校准（mingw，可选）---
+            #
+            # 同一环境里的 mingw C 探针（不经过 qlmc/std）：把 wine/user32 的
+            # 原始语义钉死。没有 mingw 时 SKIP 并写原因（不是 FAIL）。
+            pname = "[2e] C 探针：GetWindowTextW 逐字节 + WM_CLOSE→pump=1"
+            cc = shutil.which("x86_64-w64-mingw32-gcc")
+            if not cc:
+                record(pname, "SKIP", "缺 mingw-w64（x86_64-w64-mingw32-gcc）")
+            else:
+                pexe = os.path.join(tmp, "win_title_probe.exe")
+                csrc = os.path.join(FIX, "win_title_probe.c")
+                print("    $ x86_64-w64-mingw32-gcc -O1 -o %s "
+                      "tests/gfx/win_title_probe.c -lgdi32 -luser32" % pexe)
+                prc, pout, perr = run([cc, "-O1", "-o", pexe, csrc,
+                                       "-lgdi32", "-luser32"], timeout=120)
+                if (pout + perr).strip():
+                    print("    " + (pout + perr).strip().replace("\n", "\n    "))
+                if prc != 0:
+                    record(pname, "FAIL", "C 探针编译失败 rc=%d" % prc)
+                else:
+                    print("    $ DISPLAY=%s wine %s" % (disp, pexe))
+                    rcp, outp, errp = run(["wine", pexe], timeout=180, env=env2)
+                    print("    " + (outp or "").strip().replace("\n", "\n    "))
+                    if errp.strip():
+                        print("    stderr: " + errp.strip().replace("\n", "\n    "))
+                    ok_p, det_p = _c_probe_selfcheck(outp)
+                    if rcp == 0 and ok_p:
+                        record(pname, "PASS", det_p)
+                    else:
+                        record(pname, "FAIL", "rc=%d；%s" % (rcp, det_p))
     finally:
         if wprefix and have("wineserver"):
             run(["wineserver", "-k"], timeout=15,
