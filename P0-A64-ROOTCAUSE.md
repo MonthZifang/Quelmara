@@ -155,7 +155,7 @@ _a64_adrp_add_seq(ctx, 16, ARGC_BSS_OFF, _a64_fixkind(2, FK_BSS))  → kind = 48
 
 | 判据 | 命令 | 结果 |
 |---|---|---|
-| 崩溃源不再崩 + t15 逐字节 | 连跑 10 次 `build /tmp/a64b/t15.qma --target arm64` | 10 份产物 md5 全为 `c463800a…`，且 `cmp` `/tmp/a64b/t15.a64` **相同** |
+| "崩源"等价修正版不再崩 + t15 逐字节¹ | 连跑 10 次 `build /tmp/a64b/t15.qma --target arm64` | 10 份产物 md5 全为 `c463800a…`，且 `cmp` `/tmp/a64b/t15.a64` **相同** |
 | t15 执行 | `qemu-aarch64 t15.a64` | stdout `1`，rc=0 |
 | fib | `build examples/fib.qma --target arm64` | 产物与基线编译器**逐字节相同**；qemu stdout `75025` |
 | t_mem | `build /tmp/a64b/t_mem.qma × {arm64, elf}` | 两侧 stdout 均 `65\n66\n`，`cmp` 相同；qemu rc=0 |
@@ -165,6 +165,10 @@ _a64_adrp_add_seq(ctx, 16, ARGC_BSS_OFF, _a64_fixkind(2, FK_BSS))  → kind = 48
 | 冷编 + 不动点 | `final2 → self1 → self2` | `self1 == self2 == final2`（md5 `d7991398…`） |
 | 扰动门禁（P0 指纹） | qlmc 源尾加一行注释 → `sub_c` 冷编 | 新编译器 md5 仍 `d7991398…`；t15/t_mem 产物 `cmp` 相同 |
 | hello（对照，未通过） | `build examples/hello.qma --target arm64` | rc=2：`尚未实现运行库例程 RT_13`（I64FMT，属块 4） |
+
+¹ "崩源等价修正版" = **wt-p0a 源码谱系**（`ec999a4`）+ 按块 3 意图接入
+MEMCPY/ALLOC/NCORES（按需发射）。**不是** `/tmp/a64p0/qlmc_with_block3_runtime.qma`
+那份文件本身 —— 它带着 12 处二次编码，见 §5.1。
 
 关键复现命令（自查用）：
 
@@ -180,11 +184,17 @@ cmp /tmp/p0a/t15_1.a64 /tmp/a64b/t15.a64 && echo 相同
 
 ## 5. 未做到 / 剩余风险（如实）
 
-1. **`/tmp/a64p0/qlmc_with_block3_runtime.qma` 本身仍会崩**：它是"含二次编码
-   的源"，用什么编译器编出来都带着错的 kind。修复在 qlmc 源码；等价修正
-   （S5：只把 kind 改对）已验证 t15 通过。若有人把旧 patch 原样再打一次，
-   新加的入口断言会在**编译该源时**（自举第 1 步）就 `_die(2)` 点名，
-   不会再产出"平时正常、编 A64 才崩"的编译器。
+1. **`/tmp/a64p0/qlmc_with_block3_runtime.qma` 本身仍会崩**（如实）：它是"含二次
+   编码的源"，用**任何**编译器编出来都带着错的 kind —— 实测用它 + 本次修好的
+   `final2.exe` 冷编得到的编译器，编 t15 仍然 `vec index out of bounds`。这不是
+   编译器二进制层面的补丁能修的：错误在**那份源**的 12 个调用点里。本任务的
+   "修好"指 wt-p0a 的源码谱系（`ec999a4`）：按块 3 意图接上 3 个例程后
+   t15/fib 产物逐字节不变、t_mem/vec/s6_vec 通过。若要让旧源也通过，最小改动
+   是 S5 那 13 处（只改 kind，不动逻辑）。
+   本次新增的入口断言只能保护**本谱系**不再被二次编码：将来有人在本树源码里
+   再套一层 `_a64_fixkind`，新产物编 A64 夹具时会**编译期点名**
+   `ADRP+ADD: tk 必须是裸 FK_*`（rc=2），而不是产出一个"平时正常、编 A64 才
+   vec OOB"的编译器。
 2. **块 3 运行库只接了 4 个**（MEMCPY/ALLOC/NCORES/EPRINT）。源码里还有
    memmove/zero/str_cat/str_eq/strcmp/memcmp/pbool/die 的 A64 发射器，
    但**未接线**；用到它们的程序会在编译期点名 `RT_*`（不是静默错码）。
