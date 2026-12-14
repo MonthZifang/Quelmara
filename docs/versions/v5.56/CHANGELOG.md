@@ -48,7 +48,7 @@ AArch64 上相同"，这是错的。
 | `tests/gfx/*.qma` 三端可编 | win/elf/arm64 全部 rc=0 |
 | gfx_hello（arm64）| 7 行 stdout 与 x86-64 逐字节相同：`client=64x48 cpu_cs=3375135557 present=0 dc_cs=3375135557 pix=16711935 mismatch=false close=0` |
 | 像素证据 | `cpu_cs == dc_cs == 3375135557`（dc_cs 来自 X server GetImage） |
-| `tests/gfx_test.py` | 11 PASS / 0 FAIL / 1 SKIP（SKIP = win 无显示不可复现）；新增 `[5]/[5b]/[5c]/[5d]` 四条 arm64 判据，`[1b]` 由 SKIP 变 PASS |
+| `tests/gfx_test.py` | 16 PASS / 0 FAIL / 1 SKIP（SKIP = win 无显示不可复现）；新增 `[5]/[5b]/[5c]/[5d]` 四条 arm64 判据 + `[6]/[6b]/[6c]/[6d]/[6e]` 五条绘图原语判据（clear/fill_rect/line/circle），`[1b]` 由 SKIP 变 PASS |
 | A64 套件 | arch 11/11、fn_prologue 5/5、container 7/7、hello 12/12、iface 7/7、fib 28/28、frame_slot 12/12、a64_mem 41/41 |
 | x86 A/B | 28/28 逐字节相同；冷编不动点；注释扰动同 md5 |
 | 既有 A64 产物 | t15/fib/t_mem/s6_vec 与 master 编译器产物逐字节相同 |

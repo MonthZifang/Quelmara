@@ -10683,7 +10683,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 |---|---|---|
 | win | ✅ 像素证据 | DIB → `GetDIBits`：`dc_cs == cpu_cs == 3375135557`；不是真窗口（wine `CreateWindowEx` 恒 1400） |
 | elf | ✅ v5.55 | Xvfb 下 `gfx_hello` rc=0、`client=64x48`；PutImage → GetImage 校验和相等；负向 0.00s 明确失败 |
-| arm64 | ✅ v5.56 | qemu 下 7 行 stdout 与 x86-64 逐字节相同；`tests/gfx_test.py` 11 通过 / 0 失败 / 1 跳过 |
+| arm64 | ✅ v5.56 | qemu 下 7 行 stdout 与 x86-64 逐字节相同；`tests/gfx_test.py` 16 通过 / 0 失败 / 1 跳过 |
 | X11 协议错 | ✅ 已修 5 处 | 资源 id 空间、CreateWindow length/title、事件掩码、GetImage reply 长度、PutImage 8→4 字节 |
 | 未做 | — | 标题 WM_NAME、非默认 visual/depth、WM_DELETE 协商、屏幕可见像素证据、单次 present ≤65529 像素 |
 
@@ -10692,4 +10692,4 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 版本 | 一句话 | 关键数字 |
 |---|---|---|
 | v5.55 | 统一核心 S1 自动提升 + S2+ 扩宽 + AGFX elf 打通 + A64 P0/块 3 | `unified_core_test` 20/20；`a64_mem_test` 41/41；`gfx_test` 6 通过 / 0 失败 / 2 跳过；`check_bad` 102 |
-| v5.56 | A64 块 4 + 三端图形 arm64 打通（syscall 编号按架构） | `gfx_test` 11 通过 / 0 失败 / 1 跳过；arm64 像素校验和 3375135557；A64 套件 82 项全过 |
+| v5.56 | A64 块 4 + 三端图形 arm64 打通（syscall 编号按架构） | `gfx_test` 16 通过 / 0 失败 / 1 跳过；arm64 像素校验和 3375135557；A64 套件 82 项全过 |

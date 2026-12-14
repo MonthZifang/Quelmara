@@ -112,7 +112,9 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 | 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**11 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**16 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+[6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
+三端 CPU 校验和、elf/arm64 设备侧 GetImage 校验和、独立 Python 参考对拍）；
 `[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
 `[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）。
 

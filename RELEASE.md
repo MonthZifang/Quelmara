@@ -16,7 +16,7 @@
 | **A64 块 3**：运行库接线 | ✅ 交付（8 个例程 + `print(bool)` + 反查闸；`a64_mem_test` 41/41） | `A64-BLOCK3-REPORT.md` |
 | **A64 块 4**：栈形参/窄化/清零 | ✅ 交付（x0–x7、PARAMSTK、TRUNC、ZERON、SYSCALL 等；gfx 三端可编） | `A64-BLOCK4-REPORT.md` |
 | **三端图形 elf**：X11 建窗 BadMatch | ✅ 修复 5 处协议错；Xvfb 下建窗 + PutImage→GetImage 像素证据 | `gfx/REPORT.md`、`docs/13-gfx.md` |
-| **三端图形 arm64** | ✅ qemu 下 7 行 stdout 与 x86-64 逐字节相同；像素校验和相等 | `docs/13-gfx.md` §3 矩阵 |
+| **三端图形 arm64** | ✅ qemu 下 7 行 stdout 与 x86-64 逐字节相同；像素校验和相等；绘图原语（clear/fill_rect/line/circle）三端校验和一致 | `docs/13-gfx.md` §3 矩阵 |
 | **stage-0 对等** | ✅ 自动提升同口径；`check_ucore_parity.py` 10/10 | `STAGE0-UCORE-REPORT.md` |
 | **门禁基线/工具** | ✅ `tools/dev/gate_all.py`；18 条基线红项逐条归类 | `GATE-BASELINE.md` |
 
@@ -29,7 +29,7 @@
   - `python3 tools/dev/gate_all.py --compiler build/qlmc.exe`（全套）
   - `python3 tools/dev/check_ucore_parity.py`（统一核心两侧对拍）
   - `python3 tests/a64_mem_test.py`（A64 块 3）
-  - `python3 tests/gfx_test.py`（三端图形，缺 Xvfb/qemu 时 SKIP）
+  - `python3 tests/gfx_test.py`（三端图形，16 通过 / 0 失败 / 1 跳过；缺 Xvfb/qemu 时 SKIP）
 
 ## 三、诚实边界（未做到 / 未实测）
 
