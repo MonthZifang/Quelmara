@@ -7668,6 +7668,155 @@ fn _a64_mrs_cntvct(rt: int) -> int {
 }
 
 // ---------------------------------------------------------------------------
+// 块 7（D 档）：标量 f64 编码器族
+//
+// 与整数编码器同一风格：`fn _a64_xxx(...) -> int`、入口 `_a64_ck_reg`、
+// 返回 32 位指令字。**D 寄存器号直接用 0..31**（qlmc 只用 `d0..d15`：
+// `vloc = XLOC + n` → `d(n)`），不走 `_a64_reg_of` —— 那是 x86 GPR 的映射。
+//
+// AArch64 的 GPR 与 SIMD&FP 是**两个独立寄存器堆**（`fmov d16,xzr` 不会
+// 动 `x16`，qemu 探针实测见 A64-F64-DESIGN.md 附录 B.3），所以 `d0-d15`
+// 与 `x0-x15` 可以同时活着，互不踩。
+//
+// 全部 14 条已用 GNU as 汇编 + objdump 对拍（A64-F64-DESIGN.md §2.4/附录 A）：
+//   fmov d0,x17    = 0x9E670220      fmov x17,d0   = 0x9E660011
+//   fadd d1,d2,d3  = 0x1E632841      fsub          = 0x1E633841
+//   fmul d1,d2,d3  = 0x1E630841      fdiv          = 0x1E631841
+//   fneg d1,d2     = 0x1E614041      fcmp d1,d2    = 0x1E622020
+//   fcmp d1,#0.0   = 0x1E602028      scvtf d1,x2   = 0x9E620041
+//   fcvtzs x1,d2   = 0x9E780041      ldr d0,[x28,#16] = 0xFD400B80
+//   str d0,[x28,#24] = 0xFD000F80     fmov d1,d2   = 0x1E604041
+// ---------------------------------------------------------------------------
+
+/// FMOV Dd, Xn —— 把 GPR 里的**位模式**原样搬进 D 寄存器（f64 值/实参/返回值）。
+/// 31:22 | 21:16 | 15:10 | 9:5 | 4:0
+/// 10011110001 | 00 | 111 | Rn | Rd
+fn _a64_fmov_d_x(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x9E670000 | (rn << 5) | rd
+}
+
+/// FMOV Xd, Dn —— 位模式搬进 GPR（返回/实参/帧槽存储的中转形态）。
+fn _a64_fmov_x_d(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x9E660000 | (rn << 5) | rd
+}
+
+/// FMOV Dd, Dn —— D→D 寄存器别名（`mov` 的浮点形态）。
+///
+/// 设计文档只列了 D↔X 两条，但 `OP_MOV` 的 D→D 别名（`let b = a` 且两边都
+/// 落在变量 D 寄存器）需要它；绕 GPR 要多两条 `fmov`，这里直接给原语。
+fn _a64_fmov_dd(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x1E604000 | (rn << 5) | rd
+}
+
+/// FADD Dd, Dn, Dm。
+/// 31:22 | 21:16 | 15:10 | 9:5 | 4:0
+/// 00011110001 | Rm | 001 | Rn | Rd
+fn _a64_fadd(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x1E602800 | (rm << 16) | (rn << 5) | rd
+}
+
+/// FSUB Dd, Dn, Dm。
+fn _a64_fsub(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x1E603800 | (rm << 16) | (rn << 5) | rd
+}
+
+/// FMUL Dd, Dn, Dm。
+fn _a64_fmul(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x1E600800 | (rm << 16) | (rn << 5) | rd
+}
+
+/// FDIV Dd, Dn, Dm。
+fn _a64_fdiv(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x1E601800 | (rm << 16) | (rn << 5) | rd
+}
+
+/// FNEG Dd, Dn —— 只翻符号位（对 NaN / -0.0 与 x86 的 `btc rax,63` 逐位一致）。
+fn _a64_fneg(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x1E614000 | (rn << 5) | rd
+}
+
+/// FCMP Dn, Dm —— 浮点比较，写 NZCV。
+///
+/// **无序（NaN）时 NZCV = 0011**（实测，A64-F64-DESIGN.md 附录 B.2）：
+/// `EQ/MI/LS/GT/GE` 全假、`NE` 真、`HI/HS` 真 —— 所以 GT/GE 不能套
+/// 整数条件码表（那是 `seta/setae` 的 HI/HS，NaN 时会为真）。
+fn _a64_fcmp(rn: int, rm: int) -> int {
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x1E602000 | (rm << 16) | (rn << 5)
+}
+
+/// FCMP Dn, #0.0 —— 与 `#0.0` 比较的短形态（NaN 语义同上）。
+fn _a64_fcmp_zero(rn: int) -> int {
+    _a64_ck_reg(rn)
+    return 0x1E602008 | (rn << 5)
+}
+
+/// SCVTF Dd, Xn —— **64 位有符号整数** → f64（默认 round-to-nearest-even）。
+/// 与 x86 `cvtsi2sd`（REX.W）语义相同。
+fn _a64_scvtf(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x9E620000 | (rn << 5) | rd
+}
+
+/// FCVTZS Xd, Dn —— f64 → **向零截断**的有符号 64 位整数。
+///
+/// **饱和语义**（NaN→0、+Inf→INT64_MAX）与 x86 `cvttsd2si`（一律 INT64_MIN）
+/// 不同 —— 调用方必须走 `_emit_ir_a64_ftoi` 的位模式阈值修正序列，绝不裸用。
+fn _a64_fcvtzs(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x9E780000 | (rn << 5) | rd
+}
+
+/// LDR Dt, [Xn, #offset] —— 64 位浮点/位模式读，无符号按 8 缩放（0..32760）。
+fn _a64_ldr_d(rt: int, rn: int, offset: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (offset % 8) != 0 {
+        _a64_fail("LDR D 偏移 " + offset.to_str() + " 不是 8 的倍数")
+    }
+    if offset < 0 || offset > 32760 {
+        _a64_fail("LDR D 偏移 " + offset.to_str() + " 超出 [0, 32760]")
+    }
+    return 0xFD400000 | ((offset >> 3) << 10) | (rn << 5) | rt
+}
+
+/// STR Dt, [Xn, #offset] —— 64 位浮点/位模式写（与 LDR D 同位域）。
+fn _a64_str_d(rt: int, rn: int, offset: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (offset % 8) != 0 {
+        _a64_fail("STR D 偏移 " + offset.to_str() + " 不是 8 的倍数")
+    }
+    if offset < 0 || offset > 32760 {
+        _a64_fail("STR D 偏移 " + offset.to_str() + " 超出 [0, 32760]")
+    }
+    return 0xFD000000 | ((offset >> 3) << 10) | (rn << 5) | rt
+}
+
+// ---------------------------------------------------------------------------
 // 状态机原语（labels / fixups）
 //
 // 本步只落"整字回填"这一层；A64-1 后半的发射器按 qlmc 现有 `Fix` 结构
@@ -21742,7 +21891,7 @@ const A64_SAVE_BYTES = 96
 /// A64 没有自己的分配器 —— `_alloc` 仍按 x86 寄存器池填 `vloc`，映射表
 /// （`_a64_reg_of`）把 3/12-15 映射到 x19-x23。按最保守的 AAPCS64 全集保存
 /// （x19..x28 + x29/x30）既不漏也不猜，代价是每函数 8 条 `stp`。
-fn _a64_emit_prologue(code: vec[int], frame: int) {
+fn _a64_emit_prologue(fc: FnCtx, code: vec[int], frame: int) {
     _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, A64_SAVE_BYTES, 0))
     _a64_put(code, _a64_stp(A64_FP, A64_LR, A64_SP, 0))
     _a64_put(code, _a64_add_imm(A64_FP, A64_SP, 0, 0))
@@ -21756,6 +21905,46 @@ fn _a64_emit_prologue(code: vec[int], frame: int) {
     if frame > 0 {
         _a64_frame_adjust(code, 1, frame)
         _a64_put(code, _a64_add_imm(A64_FBASE, A64_SP, 0, 0))
+    }
+    // ---- 块 7：x86 序言里的三段"非 IR"工作，A64 必须在这里补 ----
+    //
+    // `_emit_fn` 的 arch 分派在 x86 序言**之前**就 `return _emit_fn_a64(fc)`，
+    // 所以 x86 序言做的三件事 A64 一件都没做：
+    //   ① 保存用到的 XMM6-15（A64 对应 d6-d15）—— 不补就是调用后 f64 变量
+    //      被 callee 踩掉（d6/d7 是 caller-saved）；
+    //   ② 写 f64 字面量常量槽的位模式 —— 不补 `print(1.5)` 打 `0`：
+    //      **编译通过、产物错值**（块 7 最危险的一处静默错）；
+    //   ③ 清零 FPARSE 标志槽 —— arm64 上该字面量分支已在 lowering 拒绝，
+    //      槽数恒 0，纯防御。
+    //
+    // 都在 `add x28, sp, #0` 之后：槽偏移全靠 x28，且这三类槽由 `_st_slot`
+    // 分配 → 有它们必然 frame > 0（`_a64_slot_off` 会断言槽在帧内）。
+    let mut xk = 0
+    while xk < N_XMMVAR {
+        let sl = fc.cells.get(C_XSAV0 + xk)
+        if sl >= 0 {
+            _a64_put(code, _a64_str_d(XMM_VAR0 + xk, A64_FBASE,
+                                      _a64_slot_off(fc, sl)))
+        }
+        xk = xk + 1
+    }
+    if len(fc.cells) > C_F64K_N {
+        let nk = fc.cells.get(C_F64K_N)
+        let mut fk = 0
+        while fk < nk {
+            let kslot = fc.cells.get(C_F64K0 + 3 * fk + 1)
+            _a64_mov_imm(code, A64_SCR, fc.cells.get(C_F64K0 + 3 * fk + 2))
+            _a64_put(code, _a64_str(A64_SCR, A64_FBASE,
+                                    _a64_slot_off(fc, kslot)))
+            fk = fk + 1
+        }
+    }
+    let mut fz = 0
+    while fz < fc.cells.get(C_FNUM_NF) {
+        let fsl = fc.cells.get(C_FNUM_FLAG0 + fz)
+        _a64_put(code, _a64_movz(A64_SCR, 0, 0))
+        _a64_put(code, _a64_str(A64_SCR, A64_FBASE, _a64_slot_off(fc, fsl)))
+        fz = fz + 1
     }
 }
 
@@ -21774,7 +21963,18 @@ fn _a64_emit_prologue(code: vec[int], frame: int) {
 /// 恢复 SP 用 `add sp, sp, #96` 而不是 `mov sp, x29`：x86 侧 `mov rsp, rbp`
 /// 那套在 A64 里同样可行（ADD 立即数允许 SP 作 Rd），但 `add` 不依赖
 /// x29 是否被函数体改过，恢复顺序也更直观。
-fn _a64_emit_epilogue(code: vec[int], frame: int) {
+fn _a64_emit_epilogue(fc: FnCtx, code: vec[int], frame: int) {
+    // 块 7：恢复 D6-D15（必须在 `add sp, sp, #F` 之前 —— x28 这时还指着帧区；
+    // 之后 `ldp x27, x28` 会把 x28 换成调用方的值）。
+    let mut xk = N_XMMVAR - 1
+    while xk >= 0 {
+        let sl = fc.cells.get(C_XSAV0 + xk)
+        if sl >= 0 {
+            _a64_put(code, _a64_ldr_d(XMM_VAR0 + xk, A64_FBASE,
+                                      _a64_slot_off(fc, sl)))
+        }
+        xk = xk - 1
+    }
     if frame > 0 {
         _a64_frame_adjust(code, 0, frame)
     }
@@ -21845,6 +22045,10 @@ const A64_SCR = 17
 /// 第二个中转寄存器（IP0 = x16）。块 2-a 的 `ADD` 要同时读两个操作数，
 /// 而 IP0/IP1 不在 `vloc` 的映射表（19..23 / 9..12 / 13..15）里，恒空闲。
 const A64_SCR2 = 16
+/// 块 7：f64 的恒空闲 scratch（d4/d5，对应 x86 的 `XMM_SCR/XMM_SCR2`）。
+/// 与 `x16/x17` 一样**不参与分配**：`_alloc` 只给 d0-d3（临时）与 d6-d15（变量）。
+const A64_DSCR = 4
+const A64_DSCR2 = 5
 /// 本函数的帧字节数（`fc.cells` 的这个下标由 `_emit_fn_a64` 写入）。
 /// 放 210：`cells` 是普通 vec，`_cell_set` 会按需扩容（C_FMOD = 200 同理）。
 const C_FRAME = 210
@@ -21898,11 +22102,73 @@ fn _a64_slot_off(fc: FnCtx, slot: int) -> int {
     return off
 }
 
+/// f64 值在 D 寄存器里吗？是 → 返回 D 号（0..15）；否则 -1。
+///
+/// `vloc >= XLOC(64)` 一律映射 `d(vloc-64)`（x86 的 XMM 编号原样搬过来），
+/// 所以 d0-d3 = 表达式临时池、d6-d15 = 变量池、d4/d5 = 恒空闲 scratch。
+fn _a64_f64_dreg(fc: FnCtx, v: int) -> int {
+    let loc = fc.vloc.get(v)
+    if loc >= XLOC {
+        return loc - XLOC
+    }
+    return -1
+}
+
+/// 把 f64 虚拟值 `v` 搬进 D 寄存器 `xd`（x86 `_to_xmm` 的 A64 版）。
+///
+/// 三种"家"全部支持，且都是 8 字节位模式搬运：
+///   * D 寄存器：`fmov Dd, Dn`（同一个就不发）；
+///   * 帧槽：`ldr Dd, [x28, #off]`；
+///   * GPR（跨 opcode 短暂出现）：`fmov Dd, Xn`。
+fn _a64_f64_to_d(fc: FnCtx, xd: int, v: int) {
+    let loc = fc.vloc.get(v)
+    if loc >= XLOC {
+        let xs = loc - XLOC
+        if xs != xd {
+            _a64_put(fc.code, _a64_fmov_dd(xd, xs))
+        }
+        return
+    }
+    if loc < 0 {
+        _a64_put(fc.code, _a64_ldr_d(xd, A64_FBASE, _a64_slot_off(fc, -loc - 1)))
+        return
+    }
+    if loc > 0 {
+        _a64_put(fc.code, _a64_fmov_d_x(xd, _a64_reg_of(loc - 1)))
+        return
+    }
+    _a64_fail("f64 值 " + v.to_str() + " 未分配位置（内部错误）")
+}
+
+/// 把 D 寄存器 `xd` 的值写进 `v` 的落点（x86 `_from_xmm` 的 A64 版）。
+fn _a64_f64_from_d(fc: FnCtx, xd: int, v: int) {
+    let loc = fc.vloc.get(v)
+    if loc >= XLOC {
+        let xd2 = loc - XLOC
+        if xd2 != xd {
+            _a64_put(fc.code, _a64_fmov_dd(xd2, xd))
+        }
+        return
+    }
+    if loc < 0 {
+        _a64_put(fc.code, _a64_str_d(xd, A64_FBASE, _a64_slot_off(fc, -loc - 1)))
+        return
+    }
+    if loc > 0 {
+        _a64_put(fc.code, _a64_fmov_x_d(_a64_reg_of(loc - 1), xd))
+        return
+    }
+    _a64_fail("f64 落点未分配（内部错误）")
+}
+
 /// `v` 的值搬进 A64 寄存器 `rd`（x86 `_to_reg` 的 A64 版）。
 fn _a64_to_reg(fc: FnCtx, rd: int, v: int) {
     let loc = fc.vloc.get(v)
     if loc >= XLOC {
-        _a64_fail("A64 上 f64 值尚未实现（vreg " + v.to_str() + "，属块 7）")
+        // 块 7：f64 值是 8 字节标量 —— 当"位模式"搬进通用寄存器即可
+        // （返回/实参/参数绑定/存储都是这条路径，对应 x86 的 `movq r, xmm`）。
+        _a64_put(fc.code, _a64_fmov_x_d(rd, loc - XLOC))
+        return
     }
     if loc > 0 {
         let rs = _a64_reg_of(loc - 1)
@@ -21921,7 +22187,9 @@ fn _a64_to_reg(fc: FnCtx, rd: int, v: int) {
 /// 把 A64 寄存器 `rs` 的值写进位置 `dloc`（x86 `_from_reg` 的 A64 版）。
 fn _a64_from_reg(fc: FnCtx, dloc: int, rs: int) {
     if dloc >= XLOC {
-        _a64_fail("A64 上 f64 落点尚未实现（属块 7）")
+        // 块 7：整型寄存器里的位模式写回 D 寄存器（对应 x86 的 `movq xmm, r`）。
+        _a64_put(fc.code, _a64_fmov_d_x(dloc - XLOC, rs))
+        return
     }
     if dloc > 0 {
         _a64_put(fc.code, _a64_mov(_a64_reg_of(dloc - 1), rs))
@@ -22487,11 +22755,8 @@ fn _emit_ir_a64_loadd(fc: FnCtx, ins: Ir) {
     let dloc = fc.vloc.get(ins.dst)
     _a64_to_reg(fc, A64_SCR, ins.a)
     _a64_ldr_off(code, A64_SCR2, A64_SCR, ins.imm)
-    if dloc > 0 {
-        _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
-        return
-    }
-    _a64_put(code, _a64_str(A64_SCR2, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+    // 块 7：dst 可能是 f64（结构体 f64 字段 / `[N]f64` 元素）→ D 落点走 fmov
+    _a64_from_reg(fc, dloc, A64_SCR2)
 }
 
 /// `STORED [a + imm] = dst`：**值在 `dst` 槽**（与 x86 `_emit_ir_case_stored`
@@ -22578,11 +22843,8 @@ fn _emit_ir_a64_loadx(fc: FnCtx, ins: Ir) {
     _a64_to_reg(fc, 13, ins.b)                  // x13 = 索引（scratch）
     _a64_to_reg(fc, A64_SCR, ins.a)             // x17 = 基址
     _a64_put(code, _a64_ldr_reg(A64_SCR2, A64_SCR, 13))
-    if dloc > 0 {
-        _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
-        return
-    }
-    _a64_put(code, _a64_str(A64_SCR2, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+    // 块 7：`vec[f64][i]` / `[N]f64[i]` 的 dst 是 f64 → D 落点走 fmov
+    _a64_from_reg(fc, dloc, A64_SCR2)
 }
 
 /// `STOREX [a + b*8] = dst`：值在 `dst` 槽（与 STORED 同口径）。
@@ -22655,19 +22917,16 @@ fn _emit_ir_a64_load(fc: FnCtx, ins: Ir) {
     } else {
         _a64_put(code, _a64_ldr(A64_SCR2, A64_SCR, 0))
     }
-    if dloc > 0 {
-        _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
-        return
-    }
-    _a64_put(code, _a64_str(A64_SCR2, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+    // 块 7：dst 可能是 f64（`mem_load64` 落 D）→ D 落点走 fmov
+    _a64_from_reg(fc, dloc, A64_SCR2)
 }
 
 /// `STORE [a] = b`：`b` 是值。
 fn _emit_ir_a64_store(fc: FnCtx, ins: Ir) {
     let code = fc.code
-    if fc.vty.get(ins.b) == TY_F64 {
-        _a64_fail("A64 上 f64 存储尚未实现（属块 7）")
-    }
+    // 块 7：值可能是 f64 —— `_a64_to_reg` 会把 D 寄存器里的位模式 `fmov` 进
+    // GPR（x86 是 `movq rax, xmm`），随后一律 8 字节 `str`。f64 是标量，
+    // `imm` 恒 8（`print(f64)` 的 STORE 就是这条路径）。
     _a64_to_reg(fc, A64_SCR2, ins.b)
     _a64_to_reg(fc, A64_SCR, ins.a)
     _a64_put(code, _a64_str(A64_SCR2, A64_SCR, 0))
@@ -23011,6 +23270,25 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     if op == OP_MOV {
         return _emit_ir_a64_mov(fc, ins)
     }
+    // ---- 块 7（D 档）：f64 标量（6 个 opcode）----
+    if op == OP_FBIN {
+        return _emit_ir_a64_fbin(fc, ins)
+    }
+    if op == OP_FCMP {
+        return _emit_ir_a64_fcmp(fc, ins)
+    }
+    if op == OP_ITOF {
+        return _emit_ir_a64_itof(fc, ins)
+    }
+    if op == OP_FTOI {
+        return _emit_ir_a64_ftoi(fc, ins)
+    }
+    if op == OP_FNEG {
+        return _emit_ir_a64_fneg(fc, ins)
+    }
+    if op == OP_F64IMM {
+        return _emit_ir_a64_f64imm(fc, ins)
+    }
     if op == OP_ADD {
         return _emit_ir_a64_add(fc, ins)
     }
@@ -23187,8 +23465,14 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
 fn _emit_ir_a64_const(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    if dloc >= XLOC {
-        _a64_fail("A64 上 f64 常量尚未实现（属块 7）")
+    // 块 7：f64 落点的 CONST（防御位 —— 当前 lowering 不发射 f64-dst 的 CONST：
+    // 字面量走"帧常量槽 + LOAD"）。口径与 x86 相同：整数立即数先 movz/movk
+    // 造进 GPR，再 scvtf 成 f64（0 → xzr → +0.0，与 x86 的 xorps 位模式一致）。
+    if fc.vty.get(ins.dst) == TY_F64 {
+        _a64_mov_imm(code, A64_SCR, ins.imm)
+        _a64_put(code, _a64_scvtf(A64_DSCR, A64_SCR))
+        _a64_f64_from_d(fc, A64_DSCR, ins.dst)
+        return
     }
     if dloc > 0 {
         _a64_mov_imm(code, _a64_reg_of(dloc - 1), ins.imm)
@@ -23255,20 +23539,17 @@ fn _emit_ir_a64_paramstk(fc: FnCtx, ins: Ir) {
         _a64_fail("PARAMSTK 的偏移 " + off.to_str() + " 超出 LDR 无符号范围")
     }
     let dloc = fc.vloc.get(ins.dst)
-    if dloc >= XLOC {
-        _a64_fail("A64 上 f64 栈形参尚未实现（属块 7）")
+    if dloc == 0 {
+        _a64_fail("PARAMSTK 的落点未分配（内部错误）")
     }
     if dloc > 0 {
         _a64_put(fc.code, _a64_ldr(_a64_reg_of(dloc - 1), A64_FP, off))
         return
     }
-    if dloc < 0 {
-        _a64_put(fc.code, _a64_ldr(A64_SCR, A64_FP, off))
-        _a64_put(fc.code, _a64_str(A64_SCR, A64_FBASE,
-                                  _a64_slot_off(fc, -dloc - 1)))
-        return
-    }
-    _a64_fail("PARAMSTK 的落点未分配（内部错误）")
+    // 帧槽 / f64（D 寄存器）落点：先读进 IP1，再按落点类型写回
+    // （块 7 的 D 落点走 `fmov d, x17`，与 x86 `_from_reg` 的 XMM 分支同形）。
+    _a64_put(fc.code, _a64_ldr(A64_SCR, A64_FP, off))
+    _a64_from_reg(fc, dloc, A64_SCR)
 }
 
 /// `STKALLOC imm`：`sub sp, sp, #imm`（调用点为栈实参开区）。
@@ -23291,9 +23572,6 @@ fn _emit_ir_a64_stkarg(fc: FnCtx, ins: Ir) {
     if ins.imm < 0 || (ins.imm % 8) != 0 || ins.imm > 32760 {
         _a64_fail("STKARG 的偏移 " + ins.imm.to_str()
                   + " 必须是 [0, 32760] 的 8 的倍数")
-    }
-    if fc.vloc.get(ins.a) >= XLOC {
-        _a64_fail("A64 上 f64 栈实参尚未实现（属块 7）")
     }
     _a64_to_reg(fc, A64_SCR, ins.a)
     _a64_put(fc.code, _a64_str(A64_SCR, A64_SP, ins.imm))
@@ -23330,8 +23608,17 @@ fn _emit_ir_a64_mov(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
     let aloc = fc.vloc.get(ins.a)
+    // 块 7：任意一侧是 f64（D 寄存器）→ 8 字节位模式搬运。
+    // D↔D 走 `fmov d,d`、D↔帧槽走 `ldr/str d`、D↔GPR 走 `fmov d/x`；
+    // 落到帧槽/GPR 时也经 scratch 中转（`_a64_f64_from_d` 统一收口）。
     if dloc >= XLOC || aloc >= XLOC {
-        _a64_fail("A64 上 f64 搬运尚未实现（属块 7）")
+        let mut w = A64_DSCR
+        if dloc >= XLOC {
+            w = dloc - XLOC
+        }
+        _a64_f64_to_d(fc, w, ins.a)
+        _a64_f64_from_d(fc, w, ins.dst)
+        return
     }
     if dloc > 0 {
         _a64_to_reg(fc, _a64_reg_of(dloc - 1), ins.a)
@@ -23722,6 +24009,223 @@ fn _emit_ir_a64_align(fc: FnCtx, ins: Ir) {
     }
 }
 
+// ===========================================================================
+// A64-1 块 7（D 档）：f64 标量发射
+//
+// 纯后端块：lowering/IR 一行不动（x86 产物零变化），A64 侧补 6 个 opcode +
+// 一条 `RT_F64FMT` 运行库。f64 值在 A64 上有三类家（与 x86 的 XMM/槽/GPR 一一对应）：
+//
+//   * D 寄存器（`vloc >= XLOC`）：`d(vloc-64)`，d0-d3 临时 / d4-d5 scratch /
+//     d6-d15 变量（`_new_var` 分配的 f64 变量）—— 由 `_a64_f64_to_d/_from_d`
+//     统一搬运；
+//   * 帧槽（`vloc < 0`）：8 字节位模式；
+//   * GPR（`vloc > 0`）：只在"跨 opcode 搬运"时短暂出现（`fmov x,d`）。
+//
+// **别名规则必须照抄 x86 `_emit_f64`**：`dst == b` 的形状（`v = 0.0 - v`）
+// 要先把 `a` 读进 scratch 再算，否则会把还没读的 `b` 覆盖掉。
+// ===========================================================================
+
+/// `OP_FBIN` 的 imm（0/1/2/3）→ A64 指令。**逐个显式判**，不设默认值
+/// （`_emit_ir_case_bini` 的血泪注释：默认 0 曾把 `%` 变成 `+`）。
+fn _a64_fbin_put(code: vec[int], opc: int, rd: int, rn: int, rm: int) {
+    if opc == 1 {
+        _a64_put(code, _a64_fadd(rd, rn, rm))
+        return
+    }
+    if opc == 2 {
+        _a64_put(code, _a64_fsub(rd, rn, rm))
+        return
+    }
+    if opc == 3 {
+        _a64_put(code, _a64_fmul(rd, rn, rm))
+        return
+    }
+    if opc == 4 {
+        _a64_put(code, _a64_fdiv(rd, rn, rm))
+        return
+    }
+    _a64_fail("FBIN 的内部操作码 " + opc.to_str() + " 不是 1..4")
+}
+
+/// `OP_FCMP` 的 imm 是 **setcc（0x92-0x97）** → A64 cond。
+///
+/// **这是本块最容易写错的一处**：不能套 `_a64_cond_of_setcc` —— 那张表是给
+/// 整数 `CMP` 的，把 `0x97 → HI`、`0x93 → HS`；而 `fcmp` 在 NaN 时
+/// `C=1`，`HI/HS` 都会**为真**，x86 的 `seta/setae` 在 NaN 时为**假**。
+/// A64 的 8 个条件码已天然区分有序/无序，x86 的 `setnp/setp` 修补整段消失。
+fn _a64_fcmp_cond(cc: int) -> int {
+    if cc == 0x94 {
+        return 0                     // sete  → EQ（NaN 假）
+    }
+    if cc == 0x95 {
+        return 1                     // setne → NE（NaN 真）
+    }
+    if cc == 0x92 {
+        return 4                     // setb  → MI（NaN 假）
+    }
+    if cc == 0x96 {
+        return 9                     // setbe → LS（NaN 假）
+    }
+    if cc == 0x97 {
+        return 12                    // seta  → GT（**不能 HI**）
+    }
+    if cc == 0x93 {
+        return 10                    // setae → GE（**不能 HS**）
+    }
+    _a64_fail("FCMP 的 setcc 码 " + cc.to_str() + " 不在 0x92..0x97")
+    return 0
+}
+
+/// `OP_F64IMM dst = imm 的位模式`：位模式就是整数，不需要 FP 指令
+/// （`movz/movk` → GPR → `fmov d,x`；dst 在帧槽就直接 `str`）。
+///
+/// 注：v2.56 起 lowering 不再发射 `OP_F64IMM`（字面量走"帧常量槽 + LOAD"），
+/// 但 x86 发射器仍支持 —— 这里同构实现，保持两后端同形（约 10 行，代价极低）。
+fn _emit_ir_a64_f64imm(fc: FnCtx, ins: Ir) {
+    _a64_mov_imm(fc.code, A64_SCR, ins.imm)
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR)
+}
+
+/// `OP_FBIN dst = a <op> b`（f64）。
+fn _emit_ir_a64_fbin(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let mut opc = 0
+    if ins.imm == 0 {
+        opc = 1
+    }
+    if ins.imm == 1 {
+        opc = 2
+    }
+    if ins.imm == 2 {
+        opc = 3
+    }
+    if ins.imm == 3 {
+        opc = 4
+    }
+    if opc == 0 {
+        _a64_fail("FBIN 的 imm=" + ins.imm.to_str() + " 不是 0..3（+ - * /）")
+    }
+    let dloc = fc.vloc.get(ins.dst)
+    let bd = _a64_f64_dreg(fc, ins.b)
+    // 工作寄存器：dst 在 D 就用它（省一条搬回）；dst 不在 D，或者
+    // **dst 与 b 是同一个 D**（`v = 0.0 - v` 形状）→ 换恒空闲 scratch。
+    // 绝不用 d0-d3：那是可分配的表达式临时池，可能正持有活值。
+    let mut w = A64_DSCR
+    let mut use_dst = 0
+    if dloc >= XLOC {
+        w = dloc - XLOC
+        use_dst = 1
+        if bd == w {
+            use_dst = 0
+        }
+    }
+    if use_dst == 0 {
+        w = A64_DSCR
+        if bd == A64_DSCR {
+            w = A64_DSCR2
+        }
+    }
+    let mut s2 = A64_DSCR
+    if w == A64_DSCR {
+        s2 = A64_DSCR2
+    }
+    _a64_f64_to_d(fc, w, ins.a)
+    if bd >= 0 && bd != w {
+        // b 已经在 D 里 → 直接当第二操作数
+        _a64_fbin_put(code, opc, w, w, bd)
+    } else {
+        // b 在帧槽/GPR（或与 w 别名）→ 先搬进另一个 scratch
+        _a64_f64_to_d(fc, s2, ins.b)
+        _a64_fbin_put(code, opc, w, w, s2)
+    }
+    _a64_f64_from_d(fc, w, ins.dst)
+}
+
+/// `OP_FCMP dst(int) = a <setcc> b`（f64 → bool）。
+fn _emit_ir_a64_fcmp(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let cond = _a64_fcmp_cond(ins.imm)
+    let bd = _a64_f64_dreg(fc, ins.b)
+    // 左操作数放进恒空闲 scratch；若 b 正好住 d4，就改用 d5 装 a
+    // （否则 `_a64_f64_to_d(4, a)` 会先把 b 覆盖掉）。
+    let mut wa = A64_DSCR
+    if bd == A64_DSCR {
+        wa = A64_DSCR2
+    }
+    _a64_f64_to_d(fc, wa, ins.a)
+    if bd >= 0 && bd != wa {
+        _a64_put(code, _a64_fcmp(wa, bd))
+    } else {
+        let mut wb = A64_DSCR
+        if wa == A64_DSCR {
+            wb = A64_DSCR2
+        }
+        _a64_f64_to_d(fc, wb, ins.b)
+        _a64_put(code, _a64_fcmp(wa, wb))
+    }
+    _a64_put(code, _a64_cset(A64_SCR, cond))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR)
+}
+
+/// `OP_ITOF dst(f64) = (f64)a(int)`：`scvtf` 一条（64 位有符号，默认舍入）；
+/// 与 x86 `cvtsi2sd`（REX.W）逐位一致 —— 两者都不动 MXCSR/FPCR。
+fn _emit_ir_a64_itof(fc: FnCtx, ins: Ir) {
+    let dloc = fc.vloc.get(ins.dst)
+    let mut w = A64_DSCR
+    if dloc >= XLOC {
+        w = dloc - XLOC
+    }
+    _a64_to_reg(fc, A64_SCR, ins.a)
+    _a64_put(fc.code, _a64_scvtf(w, A64_SCR))
+    _a64_f64_from_d(fc, w, ins.dst)
+}
+
+/// `OP_FTOI dst(int) = (int)a(f64)` —— **向零截断**，且必须与 x86 的
+/// `cvttsd2si` **完全同语义**（NaN/±Inf/越界一律 INT64_MIN）。
+///
+/// A64 的 `fcvtzs` 是**饱和**（NaN→0、+Inf→INT64_MAX），所以加一段位模式
+/// 阈值修正（8 条、无额外常量槽）：
+///
+///     |bits| >= 0x43E0000000000000  ⇔  NaN / ±Inf / |x| >= 2^63
+///         → x17 = INT64_MIN（x86 口径）
+///     否则 → fcvtzs（此时 trunc(x) ∈ [-2^63, 2^63)，与 cvttsd2si 相同）
+///
+/// `|bits|` 用 `lsl #1; lsr #1` 两条（丢符号位），不给"逻辑立即数"新加编码器。
+/// 比较用**无符号** `b.lo`：两个操作数都非负，方向正确。
+fn _emit_ir_a64_ftoi(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    _a64_f64_to_d(fc, 0, ins.a)                 // d0 = x
+    _a64_put(code, _a64_fmov_x_d(A64_SCR2, 0))  // x16 = bits(x)
+    _a64_put(code, _a64_lsl_i(A64_SCR2, A64_SCR2, 1))
+    _a64_put(code, _a64_lsr_i(A64_SCR2, A64_SCR2, 1))   // x16 = |bits|
+    _a64_mov_imm(code, A64_SCR, 0x43E0000000000000)     // 2^63 的 f64 位模式
+    _a64_put(code, _a64_cmp(A64_SCR2, A64_SCR, 0))
+    let atlo = len(code)
+    _a64_put(code, _a64_bcond_ph(3))            // b.lo .fast
+    _a64_mov_imm(code, A64_SCR, 0x8000000000000000)     // INT64_MIN
+    let atdone = len(code)
+    _a64_put(code, 0x14000000)                  // b .done
+    let lfast = len(code)
+    _a64_put(code, _a64_fcvtzs(A64_SCR, 0))
+    let ldone = len(code)
+    _a64_bcond_to(code, atlo, lfast, 3)
+    _a64_b_to(code, atdone, ldone)
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), A64_SCR)
+}
+
+/// `OP_FNEG dst = -a`：`fneg` 一条（只翻符号位，对 NaN / ±0.0 与 x86
+/// 的 `btc rax,63` 逐位一致）。
+fn _emit_ir_a64_fneg(fc: FnCtx, ins: Ir) {
+    let dloc = fc.vloc.get(ins.dst)
+    let mut w = A64_DSCR
+    if dloc >= XLOC {
+        w = dloc - XLOC
+    }
+    _a64_f64_to_d(fc, w, ins.a)
+    _a64_put(fc.code, _a64_fneg(w, w))
+    _a64_f64_from_d(fc, w, ins.dst)
+}
+
 /// 一个 AArch64 函数：序言 + `_emit_ir_a64` 发射的函数体 + 尾声。
 ///
 /// F = align16(`_frame_bytes(fc)`)：x86 的 `_frame_bytes` 是
@@ -23733,13 +24237,13 @@ fn _emit_fn_a64(fc: FnCtx) {
     let code = fc.code
     let frame = _a64_frame_bytes(fc)
     _cell_set(fc, C_FRAME, frame)
-    _a64_emit_prologue(code, frame)
+    _a64_emit_prologue(fc, code, frame)
     let mut i = 0
     while i < len(fc.ir) {
         _emit_ir_a64(fc, i)
         i = i + 1
     }
-    _a64_emit_epilogue(code, frame)
+    _a64_emit_epilogue(fc, code, frame)
 }
 
 /// __zero(r8 = 地址, rcx = 字节数)：逐字节清零
