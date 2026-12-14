@@ -5,7 +5,8 @@ A64 迷你模拟器（测试工具）
 ========================
 用于【执行级】验证 Quelmara aarch64 发射器：直接按位解码我们发射的指令子集
 （编码器与模拟器是两套独立实现，互为校验）。支持：movz/movk、orr(=mov)、
-add/sub(imm/reg)、and/orr/eor/orn、madd(=mul)、umulh、sdiv、lslv/lsrv/asrv、
+add/sub(imm/reg)、and/orr/eor/orn、madd(=mul)、msub、umulh、sdiv、udiv、
+lslv/lsrv/asrv、
 ubfm/sbfm(lsl/lsr/asr imm)、cmp、csinc(=cset)、b/b.cond/bl/ret、cbz/cbnz、
 adr/adrp/ldr(literal)、ldr/str(ldur/stur/reg-shift/ldrb/strb)、stp/ldp、
 svc(write/exit)。
@@ -403,10 +404,20 @@ class A64:
         if (w & 0xFFE08000) == 0x9BC00000 and ((w >> 10) & 31) == 31:  # UMULH
             self.put(rd, (a * b) >> 64)
             return
+        if (w & 0xFFE08000) == 0x9B008000:      # MSUB（Xd = Xa - Xn*Xm）
+            # v5.46（块 2-a）：`i64_fmt` 的取余 `n - (n/10)*10`。与 MADD 只差
+            # bit15（o0），所以必须**先**用带 bit15 的掩码判，否则会落进 MADD
+            # 分支被当成"乘完再丢结果"。
+            ra = (w >> 10) & 31
+            self.put(rd, (self.get(ra) - a * b) & (2**64 - 1))
+            return
         if (w & 0xFFE0FC00) == 0x9AC00C00:      # SDIV
             sa, sb = self.sext(a, 64), self.sext(b, 64)
             q = 0 if sb == 0 else (abs(sa) // abs(sb)) * (1 if (sa < 0) == (sb < 0) else -1)
             self.put(rd, q)
+            return
+        if (w & 0xFFE0FC00) == 0x9AC00800:      # UDIV（无符号除法，i64_fmt 除 10）
+            self.put(rd, 0 if b == 0 else a // b)
             return
         if (w & 0xFFE0FC00) == 0x9AC02000:      # LSLV
             self.put(rd, a << (b & 63))

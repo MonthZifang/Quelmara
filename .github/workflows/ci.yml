@@ -270,6 +270,8 @@ jobs:
           # 缺交叉 binutils 时显式降级：只跳过第 3/4 层，其余判据照跑并打印
           # [SKIP] 原因（测试自身对缺 objdump 是 rc=2，不允许它静默通过）。
           if [ "${A64_BINUTILS:-0}" = "1" ]; then
+            python tests/a64_hello_test.py --qlmc build/qlmc.exe
+            python tests/a64_frame_slot_test.py --qlmc build/qlmc.exe
             python tests/a64_fn_prologue_test.py --qlmc build/qlmc.exe
           else
             echo "::warning title=A64 序言门禁降级::缺交叉 binutils，objdump / GNU as 两层显式 SKIP"
@@ -279,6 +281,13 @@ jobs:
           # 180 组编码器差分：Quelmara `a64-enc-selftest` vs Python EncA64。
           # Linux 上 PE 版 qlmc 由 a64_enc_diff.py 自动走 wine。
           python tools/dev/a64_enc_diff.py --run build/qlmc.exe
+          # v5.46（块 2-a）：`x28` 帧槽的 str/ldr **真的被执行**。
+          # 块 1 登记的第一条残余风险就是"槽访存零覆盖"；这条门禁钉四件事：
+          # irdump 里既有溢出写又有读回、objdump 里偏移逐个等于 F-8*(i+1)、
+          # 执行结果（qemu 有就用，没有就用纯 Python 的 a64_emu）。
+          # CI 无 qemu → `--no-qemu`；无 binutils 时 objdump 两层显式 SKIP。
+          python tests/a64_frame_slot_test.py --self-test
+          python tests/a64_frame_slot_test.py --qlmc build/qlmc.exe --no-qemu
 
   windows:
     runs-on: windows-latest
