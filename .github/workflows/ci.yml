@@ -32,6 +32,35 @@ jobs:
         with:
           python-version: "3.12"
 
+      # v5.36：A64 编码器门禁需要交叉 binutils。`linux` job 只跑
+      # tools/dev/a64_enc_gnu_as.py（纯 Python EncA64 ↔ GNU as，不需要 qlmc，
+      # 也不需要 qemu —— A64 执行级回归用的是纯 Python 的 tests/a64_emu.py）。
+      # ubuntu-latest 默认启用 universe，binutils-aarch64-linux-gnu 可装；
+      # 装不上时**显式跳过并打印原因**（不静默通过），同时写进 job summary。
+      - name: 安装 aarch64 binutils（GNU as / objdump 对拍）
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-aarch64-linux-gnu || true
+          if command -v aarch64-linux-gnu-as >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-ld >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
+            echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
+            aarch64-linux-gnu-as --version
+            aarch64-linux-gnu-objdump --version
+          else
+            echo "A64_BINUTILS=0" >> "$GITHUB_ENV"
+            echo "::warning title=A64 binutils 不可用::binutils-aarch64-linux-gnu 装不上，依赖 GNU as / objdump 的 A64 门禁会显式 SKIP"
+            {
+              echo "### ⚠️ A64 binutils 不可用"
+              echo ""
+              echo "ubuntu-latest 上 \`binutils-aarch64-linux-gnu\` 安装失败；"
+              echo "依赖 GNU as / objdump 的 A64 门禁已**显式跳过**（日志中搜 \`[SKIP]\`）。"
+              echo "这不是绿色通过：修 apt 源或换 runner 后重跑。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: 门禁（改名残留 / 原创性 / 文档漂移 / 夹具注册）
         run: |
           python tools/dev/check_names.py
@@ -87,6 +116,18 @@ jobs:
 
       - name: 自研后端回归（含 AArch64 模拟器执行级）
         run: bash tests/run_native_tests.sh
+
+      # v5.36：A64-1 编码器的 GNU as 基线（42/42）。放在 `linux` job：
+      # 这条链路是 "Python EncA64 == GNU as"，不依赖 qlmc 产物，也不执行任何
+      # A64 指令（只汇编 + objcopy 比字节），所以不需要 wine / qemu。
+      - name: A64 编码器对拍（EncA64 vs GNU as，42 条）
+        run: |
+          if [ "${A64_BINUTILS:-0}" != "1" ]; then
+            echo "::warning title=A64 编码器对拍已跳过::binutils-aarch64-linux-gnu 不可用（见安装步骤的警告）"
+            echo "[SKIP] A64 编码器对拍（42 条）—— 缺 aarch64-linux-gnu-as/ld/objcopy"
+            exit 0
+          fi
+          python tools/dev/a64_enc_gnu_as.py
 
       - name: 运行时回归（mem/mt/store + io_uring 网络）
         run: |
@@ -167,6 +208,32 @@ jobs:
           timeout 120 wine wineboot --init || true
           wine --version
 
+      # v5.36：序言/尾声门禁第 3 层（objdump）与第 4 层（GNU as）需要交叉
+      # binutils；不装的话测试会 rc=2 —— 那是"环境错误"，不能当通过。
+      # 与 `linux` job 相同的降级口径：装不上就显式 SKIP 并留 summary。
+      - name: 安装 aarch64 binutils（序言反汇编 / GNU as 校验）
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends \
+            binutils-aarch64-linux-gnu || true
+          if command -v aarch64-linux-gnu-objdump >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-as >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1; then
+            echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
+            aarch64-linux-gnu-objdump --version
+            aarch64-linux-gnu-as --version
+          else
+            echo "A64_BINUTILS=0" >> "$GITHUB_ENV"
+            echo "::warning title=A64 binutils 不可用::binutils-aarch64-linux-gnu 装不上，序言门禁的 objdump/GNU as 两层会显式 SKIP"
+            {
+              echo "### ⚠️ A64 binutils 不可用（elfdiff）"
+              echo ""
+              echo "ubuntu-latest 上 \`binutils-aarch64-linux-gnu\` 安装失败；"
+              echo "序言/尾声门禁将显式跳过 objdump 与 GNU as 两层（其余层照跑）。"
+              echo "这不是绿色通过：修 apt 源或换 runner 后重跑。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: 构建 qlmc（stage-0 → PE，作为差分的"另一侧"）
         run: |
           python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
@@ -190,13 +257,28 @@ jobs:
       # 未实现 + rc=2 + 不产出任何文件」—— 最坏的失败模式不是编不过，而是
       # 静默产出一个 x86-64 产物冒充 arm64（那样后续差分全绿、产品全错）。
       # 复用本 job 已有的 wine + build/qlmc.exe，不额外建编译器。
-      - name: A64 容器/arch 轴门禁（--target arm64 必须明确报未实现）
+      - name: A64 容器/arch 轴 + 序言/编码器门禁
         run: |
           python tests/a64_arch_test.py --self-test
           python tests/a64_arch_test.py --qlmc build/qlmc.exe
           # A64-C：容器头独立自检（183 / ET_DYN / p_align=0x4000），
           # 用 readelf -h 认 Machine/Type；x86-64 ELF 头字段也在这里钉住。
           python tests/a64_elf_container_test.py --qlmc build/qlmc.exe
+          # v5.36：序言/尾声 16 条逐字 + 字段解码 + objdump + GNU as。
+          # 必须用**本 job 新构建**的 build/qlmc.exe；主树的 build/qlmc.exe
+          # 是陈旧二进制（v4.260），没有 a64-fn-selftest。
+          # 缺交叉 binutils 时显式降级：只跳过第 3/4 层，其余判据照跑并打印
+          # [SKIP] 原因（测试自身对缺 objdump 是 rc=2，不允许它静默通过）。
+          if [ "${A64_BINUTILS:-0}" = "1" ]; then
+            python tests/a64_fn_prologue_test.py --qlmc build/qlmc.exe
+          else
+            echo "::warning title=A64 序言门禁降级::缺交叉 binutils，objdump / GNU as 两层显式 SKIP"
+            echo "[SKIP] A64 序言门禁第 3/4 层 —— 缺 binutils-aarch64-linux-gnu（见安装步骤）"
+            python tests/a64_fn_prologue_test.py --qlmc build/qlmc.exe --no-objdump
+          fi
+          # 180 组编码器差分：Quelmara `a64-enc-selftest` vs Python EncA64。
+          # Linux 上 PE 版 qlmc 由 a64_enc_diff.py 自动走 wine。
+          python tools/dev/a64_enc_diff.py --run build/qlmc.exe
 
   windows:
     runs-on: windows-latest
