@@ -1,0 +1,6 @@
+fn sq(n: int) -> int { return n * n }
+
+fn main() {
+    let h = spawn sq(12)
+    print(join(h))
+}
