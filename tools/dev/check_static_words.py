@@ -217,6 +217,9 @@ REGISTRY = {
     67: (["std/gfx_win"], "内存 DC（回读用）"),
     68: (["std/gfx_win"], "内存位图"),
     69: (["std/gfx_elf"], "X11 resource-id-mask（server 分配）"),
+    70: (["std/gfx_elf"], "X11 WM_PROTOCOLS 原子 id"),
+    71: (["std/gfx_elf"], "X11 WM_DELETE_WINDOW 原子 id"),
+    72: (["std/gfx_elf"], "X11 关闭标志（收到 WM_DELETE_WINDOW / DestroyNotify）"),
 }
 
 

@@ -1,15 +1,19 @@
 # 13. 三端图形接口（AGFX）—— `std/gfx` / `std/gfx_win` / `std/x11` + `std/gfx_elf`
 
-> 状态：v5.56（块 4 + 大窗口 present 分块 + 窗口标题 WM_NAME）。**win 端已实测出
+> 状态：v5.57（块 4 + 大窗口 present 分块 + 窗口标题 WM_NAME + 关闭语义
+> WM_DELETE_WINDOW）。**win 端已实测出
 > 像素；elf 端自 v5.56 在 Xvfb 下实测跑通（建窗 + PutImage → GetImage 像素证据）；
 > arm64 端自 v5.56 块 4 起**也能编也能跑** —— `--target arm64` 产物经 qemu-aarch64
 > + Xvfb，stdout 与 x86-64 **逐字节相同**（`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。
 > 大窗口 present 自本版起**按行分块**（320x240 由 [7]/[7b] 实测）；elf/arm64 的
 > **窗口标题（WM_NAME）**已接（建窗 + Map 后发 InternAtom + ChangeProperty，
-> 独立 Python 客户端 GetProperty 读回，[8]）。** 逐条原始输出见
+> 独立 Python 客户端 GetProperty 读回，[8]）；elf/arm64 的**关闭语义**
+> 也已接（v5.57：WM_PROTOCOLS/ATOM[] 协商，收到 ClientMessage 后
+> `gfx_pump` 返回 1，独立 Python 客户端发包验证，[8b]）。逐条原始输出见
 > [`../gfx/REPORT.md`](../gfx/REPORT.md)、
 > [`../GFX-PRESENT-REPORT.md`](../GFX-PRESENT-REPORT.md)、
-> [`../GFX-TITLE-REPORT.md`](../GFX-TITLE-REPORT.md)，本文只写**接口、
+> [`../GFX-TITLE-REPORT.md`](../GFX-TITLE-REPORT.md)、
+> [`../GFX-WMDELETE-REPORT.md`](../GFX-WMDELETE-REPORT.md)，本文只写**接口、
 > 支持矩阵、诚实边界**。
 
 ## 1. 分层
@@ -119,6 +123,15 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 判据见 §3 的 [7] 与 §5 第 4 条。
 
+**关闭语义（ICCCM `WM_DELETE_WINDOW`）**：v5.57 接通。建窗 + Map 之后
+**无条件**（与标题是否为空无关）依次发
+`InternAtom("WM_PROTOCOLS")`、`InternAtom("WM_DELETE_WINDOW")`、
+`ChangeProperty(window, WM_PROTOCOLS, ATOM[], format=32, [WM_DELETE_WINDOW])`；
+两个 atom id 存进后端私有槽（70/71），关闭标志在槽 72。`gfx_pump` 收到
+`ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)` 时置
+关闭标志并**返回 1**（DestroyNotify 语义不变；Expose/MapNotify 仍然只读走
+丢弃）。判据见 §3 的 [8b] 与 §5 第 7 条。
+
 ## 3. 三端支持矩阵（**以实测为准**）
 
 | 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64 + Xvfb） |
@@ -126,6 +139,7 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 | 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
 | 能开窗 | ✅ **有 X 会话时真窗口**（`CreateWindowExW` → hwnd≠0 → `GetDC(hwnd)`）；无 X 会话回退屏幕 DC（hwnd=0，见 §4/§5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
 | 窗口标题 WM_NAME | ⚠️ 未接：win 后端有 HWND 后尚未调用 `SetWindowTextW`，`title` 参数不生效 | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
+| 关闭语义 WM_DELETE_WINDOW | ⚠️ 未接：`gfx_pump` 恒返回 0（无消息循环，见 §5 第 1 条） | ✅ `GetProperty(WM_PROTOCOLS)` 读回 `ATOM[]` 含 `WM_DELETE_WINDOW`；独立客户端发 ClientMessage 后 `gfx_pump` 返回 1 | ✅ 同 elf：`pump_close=1`/`close_requested=1`，stdout 与 x86-64 逐字节相同 |
 | 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
 | present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp；大窗口按行分块） | ✅ 同 elf（X11 协议与架构无关） |
@@ -135,7 +149,7 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 | 无显示/socket → 明确失败 | ⚠️ `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（判据 [2b] 记 SKIP）；但 `CreateWindowExW` 本身返回 `0` + `GetLastError()=1400`（§4 原始输出） | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**20 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**21 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
 `[2]` 是回退屏幕 DC 路径（无 DISPLAY，`hwnd=0`）、`[2c]` 是 Xvfb + 独立
 轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；`[8]` 是
 窗口标题 WM_NAME（elf/arm64 各一次，独立 Python 客户端 GetProperty 读回）；
@@ -149,6 +163,11 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 `[7]` 是窗口标题：elf 与 arm64 各一次，独立 Python 客户端
 （`tests/gfx/x11_wmname.py`）用 `GetProperty(WM_NAME)` 从 X server 读回，
 逐字节等于传入 title，另测空标题时窗口没有 WM_NAME。
+`[8b]` 是关闭语义：独立 Python 客户端（`tests/gfx/x11_close.py`）从
+X server 读回 `WM_PROTOCOLS` 属性（ATOM[]、format=32、含 WM_DELETE_WINDOW）
+后按 ICCCM 发 ClientMessage；ELF 与 arm64 夹具的 `gfx_pump` 均返回 1
+（`pump_close=1`/`close_requested=1`，rc=0），两端 stdout 逐字节相同，
+空标题端同样成立。
 
 ## 4. win 端真窗口实测口径（v5.57 修正，别再踩）
 
@@ -235,6 +254,9 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 | PutImage 像素流 | `std/gfx` 8 字节/像素 → 逐像素取低 4 字节的连续 BGRX | 直接 `mem_copy` 4 字节/像素 → 像素错位 |
 | Setup 的 Screen 偏移 | `32 + pad4(vendor_len) + n_formats*8` | 硬编码 `28+24`，只在 Xvfb vendor=20 时巧合正确 |
 | ChangeProperty 请求头 | 24 字节 = 6 字：`format` 之后 3 pad + **`data_len(4)`（偏移 20）**，数据从 `+24` 起 | 第一版把 `+20` 当 pad（写 0）→ server 按 `data_len=0` 校验请求长度 → `BadLength(16)`，后续请求错位 |
+| ClientMessage 字段偏移 | `+0 type(33)` `+1 format` `+2 seq` `+4 window` `+8 message_type` `+12 data[0..4]`（每个 CARD32） | `std/x11` 旧解析把 message_type 读成 `+4`（那是 window）—— 该函数此前无调用点，v5.57 接关闭判据时修正（`x11_ev_client_type`） |
+| `WM_DELETE_WINDOW` 协商 | `ChangeProperty(window, WM_PROTOCOLS, type=ATOM(4), format=32, nitems=1, data=WM_DELETE_WINDOW)` | v5.56 前**完全没做**：窗口没有 WM_PROTOCOLS 属性，`gfx_pump` 也不可能收到关闭消息 |
+| 投递 ClientMessage | `SendEvent(opcode 25, propagate=0, length=11, event-mask=0)` + 32 字节 ClientMessage；event-mask=0 = 投给**创建窗口的客户端**（X11 1.0 §11.2） | 判据脚本（`tests/gfx/x11_close.py`）用这一形态，不需要客户端额外订阅（ClientMessage 也不是可订阅事件） |
 | 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage **单请求** ≤ 65529 像素 → present 按行分块（320 列 → 204 行 = 65280 像素/块） | 未检查，大图会写穿 256 KiB I/O 缓冲；v5.56 前单块硬上限 65529，320x240 直接返回 `-4` |
 
 ## 5. 诚实边界（**没做到 / 没实测**）
@@ -276,9 +298,24 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 6. **elf 端屏幕可见像素未单独验证**：判据是 server 侧 `GetImage`（X server
    是裁判），没有做"root window GetImage / 截图"级别的可见性验证。
    窗口已成功 Map，`pump` 实测收到 MapNotify/Expose。
-7. **elf 端关闭语义只测到 pump 非阻塞**：`pump` 已实测收到事件且不阻塞；
-   但 `WM_DELETE_WINDOW` 协商未接（本环境无窗口管理器），"用户点关闭 →
-   `gfx_pump` 返回 1"的端到端语义**未验证**。
+7. **elf / arm64 关闭语义已接（`WM_DELETE_WINDOW`，v5.57）**：建窗 + Map
+   之后**无条件**发 `InternAtom(WM_PROTOCOLS)`、
+   `InternAtom(WM_DELETE_WINDOW)`、
+   `ChangeProperty(WM_PROTOCOLS, ATOM[], format=32)`；`gfx_pump` 收到
+   `ClientMessage(message_type=WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)`
+   时置关闭标志并返回 1（幂等；DestroyNotify 语义不变）。判据（§3 [8b]）：
+   独立纯 Python X11 客户端（`tests/gfx/x11_close.py`，不 import qlmc/std）
+   先从 server 用 `GetProperty(WM_PROTOCOLS)` 读回属性（实测
+   `wm_protocols_hex=e8000000` = `WM_DELETE_WINDOW` atom `0xe8`，type=ATOM、
+   format=32），再按 ICCCM 发 ClientMessage；`tests/gfx/gfx_close.qma` 在
+   elf 与 qemu-aarch64 arm64 上各跑一次，两端 stdout 逐字节相同
+   （`opened=1` / `pump_close=1` / `close_requested=1` / `close=0`，rc=0），
+   空标题端同样成立（关闭协商不依赖 WM_NAME 分支）。**边界（未做到 /
+   未验证）**：本环境**没有窗口管理器**，"用户真的点了标题栏关闭按钮"
+   没有视觉证据（判据用独立客户端模拟 WM 的 `SendEvent(event-mask=0)`，
+   投给创建窗口的客户端）；`WM_DELETE_WINDOW` 之外的其它 WM_PROTOCOLS
+   （如 `WM_TAKE_FOCUS`）没做；收到关闭消息后**不会自动 exit** ——
+   由调用方决定（`gfx_close` 仍然只 FreeGC + 关连接，不发 DestroyWindow）。
 8. **arm64 端已接入判据**（v5.56 块 4）：`--target arm64` 的 gfx_hello 在
    qemu-aarch64 + Xvfb 下与 x86-64 输出逐字节相同。**仍未实现**的部分在 qlmc
    的 A64 后端本身：f64（块 7）、线程 spawn/join（块 8）、SIMD（块 9）、
@@ -309,6 +346,13 @@ python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不�
 python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不经过 qlmc）
 python3 tests/gfx/x11_wmname.py --display :99 --expect "gfx wmname 56"  # 标题读回
 python3 tests/gfx/x11_wmname.py --display :99 --absent                 # 空标题跳过
+# 关闭语义：先编夹具（保持窗口 + pump 循环），再让独立客户端读 WM_PROTOCOLS
+# 并投 ClientMessage(WM_PROTOCOLS, data[0]=WM_DELETE_WINDOW)
+wine build/qlmc.exe build tests/gfx/gfx_close.qma --target elf -o /tmp/gfx_close
+chmod +x /tmp/gfx_close
+DISPLAY=:99 /tmp/gfx_close & python3 tests/gfx/x11_close.py --display :99
+# 期望：window=0x... contains_wm_delete=True → sent=1 → window_gone=1；
+#       夹具 stdout：opened=1 / pump_close=1 / close_requested=1 / close=0
 # win 真窗口对照探针（mingw C，不经过 qlmc/std）
 x86_64-w64-mingw32-gcc -O1 -o /tmp/win_probe.exe tests/gfx/win_probe.c -lgdi32 -luser32
 env -u DISPLAY wine /tmp/win_probe.exe             # 期望 hwnd=0 err=1400
