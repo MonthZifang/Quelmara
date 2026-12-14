@@ -28,7 +28,9 @@ opcode 在发射期编译期点名拒绝。所以本门禁判的是两条边界�
 |---|---|---|
 | 1 | `--target arm64`（H 档）：rc=0 + `e_machine=183`/`ET_DYN`/`0x400078` | 放行必须真的产出 A64 容器 |
 | 2 | `--target aarch64`（别名）同判据 | 别名不能只对一半生效 |
-| 3 | F 档（`print(int)`）：rc=2 + 诊断含「尚未实现」+ **无产物** | 棘轮：未实现的档编译期就拒 |
+| 3 | F 档未实现的 opcode（`i = i + 2` → BINI）：rc=2 + 诊断含「尚未实现」+ **无产物** | 棘轮：未实现的档编译期就拒 |
+| 3c | `print(true)`（PRINT 的 bool 形态，块 2 后半）：rc=2 + 无产物 | 同上；print(int) 已放行，负边界随之前移 |
+| 3d | `print(1)`（块 2-a 已放行）：**rc=0 + AArch64 ELF** | 放行的能力必须真的产出容器，不许回退成"编译期拒" |
 | 3b | 一条函数都没有的 `-lib` 源也 rc=2 + 无产物 | 不留"没有发射路径"的冒充文件 |
 | 4 | `--target elf` 仍产出合法 ELF，`e_machine=62` | 容器轴未被污染 |
 | 5 | `--target pe` 仍产出合法 PE，`machine=0x8664` | 默认路径未被污染 |
@@ -299,8 +301,10 @@ PROBE_FTIER = ("fn main() {\n"
                "    i = i + 2\n"
                "    print(i)\n"
                "}\n")
-# `print(int)` 自己：PRINT 的非字符串形态属块 2，也必须编译期被拒（措辞不同）。
+# `print(int)`：块 2-a 起**已放行**（`RT_PINT`），判据从"编译期拒"翻成"必须产容器"。
 PROBE_PINT = "fn main() {\n    print(1)\n}\n"
+# `print(true)`：PRINT 的 bool 形态（`print_bool`）仍属块 2 后半，必须编译期被拒。
+PROBE_PBOOL = "fn main() {\n    print(true)\n}\n"
 PROBE_LIB = "pub fn a640_lib() -> int {\n    return 1\n}\n"
 # 一条函数都没有的库：`_emit_fn` 一次都不会被调用，所以拦它的不是发射器。
 # 这条钉的是"任何路径都不许留下一个冒充 arm64 的文件"。
@@ -315,12 +319,14 @@ def make_probes():
     lib_src = os.path.join(BUILD, "arch_lib.qma")
     nofn_src = os.path.join(BUILD, "arch_nofn.qma")
     pint_src = os.path.join(BUILD, "arch_pint.qma")
+    pbool_src = os.path.join(BUILD, "arch_pbool.qma")
     for path, body in ((main_src, PROBE_MAIN), (hi_src, PROBE_HI),
                        (ftier_src, PROBE_FTIER), (lib_src, PROBE_LIB),
-                       (nofn_src, PROBE_NOFN), (pint_src, PROBE_PINT)):
+                       (nofn_src, PROBE_NOFN), (pint_src, PROBE_PINT),
+                       (pbool_src, PROBE_PBOOL)):
         with open(path, "w", encoding="utf-8") as f:
             f.write(body)
-    return main_src, hi_src, ftier_src, lib_src, nofn_src, pint_src
+    return main_src, hi_src, ftier_src, lib_src, nofn_src, pint_src, pbool_src
 
 
 # ---------------------------------------------------------------------------
@@ -343,16 +349,20 @@ class Ledger:
 
 def run_checks(exe, name):
     led = Ledger()
-    main_src, hi_src, ftier_src, _lib_src, nofn_src, pint_src = make_probes()
+    main_src, hi_src, ftier_src, _lib_src, nofn_src, pint_src, pbool_src = make_probes()
     print(f"== arch 轴门禁：{name} ==")
     led.record("1  --target arm64（H 档）产出 AArch64 ELF",
                *probe_a64_product(exe, hi_src, "main"))
     led.record("2  --target aarch64 别名同判据",
                *probe_a64_product(exe, hi_src, "alias", target="aarch64"))
-    led.record("3  F 档 opcode（ADD）编译期点名拒绝、无产物",
+    led.record("3  F 档 opcode（BINI，i+2 被强度削减）编译期点名拒绝、无产物",
                *probe_tier_gate(exe, ftier_src, "ftier"))
-    led.record("3c print(int)（PRINT 非字符串形态）编译期拒绝、无产物",
-               *probe_no_product(exe, pint_src, "pint"))
+    led.record("3c print(bool)（PRINT 的 bool 形态）编译期拒绝、无产物",
+               *probe_no_product(exe, pbool_src, "pbool"))
+    # 块 2-a 的棘轮：print(int) 已经放行，就必须**真的产出** AArch64 ELF。
+    # 这一条防的是"某次改动把它悄悄退回编译期拒绝"（门禁只减不增是退化）。
+    led.record("3d print(int)（块 2-a 已放行）产出 AArch64 ELF",
+               *probe_a64_product(exe, pint_src, "pint"))
     led.record("3b 无函数可发射的源也不留冒充文件",
                *probe_no_product(exe, nofn_src, "nofn", extra=("-lib",)))
     led.record("4  --target elf 容器未受影响", *probe_elf_machine(exe, 62))
@@ -448,7 +458,7 @@ def _write_pe_head(machine):
 
 def self_test():
     led = Ledger()
-    main_src, hi_src, ftier_src, _lib, _nofn, _pint = make_probes()
+    main_src, hi_src, ftier_src, _lib, _nofn, _pint, _pbool = make_probes()
     print("== --self-test：判据必须能抓住伪造的假编译器 ==")
     # 正边界（判据 1/2）：静默产 x86 冒充必须红，合格的 AArch64 头必须绿。
     for mode, want_ok, why in [
