@@ -940,6 +940,8 @@ CASES = [
     # ELF 侧产物逐字节一致（diff_sweep 只比 stdout + rc）。
     ("t106_weblib", "tests/t106_weblib.qma"),
 
+    ("t107_staticfile", "tests/t107_staticfile.qma"),
+
 ]
 
 
