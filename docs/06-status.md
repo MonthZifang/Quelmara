@@ -10752,3 +10752,15 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | A64 七级门禁 | ✅ v5.57 | `tools/dev/run_a64_gates.sh` 扩到 **7 级**（a64_mem / a64_arch / a64_prologue / gfx / ucore_parity / a64_str2int / toml_serial），一次运行 **7 PASS / 0 FAIL / 0 SKIP**；子项 a64_mem 41 / a64_arch 21 / a64_prologue 5 / gfx 16+1 SKIP（当时口径，当前 23+1 SKIP）/ ucore_parity 10 / a64_str2int 48 / toml_serial 64；`.github/workflows/ci.yml` 增 `a64gates` job |
 | ELF / win 基准 | ✅ v5.57 | ELF `ab_compare` 与 win `win_ab_compare` 两组都 PASS：**76/76** 基准四趟产物 sha256 全同；终测最大 **+2.6%**（ELF）/ **+3.2%**（win），0 项 ≥ +5%；win 与 ELF 的 stdout 校验和 76/76 相同 |
 | 备注 | — | v5.57 **没有**再全量重跑 `gate_all`：`FINAL-GATE.md` 是 v5.56 口径；本轮集成证据 = 七级 A64 门禁 + 分项套件 + 两组基准。`qlmc_test` 的 5 条版本差 + wine `XDG_RUNTIME_DIR` 噪声已知红仍在，**不是本轮引入**（`GATE-BASELINE.md`） |
+
+## v5.57 后续合并（同日更晚，均已进 master）
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| A64 块 7（f64 标量） | ✅ | 14 个 FP 编码器 + vloc↔D 映射 + 序言 d6–d15/常量槽 + F64IMM/FBIN/FCMP/ITOF/FTOI/FNEG + 移植的 `RT_F64FMT`；`tests/a64_f64_test.py` **44 通过 / 0 失败**；qemu 与 `--target elf` 的 5 条最小夹具 stdout/stderr/rc 逐字节相同；`RT_FPARSE` 按设计仍拒（A64 的 `import std.f64` 未通） |
+| A64 块 8b（`mem_xchg`） | ✅ | `ldaxr/stlxr` 实现 `RT_MEMXCHG`；`tests/a64_xchg_test.py` **32 通过 / 0 失败 / 1 跳过**；fence 因 IR 无对应 opcode 只给结论（不加假 API） |
+| std/f64 去 19 位字面量残差 | ✅ | `_decompose` 阈值拆 `2^32 * 2^31`（位模式不变）；IR `RT_FPARSE` 调用点 0；`tests/f64_elf_test.py` **12 通过 / 1 跳过**；ELF/PE 与 stage-0 golden 18/18 行相同 |
+| std 两条长期门禁红 | ✅ | `check_std_elf_lib` 78 = **65 必过 + 13 已声明**（floor 62→65，CI `--max-gap` 12→13）；`check_std_import` **78/78** |
+| S2 残差 M01 | ✅ | 容器来源的 f64 归约初值解析期同文拒绝；`check_bad` **107 通过 / 0 失败**（41 条两侧同文） |
+| win 真窗口外框 | ✅ | `WS_OVERLAPPEDWINDOW` + `AdjustWindowRectEx` + `WM_GETMINMAXINFO`（wine 最小跟踪尺寸是"请求 64x48 得到 111x14"的根因）；`tests/gfx_test.py` **25 通过 / 0 失败 / 1 跳过**（新增 `[2f]/[2g]`） |
+| 门禁脚本 | ✅ | `run_a64_gates.sh` 扩到 **8 级**（+ a64_f64）；项目记忆全量挖掘产出 `MEMORY-BACKLOG.md`（16 已解决 / 44 仍缺 / 10 无法判定 + top-15） |

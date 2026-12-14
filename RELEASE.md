@@ -22,6 +22,10 @@
 | **A64 · 块 4**（栈形参 / 窄化 / 清零） | v5.56 | ✅ 三端 gfx 可编；A64 既有套件全绿 | `A64-BLOCK4-REPORT.md` |
 | **A64 · 块 5**（`RT_STR2INT`） | **v5.57** | ✅ `str_to_int` / `str.to_int()` 在 arm64 上可编可跑；与 `--target elf` 的 stdout + stderr + rc 逐字节相同 | `A64-BLOCK5-REPORT.md` |
 | **A64 · 块 8a**（原子加 / CAS） | **v5.57**（合入 master `71f1e93`） | ✅ `atomic_add` / `atomic_cas` 可编可跑，返回旧值口径与 x86 相同；**A64 仍无线程，只能单线程使用** | `A64-BLOCK8A-REPORT.md` |
+| **A64 · 块 7**（f64 标量） | **v5.57** | ✅ 14 个 FP 编码器 + 6 个 opcode + 移植 `F64FMT`；`a64_f64_test` 44 通过 / 0 失败；`RT_FPARSE` 按设计仍拒 | `A64-F64-IMPL-REPORT.md` |
+| **A64 · 块 8b**（`mem_xchg`） | **v5.57** | ✅ `a64_xchg_test` 32 通过 / 0 失败 / 1 跳过；fence 无 IR 支撑只给结论 | `A64-BLOCK8B-REPORT.md` |
+| **std 门禁红清零** | **v5.57** | ✅ `check_std_elf_lib` 65/13、`check_std_import` 78/78；std/f64 去 19 位残差 | `STD-RED-REPORT.md`、`STD-F64-ELF-REPORT.md` |
+| **win 真窗口外框** | **v5.57** | ✅ overlapped + `AdjustWindowRectEx` + `WM_GETMINMAXINFO`；`gfx_test` 25 通过 / 1 跳过 | `GFX-WINBORDER-REPORT.md` |
 | **三端图形 · win** | **v5.57**：真窗口 + 窗口标题 + 关闭消息循环 | ✅ 有 X 会话时 `hwnd≠0`；`SetWindowTextW` 后 `GetWindowTextW` 逐字节读回；`PostMessageW(WM_CLOSE)` → `gfx_pump` 返回 1 且粘滞；`gfx_close` 幂等 | `GFX-WIN-REPORT.md`、`GFX-WINTITLE-REPORT.md` |
 | **三端图形 · elf / arm64** | **v5.57**：大窗口 present 分块 + `WM_NAME` + `WM_DELETE` | ✅ 320x240（76800 像素）present 按行分 2 块且整窗校验和相等；标题从 X server `GetProperty` 读回逐字节相同；关闭协商后 `gfx_pump` 返回 1 | `GFX-PRESENT-REPORT.md`、`GFX-TITLE-REPORT.md`、`GFX-WMDELETE-REPORT.md` |
 | **ELF 运行时 f64** | **v5.57**：手写 `__fparse`（`bootstrap/qlmc/fparse_elf.S`） | ✅ `elf_diff` 的**最后一条已知红清零**；`s22_f64print` 在 stage-0 native / qlmc PE / qlmc ELF 三链路 stdout 逐字节相同 | `ELF-STRTOD-REPORT.md` |
