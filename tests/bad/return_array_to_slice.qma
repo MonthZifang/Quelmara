@@ -1,0 +1,13 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// v5.35 登记的反向分叉：`return a`（定长数组 → `[]T` 返回值）是**逃逸语义**：视图会指向
+// 本帧的数组存储，函数返回后即悬垂。stage-0 一直拒绝；qlmc 以前接受并按
+// 聚合值把 a[0]/a[1] 当 {ptr, len} 拷给调用方（len 静默错、下标页错误）。
+// 两侧现在同文拒绝。
+fn make() -> []int {
+    let a = [1, 2, 3]
+    return a
+}
+fn main() {
+    let s = make()
+    print(len(s))
+}

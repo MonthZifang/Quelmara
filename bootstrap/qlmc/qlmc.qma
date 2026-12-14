@@ -12532,6 +12532,23 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
                 fc.vty.set(v, vty)
             }
         }
+        // **返回 `[]T` 时拒绝定长数组**（v5.35 登记的反向分叉；与 stage-0 同口径、同文）。
+        //
+        // `[]T` 是两字聚合 {ptr, len}，而数组的"区域"是元素数据。以前这里
+        // 按聚合值 `RETAGG` 把 a[0]/a[1] 直接当 {ptr, len} 拷给调用方：
+        // 编译通过、len 静默变成 a[1]、下标把元素值当地址解引用。最小复现
+        // `let a = [1,2,3]; return a` 实测 len 打印 2、`s[0]` 页错误 0x1。
+        //
+        // **不能照调用点补 `_lower_arr_view`**：调用点的视图指向调用方存储，
+        // 调用期间一定存活；返回的视图指向本帧数组，RET 之后立即悬垂。
+        // stage-0 的语义就是拒绝（类型检查放行数组，随后降级阶段报本条
+        // 消息，`qlm_native.py` 的 `fn_ret_slice` 分支；它的所有权检查对
+        // `return slice_of(局部数组)` 另有"返回的视图指向本帧栈存储 →
+        // 悬垂"诊断）。消息与 stage-0 **逐字一致**且不带行号（它那条也没有）。
+        if vty >= TY_ARRAY && _annot_kind(fc.fns.get(fc.cells.get(C_CFI)).ret_t) == AK_SLICE {
+            eprint("error: 函数返回类型是切片，return 的表达式类型不匹配")
+            _die(2)
+        }
         _emit_defers(fc, 0, ep)
         if v > 0 && _ty_is_agg(vty) {
             _ir_emit(fc, OP_RETAGG, 0, v, 0, _ty_size(fc, vty))
