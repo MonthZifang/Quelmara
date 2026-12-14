@@ -19,7 +19,7 @@
 | 同值内联版（对照） | 修前/修后都 **934**，与局部版、stage-0 逐字节相同 |
 | 嵌套循环变体（阈值只在内层条件读） | 修前 **-1** → 修后 **312**（= stage-0） |
 | IR 证据 | 修前 `FBIN dst=6(r63)`（阈值）与 `FBIN dst=10(r63)`（循环体除法）**同址 XMM0**；修后 `r63` vs `r64`（XMM0/XMM1） |
-| `tests/f64_elf_test.py`（std/f64 三端 + IR 门禁） | **PASS=12 FAIL=0 SKIP=1**（arm64 块 7 已落地，见下） |
+| `tests/f64_elf_test.py`（std/f64 三端 + IR 门禁） | **通过 12 项 失败 0 项 SKIP 1 项**（arm64 块 7 已落地，见下） |
 | `tests/qlmc_test.py` | **提交时进度 0 FAIL / 304 PASS**（新增段 9/9；CASES 70/262，后台续跑，见 §5.4） |
 | x86 A/B（旧/新编译器，全 CASES × ELF/PE） | 见 §5.5 |
 | `check_bad` | **107/107 PASS**（41 条两侧同文，0 条单侧分叉） |
@@ -168,7 +168,7 @@ vreg 10 在循环体里每轮写 XMM0，而第 7 条指令每轮都还要读 vre
 
 ```
 $ python3 tests/f64_elf_test.py --qlmc build/qlmc.exe
-== 汇总：PASS=12 FAIL=0 SKIP=1 ==
+== 汇总：通过 12 项 失败 0 项 SKIP 1 项 ==
 ```
 
 - ELF/PE stdout 逐字节相同（201 B，等于 stage-0 golden）；
@@ -194,7 +194,7 @@ $ python3 tests/f64_elf_test.py --qlmc build/qlmc.exe
 按 Lead 的收敛指令，这条**长套件没跑满就提交**（如实记录进度与跑法）：
 
 ```
-提交时进度：PASS=304  FAIL=0
+提交时进度：通过 304 项  失败 0 项
   已过全部前置段：错误路径 / static_word / map.new / parfor 多归约 / 不可变绑定 /
   类型注解 / 内建 arity / 目标平台门禁 / 运行时诊断 / ELF UDP+TCP / reactor /
   **f64 局部跨循环（新增段）9/9 PASS**
