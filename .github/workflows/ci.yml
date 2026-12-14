@@ -43,6 +43,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             binutils-aarch64-linux-gnu || true
           if command -v aarch64-linux-gnu-as >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-ld >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1 &&
              command -v aarch64-linux-gnu-objdump >/dev/null 2>&1; then
             echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
             aarch64-linux-gnu-as --version | head -1
@@ -215,7 +217,8 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             binutils-aarch64-linux-gnu || true
           if command -v aarch64-linux-gnu-objdump >/dev/null 2>&1 &&
-             command -v aarch64-linux-gnu-as >/dev/null 2>&1; then
+             command -v aarch64-linux-gnu-as >/dev/null 2>&1 &&
+             command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1; then
             echo "A64_BINUTILS=1" >> "$GITHUB_ENV"
             aarch64-linux-gnu-objdump --version | head -1
             aarch64-linux-gnu-as --version | head -1
