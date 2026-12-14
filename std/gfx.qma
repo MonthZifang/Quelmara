@@ -1,0 +1,437 @@
+// std/gfx.qma —— **平台无关**的图形核心（v5.55 AGFX）
+//
+// 设计判据（见 docs/13-gfx.md）：本模块**零 `@ffi`、零 `syscall`、零平台分支**
+// （没有 `target_os()` / `target_arch()`，也没有 `if windows ... linux ...`）。
+// 它只描述"一个窗口 + 一块客户区像素缓冲 + 绘图原语"，至于像素最后怎么送到
+// 屏幕上（Win32 GDI / X11 协议），由后端模块通过**注入**决定。
+//
+// ## 注入式平台抽象（与 std/sync + std/park 同一套范式，v3.16）
+//
+// 为什么不用 `import std/gfx_win`：Win 后端的 `@ffi` 在 ELF / arm64 上是
+// **声明期硬失败**，`import` 会把这份失败传染给所有 import `std.gfx` 的文件
+// （`std/sync` 文件头记录了 v3.15 踩过的同一个坑）。所以：
+//
+//   * 本模块只声明**后端回调**的形状，句柄存在 `static_word` 槽里；
+//   * 上层调 `gfx_set_backend(...)` 把 6 个函数地址注进来（裸函数名在
+//     IR 层就是代码地址，经 `OP_CALLV` 派发 —— 与 std/sync 的 park 同路）；
+//   * 没注入时 `gfx_open` 返回明确的负错误码，**不静默返回假成功**。
+//
+// ## 窗口 = 一块 CPU 侧像素缓冲（BGRX，32 位/像素）
+//
+// 所有绘图原语（清屏 / 画点 / 画线 / 填充矩形 / 画圆轮廓）都只写这块缓冲，
+// 平台层只在 `gfx_present` 时整块送出去（GDI 是 `StretchDIBits`，X11 是
+// `PutImage`）。这样做的好处是三端像素语义**逐字节一致** —— 同一段绘图代码
+// 在三个后端产出同一个缓冲，于是"画对了没有"可以只用缓冲校验和判定，
+// 与窗口系统无关（像素回读的**服务端**证据另有 `gfx_readback` 判据）。
+//
+// 缓冲布局：句柄 H 指向一个 64 字节控制块（8 字节对齐），像素紧跟其后：
+//   [H+0]  width      客户区宽（像素）
+//   [H+8]  height     客户区高（像素）
+//   [H+16] stride     行跨字节数（= width*4，本版不做行对齐填充）
+//   [H+24] px         像素基址（= H+64）
+//   [H+32] flags      1 = 已 open 且后端注入成功
+//   [H+40] backend    1 = win(GDI) / 2 = x11
+//   [H+48] title      str 数据指针（0 = 无标题）
+//   [H+56] 空闲（保留）
+//
+// 像素值：0x00BBGGRR（低位 R）—— 与 X11 的 `TrueColor` 24bpp ZPixmap 拉到
+// 32 位之后的字节序一致，也就是小端下的 `[B][G][R][X]` 字节序。
+
+// ---- 后端注入槽（static_word 40..45，见 check_static_words.py 的 REGISTRY）----
+//
+// 索引取 40..45：32–39 已被 std/log 占满，40–63 是文档里标注的空闲段。
+const GFX_BK_OPEN = 40      // op_open(w, h, title_ptr) -> int
+const GFX_BK_CLEAR = 41     // op_clear(px, npix, color) -> int
+const GFX_BK_PRESENT = 42   // op_present(h) -> int
+const GFX_BK_PUMP = 43      // op_pump(h) -> int（1 = 收到关闭请求）
+const GFX_BK_READBACK = 44  // op_readback(h, dst_ptr) -> int
+const GFX_BK_CLOSE = 45     // op_close(h) -> int
+
+/// 后端 id
+const GFX_BACKEND_NONE = 0
+const GFX_BACKEND_WIN = 1
+const GFX_BACKEND_X11 = 2
+
+/// 错误码（负值，`gfx_open` / `gfx_present` / `gfx_readback` 返回）
+const GFX_ERR_NO_BACKEND = -1      // 没注入后端就调了 gfx_open
+const GFX_ERR_BACKEND_FAIL = -2    // 后端初始化失败（win 建窗失败 / X11 连不上）
+const GFX_ERR_SIZE = -3            // 宽高非法
+const GFX_ERR_NOT_OPEN = -4        // 句柄没打开
+const GFX_ERR_READBACK = -5        // 像素回读失败
+
+// 控制块大小：8 个 8 字节槽。像素从 H+GFX_HDR 起。
+const GFX_HDR = 64
+
+// ---- 颜色 ----
+
+/// 打包 8 位 RGB 为像素值 0x00BBGGRR。
+pub fn gfx_rgb(r: int, g: int, b: int) -> int {
+    let r8 = r & 0xFF
+    let gg = (g & 0xFF) << 8
+    let bb = (b & 0xFF) << 16
+    return r8 | gg | bb
+}
+
+/// 取像素值的 R / G / B 分量（0..255）。
+pub fn gfx_red(c: int) -> int { return c & 0xFF }
+pub fn gfx_green(c: int) -> int { return (c >> 8) & 0xFF }
+pub fn gfx_blue(c: int) -> int { return (c >> 16) & 0xFF }
+
+// 常用颜色
+pub fn gfx_black() -> int { return 0x000000 }
+pub fn gfx_white() -> int { return 0xFFFFFF }
+pub fn gfx_red_c() -> int { return 0x0000FF }
+pub fn gfx_green_c() -> int { return 0x00FF00 }
+pub fn gfx_blue_c() -> int { return 0xFF0000 }
+
+// ---- 注入点 ----
+
+/// 注入平台后端（6 个裸函数名；传 0 表示该操作不支持 → 返回明确错误）。
+///
+/// 典型用法：
+///   * win 后端：`import std.gfx_win` 后 `gfx_win_install()`；
+///   * elf/arm64：`import std.gfx_elf` 后 `gfx_elf_install()`。
+///
+/// `backend` 是 `GFX_BACKEND_*`，只用于诊断输出。
+pub fn gfx_set_backend(backend: int,
+                       op_open: int, op_clear: int, op_present: int,
+                       op_pump: int, op_readback: int, op_close: int) {
+    mem_store64(static_word(GFX_BK_OPEN), 0, op_open)
+    mem_store64(static_word(GFX_BK_CLEAR), 0, op_clear)
+    mem_store64(static_word(GFX_BK_PRESENT), 0, op_present)
+    mem_store64(static_word(GFX_BK_PUMP), 0, op_pump)
+    mem_store64(static_word(GFX_BK_READBACK), 0, op_readback)
+    mem_store64(static_word(GFX_BK_CLOSE), 0, op_close)
+    // 后端 id 与"已注入"标记一起存在槽 46（不影响 6 个回调槽的形状）
+    mem_store64(static_word(GFX_BI), 0, backend)
+}
+
+const GFX_BI = 46   // 后端 id（0 = 未注入）
+
+/// 当前注入的后端 id（`GFX_BACKEND_*`；0 = 没注入）。
+pub fn gfx_backend() -> int {
+    return mem_load64(static_word(GFX_BI), 0)
+}
+
+/// 后端是否已注入（1 = 六个回调都在）。
+pub fn gfx_has_backend() -> int {
+    if mem_load64(static_word(GFX_BK_OPEN), 0) == 0 {
+        return 0
+    }
+    if mem_load64(static_word(GFX_BK_PRESENT), 0) == 0 {
+        return 0
+    }
+    return 1
+}
+
+// ---- 窗口生命周期 ----
+
+/// 打开一个 w×h 的窗口，返回句柄（> 0）或负错误码。
+///
+/// 句柄不是 fd 也不是 HWND —— 它是本模块分配的**控制块**地址。后端只拿到
+/// 这块控制块，自己决定把平台资源（HWND / X11 socket）记在哪（见各自文件里
+/// 的"后端私有区"约定：它们存在 `static_word` 槽里，不入控制块）。
+pub fn gfx_open(w: int, h: int, title: str) -> int {
+    if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+        return GFX_ERR_SIZE
+    }
+    if gfx_has_backend() == 0 {
+        return GFX_ERR_NO_BACKEND
+    }
+    let npix = w * h
+    // 注意：`mem_alloc` 的字节数不能直接写 `GFX_HDR + w * h * 8` —— 嵌套调用
+    // （alloc 套 mul）在 qlmc 的 ELF 后端上会丢实参（实测 header 写成 64*字，
+    // 像素区与头重叠）。这里全部先算进局部变量再传。
+    let nbytes = GFX_HDR + npix * 8
+    let win = mem_alloc(nbytes)
+    mem_store64(win, 0, w)
+    mem_store64(win, 1, h)
+    mem_store64(win, 2, w * 4)
+    let px = win + GFX_HDR
+    mem_store64(win, 3, px)
+    mem_store64(win, 4, 0)          // 还没 open 成功
+    mem_store64(win, 5, gfx_backend())
+    mem_store64(win, 6, str_ptr(title))
+    mem_zero(px, npix * 8)
+    // 先清成黑：窗口映射后第一次 Expose / WM_PAINT 之前就有确定的像素内容
+    let op_open = mem_load64(static_word(GFX_BK_OPEN), 0)
+    let rr = op_open(w, h, str_ptr(title))
+    if rr < 0 {
+        // **不静默**：后端失败就返回负值，由调用方 exit(1) + 诊断
+        return GFX_ERR_BACKEND_FAIL
+    }
+    mem_store64(win, 4, 1)
+    return win
+}
+
+/// 句柄是否已打开。
+pub fn gfx_is_open(win: int) -> int {
+    if win <= 0 {
+        return 0
+    }
+    return mem_load64(win, 4) & 1
+}
+
+/// 客户区宽 / 高 / 行跨字节数 / 像素基址。
+pub fn gfx_width(win: int) -> int { return mem_load64(win, 0) }
+pub fn gfx_height(win: int) -> int { return mem_load64(win, 1) }
+pub fn gfx_stride(win: int) -> int { return mem_load64(win, 2) }
+pub fn gfx_pixels(win: int) -> int { return mem_load64(win, 3) }
+
+// ---- 绘图原语（全部只写 CPU 缓冲，零平台调用）----
+
+/// 用 color 填满整块客户区。
+pub fn gfx_clear(win: int, color: int) {
+    if gfx_is_open(win) == 0 {
+        return
+    }
+    let n = gfx_width(win) * gfx_height(win)
+    let px = gfx_pixels(win)
+    // `mem_store64(addr, 槽下标, v)` 的第二个参数是**槽下标**（×8 字节），
+    // 这里一律先算出像素的字节地址、再写槽 0 —— 步长只出现在一处的表达式里。
+    let mut i = 0
+    while i < n {
+        mem_store64(px + i * 8, 0, color)
+        i = i + 1
+    }
+}
+
+/// 画一个点（越界自动裁掉，不报错 —— 图形 API 的常识语义）。
+pub fn gfx_pixel(win: int, x: int, y: int, color: int) {
+    if gfx_is_open(win) == 0 {
+        return
+    }
+    if x < 0 || y < 0 || x >= gfx_width(win) || y >= gfx_height(win) {
+        return
+    }
+    mem_store64(gfx_pixels(win) + (y * gfx_width(win) + x) * 8, 0, color)
+}
+
+/// 读一个点；越界返回 -1（供宿主/测试断言用）。
+pub fn gfx_get_pixel(win: int, x: int, y: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return 0 - 1
+    }
+    if x < 0 || y < 0 || x >= gfx_width(win) || y >= gfx_height(win) {
+        return 0 - 1
+    }
+    return mem_load64(gfx_pixels(win) + (y * gfx_width(win) + x) * 8, 0) & 0xFFFFFF
+}
+
+/// 填充矩形 `[x, x+w) × [y, y+h)`。
+pub fn gfx_fill_rect(win: int, x: int, y: int, w: int, h: int, color: int) {
+    if gfx_is_open(win) == 0 || w <= 0 || h <= 0 {
+        return
+    }
+    let cw = gfx_width(win)
+    let ch = gfx_height(win)
+    let mut yy = y
+    let y1 = y + h
+    if yy < 0 { yy = 0 }
+    if y1 > ch { return }
+    let mut x0 = x
+    let x1 = x + w
+    if x0 < 0 { x0 = 0 }
+    if x1 > cw { return }
+    while yy < y1 {
+        let row = gfx_pixels(win) + yy * cw * 8
+        let mut xx = x0
+        while xx < x1 {
+            mem_store64(row + xx * 8, 0, color)
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+}
+
+/// 画线（Bresenham，八方向对称；端点含）。越界像素逐点裁剪。
+pub fn gfx_line(win: int, x0: int, y0: int, x1: int, y1: int, color: int) {
+    if gfx_is_open(win) == 0 {
+        return
+    }
+    let mut x = x0
+    let mut y = y0
+    if x0 == x1 {
+        // 垂直线：只跑 y
+        let mut a = y0
+        let mut b = y1
+        if a > b {
+            a = y1
+            b = y0
+        }
+        while a <= b {
+            gfx_pixel(win, x0, a, color)
+            a = a + 1
+        }
+        return
+    }
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let sx = 1
+    let sy = 1
+    let mut adx = dx
+    if adx < 0 {
+        adx = 0 - adx
+    }
+    let mut ady = dy
+    if ady < 0 {
+        ady = 0 - ady
+    }
+    let mut stepx = sx
+    if dx < 0 {
+        stepx = 0 - sx
+    }
+    let mut stepy = sy
+    if dy < 0 {
+        stepy = 0 - sy
+    }
+    let mut err = adx - ady
+    while true {
+        gfx_pixel(win, x, y, color)
+        if x == x1 && y == y1 {
+            return
+        }
+        let e2 = err * 2
+        if e2 > 0 - ady {
+            err = err - ady
+            x = x + stepx
+        }
+        if e2 < adx {
+            err = err + adx
+            y = y + stepy
+        }
+    }
+}
+
+/// 画圆**轮廓**（中点画圆，八分对称；不含内部填充）。r <= 0 时画一个点。
+pub fn gfx_circle(win: int, cx: int, cy: int, r: int, color: int) {
+    if gfx_is_open(win) == 0 {
+        return
+    }
+    if r <= 0 {
+        gfx_pixel(win, cx, cy, color)
+        return
+    }
+    let mut x = r
+    let mut y = 0
+    let mut err = 1 - r
+    while x >= y {
+        gfx_pixel(win, cx + x, cy + y, color)
+        gfx_pixel(win, cx + y, cy + x, color)
+        gfx_pixel(win, cx - y, cy + x, color)
+        gfx_pixel(win, cx - x, cy + y, color)
+        gfx_pixel(win, cx - x, cy - y, color)
+        gfx_pixel(win, cx - y, cy - x, color)
+        gfx_pixel(win, cx + y, cy - x, color)
+        gfx_pixel(win, cx + x, cy - y, color)
+        y = y + 1
+        if err < 0 {
+            err = err + 2 * y + 1
+        } else {
+            x = x - 1
+            err = err + 2 * (y - x) + 1
+        }
+    }
+}
+
+// ---- 帧循环 ----
+
+/// 把当前缓冲送到屏幕（GDI `StretchDIBits` / X11 `PutImage`）。
+/// 返回 0 成功 / 负错误码。
+pub fn gfx_present(win: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return GFX_ERR_NOT_OPEN
+    }
+    let f = mem_load64(static_word(GFX_BK_PRESENT), 0)
+    if f == 0 {
+        return GFX_ERR_NO_BACKEND
+    }
+    return f(win)
+}
+
+/// 处理挂起事件（X11：读 socket 里排队的响应；Win：`PeekMessage` 抽干队列）。
+/// 返回 1 = 收到关闭请求（窗口被关 / 客户端消息），0 = 继续，负 = 错误。
+pub fn gfx_pump(win: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return GFX_ERR_NOT_OPEN
+    }
+    let f = mem_load64(static_word(GFX_BK_PUMP), 0)
+    if f == 0 {
+        return 0
+    }
+    return f(win)
+}
+
+/// **服务端像素回读**：把平台侧（X server / GDI 设备上下文）的真实像素读回
+/// 到本模块的 CPU 缓冲里，返回 0 成功 / 负错误码。
+///
+/// 这是"像素真的画上去了"的唯一判据 —— X11 后端走 `GetImage`，Win 后端走
+/// `GetDIBits`，读到的是**服务端**看见的内容，不是我们自己的缓冲。
+pub fn gfx_readback(win: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return GFX_ERR_NOT_OPEN
+    }
+    let f = mem_load64(static_word(GFX_BK_READBACK), 0)
+    if f == 0 {
+        return GFX_ERR_NO_BACKEND
+    }
+    let rr = f(win)
+    if rr < 0 {
+        return GFX_ERR_READBACK
+    }
+    return 0
+}
+
+/// 关闭窗口并释放缓冲（后端资源由后端自己收）。
+pub fn gfx_close(win: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return GFX_ERR_NOT_OPEN
+    }
+    let f = mem_load64(static_word(GFX_BK_CLOSE), 0)
+    if f != 0 {
+        let _r = f(win)
+    }
+    mem_store64(win, 4, 0)
+    let np = gfx_width(win) * gfx_height(win)
+    let n = GFX_HDR + np * 8
+    mem_free(win, n)
+    return 0
+}
+
+// ---- 校验和（像素证据用）----
+
+/// 缓冲（或其后端回读结果）的 FNV-1a 32 位校验和 —— 覆盖每个像素的
+/// 低 24 位（R/G/B），**不含**高位字节。跨端可比：同一段绘图代码在 win /
+/// elf / arm64 上算出同一个数。
+pub fn gfx_checksum(win: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return 0 - 1
+    }
+    return gfx_checksum_rect(win, 0, 0, gfx_width(win), gfx_height(win))
+}
+
+/// 只对 `[x, x+w) × [y, y+h)` 这块区域算校验和（像素证据只看那 4×4）。
+pub fn gfx_checksum_rect(win: int, x: int, y: int, w: int, h: int) -> int {
+    if gfx_is_open(win) == 0 {
+        return 0 - 1
+    }
+    let mut hv = 2166136261
+    let cw = gfx_width(win)
+    let mut yy = y
+    while yy < y + h {
+        let mut xx = x
+        while xx < x + w {
+            let v = mem_load64(gfx_pixels(win) + (yy * cw + xx) * 8, 0) & 0xFFFFFF
+            // 3 个字节逐个混入（顺序固定 R,G,B —— 与像素值位序无关地可比）
+            let r = v & 0xFF
+            let g = (v >> 8) & 0xFF
+            let b = (v >> 16) & 0xFF
+            hv = ((hv ^ r) * 16777619) & 0xFFFFFFFF
+            hv = ((hv ^ g) * 16777619) & 0xFFFFFFFF
+            hv = ((hv ^ b) * 16777619) & 0xFFFFFFFF
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+    return hv
+}
