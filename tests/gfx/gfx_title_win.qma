@@ -1,4 +1,4 @@
-// tests/gfx/gfx_title_win.qma —— win 端窗口标题 + 关闭消息循环判据夹具（v5.58）
+// tests/gfx/gfx_title_win.qma —— win 端窗口标题 + 关闭消息循环判据夹具（v5.57）
 //
 // 判据链路（每一步的读回都来自 **user32**，不是夹具自己说自己对）：
 //

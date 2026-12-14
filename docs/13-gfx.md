@@ -87,7 +87,7 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 `gfx_win_readback_dib(win)`（`GetDIBits` 行数）、`gfx_win_get_pixel(x,y)`、
 `gfx_win_screen_w/h()`、`gfx_win_hwnd()`（真窗口句柄；0 = 回退屏幕 DC）。
 
-v5.58 新增（标题 + 关闭语义的读回口）：`gfx_win_title_hex()`（`GetWindowTextW`
+v5.57 新增（标题 + 关闭语义的读回口）：`gfx_win_title_hex()`（`GetWindowTextW`
 读回后按 UTF-16LE 字节打十六进制）、`gfx_win_title_len()`、
 `gfx_win_title_set_rc()`（`SetWindowTextW` 的返回值）、`gfx_win_is_window()`
 （`IsWindow`）、`gfx_win_destroy_count()`（`WM_DESTROY` 累计次数 = 真正
@@ -106,7 +106,7 @@ v5.58 新增（标题 + 关闭语义的读回口）：`gfx_win_title_hex()`（`G
 左上角 (8,8) 客户区），`gfx_win_hwnd()` 返回 0。两条路径的像素语义相同。
 实测矩阵与原始错误码见 §4。
 
-**标题与关闭语义（v5.58）**：真窗口建出来后调 `SetWindowTextW(hwnd, title16)`；
+**标题与关闭语义（v5.57）**：真窗口建出来后调 `SetWindowTextW(hwnd, title16)`；
 `title` 来自 `gfx_open(w,h,title)` 的 `str`，`_utf16_at` 做**完整 UTF-8 →
 UTF-16 解码**（BMP 外按代理对拆、非法字节写 U+FFFD），所以中文/`é` 都逐码元
 对得上。`gfx_pump` 是标准非阻塞消息循环：`PeekMessageW(PM_REMOVE)` →
@@ -286,7 +286,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    DC 路径（`gfx_win_hwnd()=0`）。有 X 时真窗口是 `WS_POPUP`（无边框）：
    本环境无 WM，`WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 实测请求
    64×48 得到客户区 111×14），所以标题栏/边框**没做**；真桌面上要标题栏
-   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。**v5.58 起
+   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。**v5.57 起
    `gfx_pump` 有最小消息循环**（`WM_CLOSE` → 返回 1，粘滞；`gfx_close` 幂等），
    但本环境**没有窗口管理器**，也就没有"用户点右上角关闭"的真实输入 —— 关闭
    判据用 `PostMessageW(hwnd, WM_CLOSE)` 注入（与 WM 发给窗口的是同一条消息，
@@ -313,7 +313,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    `_NET_WM_NAME`（UTF8_STRING）；本环境没有窗口管理器，所以"标题栏真的显示
    出来"**没有视觉证据**，判据止于 X server 的属性值。标题长度 > 65500 字节
    时显式返回 `X11_ERR_TOO_BIG(-4)`（不写穿 I/O 缓冲），没有做超长标题的
-   截断/分段（未实测该负向）。**win 后端的 `title` v5.58 起生效**（真窗口路径
+   截断/分段（未实测该负向）。**win 后端的 `title` v5.57 起生效**（真窗口路径
    `SetWindowTextW`，`GetWindowTextW` 读回逐字节相同，判据 [2d]/[2e]）；边界是
    窗口无 `WS_CAPTION`（`WS_POPUP`），所以"标题栏真的显示出来"仍无视觉证据，
    判据止于窗口文本；超长标题（UTF-16 > 32k 码元）未测。
@@ -382,7 +382,7 @@ DISPLAY=:99 /tmp/gfx_close & python3 tests/gfx/x11_close.py --display :99
 x86_64-w64-mingw32-gcc -O1 -o /tmp/win_probe.exe tests/gfx/win_probe.c -lgdi32 -luser32
 env -u DISPLAY wine /tmp/win_probe.exe             # 期望 hwnd=0 err=1400
 Xvfb :90 -screen 0 320x200x24 & DISPLAY=:90 wine /tmp/win_probe.exe  # 期望 hwnd≠0
-# win 标题 + 关闭消息循环对照探针（v5.58；[2e] 就是它）
+# win 标题 + 关闭消息循环对照探针（v5.57；[2e] 就是它）
 x86_64-w64-mingw32-gcc -O1 -o /tmp/win_title_probe.exe \
     tests/gfx/win_title_probe.c -lgdi32 -luser32
 DISPLAY=:90 wine /tmp/win_title_probe.exe   # 期望 title1/title2 match=1、
@@ -395,7 +395,7 @@ DISPLAY=:90 wine /tmp/title_win.exe         # 期望 title_hex == title 的 UTF-
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
 win 端（v5.57 起）：`[2]` 判回退屏幕 DC 路径，`[2c]` 判 Xvfb + 独立轻量
-前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）；v5.58 追加 `[2d]`（标题
+前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）；v5.57 追加 `[2d]`（标题
 逐字节读回 + `WM_CLOSE` → pump=1 + close 幂等，用 `gfx_win_destroy_count()`
 取证）与 `[2e]`（同一环境的 mingw C 探针校准；缺 mingw 时 SKIP）。**注意**：wine 的图形
 驱动绑定在 wineserver 会话上；手工复跑真窗口时若机器上已有"无显示会话"，

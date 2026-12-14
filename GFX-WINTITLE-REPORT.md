@@ -1,4 +1,4 @@
-# GFX-WINTITLE-REPORT —— win 端窗口标题 + 关闭消息循环（v5.58，task-17）
+# GFX-WINTITLE-REPORT —— win 端窗口标题 + 关闭消息循环（v5.57，task-17）
 
 > 工作树 `/root/Quelmara/wt-wintitle`（分支 `wintitle`，基于 master `4fb49d7`）。
 > 日期 2026-12-14。环境：wine-10.0（Ubuntu 重打包）、Xvfb `:90`/`:91`/`:92`

@@ -55,8 +55,9 @@ v5.56 之后继续按"三条轨道（统一核心 / A64 三端 / 三端图形）
   qemu arm64 均与传入 title 逐字节相同（`wm_name_hex=67667820776d6e616d65203536`），
   空标题跳过；判据 `[8]`。注意 ChangeProperty 头 24 字节、`data_len` 在 +20
   （漏了会 `BadLength(16)`）。
-- `tests/gfx_test.py` 从 16 条扩到 **20 通过 / 0 失败 / 1 跳过**（SKIP = win
-  无显示不可复现）。
+- `tests/gfx_test.py` 从 16 条扩到 **23 通过 / 0 失败 / 1 跳过**（SKIP = win
+  无显示不可复现）：新增 [2d]/[2e]（win 标题 + 关闭消息循环）、[8]/[8b]
+  （elf/arm64 WM_NAME 与 WM_DELETE_WINDOW）。
 
 ## 五、ELF 运行时 f64 解析 —— `elf_diff` 最后一条已知红清零
 
@@ -94,7 +95,21 @@ v5.56 之后继续按"三条轨道（统一核心 / A64 三端 / 三端图形）
   16 条已解决（逐条给提交/报告/测试证据）、44 条仍缺、10 条无法判定 +
   top-15 决策清单。
 
-## 八、诚实边界
+## 八、A64 块 8 最小面 —— 原子加 / 原子 CAS
+
+- `_a64_gen_aadd_a64` / `_a64_gen_acas_a64`：`ldaxr/stlxr` 循环（按需发射 + 用户
+  函数之后），语义按 x86 同口径：`atomic_add` 返回**旧值**、`atomic_cas` 返回
+  旧值（cmpxchg rax 口径，不是 1/0 成功位）；扩 `_a64_rt_supported` /
+  CALLRT 白名单 / `_a64_check_rt_refs`。
+- 判据：`tests/a64_atomic_test.py` **29 通过 / 0 失败**（合法/失败两阶段
+  stdout+stderr+rc 三通道逐字节相同）；A64 既有套件（mem 41、str2int 48、
+  arch 11、fn_prologue 5、container 7、hello 12、iface 7、fib 28、frame_slot 12）
+  全绿；x86 A/B 28/28 same；冷编不动点与注释扰动通过。
+- 边界：A64 spawn 未接，原子只保证单线程语义；qemu-user 单线程下 stlxr 恒成功，
+  LL/SC 重试分支只有反汇编证据（`cbnz` 回边），无竞争动态证据；
+  `mem_xchg(26)`/fence/acquire-release 属块 8 后续。
+
+## 九、诚实边界
 
 - A64：f64（块 7）只有施工图（`A64-F64-DESIGN.md`），未实现；线程/原子（块 8）、
   SIMD（块 9）、网络/交叉自举（块 10）仍为编译期点名拒绝。

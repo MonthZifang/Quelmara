@@ -77,7 +77,7 @@ PASS：无过期断言、索引完整、版本目录完整、数字单一来源�
 4. **v5.57 没有全量重跑 `gate_all`**：`FINAL-GATE.md` 是 v5.56 口径；
    RELEASE 与 06-status 都按"分项证据"写，没有把 v5.56 的全量结果挪到 v5.57。
 5. **版本标签不一致（未改，属其它文档范围）**：`docs/13-gfx.md` 与
-   `GFX-WINTITLE-REPORT.md` 把 win 标题/关闭写作"v5.58"，而 `VERSION` 仍是
+   `GFX-WINTITLE-REPORT.md` 把 win 标题/关闭写作"v5.57"，而 `VERSION` 仍是
    `5.57.0`、v5.57 CHANGELOG §四/诚实边界把该工作列为 v5.57。本任务只改
    RELEASE/06-status/09，未动这两份；建议下一轮由文档 owner 统一。
 6. **`A64-BLOCK8A-REPORT.md` 一行改动在声明写作用域之外**（见 §1 表），

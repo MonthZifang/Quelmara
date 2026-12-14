@@ -45,7 +45,7 @@
 // 32bpp DIB 后用 `StretchDIBits` 贴到 `GW_DC`（窗口客户区或屏幕），同一块
 // 位图也贴到内存 DC 供 `GetDIBits` 做**设备侧像素证据**。
 //
-// ## 标题与关闭语义（v5.58 补上的两块，GFX-WINTITLE-REPORT.md 有原始输出）
+// ## 标题与关闭语义（v5.57 补上的两块，GFX-WINTITLE-REPORT.md 有原始输出）
 //
 //   * **标题**：建出真窗口后调 `SetWindowTextW(hwnd, title16)`（title16 由
 //     UTF-8 `str` 转成 UTF-16，见 `_utf16_at` —— 它会做**完整**的 UTF-8 解码，
@@ -84,7 +84,7 @@
 //   * 窗口**类名**：用 `WNDCLASSEXW` + UTF-16 字面量（`_utf16` 把 ASCII
 //     逐字符扩成 2 字节，纯 int 运算，不需要任何转码库）；
 //   * 窗口**标题**：同样走 UTF-16（`_utf16_at` 做 UTF-8→UTF-16 转换，
-//     v5.58 起是真解码，不再是"逐字节扩 2 字节"）；
+//     v5.57 起是真解码，不再是"逐字节扩 2 字节"）；
 //   * 其余消息/DC 函数用 `*A` 或中性名（`GetClientRect` 等与字符集无关）。
 //
 // ## 结构体/内存原语的两个坑（**v5.57 实测，别再踩**）
@@ -150,7 +150,7 @@ fn _LoadCursorW(inst: int, name: int) -> int
 @ffi("user32.dll", "DefWindowProcW")
 fn _DefWindowProcW(hwnd: int, msg: int, wp: int, lp: int) -> int
 
-// ---- user32：标题（v5.58：真窗口建出来之后 SetWindowTextW 生效）----
+// ---- user32：标题（v5.57：真窗口建出来之后 SetWindowTextW 生效）----
 
 @ffi("user32.dll", "SetWindowTextW")
 fn _SetWindowTextW(hwnd: int, text: int) -> int
@@ -161,7 +161,7 @@ fn _GetWindowTextW(hwnd: int, buf: int, maxcch: int) -> int
 @ffi("user32.dll", "GetWindowTextLengthW")
 fn _GetWindowTextLengthW(hwnd: int) -> int
 
-// ---- user32：消息循环（v5.58：最小循环 + 自研 WNDPROC 的关闭语义）----
+// ---- user32：消息循环（v5.57：最小循环 + 自研 WNDPROC 的关闭语义）----
 
 @ffi("user32.dll", "PeekMessageW")
 fn _PeekMessageW(msg: int, hwnd: int, min: int, max: int, remove: int) -> int
@@ -226,7 +226,7 @@ const GW_VIEWX = 65
 const GW_VIEWY = 66
 const GW_MEMDC = 67
 const GW_MEMBMP = 68
-// v5.58（win 标题 + 关闭消息循环）：接在 68 之后、elf 的 69 之后。
+// v5.57（win 标题 + 关闭消息循环）：接在 68 之后、elf 的 69 之后。
 // 三个槽都登记在 tools/dev/check_static_words.py 的 REGISTRY：
 //   GW_STATE：一个窗口一份的位图（每次 open 重建窗口时清零）
 //     bit0 = 收到关闭请求（WM_CLOSE / WM_QUIT，粘滞）
@@ -303,7 +303,7 @@ fn _utf16(s: str) -> int {
 
 /// `_utf16` 的指针版：`p` 是 `str` 数据指针（**UTF-8 字节**），`n` 是字节长度。
 ///
-/// v5.58：这里做的是**真 UTF-8 → UTF-16 转换**（RFC 3629 的严格解码，与被拒绝
+/// v5.57：这里做的是**真 UTF-8 → UTF-16 转换**（RFC 3629 的严格解码，与被拒绝
 /// 的四种越界写法一致），不再"逐字节扩成 2 字节"。原因：`title` 是 `str`，
 /// 中文标题在 `str` 里是 3 字节/字；只取低字节会把标题写成乱码，而标题判据是
 /// "GetWindowTextW 读回**逐字节**相同" —— 换句话说，不做转换就没法诚实地说
@@ -379,7 +379,7 @@ fn _utf16_at(p: int, n: int) -> int {
 
 /// 自研窗口类的 `WNDPROC`（4 个整数形参，与 qlmc 的 Win64 整数 ABI 同构）。
 ///
-/// v5.58 起它兼管**关闭语义**（`gfx_pump` 的消息循环会把消息派发到这里）：
+/// v5.57 起它兼管**关闭语义**（`gfx_pump` 的消息循环会把消息派发到这里）：
 ///
 ///   * `WM_CLOSE`：置 `GW_STATE` 的关闭位并**返回 0** —— 故意不让
 ///     `DefWindowProcW` 顺手 `DestroyWindow`。窗口的生命周期由 `gfx_close`
@@ -440,7 +440,7 @@ fn _try_real_window(w: int, h: int, title: int) -> int {
     if hwnd == 0 {
         return 0
     }
-    // v5.58：建窗之后再显式 `SetWindowTextW` 一次。
+    // v5.57：建窗之后再显式 `SetWindowTextW` 一次。
     //
     // `CreateWindowExW` 的 `lpWindowName` 本来就会设窗口文本，但（a）判据要求
     // "真窗口路径调用 SetWindowTextW"，（b）实测 wine 上建窗参数里带标题 **不**
@@ -685,7 +685,7 @@ pub fn gfx_win_title_hex() -> str {
     return out
 }
 
-/// `pump(win)`：**最小消息循环**（v5.58）。
+/// `pump(win)`：**最小消息循环**（v5.57）。
 ///
 /// 语义（与 `std/gfx` 的接口约定一致）：
 ///   * 1 = 收到关闭请求（`WM_CLOSE` 已派发到 WNDPROC，或队列里有 `WM_QUIT`，
@@ -814,7 +814,7 @@ pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
     return hv
 }
 
-/// `close(win)`：释放 DC；真窗口路径还要 `DestroyWindow`。**幂等**（v5.58）。
+/// `close(win)`：释放 DC；真窗口路径还要 `DestroyWindow`。**幂等**（v5.57）。
 ///
 /// 幂等的口径是"**只真正销毁一次**"，不是"返回值都一样"：
 ///   * 槽位里的 HWND/DC 放掉之后立刻清零，所以第二次进来 `hwnd=0`/`dc=0`，
