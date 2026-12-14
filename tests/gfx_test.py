@@ -25,6 +25,18 @@
       C，不经过 qlmc/std）在同一环境里建窗 → `GetWindowTextW` 逐字节 →
       `PostMessageW(WM_CLOSE)` → 消息循环 → `DestroyWindow` 幂等语义。
       缺 mingw-w64 时 SKIP
+  [2f] win overlapped 外框（v5.58 新增）：`tests/gfx/gfx_winborder.qma` 在
+      同一真窗口环境里开 64×48 客户区的 `WS_OVERLAPPEDWINDOW` 窗口；夹具用
+      **user32 原始调用**（GetClientRect / GetWindowRect / ClientToScreen /
+      GetWindowLongW / GetSystemMetrics / AdjustWindowRectEx）读回：客户区
+      严格 64×48、实际外框 == AdjustWindowRectEx 预测、四边差值 ==
+      SM_CXFRAME/SM_CYFRAME/SM_CYCAPTION、样式含 WS_CAPTION/WS_THICKFRAME、
+      GetWindowTextW 标题逐字节正确。缺 Xvfb/wine 时 SKIP
+  [2g] C 探针：外框-客户区差值 = 非客户区度量（v5.58 新增，可选）：
+      `tests/gfx/win_border_probe.c`（mingw C，不经过 qlmc/std）证明
+      `GetWindowRect - GetClientRect` 的四边差值等于系统非客户区度量，并
+      留一组"不处理 WM_GETMINMAXINFO"的对照，记录 wine 的 SM_CXMINTRACK
+      夹取（本机控制组客户区 111×48、生产组 64×48）。缺 mingw-w64 时 SKIP
   [3] elf 可跑：Xvfb 下 gfx_hello rc=0；DISPLAY 指向不存在的 socket 时 rc≠0
       且 stderr 有明确诊断（不崩溃、不死等）
   [4] 像素证据：elf 端 PutImage 画 4×4 后 GetImage 读回，CPU 缓冲与
@@ -142,6 +154,7 @@ COMPILE_MATRIX = [
     ("tests/gfx/gfx_prims.qma", ["elf"]),
     ("tests/gfx/gfx_prims_win.qma", ["win"]),
     ("tests/gfx/gfx_title_win.qma", ["win"]),
+    ("tests/gfx/gfx_winborder.qma", ["win"]),
     ("tests/gfx/gfx_bigwin.qma", ["elf"]),
     ("tests/gfx/gfx_close.qma", ["elf", "arm64"]),
 ]
@@ -225,6 +238,14 @@ WIN_TITLE_WIDE = "gfx 窗口标题 57"
 # [2e] C 探针（tests/gfx/win_title_probe.c）里的两个标题字面量。
 C_TITLE1 = "QLWinTitleProbe"
 C_TITLE2 = "win \u00e9 \u4e2d\u6587 title"
+# [2c]/[2f]：gfx_hello_win / gfx_winborder 的窗口标题（必须与夹具常量一致）。
+# [2f] 的几何期望从探针输出里的 GetSystemMetrics 度量推导，不写死像素。
+WIN_HELLO_TITLE = "GfxHello"
+WINBORDER_TITLE = "gfx winborder 58"
+# WS_OVERLAPPEDWINDOW = WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|
+# WS_MINIMIZEBOX|WS_MAXIMIZEBOX（winuser.h 0x00CF0000）。
+WS_OVERLAPPEDWINDOW = 0x00CF0000
+WS_CAPTION = 0x00C00000
 
 
 def _win_field(out, key):
@@ -321,6 +342,139 @@ def _c_probe_selfcheck(out):
                   "DestroyWindow 幂等（第二次 rc=0 err=5）")
 
 
+def _parse_wh(s):
+    """`"64x48"` → (64, 48)；解析不了返回 None。"""
+    if not s:
+        return None
+    m = re.match(r"^(\d+)x(\d+)$", s.strip())
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _int_field(out, key, base=10):
+    v = _win_field(out, key)
+    if v is None:
+        return None
+    try:
+        return int(v, base)
+    except ValueError:
+        return None
+
+
+def _border_expected(out):
+    """从探针输出的 GetSystemMetrics 度量推导非客户区四边宽度。"""
+    fx = _int_field(out, "frame_x")
+    fy = _int_field(out, "frame_y")
+    cap = _int_field(out, "caption_y")
+    if fx is None or fy is None or cap is None:
+        return None
+    return (fx, fy + cap, fx, fy)
+
+
+def _winborder_selfcheck(out):
+    """[2f] qma 夹具判据：几何全部来自 user32 原始读回（不是后端自述）。
+
+    期望值从**探针自己读到的系统度量**推导：
+      * client == 64×48（GetClientRect 实测）；
+      * outer == adjusted（实际外框 == AdjustWindowRectEx 预测）；
+      * border = (SM_CXFRAME, SM_CYFRAME+SM_CYCAPTION, SM_CXFRAME,
+        SM_CYFRAME)，outer - client = (2*frame_x, 2*frame_y+caption_y)；
+      * style 含 WS_OVERLAPPEDWINDOW 全部位（含 WS_CAPTION/WS_THICKFRAME）；
+      * GetWindowTextW 读回的标题 UTF-16LE 逐字节等于夹具常量。
+    """
+    bad = []
+    client = _parse_wh(_win_field(out, "client"))
+    outer = _parse_wh(_win_field(out, "outer"))
+    adjusted = _parse_wh(_win_field(out, "adjusted"))
+    want = (64, 48)
+    if client != want:
+        bad.append("client=%s（期望 64x48）" % _win_field(out, "client"))
+    if adjusted is None:
+        bad.append("adjusted 缺失/不可解析")
+    elif outer != adjusted:
+        bad.append("outer=%s != adjusted=%s"
+                   % (_win_field(out, "outer"), _win_field(out, "adjusted")))
+    for key in ("client_rc", "window_rc", "client_to_screen_rc", "adjust_rc"):
+        if _win_field(out, key) != "1":
+            bad.append("%s=%s（期望 1）" % (key, _win_field(out, key)))
+    exp = _border_expected(out)
+    got = tuple(_int_field(out, "border_" + s) for s in ("l", "t", "r", "b"))
+    if exp is None:
+        bad.append("frame_x/frame_y/caption_y 缺失")
+    elif got != exp:
+        bad.append("border=%s（期望 %s）" % (got, exp))
+    oc = _parse_wh(_win_field(out, "outer_minus_client"))
+    if exp is not None and oc != (exp[0] + exp[2], exp[1] + exp[3]):
+        bad.append("outer_minus_client=%s（期望 %dx%d）"
+                   % (_win_field(out, "outer_minus_client"),
+                      exp[0] + exp[2], exp[1] + exp[3]))
+    style = _int_field(out, "style")
+    if style is None:
+        bad.append("style 缺失")
+    elif (style & WS_OVERLAPPEDWINDOW) != WS_OVERLAPPEDWINDOW or \
+            (style & WS_CAPTION) != WS_CAPTION:
+        bad.append("style=0x%x 不含 WS_OVERLAPPEDWINDOW/WS_CAPTION" % style)
+    want_hex = WINBORDER_TITLE.encode("utf-16-le").hex()
+    if _win_field(out, "title_hex") != want_hex:
+        bad.append("title_hex=%s（期望 %s）"
+                   % (_win_field(out, "title_hex"), want_hex))
+    if _win_field(out, "result") != "ok":
+        bad.append("result=%s（期望 ok）" % _win_field(out, "result"))
+    if bad:
+        return False, "；".join(bad)
+    return True, ("client=%s（GetClientRect 实测）、outer=%s == adjusted=%s；"
+                  "border=(%d,%d,%d,%d) = SM_CXFRAME/SM_CYFRAME+SM_CYCAPTION；"
+                  "style=0x%x 含 WS_CAPTION/WS_THICKFRAME；"
+                  "GetWindowTextW 标题 %d 码元逐字节相同"
+                  % (_win_field(out, "client"), _win_field(out, "outer"),
+                     _win_field(out, "adjusted"), got[0], got[1], got[2], got[3],
+                     style, len(WINBORDER_TITLE)))
+
+
+def _border_probe_selfcheck(out):
+    """[2g] C 探针判据：`GetWindowRect - GetClientRect` 差值 = 非客户区度量。
+
+    与 [2f] 同一组期望，但这条链是 **mingw C**（不经过 qlmc/std），用来把
+    "wine/user32 的原始语义"和"qlmc 后端的实现"分开。控制组
+    `control_no_minmax` 只记录事实（wine 的最小跟踪尺寸夹取），不参与判定：
+    有真实 WM 的环境里可能不出现夹取。
+    """
+    bad = []
+    client = _parse_wh(_win_field(out, "client"))
+    outer = _parse_wh(_win_field(out, "outer"))
+    adjusted = _parse_wh(_win_field(out, "adjusted"))
+    exp = _border_expected(out)
+    if client != (64, 48):
+        bad.append("client=%s（期望 64x48）" % _win_field(out, "client"))
+    if adjusted is None or outer != adjusted:
+        bad.append("outer=%s != adjusted=%s"
+                   % (_win_field(out, "outer"), _win_field(out, "adjusted")))
+    if exp is not None and adjusted is not None and \
+            adjusted != (64 + 2 * exp[0], 48 + exp[1] + exp[3]):
+        bad.append("adjusted=%s 与度量推导不一致" % (_win_field(out, "adjusted"),))
+    got = tuple(_int_field(out, "border_" + s) for s in ("l", "t", "r", "b"))
+    if exp is None:
+        bad.append("非客户区度量缺失（frame_x/frame_y/caption_y）")
+    elif got != exp:
+        bad.append("border=%s（期望 %s）" % (got, exp))
+    for key in ("client_ok", "outer_ok", "caption_ok", "border_ok"):
+        if _win_field(out, key) != "1":
+            bad.append("%s=%s（期望 1）" % (key, _win_field(out, key)))
+    if _win_field(out, "result") != "ok":
+        bad.append("result=%s（期望 ok）" % _win_field(out, "result"))
+    if bad:
+        return False, "；".join(bad)
+    ctl = ""
+    if _win_field(out, "control_clamped") == "1":
+        ctl = ("；对照组（不处理 WM_GETMINMAXINFO）被夹到 client=%s —— "
+               "这就是 v5.57 记为'装饰计算不正常'的真实原因"
+               % _win_field(out, "control_client"))
+    return True, ("C 探针：client=64x48、outer=adjusted=%s；"
+                  "GetWindowRect-GetClientRect = border=(%d,%d,%d,%d) 与 "
+                  "SM_CXFRAME/SM_CYFRAME/SM_CYCAPTION 一致%s"
+                  % (_win_field(out, "adjusted"), got[0], got[1], got[2],
+                     got[3], ctl))
+
+
 def crit_win(tmp):
     if not have("wine"):
         record("[2] win 可跑", "SKIP", "缺 wine")
@@ -329,6 +483,9 @@ def crit_win(tmp):
                "SKIP", "缺 wine")
         record("[2e] C 探针：GetWindowTextW 逐字节 + WM_CLOSE→pump=1",
                "SKIP", "缺 wine")
+        record("[2f] win overlapped 外框（AdjustWindowRectEx / GetClientRect）",
+               "SKIP", "缺 wine")
+        record("[2g] C 探针：外框-客户区差值 = 非客户区度量", "SKIP", "缺 wine")
         return
     exe = os.path.join(tmp, "hello_win.exe")
     rc, txt = build("tests/gfx/gfx_hello_win.qma", "win", exe)
@@ -366,6 +523,11 @@ def crit_win(tmp):
             record("[2e] C 探针：GetWindowTextW 逐字节 + WM_CLOSE→pump=1",
                    "SKIP", "缺 Xvfb（C 探针同样要真窗口；无显示时 "
                    "CreateWindowExW 返回 0+err=1400）")
+            record("[2f] win overlapped 外框（AdjustWindowRectEx / GetClientRect）",
+                   "SKIP", "缺 Xvfb（overlapped 客户区/外框必须在真窗口上测）")
+            record("[2g] C 探针：外框-客户区差值 = 非客户区度量",
+                   "SKIP", "缺 Xvfb（C 探针同样要真窗口；无显示时 "
+                   "CreateWindowExW 返回 0+err=1400）")
         else:
             wprefix = make_win_prefix(tmp)
             env2 = dict(ENV, DISPLAY=disp)
@@ -383,17 +545,29 @@ def crit_win(tmp):
             ok_client = bool(cw and cw.group(1) == "64" and cw.group(2) == "48")
             ok_hwnd = bool(hw and int(hw.group(1)) > 0)
             ok_pix = bool(sp and sp.group(1) == "16711935")
-            if rcw == 0 and ok_client and ok_hwnd and ok_pix:
+            want_hello_hex = WIN_HELLO_TITLE.encode("utf-16-le").hex()
+            got_hello_hex = _win_field(outw, "title_hex")
+            ok_title = got_hello_hex == want_hello_hex
+            hello_style = _int_field(outw, "style")
+            ok_style = (hello_style is not None and
+                        (hello_style & WS_OVERLAPPEDWINDOW) == WS_OVERLAPPEDWINDOW
+                        and (hello_style & WS_CAPTION) == WS_CAPTION)
+            if rcw == 0 and ok_client and ok_hwnd and ok_pix and ok_title and ok_style:
                 record("[2c] win 真窗口（hwnd 非 0）", "PASS",
-                       "hwnd=%s client=64x48 screen_pix=16711935"
+                       "hwnd=%s client=64x48 style=0x%x（overlapped+WS_CAPTION）"
+                       " title_hex=%s screen_pix=16711935"
                        "（窗口 DC 读回品红；DISPLAY=%s）"
-                       % (hw.group(1), disp))
+                       % (hw.group(1), hello_style, want_hello_hex, disp))
             else:
                 record("[2c] win 真窗口（hwnd 非 0）", "FAIL",
-                       "rc=%d hwnd=%s client=%s screen_pix=%s"
-                       "（Xvfb+独立前缀下期望 hwnd≠0 且 screen_pix=16711935）"
+                       "rc=%d hwnd=%s client=%s style=%s title_hex=%s "
+                       "screen_pix=%s（Xvfb+独立前缀下期望 hwnd≠0、"
+                       "client=64x48、overlapped 样式、标题逐字节正确、"
+                       "screen_pix=16711935）"
                        % (rcw, hw.group(1) if hw else "?",
                           "%sx%s" % (cw.group(1), cw.group(2)) if cw else "?",
+                          hello_style if hello_style is not None else "?",
+                          got_hello_hex if got_hello_hex is not None else "?",
                           sp.group(1) if sp else "?"))
 
             # --- [2d] 真窗口标题 + 关闭消息循环（v5.58）---
@@ -454,6 +628,67 @@ def crit_win(tmp):
                         record(pname, "PASS", det_p)
                     else:
                         record(pname, "FAIL", "rc=%d；%s" % (rcp, det_p))
+
+            # --- [2f] overlapped 外框 / 客户区（qlmc 产物，user32 原始读回）---
+            #
+            # 与 [2c]/[2d]/[2e] 同一个 Xvfb + 独立轻量前缀。夹具
+            # `tests/gfx/gfx_winborder.qma` 自己声明 user32 FFI，读回
+            # GetClientRect / GetWindowRect / ClientToScreen / GWL_STYLE /
+            # GetSystemMetrics / AdjustWindowRectEx —— 期望值在 Python 侧从
+            # 探针输出的度量推导，所以"客户区严格 w×h + 外框 == 预测 +
+            # 四边差值 == 非客户区度量"是三方对拍，不是后端自述。
+            bname = "[2f] win overlapped 外框（AdjustWindowRectEx / GetClientRect）"
+            bexe = os.path.join(tmp, "winborder.exe")
+            rc_b, txt_b = build("tests/gfx/gfx_winborder.qma", "win", bexe)
+            print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_winborder.qma "
+                  f"--target win -o {bexe}")
+            print("    " + (txt_b or "").replace("\n", "\n    "))
+            if rc_b != 0:
+                record(bname, "FAIL", "编译失败：" + (txt_b or ""))
+            else:
+                print("    $ WINEPREFIX=%s DISPLAY=%s wine %s"
+                      % (wprefix or "(default)", disp, bexe))
+                rc_b2, out_b, err_b = run(["wine", bexe], timeout=180, env=env2)
+                print("    " + (out_b or "").strip().replace("\n", "\n    "))
+                if err_b.strip():
+                    print("    stderr: " + err_b.strip().replace("\n", "\n    "))
+                ok_b, det_b = _winborder_selfcheck(out_b)
+                if rc_b2 == 0 and ok_b:
+                    record(bname, "PASS", det_b)
+                else:
+                    record(bname, "FAIL", "rc=%d；%s" % (rc_b2, det_b))
+
+            # --- [2g] C 探针：GetWindowRect - GetClientRect = 非客户区度量 ---
+            #
+            # mingw C（不经过 qlmc/std）证明同一组几何关系，并留一组
+            # "不处理 WM_GETMINMAXINFO"的对照，记录 wine 的最小跟踪尺寸夹取。
+            gname = "[2g] C 探针：外框-客户区差值 = 非客户区度量"
+            cc_b = shutil.which("x86_64-w64-mingw32-gcc")
+            if not cc_b:
+                record(gname, "SKIP", "缺 mingw-w64（x86_64-w64-mingw32-gcc）")
+            else:
+                gexe = os.path.join(tmp, "win_border_probe.exe")
+                gsrc = os.path.join(FIX, "win_border_probe.c")
+                print("    $ x86_64-w64-mingw32-gcc -O1 -o %s "
+                      "tests/gfx/win_border_probe.c -lgdi32 -luser32" % gexe)
+                grc, gout, gerr = run([cc_b, "-O1", "-o", gexe, gsrc,
+                                       "-lgdi32", "-luser32"], timeout=120)
+                if (gout + gerr).strip():
+                    print("    " + (gout + gerr).strip().replace("\n", "\n    "))
+                if grc != 0:
+                    record(gname, "FAIL", "C 探针编译失败 rc=%d" % grc)
+                else:
+                    print("    $ DISPLAY=%s wine %s" % (disp, gexe))
+                    grc2, gout2, gerr2 = run(["wine", gexe], timeout=180,
+                                             env=env2)
+                    print("    " + (gout2 or "").strip().replace("\n", "\n    "))
+                    if gerr2.strip():
+                        print("    stderr: " + gerr2.strip().replace("\n", "\n    "))
+                    ok_g, det_g = _border_probe_selfcheck(gout2)
+                    if grc2 == 0 and ok_g:
+                        record(gname, "PASS", det_g)
+                    else:
+                        record(gname, "FAIL", "rc=%d；%s" % (grc2, det_g))
     finally:
         if wprefix and have("wineserver"):
             run(["wineserver", "-k"], timeout=15,

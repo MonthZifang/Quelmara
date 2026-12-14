@@ -95,11 +95,23 @@ v5.57 新增（标题 + 关闭语义的读回口）：`gfx_win_title_hex()`（`G
 
 失败码：`-1` 无显示设备、`-4` `GetDC` 失败、`-8` 请求尺寸超过屏幕。
 
-**形状说明（v5.57）**：**优先建真窗口** —— `RegisterClassExW`（自研类
-`QuelmaraGfx` + 4 参数 `WNDPROC`，类名/标题走 UTF-16）→ `CreateWindowExW`
-（`WS_POPUP | WS_VISIBLE`，客户区严格 w×h）→ `GetDC(hwnd)`；绘图仍由
-`std/gfx` 写 CPU 缓冲，`present` 用 `StretchDIBits` 贴到窗口 DC，同一块
-位图也贴到内存 DC 供 `GetDIBits` 做设备侧像素证据。
+**形状说明（v5.58）**：**优先建真窗口，且默认是 `WS_OVERLAPPEDWINDOW`**
+（真桌面上就是有标题栏/可拖拽边框的窗口）—— `RegisterClassExW`（自研类
+`QuelmaraGfx` + 4 参数 `WNDPROC`，类名/标题走 UTF-16）→
+`AdjustWindowRectEx(客户区 w×h)` 算外框 → `CreateWindowExW`
+（`WS_OVERLAPPEDWINDOW | WS_VISIBLE`）→ `SetWindowTextW` →
+`ShowWindow(SW_SHOWNORMAL)` → `UpdateWindow` → **`GetClientRect` 实测
+客户区严格 w×h** → `GetDC(hwnd)`。`WNDPROC` 处理 `WM_GETMINMAXINFO`
+（`ptMinTrackSize=1×1`），否则 wine 会把小窗口夹到最小跟踪尺寸（§4.4）。
+绘图仍由 `std/gfx` 写 CPU 缓冲，`present` 用 `StretchDIBits` 贴到窗口 DC，
+同一块位图也贴到内存 DC 供 `GetDIBits` 做设备侧像素证据。
+
+**回退链（v5.58）**：overlapped 建窗失败、或建出来后 `GetClientRect`
+实测不是 w×h → `DestroyWindow` 候选窗口、回滚它留下的状态位与 `WM_DESTROY`
+计数 → 改 `WS_POPUP | WS_VISIBLE`（v5.57 形态，客户区天然严格 w×h）；
+两条真窗口路径都失败才退回屏幕 DC。判定方法是**实测客户区**，不是
+"探测有没有 WM"的启发式；回退分支只在本环境不成立的环境里启用
+（本机实测 overlapped 一路通过，回退分支未触发，见 §4.4/§5.1）。
 
 **真窗口失败才回退**：wine 在无图形驱动的会话里 `CreateWindowExW` 返回 0 /
 `GetLastError()=1400`，此时退回 v5.55 的屏幕 DC 路径（`GetDC(NULL)` +
@@ -154,9 +166,10 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 |---|---|---|---|
 | 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
 | 能开窗 | ✅ **有 X 会话时真窗口**（`CreateWindowExW` → hwnd≠0 → `GetDC(hwnd)`）；无 X 会话回退屏幕 DC（hwnd=0，见 §4/§5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
-| 窗口标题 | ✅ **生效（v5.56 起）**：真窗口路径 `SetWindowTextW(hwnd,title)` 后 `GetWindowTextW` 读回按 UTF-16LE 逐字节等于传入 title（判据 [2d]：ASCII 与非 ASCII「gfx 窗口标题 57」都测；C 探针 [2e] 同口径含 `é`/中文）。⚠️ 窗口是 `WS_POPUP`（无标题栏），"标题栏看得见"仍无证据（§5.1） | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
+| 窗口标题 | ✅ **生效（v5.56 起）**：真窗口路径 `SetWindowTextW(hwnd,title)` 后 `GetWindowTextW` 读回按 UTF-16LE 逐字节等于传入 title（判据 [2d]：ASCII 与非 ASCII「gfx 窗口标题 57」都测；C 探针 [2e] 同口径含 `é`/中文）。✅ v5.58 起窗口是 `WS_OVERLAPPEDWINDOW`（样式含 `WS_CAPTION`/`WS_THICKFRAME`），但**本机无 WM，X server 不画标题栏**，"标题栏看得见"仍无视觉证据（§5.1） | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
 | 关闭语义 WM_DELETE_WINDOW | ✅ **已接**：`PeekMessageW/TranslateMessage/DispatchMessageW` 最小消息循环；`WM_CLOSE` → 关闭位 → `pump` 返回 1 且**粘滞**（`pump_after_close=1`、`pump_again=1`），此时窗口**仍活着**（`is_window_after_close=1`、`destroy_count=0`）；`gfx_close` 幂等（close 三连后 `destroy_count` 仍 1）。判据 [2d] 用 `PostMessageW(hwnd,WM_CLOSE)` 注入（本环境无 WM，没有真实"点关闭"输入，见 §5.1） | ✅ `GetProperty(WM_PROTOCOLS)` 读回 `ATOM[]` 含 `WM_DELETE_WINDOW`；独立客户端发 ClientMessage 后 `gfx_pump` 返回 1（判据 [8b]） | ✅ 同 elf：`pump_close=1`/`close_requested=1`，stdout 与 x86-64 逐字节相同 |
-| 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
+| 客户区尺寸 | ✅ `client=64x48`（v5.58 overlapped 路径：`GetClientRect` 实测严格等于请求值；外框 72×82） | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
+| 外框/边框（v5.58 新增） | ✅ `GetWindowRect`=72×82、`GetClientRect`=64×48，四边差值 = (4,30,4,4) = `SM_CXFRAME` / `SM_CYFRAME+SM_CYCAPTION` / `SM_CXFRAME` / `SM_CYFRAME`；qma 夹具 [2f]（qlmc）与 C 探针 [2g]（mingw）各自独立取证。⚠️ 非客户区是 user32 的**计算值**，本机无 WM → X 层不绘制装饰，见 §5.1 | —（X11 端没有"外框/边框"概念，窗口尺寸即客户区） | — |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
 | present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp；大窗口按行分块） | ✅ 同 elf（X11 协议与架构无关） |
 | 大窗口 present（320x240 = 76800 像素 > 65529/请求） | 🟡 未测（本任务只改 X11 路径） | ✅ 按行分 2 块（204 + 36 行，每块 ≤ 65529 像素）；`present=0`、整窗 `cpu_cs == dc_cs == 88660037`（旧实现 `-4`） | ✅ **同一组数字**（stdout 与 x86-64 逐字节相同） |
@@ -165,13 +178,19 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 | 无显示/socket → 明确失败 | ⚠️ `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（判据 [2b] 记 SKIP）；但 `CreateWindowExW` 本身返回 `0` + `GetLastError()=1400`（§4 原始输出） | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**22 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**25 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
 `[2]` 是回退屏幕 DC 路径（无 DISPLAY，`hwnd=0`）、`[2c]` 是 Xvfb + 独立
-轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；`[2d]` 是
+轻量前缀下的**真窗口判据**（`hwnd≠0`、`client=64x48`、样式含
+`WS_OVERLAPPEDWINDOW`/`WS_CAPTION`、`title_hex` 逐字节、`screen_pix=16711935`）；`[2d]` 是
 **标题 + 关闭消息循环**（`title_hex` 与 Python 侧 `encode("utf-16-le").hex()`
 逐字节相同；`PostMessageW(WM_CLOSE)` → `pump 1/1` 粘滞；close 三连后
 `destroy_count` 仍 1）、`[2e]` 是**同一环境的 C 探针**校准
-（`tests/gfx/win_title_probe.c`，不经过 qlmc/std）；`[8]` 是
+（`tests/gfx/win_title_probe.c`，不经过 qlmc/std）；`[2f]` 是 **overlapped
+客户区/外框/边框**（`tests/gfx/gfx_winborder.qma` 自己调 user32：
+`GetClientRect` 严格 64×48、实际外框 == `AdjustWindowRectEx` 预测 72×82、
+四边差值 == 非客户区度量、样式含 `WS_CAPTION`）、`[2g]` 是**同一组几何的
+C 探针**（`tests/gfx/win_border_probe.c`，含"不处理 `WM_GETMINMAXINFO`"
+对照组，记录 wine 的最小跟踪尺寸夹取）；`[8]` 是
 窗口标题 WM_NAME（elf/arm64 各一次，独立 Python 客户端 GetProperty 读回）；
 另有
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
@@ -254,9 +273,71 @@ GetPixel(4,4): 0x00FF00FF
 
 `tests/gfx_test.py` 的 **[2c]**：起 Xvfb + 建独立轻量前缀
 （`make_win_prefix`：`drive_c` 软链到默认前缀、复制注册表），要求
-`hwnd≠0` 且 `screen_pix=16711935`（从**窗口 DC** 逐点读回的品红）。
+`hwnd≠0`、客户区 64×48、样式含 `WS_OVERLAPPEDWINDOW`/`WS_CAPTION`、
+标题读回逐字节正确，且 `screen_pix=16711935`（从**窗口 DC** 逐点读回的品红）。
+**[2f]** 用 qma 夹具 `tests/gfx/gfx_winborder.qma` 自己声明 user32 FFI，
+读回客户区/外框/边框/样式/标题（期望值由 Python 侧从系统度量推导）；
+**[2g]** 用 mingw C 探针 `tests/gfx/win_border_probe.c` 在同一环境复算同一
+组几何关系，并留"不处理 `WM_GETMINMAXINFO`"的对照组（§4.4）。
 **[2]** 仍用无 DISPLAY 的默认前缀跑回退屏幕 DC 路径（`hwnd=0`），确保没有
 X 的环境也 PASS。两条都真跑，不互相顶替。
+
+### 4.4 overlapped 外框：v5.57"装饰/客户区计算不正常"的真正原因（v5.58 定位）
+
+v5.57 的 C 探针记录过"请求 64×48 的 `WS_OVERLAPPEDWINDOW` 得到客户区
+111×14"，当时归因为"无 WM 时装饰计算不正常"，于是把窗口定成 `WS_POPUP`。
+v5.58 用新探针 `tests/gfx/win_border_probe.c` 复现并把根因拆成两个：
+
+1. `CreateWindowExW` 的 w/h 是**外框**尺寸，不是客户区 —— 不换算就少了
+   非客户区的 8/34 像素；
+2. wine 对 overlapped 窗口套用**最小跟踪尺寸**：本机
+   `SM_CXMINTRACK=119` / `SM_CYMINTRACK=34`，请求外框 64×48 会被夹成
+   119×48（客户区 111×14）；宽度被夹才是 111 的来源。
+
+在 `WNDPROC` 里处理 `WM_GETMINMAXINFO`（`ptMinTrackSize = 1×1`）后夹取
+消失。实测矩阵（Xvfb 320x200x24，无 WM）：
+
+| 实验 | 请求 | `GetClientRect` | `GetWindowRect` | 结论 |
+|---|---|---|---|---|
+| A 不调整外框、不处理 minmax | 64×48（外框） | 111×14 | 119×48 | 宽度被 `SM_CXMINTRACK` 夹 |
+| B `AdjustWindowRectEx`、不处理 minmax | 72×82（外框） | 111×48 | 119×82 | 高度恢复、宽度仍被夹 |
+| C `AdjustWindowRectEx` + 处理 `WM_GETMINMAXINFO` | 72×82（外框） | **64×48** | **72×82** | **采用（v5.58 生产路径）** |
+| D `WS_POPUP`（v5.57 形态） | 64×48 | 64×48 | 64×48 | 回退保底 |
+| E C 同尺寸、但 WNDPROC 不处理 minmax | 72×82 | 111×48 | 119×82 | 对照；[2g] 打印 `control_clamped=1` |
+
+C 的非客户区四边：l=4、t=30、r=4、b=4，分别等于
+`SM_CXFRAME=4`、`SM_CYFRAME+SM_CYCAPTION=30`、`SM_CXFRAME=4`、
+`SM_CYFRAME=4` —— **`GetWindowRect - GetClientRect` 的差值就是边框/
+标题栏**，两个判据（[2f]/[2g]）各自独立算一遍。
+
+复跑：
+
+```bash
+x86_64-w64-mingw32-gcc -O1 -o /tmp/win_border_probe.exe \
+    tests/gfx/win_border_probe.c -lgdi32 -luser32
+DISPLAY=:90 WINEPREFIX=<独立前缀> wine /tmp/win_border_probe.exe
+# 期望 client=64x48 / outer=adjusted=72x82 / border 与非客户区度量相等 / result=ok
+wine build/qlmc.exe build tests/gfx/gfx_winborder.qma --target win -o /tmp/winborder.exe
+DISPLAY=:90 WINEPREFIX=<独立前缀> wine /tmp/winborder.exe
+# 期望同上 + style 含 WS_CAPTION/WS_THICKFRAME + title_hex 逐字节
+```
+
+**仍未验证**：有真实 WM 的桌面（本机没装 WM）。真桌面上标题栏/边框由 WM
+绘制，本路径给出的样式/外框/客户区关系应当被 WM 接受；但"装饰真的画出来"
+没有本机视觉证据（§5.1）。这也意味着 §5.1 的"回退到 `WS_POPUP`"分支在本机
+**未触发**：本环境 C 一路通过；触发条件是 `GetClientRect` 实测不等于请求值
+（例如别的桌面策略改写外框），此时 [2f] 的样式断言会红 —— 不会假绿。
+
+**回退分支演练（v5.58，只在工作副本里临时改、没有提交）**：把
+`WM_GETMINMAXINFO` 处理临时关掉（等价于"overlapped 客户区被改写"），
+overlapped 候选窗口的 `GetClientRect` 立刻变成 111×48 → 后端销毁候选、
+把 `GW_STATE`/`GW_DESTROY_CNT` 回滚到创建前的值、改走 `WS_POPUP`。
+实测：`gfx_hello_win` 仍 `client=64x48`、`hwnd≠0`、标题逐字节、窗口 DC
+品红；`style=0x94000000`（`WS_POPUP|WS_VISIBLE`，[2f] 会据此判红 —— 正是
+"没做成 overlapped 就不许假绿"的闸门）；`gfx_title_win` 的 `pump`/close
+幂等/`destroy_count_final=2` 全部与生产分支相同。第一次演练还暴露过
+"回滚时把累计销毁计数清零"的 bug（第二个窗口的 `destroy_count_final`
+少 1），已修成恢复创建前的值。
 
 ## 4b. X11 协议层实测口径（v5.56 修正，别再踩）
 
@@ -281,15 +362,26 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 
 ## 5. 诚实边界（**没做到 / 没实测**）
 
-1. **win 端真窗口只在"有 X 会话"时成立**（v5.57）：无窗口管理器/无 X server
-   时 `CreateWindowExW` 仍返回 0 + `GetLastError()=1400`，此时后端回退屏幕
-   DC 路径（`gfx_win_hwnd()=0`）。有 X 时真窗口是 `WS_POPUP`（无边框）：
-   本环境无 WM，`WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 实测请求
-   64×48 得到客户区 111×14），所以标题栏/边框**没做**；真桌面上要标题栏
-   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。**v5.57 起
-   `gfx_pump` 有最小消息循环**（`WM_CLOSE` → 返回 1，粘滞；`gfx_close` 幂等），
-   但本环境**没有窗口管理器**，也就没有"用户点右上角关闭"的真实输入 —— 关闭
-   判据用 `PostMessageW(hwnd, WM_CLOSE)` 注入（与 WM 发给窗口的是同一条消息，
+1. **win 端真窗口只在"有 X 会话"时成立**（v5.57）：无 X server 时
+   `CreateWindowExW` 仍返回 0 + `GetLastError()=1400`，此时后端回退屏幕
+   DC 路径（`gfx_win_hwnd()=0`）。有 X 时自 **v5.58** 起真窗口是
+   `WS_OVERLAPPEDWINDOW`（标题栏/可拖拽边框样式）：`AdjustWindowRectEx`
+   算外框、`WM_GETMINMAXINFO` 放开最小尺寸、`ShowWindow(SW_SHOWNORMAL)` +
+   `UpdateWindow`，最后 `GetClientRect` **实测客户区严格 w×h** 才接受。
+   **边界（没做到 / 没实测）**：本机**没有窗口管理器**，X server 不会画
+   标题栏/边框（非客户区由 WM 画），所以"标题栏看得见"仍**没有视觉证据**；
+   判据止于 `GetWindowRect - GetClientRect = (4,30,4,4)`（user32 的
+   **计算值**，与 `SM_CXFRAME`/`SM_CYFRAME`/`SM_CYCAPTION` 一致）+ 样式含
+   `WS_CAPTION`/`WS_THICKFRAME`。真桌面（有 WM）下同一路径应显示系统装饰，
+   本任务**没有在真 WM 下实测**（机器上没装 WM）。
+   **回退**：建窗失败或客户区实测不是 w×h → 销毁候选窗口、回滚状态位与
+   `WM_DESTROY` 计数，改 `WS_POPUP`（v5.57 形态）；两条真窗口路径都失败
+   才回退屏幕 DC。判定方法是**建窗后 `GetClientRect` 实测**（不是探测
+   "有没有 WM"的启发式）；本机 overlapped 一路通过，回退分支**未触发**
+   （触发时 [2f] 的样式断言会红，所以不会假绿）。**v5.57 起 `gfx_pump`
+   有最小消息循环**（`WM_CLOSE` → 返回 1，粘滞；`gfx_close` 幂等），
+   但本环境没有 WM，也就没有"用户点右上角关闭"的真实输入 —— 关闭判据用
+   `PostMessageW(hwnd, WM_CLOSE)` 注入（与 WM 发给窗口的是同一条消息，
    C 探针 `tests/gfx/win_title_probe.c` 与 qma 夹具都这么注入）。
 2. **win 端屏幕可见性只到"窗口 DC 像素"级**：真窗口路径 `GetPixel(hwndDC,
    4, 4)=0x00FF00FF` 是实测的（窗口已 Map/Show），但**没有做截图级验证**
@@ -313,10 +405,11 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    `_NET_WM_NAME`（UTF8_STRING）；本环境没有窗口管理器，所以"标题栏真的显示
    出来"**没有视觉证据**，判据止于 X server 的属性值。标题长度 > 65500 字节
    时显式返回 `X11_ERR_TOO_BIG(-4)`（不写穿 I/O 缓冲），没有做超长标题的
-   截断/分段（未实测该负向）。**win 后端的 `title` v5.57 起生效**（真窗口路径
-   `SetWindowTextW`，`GetWindowTextW` 读回逐字节相同，判据 [2d]/[2e]）；边界是
-   窗口无 `WS_CAPTION`（`WS_POPUP`），所以"标题栏真的显示出来"仍无视觉证据，
-   判据止于窗口文本；超长标题（UTF-16 > 32k 码元）未测。
+  截断/分段（未实测该负向）。**win 后端的 `title` v5.57 起生效**（真窗口路径
+   `SetWindowTextW`，`GetWindowTextW` 读回逐字节相同，判据 [2d]/[2e]）；
+   v5.58 起窗口有 `WS_CAPTION`（overlapped 路径），但本机无 WM → X server
+   不画标题栏，所以"标题栏真的显示出来"仍无视觉证据，判据止于窗口文本 +
+   样式位；超长标题（UTF-16 > 32k 码元）未测。
 5. **elf 端只支持默认 visual/depth**：直接采用 setup 里 root 的
    visual/depth（本环境 24bpp TrueColor）。8/16/32bpp 或非默认 visual 的
    选择、colormap 协商**没做**。
@@ -390,14 +483,25 @@ DISPLAY=:90 wine /tmp/win_title_probe.exe   # 期望 title1/title2 match=1、
 # win 标题 + 关闭消息循环的 qlmc 夹具（[2d]；需要真窗口环境，见下面的注意事项）
 wine build/qlmc.exe build tests/gfx/gfx_title_win.qma --target win -o /tmp/title_win.exe
 DISPLAY=:90 wine /tmp/title_win.exe         # 期望 title_hex == title 的 UTF-16LE hex
+# win overlapped 外框 / 客户区（v5.58；[2f]/[2g]）
+x86_64-w64-mingw32-gcc -O1 -o /tmp/win_border_probe.exe \
+    tests/gfx/win_border_probe.c -lgdi32 -luser32
+DISPLAY=:90 wine /tmp/win_border_probe.exe  # 期望 client=64x48 / outer=72x82 /
+                                            # border=(4,30,4,4) / result=ok
+wine build/qlmc.exe build tests/gfx/gfx_winborder.qma --target win -o /tmp/winborder.exe
+DISPLAY=:90 wine /tmp/winborder.exe         # 期望同一组几何 + style 含
+                                            # WS_CAPTION/WS_THICKFRAME
 ```
 
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
 win 端（v5.57 起）：`[2]` 判回退屏幕 DC 路径，`[2c]` 判 Xvfb + 独立轻量
-前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）；v5.57 追加 `[2d]`（标题
+前缀下的真窗口（`hwnd≠0`、`client=64x48`、样式含 `WS_CAPTION`、
+`screen_pix=16711935`）；v5.57 追加 `[2d]`（标题
 逐字节读回 + `WM_CLOSE` → pump=1 + close 幂等，用 `gfx_win_destroy_count()`
-取证）与 `[2e]`（同一环境的 mingw C 探针校准；缺 mingw 时 SKIP）。**注意**：wine 的图形
+取证）与 `[2e]`（同一环境的 mingw C 探针校准；缺 mingw 时 SKIP）；v5.58
+追加 `[2f]`（qma 夹具用 user32 原始调用读回客户区/外框/边框/样式）与
+`[2g]`（mingw C 探针复算同一组几何关系 + 最小跟踪尺寸对照组）。**注意**：wine 的图形
 驱动绑定在 wineserver 会话上；手工复跑真窗口时若机器上已有"无显示会话"，
 先 `WINEPREFIX=<你的前缀> wineserver -k`（或用脚本的独立前缀），否则
 `CreateWindowExW` 仍会 1400（§4.2）。
