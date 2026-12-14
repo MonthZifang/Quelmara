@@ -496,15 +496,18 @@ def main():
             item["stderr_tail"] = _tail(err, args.tail)
             item["stdout_tail"] = _tail(out, args.tail)
             if args.json:
-                err_tail = item["stderr_tail"] or item["stdout_tail"]
-                for ln in err_tail:
-                    sys.stderr.write("        | %s\n" % ln)
+                for tag, tail in (("stderr", item["stderr_tail"]),
+                                  ("stdout", item["stdout_tail"])):
+                    if tail:
+                        sys.stderr.write("        --- %s 尾部 ---\n" % tag)
+                        for ln in tail:
+                            sys.stderr.write("        | %s\n" % ln)
             else:
                 if item["stderr_tail"]:
                     print("        --- stderr 尾部（%d 行） ---" % len(item["stderr_tail"]))
                     for ln in item["stderr_tail"]:
                         print("        | %s" % ln)
-                if item["stdout_tail"] and not item["stderr_tail"]:
+                if item["stdout_tail"]:
                     print("        --- stdout 尾部（%d 行） ---" % len(item["stdout_tail"]))
                     for ln in item["stdout_tail"]:
                         print("        | %s" % ln)
