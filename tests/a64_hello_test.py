@@ -46,6 +46,10 @@ DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 SRC = "fn main(){print(\"hi\")}\n"
 WANT_OUT = b"hi\n"
 WANT_RC = 0
+# 块 1 的第 7 个 opcode 是 EXIT：单独一个夹具，同时验"退出码真的传出去"。
+EXIT_SRC = "fn main(){\n    print(\"bye\")\n    exit(3)\n}\n"
+EXIT_OUT = b"bye\n"
+EXIT_RC = 3
 
 # ELF64 容器口径
 ELF_BASE = 0x400000
@@ -521,6 +525,35 @@ def main():
         led.record("7  L3 qemu-aarch64 输出 hi\\n", ok, detail)
         ok, detail = probe_qemu_strace(qemu, elf)
         led.record("8  L6' -strace 只见 write(64)/exit_group(94)", ok, detail)
+
+    # ---- EXIT 夹具（块 1 的 7 个 opcode 之一，rc 必须真的传出去）----
+    src2 = os.path.join(a.workdir, "bye.qma")
+    elf2 = os.path.join(a.workdir, "bye.elf")
+    with open(src2, "w", encoding="utf-8") as f:
+        f.write(EXIT_SRC)
+    if os.path.exists(elf2):
+        os.remove(elf2)
+    r = run(tool_cmd(exe) + ["build", os.path.relpath(src2, ROOT),
+                             "--target", "arm64",
+                             "-o", os.path.relpath(elf2, ROOT)])
+    if r.returncode != 0 or not os.path.exists(elf2):
+        led.record("9  build exit 夹具", False,
+                   ((r.stdout or "") + (r.stderr or "")).strip()[:160])
+    else:
+        os.chmod(elf2, 0o755)
+        r2 = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "a64_emu.py"),
+                             elf2], capture_output=True, text=True, timeout=300,
+                            env=dict(os.environ, QLM_A64_BIAS=hex(EMU_BIASES[1])))
+        ok, detail = check_stdout((r2.stdout or "").encode(), EXIT_OUT,
+                                  r2.returncode, EXIT_RC)
+        led.record("9  EXIT opcode：模拟器 stdout + rc=3", ok, detail)
+        if a.no_qemu or not qemu:
+            led.skip_("10 EXIT opcode：qemu rc=3", "显式 --no-qemu 或本机没有 qemu")
+        else:
+            r3 = run([qemu, elf2])
+            ok, detail = check_stdout((r3.stdout or "").encode(), EXIT_OUT,
+                                      r3.returncode, EXIT_RC)
+            led.record("10 EXIT opcode：qemu stdout + rc=3", ok, detail)
 
     print(f"PASS={led.ok} FAIL={led.bad} SKIP={led.skip}")
     if led.bad:
