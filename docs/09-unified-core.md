@@ -68,7 +68,7 @@ python3 tools/stage0/qlm_cli.py build x.qma --target native -o /tmp/x0 && /tmp/x
 > 下表是 **v5.54 及以前**的复核记录（#4 的"静默错值"与 #5 的"编译器崩"在
 > v5.54/v5.55 已被两侧响亮拒绝取代，见 `docs/versions/v5.55/CHANGELOG.md`
 > §二与 `tests/bad/parfor_f64_*.qma`；#9 的 AArch64 在 v5.55/v5.56 已能跑；
-> #7 的"小 span 白开线程"在 v5.56 已按 grain 收敛 —— `span ≤ 4096` 时
+> #7 的"小 span 白开线程"在 v5.57 已按 grain 收敛 —— `span ≤ 4096` 时
 > `nch = 1`、一次 `spawn` 都不发，见 §1.2 的 G4 与 §3.5）。
 
 | # | 形状 | stage-0 | qlmc | 说明 |
@@ -86,7 +86,7 @@ python3 tools/stage0/qlm_cli.py build x.qma --target native -o /tmp/x0 && /tmp/x
 与解析/降低的对应关系：`qlmc.qma:3596`（v4.91 引入）、`:3616`（只认区间）、`:2125`
 （隐式归约识别：`x += e` 与 `x = x + e` 两种写法都认）、`:3676`（**只有带归约才合成 worker**）、
 `:3686`（解析期合成 worker）、`:9388`（退化分支：等价于 `for`）；块数已不是 1:1 的
-`cores()` —— v5.56 起是 `clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN`，
+`cores()` —— v5.57 起是 `clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN`，
 `PARFOR-GRAIN-REPORT.md`）。
 
 > #6 值得单独强调：`parfor` 体里写 `print` **今天就能编过**。这不是"顺序保证"，是
@@ -111,24 +111,24 @@ python3 tools/stage0/qlm_cli.py build x.qma --target native -o /tmp/x0 && /tmp/x
 | **G1** | worker 没有**上下文实参** | 合成签名是 `(lo, hi) -> int`，没有第三参（`qlmc.qma:3686`）；捕获检查在 `:2196` | 循环体除下标与常量什么都读不到 → **任何"对容器做 map/reduce"的负载都写不成 `parfor`** |
 | **G2** | 归约形状太窄 | 单个变量、整型、`+`（`:2125`）；f64 直接崩（§1.1 #5） | 真实负载里最常见的 f64 求和对两侧都不可用 |
 | **G3** | 没有"可并行"的**判据** | 无别名分析、无内存写集合、无循环信息；`_opt_pure`（`:10165`）只覆盖**不碰内存的算术操作码**，`call`/`store`/`load` 一律不纯 | 编译器**无法自己判断**任何一段循环能不能拆；LICM 两次回滚是同一块地基的失败记录（`07-gaps.md` §5） |
-| **G4** | 没有**开销模型** | 块数曾长期是 `cores()` 1:1（无 grain、无门槛）；**v5.56 只补了半步**：`nch = clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN`），仍无动态领块/窃取、无"每块至少 X µs"的代价模型（`PARFOR-GRAIN-REPORT.md`）；stage-0 侧有 grain（默认 4096）+ 可窃取任务池（`tools/stage0/qlm_mt.py:13`） | 小 span 白开线程已是历史（span ≤ 4096 不开线程）；忙机器 / 慢核拖尾仍未解 |
-| **G5** | 没有**单核编译开关** | ✅ **v5.55 / v5.56 已修**：qlmc 有 `--serial`（候选 0），并在 `parse` **之前**读项目根 `Quelmara.toml` 的 `[core]` —— `multicore = false` / `threads = 1` 与 `--serial` 走同一个 `_set_serial(1)` 通路（`_apply_toml_serial()`，`bootstrap/qlmc/qlmc.qma`），产物**逐字节相同**；仍缺的是 CLI 没有 `--threads`，且只认 `[core]` 这两个键 | 自举链上已能产出"单核版"，判据 C1 可机器化执行（§1.3）；证据 `tests/toml_serial_test.py` |
+| **G4** | 没有**开销模型** | 块数曾长期是 `cores()` 1:1（无 grain、无门槛）；**v5.57 只补了半步**：`nch = clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN`），仍无动态领块/窃取、无"每块至少 X µs"的代价模型（`PARFOR-GRAIN-REPORT.md`）；stage-0 侧有 grain（默认 4096）+ 可窃取任务池（`tools/stage0/qlm_mt.py:13`） | 小 span 白开线程已是历史（span ≤ 4096 不开线程）；忙机器 / 慢核拖尾仍未解 |
+| **G5** | 没有**单核编译开关** | ✅ **v5.55 起有 `--serial`（候选 0）；v5.57 接上 `[core]`**：qlmc 在 `parse` **之前**读项目根 `Quelmara.toml` —— `multicore = false` / `threads = 1` 与 `--serial` 走同一个 `_set_serial(1)` 通路（`_apply_toml_serial()`，`bootstrap/qlmc/qlmc.qma`），产物**逐字节相同**；仍缺的是 CLI 没有 `--threads`，且只认 `[core]` 这两个键 | 自举链上已能产出"单核版"，判据 C1 可机器化执行（§1.3）；证据 `tests/toml_serial_test.py` |
 | **G6** | 没有**数据竞争**的定义 | `rc[T]` 只拦"rc 句柄/栈视图跨线程"；vec/map 是句柄语义、无所有权检查（`02-language.md` §8.3） | 一旦允许"并行体读共享"，就必须同时定义"写共享"，否则自动并行把"不可能出错"变成"可能出错" |
 | **G7** | 没有"并行区域内 IO"的规则 | 没有规定 `print` 的顺序，也没有禁止 | 今天就能写出结果不确定的程序（§1.1 #6） |
 
 **这七条不是并列的**：G5 是**判据地基**（一版内可补），G4 是**经济性**（一版内可补），
 G1/G3/G6 是**能力边界**（要改流水线或补分析，不是"加个形参"）。§3 的候选就是按这个层级选的。
 
-### 1.3 单核回退：v5.56 起 stage-1 也有（此前的观察保留作对照）
+### 1.3 单核回退：v5.57 起 stage-1 也有（此前的观察保留作对照）
 
 在带 `[core] multicore = false` 的目录里编同一份 `parfor` 程序，**现状**是两侧都降级：
 
 | 编译器 | 配置读取 | 观察到的行为 |
 |---|---|---|
 | `stage-0`（`qlm_cli.py --target native`） | ✅ 打印 `config: ... multicore=False threads=1` | `parfor` 段耗时 ≈ 串行段 → **降级生效** |
-| `qlmc`（`--target elf`，**v5.56 起**） | ✅ `_apply_toml_serial()` 读 `[core]` | **0 clone**，且产物与同目录 `--serial` 编出的**逐字节相同** → **降级生效** |
+| `qlmc`（`--target elf`，**v5.57 起**） | ✅ `_apply_toml_serial()` 读 `[core]` | **0 clone**，且产物与同目录 `--serial` 编出的**逐字节相同** → **降级生效** |
 
-> **v5.56 之前**这张表的第二行是：qlmc ❌ 无配置解析器 → `parfor` 段仍然并行 →
+> **v5.57 之前**这张表的第二行是：qlmc ❌ 无配置解析器 → `parfor` 段仍然并行 →
 > **配置被忽略**。那正是本节标题原本说的"一条被忽略的事实"，已由 G5 修掉。
 > 保留它是因为"同一份源码的单核版在自举链上不存在"曾是 §2.2 的 P3 承诺的唯一缺口。
 
@@ -323,16 +323,16 @@ stage-0 已有等价行为，照抄语义即可。
 > **没有** clone 调用点（负向判据，比"结果一样"强）。C（worker 上下文实参）
 > 仍未做，判据缺口见 `S1-REPORT.md` 的"未做/边界"。
 
-**候选状态（v5.56 实测）**
+**候选状态（v5.57 实测）**
 
 | 候选 | 状态 | 交付了什么 | 证据 |
 |---|---|---|---|
-| **0**（`--serial`） | ✅ **已交付**（v5.55） | 自动提升 / 显式 `parfor` / `spawn` 三个并行入口的编译期单核降级；v5.56 又接上 `Quelmara.toml [core]`（`multicore = false` / `threads = 1` ≡ `--serial`） | `tests/unified_core_test.py`、`tests/toml_serial_test.py`（§1.3） |
+| **0**（`--serial`） | ✅ **已交付**（v5.55） | 自动提升 / 显式 `parfor` / `spawn` 三个并行入口的编译期单核降级；v5.57 又接上 `Quelmara.toml [core]`（`multicore = false` / `threads = 1` ≡ `--serial`） | `tests/unified_core_test.py`、`tests/toml_serial_test.py`（§1.3） |
 | **A**（自动提升） | ✅ **已交付**（v5.55） | 常量区间 + 单归约 + 纯索引表达式的形状提升（span ≥ 1048576），失败方向恒为"不提升" | `tests/unified_core/` 夹具、`tests/unified_core_test.py` |
-| **B**（grain + 动态领块） | ⚠️ **只做了块数收敛** | `nch = clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN = 4096`）；**动态领块 / 原子计数器窃取没有做** —— 块仍按 `span/nch` 静态均分，最后一块仍由父线程算，慢核拖尾照旧 | `PARFOR-GRAIN-REPORT.md`；本机 24 核实测 `0..1000` → 0 clone（改动前 23）、`0..2000000` → 23 clone（块划分不变）、`--serial` → 0 clone |
+| **B**（grain + 动态领块） | ✅ **块数收敛已交付** / ⚠️ **动态领块未做** | `nch = clamp(ceil(span/4096), 1, min(cores, 64))`（`PARFOR_GRAIN = 4096`）；**动态领块 / 原子计数器窃取没有做** —— 块仍按 `span/nch` 静态均分，最后一块仍由父线程算，慢核拖尾照旧 | `PARFOR-GRAIN-REPORT.md`；本机 24 核实测 `0..1000` → 0 clone（改动前 23）、`0..2000000` → 23 clone（块划分不变）、`--serial` → 0 clone |
 | **C**（worker 上下文实参） | ❌ 未做 | — | 需要"延迟编译 + 类型回填"，属流水线改造（见上） |
 
-> 一句话：**0 已交付、A 已交付、B 只有"块数按 span/4096 收敛"这半步、C 未做。**
+> 一句话：**0 已交付、A 已交付、B 的块数收敛已交付（动态领块未做）、C 未做。**
 > B 的后半（动态领块）才是"每块值得并行"的答案；现在只解决了"块数算多了"。
 
 ## 4. 判据：怎么证明自动并行真的生效且正确
