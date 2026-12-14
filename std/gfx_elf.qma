@@ -391,13 +391,21 @@ fn _bk_clear(px: int, npix: int, color: int) -> int {
     return 0
 }
 
-/// present(win)：整块 PutImage 到窗口。返回 0 或负错误码。
+/// present(win)：**按行分块** PutImage 到窗口。返回 0 或负错误码。
 ///
 /// **像素重打包**：`std/gfx` 的画布缓冲是 **8 字节/像素**（`mem_store64`），
 /// 而 X11 ZPixmap 24bpp 要的是 **4 字节/像素** 的小端 BGRX 流。v5.55 直接
 /// `mem_copy(p+24, gfx_pixels(win), w*h*4)` —— 连续 4 字节/像素拷贝会按
 /// 8 字节步长切错：实测 4×4 方块从 (4,4) 漂到 (8,8) 且只剩偶数列
 /// （server 读回 16 个非零像素、坐标全错）。v5.56 改为逐像素取低 4 字节。
+///
+/// **分块**：PutImage 的 `length` 是 16 位字数且含 6 字头 → 单请求最多
+/// 65529 像素（`X11_PUT_IMAGE_MAX_PIX`），320x240 = 76800 一次放不下。
+/// 这里按**行**切：每块行数 = `x11_put_image_rows(w)`（320 列 → 204 行
+/// = 65280 像素），每块用 `dst_y = 块首行` 发送自己的那段像素流，server
+/// 把它们拼回整窗。**单行都放不下**（w > 65529）才报 `X11_ERR_TOO_BIG`；
+/// 最后用一次 `GetGeometry` 往返同步（既有机制，把前面排队的请求先处理
+/// 完，若有 Error 包会先到）。
 fn _bk_present(win: int) -> int {
     let fd = mem_load64(static_word(X11_SW_FD), 0)
     if fd == 0 {
@@ -408,23 +416,33 @@ fn _bk_present(win: int) -> int {
     let w = gfx_width(win)
     let h = gfx_height(win)
     let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
-    let p = _iobuf()
     let npix = w * h
-    // 单请求上限：本服务端 max-request-length=65535 字（未启用 BIG-REQUESTS），
-    // PutImage 头 6 字 + 每像素 1 字。超了直接报错，**不**写穿 I/O 缓冲。
-    // 本版上限 = 65529 像素（例如 255×256 可以，256×256 不行）。
-    if npix + 6 > 65535 {
+    // 每块行数（块像素数 = w*rows ≤ 65529）。w > 65529 时单行都放不下。
+    let rows = x11_put_image_rows(w)
+    if rows < 1 {
         _x11_set_err(X11_ERR_TOO_BIG)
         return X11_ERR_TOO_BIG
     }
     let raw = _pack_bgrx(gfx_pixels(win), npix)
     let rawsz = npix * 4 + 64
-    let n = x11_enc_put_image_depth(p, wid, gc, w, h, raw, depth)
-    let s = _send(n)
-    mem_free(raw, rawsz)
-    if s < 0 {
-        return s
+    let p = _iobuf()
+    let mut y = 0
+    while y < h {
+        let mut ch = h - y
+        if ch > rows {
+            ch = rows
+        }
+        // 本块：宽 w、高 ch、像素从第 y 行起（raw 是整窗的连续 BGRX）。
+        let n = x11_enc_put_image_depth_at(p, wid, gc, w, ch,
+                                           raw + y * w * 4, depth, 0, y)
+        let s = _send(n)
+        if s < 0 {
+            mem_free(raw, rawsz)
+            return s
+        }
+        y = y + ch
     }
+    mem_free(raw, rawsz)
     // 请求是异步的：server 处理失败只会后来发 Error 包。为了让"画失败"可
     // 诊断（判据 4 的负向要求），这里用 GetGeometry 做一次往返同步 ——
     // 它会把前面排队的请求先处理完，若前序请求出错，Error 包会先到。

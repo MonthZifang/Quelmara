@@ -1,0 +1,146 @@
+// tests/gfx/gfx_bigwin.qma —— **大窗口分块 present** 夹具（elf / arm64 同一份）
+//
+// 背景：`PutImage` 的 `length` 是 16 位字数且**含** 6 字头 → 单请求最多
+// 65529 像素（`X11_PUT_IMAGE_MAX_PIX`）。320x240 = 76800 像素一次放不下：
+// v5.56 及以前 `_bk_present` 会直接返回 -4（X11_ERR_TOO_BIG）。v5.56 增量改成
+// **按行分块**：每块行数 = 65529 / 320 = 204（65280 像素/块），每块带
+// 自己的 `dst_y` 把那段像素流贴回窗口，最后一次 GetGeometry 往返同步。
+//
+// 本夹具要证明的事（全部以 X server 的 GetImage 为裁判）：
+//   1) 320x240 的 present **返回 0**（不再 -4）；
+//   2) 整窗 CPU 校验和 == 设备侧读回校验和 —— 分块拼接后**逐像素**正确；
+//   3) 方块故意放在**第 2 块**（y=232）和**跨块缝**（y=202..205）上：
+//      只发第一块、或 dst_y 贴错，都会让整窗校验和不等；
+//   4) 探针在 readback 之后取（问 server 颜色），挡住"两块一起画空"。
+//
+// 输出（机器可读，逐行；[7]/[7b] 判据按这些字段判）：
+//   client=320x240
+//   chunk_rows=204     每个 PutImage 块的行数（320 列）
+//   chunk_pix=65280    每块像素数（必须 ≤ 65529）
+//   chunks=2           整窗需要的块数
+//   cpu_cs=<n>         present 之前 CPU 整窗校验和
+//   present=<n>        0 = 成功（旧实现这里会是 -4）
+//   readback=<n>       0 = 成功
+//   dc_cs=<n>          设备侧（X server GetImage）整窗校验和
+//   mismatch=false     cpu_cs 与 dc_cs 是否不一致
+//   probe_bad=<n>      设备侧像素探针失败数（0 = 颜色/位置都对）
+//   close=<n>
+//
+// 失败语义：present/readback 失败或 probe_bad>0 时 stderr 打
+// `gfx: ... failed` + exit(1)，**绝不静默 0**。
+//
+// 为什么与 gfx_hello / gfx_prims 分开：窗口尺寸不同，且本夹具要打印分块
+// 参数（`import std.x11` 用同一个 `x11_put_image_rows` —— 与后端同源，
+// 不是另抄一个常量）。
+import std.gfx
+import std.gfx_elf
+import std.x11
+
+/// 一个像素探针：相等返回 0，不等返回 1（用来累加失败数）。
+fn px(win: int, x: int, y: int, c: int) -> int {
+    let v = gfx_get_pixel(win, x, y)
+    if v == c {
+        return 0
+    }
+    return 1
+}
+
+fn main() {
+    let w = 320
+    let h = 240
+    let disp = gfx_elf_env("DISPLAY")
+    let win = gfx_elf_open(w, h, "gfxbig", disp)
+    if win < 0 {
+        if win == 0 - 1 {
+            eprint("gfx: x11 connect failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        } else {
+            eprint("gfx: x11 open failed (code=" + win.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        }
+        exit(1)
+    }
+    print("client=" + gfx_width(win).to_str() + "x" + gfx_height(win).to_str())
+
+    // 分块参数（与 _bk_present 用同一个函数/常量）
+    let rows = x11_put_image_rows(w)
+    let chunk_pix = rows * w
+    let mut nchunks = 0
+    if rows > 0 {
+        nchunks = (h + rows - 1) / rows
+    }
+    print("chunk_rows=" + rows.to_str())
+    print("chunk_pix=" + chunk_pix.to_str())
+    print("chunks=" + nchunks.to_str())
+    if rows < 1 || chunk_pix > 65529 || nchunks < 2 {
+        eprint("gfx: chunk math failed (rows=" + rows.to_str() + " pix=" + chunk_pix.to_str() + " chunks=" + nchunks.to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+
+    // 颜色：低位 R，值 0x00BBGGRR。
+    let bg = gfx_rgb(8, 16, 24)
+    let c_tl = gfx_rgb(255, 0, 255)    // 左上块（第 1 块内）
+    let c_tr = gfx_rgb(255, 255, 0)    // 右上块（第 1 块内，最右列）
+    let c_seam = gfx_rgb(0, 255, 255)  // 跨块缝：y=202..205（块 1 末 2 行 + 块 2 头 2 行）
+    let c_bl = gfx_rgb(0, 0, 255)      // 左下块（第 2 块）
+    let c_br = gfx_rgb(255, 255, 255)  // 右下块（第 2 块，最右列）
+
+    gfx_clear(win, bg)
+    gfx_fill_rect(win, 4, 4, 4, 4, c_tl)
+    gfx_fill_rect(win, 312, 4, 4, 4, c_tr)
+    gfx_fill_rect(win, 100, 202, 8, 4, c_seam)
+    gfx_fill_rect(win, 4, 232, 4, 4, c_bl)
+    gfx_fill_rect(win, 312, 232, 4, 4, c_br)
+
+    let cpu_cs = gfx_checksum(win)
+    print("cpu_cs=" + cpu_cs.to_str())
+
+    let pr = gfx_present(win)
+    print("present=" + pr.to_str())
+    if pr < 0 {
+        eprint("gfx: x11 present failed (code=" + pr.to_str() + " err=" + gfx_x11_error().to_str() + ")")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+
+    let rb = gfx_readback(win)
+    print("readback=" + rb.to_str())
+    if rb < 0 {
+        eprint("gfx: x11 GetImage readback failed")
+        let _c = gfx_close(win)
+        exit(1)
+    }
+
+    let dc_cs = gfx_checksum(win)
+    print("dc_cs=" + dc_cs.to_str())
+    print("mismatch=" + (cpu_cs != dc_cs).to_str())
+
+    // 设备侧探针（readback 之后取 = server 的裁决）：第 1 块 / 跨块缝 /
+    // 第 2 块 / 最右列都要对；背景也要对（挡住"整窗被刷成一色"）。
+    let mut bad = 0
+    bad = bad + px(win, 4, 4, c_tl)
+    bad = bad + px(win, 7, 7, c_tl)
+    bad = bad + px(win, 315, 7, c_tr)
+    bad = bad + px(win, 312, 4, c_tr)
+    bad = bad + px(win, 100, 202, c_seam)   // 块 1 的最后两行
+    bad = bad + px(win, 107, 203, c_seam)
+    bad = bad + px(win, 100, 204, c_seam)   // 块 2 的头两行（缝的另一侧）
+    bad = bad + px(win, 107, 205, c_seam)
+    bad = bad + px(win, 4, 235, c_bl)
+    bad = bad + px(win, 315, 235, c_br)
+    bad = bad + px(win, 0, 0, bg)
+    bad = bad + px(win, 200, 100, bg)       // 第 1 块内部背景
+    bad = bad + px(win, 200, 220, bg)       // 第 2 块内部背景
+    bad = bad + px(win, 100, 201, bg)       // 缝上方紧邻
+    bad = bad + px(win, 100, 206, bg)       // 缝下方紧邻
+    print("probe_bad=" + bad.to_str())
+
+    print("close=" + gfx_close(win).to_str())
+    if bad > 0 {
+        eprint("gfx: big-window present self-check failed (bad=" + bad.to_str() + ")")
+        exit(1)
+    }
+    if cpu_cs != dc_cs {
+        eprint("gfx: big-window checksum mismatch (cpu=" + cpu_cs.to_str() + " dc=" + dc_cs.to_str() + ")")
+        exit(1)
+    }
+}

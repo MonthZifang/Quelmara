@@ -59,9 +59,27 @@ fn main() {
     let n4 = x11_enc_put_image_depth(p, 0x2000001, 0x2000002, 2, 2, px, 24)
     print("put=" + hexbytes(p, n4))
 
+    // 4b. **分块 PutImage**（v5.56 增量新增）：同一请求带目标位置
+    //     dst=(0, 204)。2x1 像素、length=6+2=8、dst-y=204(0xcc)。
+    //     分块 present 就是靠每一块自己的 dst-y 把行贴回窗口。
+    let n6 = x11_enc_put_image_depth_at(p, 0x2000001, 0x2000002,
+                                        2, 1, px, 24, 0, 204)
+    print("putat=" + hexbytes(p, n6))
+
     // 5. 长度字段口径：所有请求的 length **都含** 4 字节头；CreateWindow
     //    没有名字字段，所以 = 8 字固定 + n_vals（v5.56 用纯 Python X11
     //    客户端 + xev 请求流逐字节对照确认）。这里钉住公式本身。
     print("len_cw=" + x11_len_create_window(4, 1).to_str() + "," + x11_len_create_window(8, 0).to_str())
     print("len_put=" + x11_len_put_image(2, 2).to_str())
+
+    // 6. **单请求像素上限与分块行数**（v5.56 增量）：length 是 16 位字数
+    //    且含 6 字头 → 65529 像素。320 列 → 204 行/块（65280 像素，
+    //    块请求 length = 65286 字 ≤ 65535）；255 列 → 256 行（257 行会
+    //    是 65535 像素，超限）；64 列 → 1023 行；宽 65530 单行都放不下 → 0。
+    print("maxpix=" + X11_PUT_IMAGE_MAX_PIX.to_str())
+    print("rows=" + x11_put_image_rows(320).to_str() + ","
+          + x11_put_image_rows(255).to_str() + ","
+          + x11_put_image_rows(64).to_str() + ","
+          + x11_put_image_rows(65530).to_str())
+    print("len_chunk=" + x11_len_put_image(320, x11_put_image_rows(320)).to_str())
 }

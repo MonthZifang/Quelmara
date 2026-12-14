@@ -1,10 +1,14 @@
 # 13. 三端图形接口（AGFX）—— `std/gfx` / `std/gfx_win` / `std/x11` + `std/gfx_elf`
 
-> 状态：v5.56 块 4。**win 端已实测出像素；elf 端自 v5.56 在 Xvfb 下实测跑通
-> （建窗 + PutImage → GetImage 像素证据）；arm64 端自 v5.56 块 4 起**也能编也能跑**
-> —— `--target arm64` 产物经 qemu-aarch64 + Xvfb，stdout 与 x86-64 **逐字节相同**
-> （`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。** 逐条原始输出见
-> [`../gfx/REPORT.md`](../gfx/REPORT.md)，本文只写**接口、支持矩阵、诚实边界**。
+> 状态：v5.56（块 4 + 大窗口 present 分块）。**win 端已实测出像素；elf 端自
+> v5.56 在 Xvfb 下实测跑通（建窗 + PutImage → GetImage 像素证据）；arm64 端自
+> v5.56 块 4 起**也能编也能跑** —— `--target arm64` 产物经 qemu-aarch64 + Xvfb，
+> stdout 与 x86-64 **逐字节相同**（`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。
+> 大窗口 present 自本版起**按行分块**：320x240（76800 像素，超过单请求
+> 65529 像素上限）由 [7]/[7b] 实测。** 逐条原始输出见
+> [`../gfx/REPORT.md`](../gfx/REPORT.md) 与
+> [`../GFX-PRESENT-REPORT.md`](../GFX-PRESENT-REPORT.md)，本文只写**接口、
+> 支持矩阵、诚实边界**。
 
 ## 1. 分层
 
@@ -60,7 +64,7 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 | `gfx_fill_rect(win,x,y,w,h,c)` | 填充矩形 |
 | `gfx_line(win,x0,y0,x1,y1,c)` | 画线（Bresenham，端点含） |
 | `gfx_circle(win,cx,cy,r,c)` | 画圆轮廓（中点画圆，八分对称） |
-| `gfx_present(win) -> int` | 整块送到屏幕 |
+| `gfx_present(win) -> int` | 送到屏幕（X11 后端**按行分块**；win 后端整块 `StretchDIBits`） |
 | `gfx_pump(win) -> int` | 处理挂起事件（1 = 收到关闭请求） |
 | `gfx_readback(win) -> int` | **设备侧**像素读回进 CPU 缓冲 |
 | `gfx_close(win) -> int` | 关窗 |
@@ -113,17 +117,20 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 | 能开窗 | ✅ **有 X 会话时真窗口**（`CreateWindowExW` → hwnd≠0 → `GetDC(hwnd)`）；无 X 会话回退屏幕 DC（hwnd=0，见 §4/§5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
 | 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
-| present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | ✅ `PutImage` |
+| present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp；大窗口按行分块） | ✅ 同 elf（X11 协议与架构无关） |
+| 大窗口 present（320x240 = 76800 像素 > 65529/请求） | 🟡 未测（本任务只改 X11 路径） | ✅ 按行分 2 块（204 + 36 行，每块 ≤ 65529 像素）；`present=0`、整窗 `cpu_cs == dc_cs == 88660037`（旧实现 `-4`） | ✅ **同一组数字**（stdout 与 x86-64 逐字节相同） |
 | 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ✅ X server 的 `GetImage`：`dc_cs == cpu_cs == 3375135557`，`pix=16711935`(0x00FF00FF) | ✅ **同一组数字**：`cpu_cs == dc_cs == 3375135557`、`pix=16711935`、`mismatch=false` |
 | 屏幕可见像素 | ✅ 真窗口 DC 的 `GetPixel(4,4)=16711935`（0x00FF00FF）；回退屏幕 DC 上仍 `CLR_INVALID` | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | 🟡 同 elf（判据是 server `GetImage`，不做截图级验证） |
 | 无显示/socket → 明确失败 | ⚠️ `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（判据 [2b] 记 SKIP）；但 `CreateWindowExW` 本身返回 `0` + `GetLastError()=1400`（§4 原始输出） | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**17 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**19 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
 `[2]` 是回退屏幕 DC 路径（无 DISPLAY，`hwnd=0`）、`[2c]` 是 Xvfb + 独立
 轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；另有
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
 三端 CPU 校验和、elf/arm64 设备侧 GetImage 校验和、独立 Python 参考对拍）；
+`[7]/[7b]` 是大窗口分块 present（320x240 分 2 块；整窗 CPU/设备校验和、
+两端 stdout 都对上；负向对拍见 §5.9 与 `GFX-PRESENT-REPORT.md`）；
 `[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
 `[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）。
 
@@ -211,7 +218,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 | GetImage Reply 数据量 | Reply 头 32 字节定长，数据 = `reply.length * 4` | 读 `p+20`（不存在的 size 字段）恒 0 |
 | PutImage 像素流 | `std/gfx` 8 字节/像素 → 逐像素取低 4 字节的连续 BGRX | 直接 `mem_copy` 4 字节/像素 → 像素错位 |
 | Setup 的 Screen 偏移 | `32 + pad4(vendor_len) + n_formats*8` | 硬编码 `28+24`，只在 Xvfb vendor=20 时巧合正确 |
-| 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage ≤ 65529 像素 | 未检查，大图会写穿 256 KiB I/O 缓冲 |
+| 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage **单请求** ≤ 65529 像素 → present 按行分块（320 列 → 204 行 = 65280 像素/块） | 未检查，大图会写穿 256 KiB I/O 缓冲；v5.56 前单块硬上限 65529，320x240 直接返回 `-4` |
 
 ## 5. 诚实边界（**没做到 / 没实测**）
 
@@ -248,10 +255,20 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    的 A64 后端本身：f64（块 7）、线程 spawn/join（块 8）、SIMD（块 9）、
    字符串转数/网络相关运行库 —— 用到它们的程序仍是**编译期点名拒绝**
    （不是静默错编）。
-9. **elf 端单次 present 有请求长度上限**：本服务端 `max-request-length`
-   = 65535 字，且本版**没启用 BIG-REQUESTS**；PutImage 头 6 字 + 每像素 1 字，
-   所以单次 present 最多 65529 像素（255×256 可以，256×256 会返回 `-4`）。
-   `_bk_present` 在越界时**显式报错**，不会写穿 I/O 缓冲。
+9. **elf 端 present 的请求长度边界是"按行分块"，不是"无上限"**：单次
+   PutImage 仍受 16 位 `length` 限制（头 6 字 + 每像素 1 字 → 65529 像素），
+   且本版**没启用 BIG-REQUESTS**。`_bk_present` 现在按行切块
+   （每块行数 = 65529 / 宽；320 列 → 204 行 = 65280 像素/块），每块带自己的
+   `dst_y`，最后一次 `GetGeometry` 往返同步。于是 320x240（76800 像素）
+   present 返回 0、整窗 `cpu_cs == dc_cs == 88660037`（[7]/[7b]）；
+   对照：master 的旧实现对同一 320x240 窗口 `present=-4`（原始输出见
+   `GFX-PRESENT-REPORT.md` §3）。分块大小按 16 位 `length` 字段算
+   （65529 像素），**没有**再按 setup 里 server 报的 `max-request-length`
+   收敛 —— Xvfb 报 65535 字，与这个假设一致；advertise 更小上限的
+   server 未被覆盖。**仍未验证/未做**：把窗口放到屏幕外
+   （本判据用 640x480 屏装 320x240 窗口，窗口完全在屏内）、极大窗口的
+  整窗打包内存峰值（present 仍先把整窗打成 4 字节/像素缓冲）、非 24bpp、
+   用 BIG-REQUESTS 发 >65529 像素的单请求、win 端大窗口。
 10. **没有做的功能**：光标/键盘事件、字体/文本、缩放、双缓冲、多窗口、
    X11 授权（`~/.Xauthority`；setup 用空认证，需要授权的 server 连不上）。
 
@@ -275,3 +292,7 @@ win 端（v5.57 起）：`[2]` 判回退屏幕 DC 路径，`[2c]` 判 Xvfb + 独
 `CreateWindowExW` 仍会 1400（§4.2）。
 arm64 那一条（v5.56 块 4 起）：不再是 SKIP —— `[1b]` 判"能编"，`[5]/[5b]/
 [5c]/[5d]` 判"能跑 + 与 x86-64 逐字节相同 + 负向明确失败 + 协议编码相同"。
+大窗口那一条（v5.56 增量）：`[7]` 判 320x240 分块 present（`present=0` +
+整窗 `cpu_cs == dc_cs` + 跨块缝/第 2 块的像素探针），`[7b]` 判 arm64 与
+x86-64 的 stdout 逐字节相同。夹具是 `tests/gfx/gfx_bigwin.qma`，Xvfb 用
+640x480x24；缺 Xvfb / qemu-aarch64 时记 SKIP 并写原因。

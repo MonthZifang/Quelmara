@@ -27,7 +27,13 @@
       X server `GetImage` 读回校验和」对拍，并要求两端 stdout **逐字节相同**；
       另有 win 端 CPU 侧（`gfx_prims_win.qma`）与独立 Python 参考实现
       （`tests/gfx/prims_ref.py`）两条对拍，挡住"两端一起画错还通过"
-  [7] 可复跑：本脚本自身
+  [7] 大窗口分块 present（v5.56 增量）：320x240 = 76800 像素 > 单次
+      PutImage 的 65529 像素上限。同一份 `tests/gfx/gfx_bigwin.qma`
+      分别编 elf / arm64，在 640x480 的 Xvfb 下各跑一次：present 必须
+      返回 0（旧实现是 -4）、按行分成 2 块（320 列 → 204 行/块 =
+      65280 像素/块）、整窗 CPU 校验和与 X server `GetImage` 读回校验和
+      相等（方块故意放在第 2 块和跨块缝上）、两端 stdout 逐字节相同；
+      64x48 的既有单块路径由 [3]/[4]/[5]/[6] 继续守着。
 
 编译器默认 `build/qlmc.exe`（wine）；可用环境变量 `GFX_QLMC` 指向任意
 qlmc（ELF 直接执行、PE 走 wine），便于在 Linux 上用原生编译器复跑。
@@ -112,6 +118,7 @@ COMPILE_MATRIX = [
     ("tests/gfx/gfx_hello_win.qma", ["win"]),
     ("tests/gfx/gfx_prims.qma", ["elf"]),
     ("tests/gfx/gfx_prims_win.qma", ["win"]),
+    ("tests/gfx/gfx_bigwin.qma", ["elf"]),
 ]
 
 
@@ -287,8 +294,12 @@ def crit_win(tmp):
 # ---------------------------------------------------------------------------
 # [3] elf 可跑（Xvfb）
 # ---------------------------------------------------------------------------
-def start_xvfb():
-    """起一个 Xvfb；返回 (proc, display) 或 (None, None)。"""
+def start_xvfb(screen="320x200x24"):
+    """起一个 Xvfb；返回 (proc, display) 或 (None, None)。
+
+    `screen` 是 `-screen 0` 的几何/深度。既有判据都用 320x200x24；
+    [7] 的大窗口是 320x240，用 640x480x24 保证整个窗口在屏内。
+    """
     if not have("Xvfb"):
         return None, None
     for n in range(90, 120):
@@ -296,7 +307,7 @@ def start_xvfb():
         sock = "/tmp/.X11-unix/X%d" % n
         if os.path.exists(sock):
             continue
-        p = subprocess.Popen(["Xvfb", disp, "-screen", "0", "320x200x24"],
+        p = subprocess.Popen(["Xvfb", disp, "-screen", "0", screen],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             time.sleep(0.1)
@@ -703,6 +714,143 @@ def crit_prims(tmp):
             proc.kill()
 
 
+# ---------------------------------------------------------------------------
+# [7] 大窗口分块 present（> 65529 像素；v5.56 增量）
+# ---------------------------------------------------------------------------
+BIG_W, BIG_H = 320, 240
+PUT_IMAGE_MAX_PIX = 65529   # 与 std/x11.qma 的 X11_PUT_IMAGE_MAX_PIX 同值
+
+
+def _bigwin_selfcheck(out):
+    """检查 gfx_bigwin 的输出；返回 (ok, detail, cpu_cs)。"""
+    problems = []
+
+    def f(key):
+        return _prim_field(out, key)
+
+    for key, want in (("present", "0"), ("readback", "0"),
+                      ("mismatch", "false"), ("probe_bad", "0"),
+                      ("close", "0")):
+        got = f(key)
+        if got is None:
+            problems.append("缺 %s" % key)
+        elif got != want:
+            problems.append("%s=%s（期望 %s）" % (key, got, want))
+    m = re.search(r"(?m)^client=(\d+)x(\d+)$", out)
+    if not m or (int(m.group(1)), int(m.group(2))) != (BIG_W, BIG_H):
+        problems.append("client 不是 %dx%d" % (BIG_W, BIG_H))
+    c, d = f("cpu_cs"), f("dc_cs")
+    if c is None or d is None:
+        problems.append("缺 cpu_cs/dc_cs")
+    elif c != d:
+        problems.append("cpu_cs=%s != dc_cs=%s（分块拼接后的像素不对）" % (c, d))
+    rows, pix, nch = f("chunk_rows"), f("chunk_pix"), f("chunks")
+    if rows is None or pix is None or nch is None:
+        problems.append("缺分块参数")
+    else:
+        want_rows = PUT_IMAGE_MAX_PIX // BIG_W
+        rows_i, pix_i, nch_i = int(rows), int(pix), int(nch)
+        if rows_i != want_rows:
+            problems.append("chunk_rows=%d（期望 %d）" % (rows_i, want_rows))
+        if pix_i != rows_i * BIG_W or pix_i > PUT_IMAGE_MAX_PIX:
+            problems.append("chunk_pix=%d（必须 = rows*w 且 ≤ %d）"
+                            % (pix_i, PUT_IMAGE_MAX_PIX))
+        want_ch = (BIG_H + rows_i - 1) // rows_i if rows_i > 0 else 0
+        if nch_i != want_ch or nch_i < 2:
+            problems.append("chunks=%d（期望 %d；必须 >1 才算分块）"
+                            % (nch_i, want_ch))
+    return (not problems), "；".join(problems), c
+
+
+def crit_present_chunks(tmp):
+    """[7] 大窗口分块 present：320x240 = 76800 像素 > 65529 单请求上限。
+
+    v5.56 及以前 `_bk_present` 对超限窗口直接返回 `-4`（X11_ERR_TOO_BIG，
+    负向对拍见 `GFX-PRESENT-REPORT.md`）；v5.56 增量改成按行分块：320 列
+    → 204 行/块 = 65280 像素/块，每块带自己的 dst-y，最后一次
+    `GetGeometry` 往返同步。判据：elf 与 arm64 各跑一次，present=0、
+    整窗 cpu_cs == dc_cs（X server 的 GetImage 当裁判）、像素探针（含
+    第 2 块与跨块缝上的方块）全对、两端 stdout 逐字节相同。
+    """
+    name_x = "[7] 大窗口分块 present（320x240）"
+    name_a = "[7b] arm64 大窗口分块 present（与 x86-64 逐字节相同）"
+    if not have("Xvfb"):
+        record(name_x, "SKIP", "缺 Xvfb（apt-get install -y xvfb 后复跑）")
+        record(name_a, "SKIP", "缺 Xvfb")
+        return
+
+    exe_x = os.path.join(tmp, "bigwin_elf")
+    rc_x, txt_x = build("tests/gfx/gfx_bigwin.qma", "elf", exe_x)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_bigwin.qma --target elf -o {exe_x}")
+    print("    " + txt_x.replace("\n", "\n    "))
+    proc, disp = start_xvfb("640x480x24")
+    if proc is None:
+        record(name_x, "SKIP", "Xvfb 启动失败")
+        record(name_a, "SKIP", "Xvfb 启动失败")
+        return
+    try:
+        out_x, rx = "", -1
+        if rc_x != 0:
+            record(name_x, "FAIL", "编译失败：" + txt_x)
+        else:
+            os.chmod(exe_x, 0o755)
+            env2 = dict(ENV, DISPLAY=disp)
+            print(f"    $ DISPLAY={disp} {exe_x}")
+            rx, out_x, err_x = run([exe_x], timeout=60, env=env2)
+            print("    rc=%d" % rx)
+            print("    " + (out_x or "").strip().replace("\n", "\n    "))
+            if err_x.strip():
+                print("    stderr: " + err_x.strip().replace("\n", "\n    "))
+            ok, det, cs = _bigwin_selfcheck(out_x)
+            if rx == 0 and ok:
+                record(name_x, "PASS",
+                       "present=0（旧实现 -4）；%s 块、%s 像素/块（≤ %d）；"
+                       "整窗 cpu_cs == dc_cs == %s（DISPLAY=%s）"
+                       % (_prim_field(out_x, "chunks"),
+                          _prim_field(out_x, "chunk_pix"),
+                          PUT_IMAGE_MAX_PIX, cs, disp))
+            else:
+                record(name_x, "FAIL", "rc=%d；%s" % (rx, det or "输出不完整"))
+
+        # --- arm64：同一份源码，与 x86-64 逐字节对拍 ---
+        if not have("qemu-aarch64"):
+            record(name_a, "SKIP", "缺 qemu-aarch64")
+        elif rc_x != 0:
+            record(name_a, "SKIP", "elf 侧编译失败，无法对拍")
+        else:
+            exe_a = os.path.join(tmp, "bigwin_a64")
+            rc_a, txt_a = build("tests/gfx/gfx_bigwin.qma", "arm64", exe_a)
+            print(f"    $ qlmc build tests/gfx/gfx_bigwin.qma --target arm64 -o {exe_a}")
+            print("    " + txt_a.replace("\n", "\n    "))
+            if rc_a != 0:
+                record(name_a, "FAIL", "编译失败：" + txt_a)
+            else:
+                os.chmod(exe_a, 0o755)
+                env2 = dict(ENV, DISPLAY=disp)
+                print(f"    $ DISPLAY={disp} qemu-aarch64 {exe_a}")
+                ra, out_a, err_a = run(["qemu-aarch64", exe_a], timeout=120, env=env2)
+                print("    rc=%d" % ra)
+                print("    " + (out_a or "").strip().replace("\n", "\n    "))
+                if err_a.strip():
+                    print("    stderr: " + err_a.strip().replace("\n", "\n    "))
+                ok_a, det_a, cs_a = _bigwin_selfcheck(out_a)
+                if rx == 0 and ra == 0 and ok_a and out_x == out_a:
+                    record(name_a, "PASS",
+                           "%d 行 stdout 与 x86-64 逐字节相同；"
+                           "整窗 cpu_cs == dc_cs == %s（DISPLAY=%s）"
+                           % (len(out_a.splitlines()), cs_a, disp))
+                else:
+                    record(name_a, "FAIL",
+                           "rc elf=%d/arm64=%d；%s"
+                           % (rx, ra, det_a or _first_diff(out_x, out_a)))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
 def main():
     print("== 三端图形接口判据（AGFX）==")
     print("cwd=%s" % ROOT)
@@ -716,6 +864,7 @@ def main():
         crit_elf(tmp)
         crit_arm64(tmp)
         crit_prims(tmp)
+        crit_present_chunks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
