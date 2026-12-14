@@ -29,13 +29,14 @@ qlmc 的自检模式：
 
     python3 tools/dev/a64_enc_diff.py --emit-body        # 生成 _a64_selftest 的函数体
     python3 tools/dev/a64_enc_diff.py --run build/.../qlmc_elf
-    python3 tools/dev/a64_enc_diff.py --run ./build/a641/probe
+    python3 tools/dev/a64_enc_diff.py --run build/qlmc.exe    # PE：Linux 上自动走 wine
 
 `--run` 的 rc：0 = 全部一致；1 = 有差异/缺用例；2 = 环境错误。
 """
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -367,9 +368,34 @@ def emit_body(group=20):
 # 运行 + 比较
 # ---------------------------------------------------------------------------
 
+def tool_cmd(path):
+    """把 qlmc 可执行文件变成 argv 前缀：.py → python，ELF → 直接跑，其余 → wine。
+
+    CI 的 `elfdiff` job 里 qlmc 只有 PE 产物，Linux 上必须经 wine 才能执行
+    `a64-enc-selftest`；与 a64_fn_prologue_test.py / a64_arch_test.py 同一口径。
+    """
+    path = os.path.abspath(path)
+    if path.endswith(".py"):
+        return [sys.executable, path]
+    if os.name == "nt":
+        return [path]
+    try:
+        with open(path, "rb") as f:
+            is_elf = f.read(4) == b"\x7fELF"
+    except OSError:
+        is_elf = False
+    if is_elf:
+        return [path]
+    wine = shutil.which("wine")
+    if not wine:
+        raise SystemExit("FAIL：Linux 上执行 qlmc 的 PE 产物需要 wine")
+    return [wine, path]
+
+
 def run_selftest(exe):
-    p = subprocess.run([exe, "a64-enc-selftest"], capture_output=True,
-                       text=True, timeout=300)
+    env = dict(os.environ, WINEDEBUG="-all") if os.name != "nt" else None
+    p = subprocess.run(tool_cmd(exe) + ["a64-enc-selftest"],
+                       capture_output=True, text=True, timeout=300, env=env)
     return p
 
 
