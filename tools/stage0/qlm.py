@@ -8556,6 +8556,111 @@ def walk_stmts(stmts, declared, assigned, referenced):
 
 
 # ---------------------------------------------------------------------------
+# 统一核心 S1：普通 `for` 整数归约 -> parfor 的**语法字面量**判定
+# ---------------------------------------------------------------------------
+# 与 qlmc 的 `_pure_index` / `_auto_reduction` / `AUTO_MIN_SPAN`
+# （bootstrap/qlmc/qlmc.qma）同口径：只做语法判定，不看类型推断；形状不认识
+# 就**不提升**（宁可漏提升，不许错提升）。判定放在 AST 所在的 qlm.py，由
+# 后端在降低期调用 —— stage-0 的 C 后端（另走 transpile）不参与；原生后端
+# （以及共用同一 Lower 的 PE 后端）在 x86_64 且非串行时才真正降级。
+#
+# 为什么要"同文"：两侧判据是逐位 stdout 相同，而自动提升把串行求和拆成
+# 按块求和再相加。加法在模 2^64 下可交换/结合，所以只要**每一项只依赖
+# 循环变量**，分块求和与串行逐位相同；`+ - * & | ^` 都满足。
+
+def _strip_line_marker(s):
+    """去掉 `--dbg-info` 钩子追加的尾部 `("__line__", n)`（没有就原样返回）。
+
+    见 qlm_dbinfo.install_stmt_lines：该钩子给**每条**语句元组追加行号元素。
+    提升判定按"语法字面量"匹配，不能让调试模式的尾部元素把形状判错。
+    """
+    if isinstance(s, tuple) and len(s) > 1:
+        m = s[-1]
+        if isinstance(m, tuple) and len(m) == 2 and m[0] == "__line__":
+            return s[:-1]
+    return s
+
+
+def _auto_int_literal(e):
+    """整数字面量 -> 值；否则 None（bool 不算整数字面量）。"""
+    if (isinstance(e, tuple) and e and e[0] == "num"
+            and isinstance(e[1], int) and not isinstance(e[1], bool)):
+        return e[1]
+    return None
+
+
+AUTO_MIN_SPAN = 1048576            # 2^20，与 qlmc 的 AUTO_MIN_SPAN 同值
+
+_AUTO_PURE_OPS = frozenset(("+", "-", "*", "&", "|", "^"))
+
+
+def auto_pure_index(e, iv):
+    """qmlc `_pure_index` 的 stage-0 版：只接受 iv / 整数字面量 /
+    `+ - * & | ^` 的递归组合。未知节点一律 False。"""
+    if not isinstance(e, tuple) or not e:
+        return False
+    k = e[0]
+    if k == "name":
+        return e[1] == iv
+    if k == "num":
+        return isinstance(e[1], int) and not isinstance(e[1], bool)
+    if k == "binop":
+        return (e[1] in _AUTO_PURE_OPS and auto_pure_index(e[2], iv)
+                and auto_pure_index(e[3], iv))
+    return False
+
+
+def auto_reduction_candidate(prev, cur):
+    """匹配 `let mut acc = <整数字面量>` 紧跟
+    `for i in <整数字面量>..<整数字面量> { acc = acc + <纯 i 表达式> }`。
+
+    命中返回 `(acc, lo, hi)`，否则 None。判定逐条对应 qlmc 的
+    `_auto_reduction`：
+      * `let` 必须 mut、**无类型标注**（带标注的第 5 元 `("as", ...)` 拒绝）；
+      * 初值/上下界都是**整数字面量**；acc 不能与循环变量同名；
+      * `lo >= 0`、`hi >= lo`、`hi - lo >= AUTO_MIN_SPAN`；
+      * 体必须**单条** `acc = acc + expr`，且 expr 过 `auto_pure_index`。
+    """
+    prev = _strip_line_marker(prev)
+    cur = _strip_line_marker(cur)
+    if (not isinstance(prev, tuple) or len(prev) != 4 or prev[0] != "let"
+            or prev[1] is not True):
+        return None
+    acc = prev[2]
+    seed = _auto_int_literal(prev[3])
+    if seed is None:
+        return None
+    if not isinstance(cur, tuple) or not cur or cur[0] != "for":
+        return None
+    var = cur[1]
+    if var == acc:
+        return None
+    lo = _auto_int_literal(cur[2])
+    hi = _auto_int_literal(cur[3])
+    if lo is None or hi is None or lo < 0 or hi < lo or hi - lo < AUTO_MIN_SPAN:
+        return None
+    # `for ... reduce v` 是显式归约声明；自动提升只认普通 `for`。
+    if len(cur) > 6 and cur[6] is not None:
+        return None
+    body = cur[4]
+    if not isinstance(body, (list, tuple)) or len(body) != 1:
+        return None
+    put = _strip_line_marker(body[0])
+    if (not isinstance(put, tuple) or put[0] != "assign" or len(put) < 4
+            or put[1] != acc or put[2] != "="):
+        return None
+    rhs = put[3]
+    if not (isinstance(rhs, tuple) and rhs[0] == "binop" and rhs[1] == "+"):
+        return None
+    lhs = rhs[2]
+    if not (isinstance(lhs, tuple) and lhs[0] == "name" and lhs[1] == acc):
+        return None
+    if not auto_pure_index(rhs[3], var):
+        return None
+    return (acc, lo, hi)
+
+
+# ---------------------------------------------------------------------------
 # 6. 驱动
 # ---------------------------------------------------------------------------
 

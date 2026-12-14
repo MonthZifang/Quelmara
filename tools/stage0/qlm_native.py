@@ -32,6 +32,7 @@ from qlm import (tokenize, Parser, load_config, walk_stmts,  # noqa: E402
                     parse_source, with_test_runner, validate_match,
                     resolve_option_patterns, require_source, load_program,
                     global_dce, SCALAR_ELEMS, _ret_terminates,
+                    auto_reduction_candidate,
                     )
 
 
@@ -6929,9 +6930,15 @@ class Lower:
         # 会自己判 `self._cur_body is stmts`），嵌套块里的下标会覆盖它 ——
         # 所以 `_stmt` 用 `getattr` 兜底，查不到就 0（不编造行号）。
         self._cur_block = stmts
+        # 统一核心 S1：自动提升要看**同块内紧邻的上一条语句**（`let mut acc`
+        # 的状态），所以在 block 这一层记 prev。与 qlmc `_block` 里
+        # `_auto_reduction(p, prev, _stmt(p, pos))` 的位置一一对应。
+        prev_s = None
         for _si, s in enumerate(stmts):
             self._cur_stmt_idx = _si
-            self.stmt(s, fn, env)
+            if not self._lower_auto_reduction(prev_s, s, fn, env):
+                self.stmt(s, fn, env)
+            prev_s = s
         self._cur_block = None
         self.defer_stack.pop()
         self._emit_frame(frame, fn)
@@ -7149,6 +7156,53 @@ class Lower:
         fn.emit("mov", cur, tot)
         # 循环变量在 @simd 后不可见（与 for 的作用域一致：块内绑定）
 
+    # ---- 统一核心 S1：普通 `for` 整数归约的自动并行提升 ----
+    def _auto_parfor_enabled(self):
+        """自动提升是否生效：与 qlmc `_auto_reduction` 同一条闸。
+
+        `_serial_mode()` -> stage-0 的 `is_serial()`（`[core] multicore=false`
+        或 `threads == 1`）；`_cur_arch() != ARCH_X64` -> `self.arch !=
+        "x86_64"`（arm64 后端共用 lower_and_optimize，必须在这里挡住）。
+        串行时不提升（与 qlmc 一致：产物里连 worker 都不合成），而不是
+        "提升后串行降级" —— 两种做法都不起线程，前者更贴近对照实现。
+        """
+        return self.arch == "x86_64" and not self.is_serial()
+
+    def _lower_auto_reduction(self, prev, s, fn, env):
+        """S1：命中 `auto_reduction_candidate` 时改走**既有 parfor 降低路径**。
+
+        qlmc 在解析期把 `for` 换成 `S_PARFOR`（`_make_reduction` 合成 worker，
+        父侧把分块和加回原归约变量）。stage-0 的等价物是 `lower_parfor`：
+        worker 用独立累加器从 0 起累加、写共享 out 槽，父侧逐线程
+        `env[acc] += out[t]` —— 与 `let mut acc = <初值>` 已有的值相加，
+        所以初值语义与 qlmc 相同。
+
+        返回 True = 已降级（调用方不要再走 `stmt`）。
+        """
+        if prev is None or not isinstance(s, tuple) or not s or s[0] != "for":
+            return False
+        cand = auto_reduction_candidate(prev, s)
+        if cand is None:
+            return False
+        acc, lo, hi = cand
+        if not self._auto_parfor_enabled():
+            if os.environ.get("QLM_AUTO_PARFOR_LOG"):
+                why = "serial" if self.is_serial() else f"arch={self.arch}"
+                sys.stderr.write(
+                    f"[auto-parfor] line {_stmt_line(s)}: `{acc}` 形状匹配但"
+                    f"不提升（{why}）\n")
+            return False
+        var, body = s[1], s[4]
+        red_decl = s[6] if len(s) > 6 else None
+        if os.environ.get("QLM_AUTO_PARFOR_LOG"):
+            T = int(self.cfg["core"]["threads"]) or (os.cpu_count() or 1)
+            sys.stderr.write(
+                f"[auto-parfor] line {_stmt_line(s)}: `{acc}` 提升为 parfor"
+                f"（{var} in {lo}..{hi} span={hi - lo}，workers={T}）\n")
+        self.lower_parfor(var, ("imm", lo), ("imm", hi), body, fn, env,
+                          s, red_decl, auto=True)
+        return True
+
     def lower_for(self, s, fn, env, parallel):
         # v5.23：索引访问（同 lower_foreach）—— `--dbg-info` 的尾部行号元素
         # 会打破定长解包。
@@ -7194,9 +7248,14 @@ class Lower:
         fn.emit("jmp", l_top)
         fn.emit("label", l_end)
 
-    def lower_parfor(self, var, lo, hi, body, fn, env, s=None, red_decl=None):
+    def lower_parfor(self, var, lo, hi, body, fn, env, s=None, red_decl=None,
+                     auto=False):
         """多核：raw clone() 派生 worker -> 共享内存归约 -> wait4() join
-        v0.1 约束：边界为编译期常量、仅支持 += 归约变量（避免共享可变量竞态）"""
+        v0.1 约束：边界为编译期常量、仅支持 += 归约变量（避免共享可变量竞态）
+
+        auto=True：S1 自动提升进来的形状（体是单条 `acc = acc + <纯 i 表达式>`，
+        见 qlm.auto_reduction_candidate）。worker 里的 acc 是**本地**累加器，
+        所以 `=` 形式与显式 `+=` 完全等价；其余降级路径一字不改。"""
         if not (isinstance(lo, tuple) and lo[0] == "imm" and
                 isinstance(hi, tuple) and hi[0] == "imm"):
             raise SyntaxError("原生后端 parfor v0.1 要求区间为编译期常量")
@@ -7257,7 +7316,12 @@ class Lower:
         declared.add(var)
         reds = sorted((assigned & referenced) - declared)
         for r in reds:
-            if self._assign_op(body, r) != "+=":
+            # S1（auto=True）：自动提升的体是 `acc = acc + <纯 i 表达式>`，
+            # 在 worker 里 acc 就是本地累加器，与显式 `acc += <expr>` 等价。
+            # 形状已由 auto_reduction_candidate 锁死（单条语句、只依赖 iv），
+            # 这里只做**防御性**复核，不匹配仍按原诊断报错。
+            want = "=" if auto else "+="
+            if self._assign_op(body, r) != want:
                 raise SyntaxError(f"parfor 外部变量 {r} 仅支持 += 归约")
         if not reds:
             raise SyntaxError("parfor v0.1 需要至少一个 += 归约变量")
