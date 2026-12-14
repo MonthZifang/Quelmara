@@ -1936,6 +1936,13 @@ def main():
     # stage-0：模拟 Darwin（platform.system()='Darwin'）——走的是同一份
     # `build()` 分支；断言 rc=1、诊断含 "--target native"/"ELF"/"macOS"。
     sim = os.path.join(BUILD, "darwin_native_gate.py")
+    # 复位：上一轮若留下产物，这条判据会假红（v5.56 集成时实测：build/ 里
+    # 有一份 2026-12-13 的 darwin_gate_out，finalgate 的干净工作树看不到）。
+    # 判据是"拒绝后必须不产出"，前提是跑之前没有旧产物。
+    try:
+        os.remove(os.path.join(BUILD, "darwin_gate_out"))
+    except OSError:
+        pass
     with open(sim, "w", encoding="utf-8") as f:
         f.write("import sys, platform, os\n"
                 "platform.system = lambda: 'Darwin'\n"
