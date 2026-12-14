@@ -59,10 +59,10 @@ python3 tools/dev/gate_all.py \
 | 2 | cases | PASS | 1.25s |
 | 3 | static_words | PASS | 0.70s |
 | 4 | bad | FAIL | 6.51s |
-| 5 | qlmc_test | FAIL（PASS=610 FAIL=6） | 16m22s |
+| 5 | qlmc_test | FAIL（通过 610、失败 6） | 16m22s |
 | 6 | bootstrap | PASS | 10.82s |
-| 7 | elf_diff | FAIL（PASS=243 SKIP=4 FAIL=1） | 7m13s |
-| 8 | gfx_test | FAIL（PASS=3 FAIL=3 SKIP=1） | 1m11s |
+| 7 | elf_diff | FAIL（通过 243、SKIP 4、失败 1） | 7m13s |
+| 8 | gfx_test | FAIL（通过 3、失败 3、SKIP 1） | 1m11s |
 
 **汇总：4 PASS / 4 FAIL / 0 SKIP，总耗时 25m06s，exit 1** —— 与主表逐项一致。
 唯一波动是 qlmc_test 的 XDG 噪声条数（手跑 9 条 = 5 版本差 + 4 噪声；复跑 6 条
@@ -141,7 +141,7 @@ $ python3 tests/qlmc_test.py --qlmc /root/Quelmara/wt-mx/build/qlmc.exe
 == 使用已构建 qlmc：/root/Quelmara/wt-mx/build/qlmc.exe ==
   [PASS] qlmc.exe 是合法 PE（9851392 字节）
 …
-PASS=607 FAIL=9
+通过 607、失败 9
 ```
 
 耗时 12m38s，exit 1。CASES 共 248 条（与 §3.2 的 `CASES 条目 248 个` 一致），
@@ -192,7 +192,7 @@ substr_cut_start     qlmc: line 2: substr 切在多字节 UTF-8 字符中间（�
 里又出现了），所以这 4 条是环境噪声，不是诊断分叉。
 
 **复跑波动（如实记录）**：用 `gate_all.py` 全量复跑一次，qlmc_test 是
-`PASS=610 FAIL=6`（16m22s）：稳定的 5 条版本差红项不变，噪声只命中 1 条——
+`通过 610、失败 6`（16m22s）：稳定的 5 条版本差红项不变，噪声只命中 1 条——
 `to_int 边界契约`（两侧 stderr 都多了同一个 XDG 行、正文逐字节相同，因此
 与常量 `want_err` 比较失败）。也就是说 qlmc_test 的 PASS/FAIL 总数会被
 XDG 噪声左右（首次 607/9、复跑 610/6），**稳定的红项集合 = 5 条版本差**。
@@ -223,7 +223,7 @@ $ python3 tests/elf_diff.py
 …
 [FAIL] s22_f64print: 能力分叉（qlmc 编不出）
 …
-PASS=243 SKIP=4 KNOWN-RED=0 FAIL=1（用例 248/248）
+通过 243、SKIP 4、KNOWN-RED 0、失败 1（用例 248/248）
 FAIL 用例：s22_f64print
 ```
 
@@ -235,7 +235,7 @@ FAIL 用例：s22_f64print
 ```text
 $ python3 tests/elf_diff.py --allow-known-red s22_f64print
 [KNOWN-RED] s22_f64print: qlmc ELF 后端没有运行时 strtod：… （登记：07-gaps §4.6b）
-PASS=0 SKIP=0 KNOWN-RED=1 FAIL=0（用例 1/248）
+通过 0、SKIP 0、KNOWN-RED 1、失败 0（用例 1/248）
 ```
 
 ### 3.8 gfx_test — FAIL（3 PASS / 3 FAIL / 1 SKIP）

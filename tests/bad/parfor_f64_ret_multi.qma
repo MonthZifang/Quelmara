@@ -1,0 +1,29 @@
+// parfor_f64_ret_multi —— 显式 `reduce s` + 多归约 + f64 初值的**顺序边界**（v5.55，S2+）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 这条同时压三件事：
+//   ① `reduce s` 显式归约子句也算 f64 候选（stage-0 的
+//      `sorted(set(reds0) | {red_decl})`）；
+//   ② f64 必须**先于**"多归约"报 —— 修前 qlmc 报"多归约"（line 27，
+//      错因/错行）、stage-0 报 f64（line 23）；本版两侧同报 f64；
+//   ③ 循环体里两个 `+=` 都是**整数**：f64 只能来自 `mk_f64` 的返回类型，
+//      所以这条夹具不靠体里的浮点字面量兜底。
+//
+// 期望：两侧都报 `s 是 f64`（按变量名字典序 s < t，先点 s）。
+module parfor_f64_ret_multi
+
+fn mk_f64(x: int) -> f64 {
+    return 0.25
+}
+
+fn main() {
+    let mut s = mk_f64(0)
+    let mut t = 0
+    parfor i in 0..100 reduce s {
+        s += i
+        t += i
+    }
+    print(s)
+    print(t)
+}

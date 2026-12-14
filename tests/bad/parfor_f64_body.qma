@@ -1,0 +1,24 @@
+// parfor_f64_body —— 归约**体里**写 f64 的累加器必须编译期拒绝（v5.55，S2+）
+//
+// 负向用例（`tools/dev/check_bad.py` 自动扫描，必须**编不过**）。
+//
+// 声明是 int、`let` 初值也是 int，但循环体偷偷做成 f64：
+//
+//   let mut s = 0
+//   parfor i in 0..100 { s += 0.5 }
+//
+// 修前：stage-0 **编过、rc=0、打印 0**（整型槽把 0.5 截断）；qlmc 合成
+// worker 时归约变量是 int，而体里的 `+=` 是 f64 → 降低期
+// `vec index out of bounds` **编译器自己崩**（实测）。
+//
+// 本版两侧都对"体里对归约变量的赋值右侧是 f64"做静态判定，同文拒绝。
+// 判定只看语法上钉死的 f64（字面量 / f64 算术 / 返回 f64 的调用）。
+module parfor_f64_body
+
+fn main() {
+    let mut s = 0
+    parfor i in 0..100 {
+        s += 0.5
+    }
+    print(s)
+}

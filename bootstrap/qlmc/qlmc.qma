@@ -1131,8 +1131,17 @@ struct P {
     // 以前不判类型，`let mut s = 0.0; parfor i in 0..100 { s += 0.5 }` 合成
     // 出的 worker 返回 int、归约变量却是 f64，编译器在降低期的槽位表上
     // `vec index out of bounds` **自己崩掉**（实测 rc=5）。解析期没有类型
-    // 推断，但"带类型标注的 let"与"初值是 f64 字面量的 let"能确定。
+    // 推断，但下面几类**语法上钉死**的写法能确定（见 `_expr_f64`）：
+    // 带 `: f64` 标注 / 浮点字面量初值 / 已解析函数的 `ret_t == f64` /
+    // 四则运算任一侧 f64 / 被 f64 表达式赋过值的变量。拿不准一律不记。
     letty: vec[int]
+    // v5.55+（S2+）：**预扫描**的"返回类型是 f64"的顶层函数（名字 + 模块号，
+    // 平行、等长）。`p.fns` 是顺序增长的：`fn main` 写在前面时，后面函数的
+    // 返回类型在解析 `let` 时还看不见 —— 预扫描补上这个窗口
+    // （`parfor_f64_ret` 的"函数必须写在 main 之前"边界由此关闭）。
+    // 只存名字字符串 / 模块号，不提前碰 `_name_id`（避免扰动名字表顺序）。
+    f64fnname: vec[str]
+    f64fnmod: vec[int]
 }
 
 // ---------------------------------------------------------------------------
@@ -2767,27 +2776,67 @@ fn _p_is_fn_name(p: P, nid: int) -> int {
 ///
 /// 检查必须在 `_make_reduction` **之前**：f64 那条以前是在降低期的整型槽位
 /// 表上踩到才崩的，位置太靠后。
-fn _parfor_check_shape(p: P, pos: vec[int], loopnid: int, body: int) {
+/// v5.55（S2）/ v5.55+（S2+）：收集 `parfor` 的**归约候选变量**，返回
+/// worker 该用哪一个当累加器（显式 `reduce v` 优先，否则体里最后一个）。
+///
+/// 为什么返回的是**列表**（`out`）而不仅是"一个变量"：f64 拒绝、多归约
+/// 拒绝都要看全集。stage-0 的判据是 `sorted(set(reds0) | {red_decl})`
+/// —— 体里的全部 `+=` 目标**并上**显式 `reduce` 子句；只有按同一集合、
+/// 同一顺序判，多归约混 f64 时两侧才会点名同一个变量。
+///
+/// 过滤规则（与 v5.55 相同）：
+///   * 循环变量本身不算（`parfor i ... { i += ... }` 是非法形状，但别让
+///     它污染"没有归约"的判定）；
+///   * 循环体自己 `let` 出来的局部变量不算。
+///
+/// 一个都没有时按**区间行**（= stage-0 的 `s[5]`）报"没有归约"并退出 ——
+/// 这条检查在 f64 之前（stage-0 同序：没有候选就不可能有 f64 候选）。
+fn _parfor_check_shape(p: P, loopnid: int, body: int, explicit: int, line: int,
+                       out: vec[int]) -> int {
+    if explicit >= 0 {
+        if _vec_has_i(out, explicit) == 0 { out.push(explicit) }
+    }
     let mut peq = vec[int].new(4)
     _collect_pluseq(p, body, peq)
     let mut lets = vec[int].new(4)
     _collect_let_names(p, body, lets)
-    let mut n = 0
+    let mut last = 0 - 1
     let mut r = 0
     while r < len(peq) {
-        // v5.55：**循环变量本身不算归约变量**。`parfor i in 0..100 { s += i }`
-        // 里 `i` 在 `+=` 右边、**从不出现在左边**，所以下面那一步会把 `s`
-        // 收集进来 —— 但如果循环变量自己写成 `i = i + 1` 一类的形状（或在
-        // `walk_stmts` 的 `assigned & referenced` 口径下两边都出现），它必须
-        // 被排除，否则"只有一个归约变量"的形状会被误判成"没有归约"或
-        // "多归约"。先按循环变量名 id 过滤。
-        if peq.get(r) != loopnid && _vec_has_i(lets, peq.get(r)) == 0 { n = n + 1 }
+        let cand = peq.get(r)
+        if cand != loopnid && _vec_has_i(lets, cand) == 0 {
+            last = cand
+            if _vec_has_i(out, cand) == 0 { out.push(cand) }
+        }
         r = r + 1
     }
-    if n == 0 {
-        _fail(p, pos, "parfor 的循环体里没有 `+=` 归约变量：没有归约就没有安全的"
-              + "分块语义（循环体可能写任意共享状态），本版按编译期错误拒绝，"
-              + "请改用 `for`，或写成 `parfor i in lo..hi { acc += ... }`")
+    if len(out) == 0 {
+        _parfor_nored(loopnid, line)
+    }
+    if explicit >= 0 { return explicit }
+    return last
+}
+
+/// v5.55+（S2+）：把归约候选按**变量名的字典序**排好（插入式冒泡，n 很小）。
+///
+/// 为什么排序：stage-0 的 f64 守卫是
+/// `for r in sorted(set(reds0) | {red_decl})`，也就是"按名字字典序第一个
+/// f64"。多归约混 f64 时，两边必须点名同一个变量，否则同一份源码两侧的
+/// 正文不同（最坏：一侧报 f64、另一侧报"多归约"）。
+fn _red_sort_by_name(p: P, v: vec[int]) {
+    let mut i = 0
+    while i < len(v) {
+        let mut j = 0
+        while j + 1 < len(v) - i {
+            let a = v.get(j)
+            let b = v.get(j + 1)
+            if p.names.get(a) > p.names.get(b) {
+                v.set(j, b)
+                v.set(j + 1, a)
+            }
+            j = j + 1
+        }
+        i = i + 1
     }
 }
 
@@ -2896,33 +2945,196 @@ fn _parfor_check_captures(p: P, pos: vec[int], loopname: int, red: int, body: in
     }
 }
 
-/// v5.55（S2）：记录 `let` 的声明类型（名字 id → `TY_*`），按需扩容。
+/// v5.55（S2）/ v5.55+（S2+）：解析期**能确定是 f64** 的表达式判据。
 ///
-/// 判据（保守，拿不准就不记）：
+/// 只认语法上钉死的形状，**不猜**（拿不准返回 0，失败方向是"漏报"）：
+///   * `E_FNUM` —— 浮点字面量（`0.5` / `1.5f`）。注意：**不是** `E_NUM`
+///     + `ty == TY_F64`！v5.55 第一版按后者写，而 qlmc 的浮点字面量节点
+///     是 `E_FNUM`（`ty` 沿用 `_node` 的默认 `TY_INT`）—— 那条判据是**死代码**，
+///     `let mut s = 0.0; parfor … { s += 0.5 }` 仍会崩在降低期（S2+ 实测）。
+///   * 一元 `-`：`let x = -0.5`；
+///   * 四则运算 `+ - * / %`：任一侧 f64 → 结果 f64（与 stage-0 的
+///     C 提升规则同向；比较/逻辑/位运算**不**算，`a < 0.5` 是 bool）；
+///   * 变量：`p.letty` 里已记成 f64（标注 / 字面量 / 赋值传播）；
+///   * 调用：`p.fns` 里**已经解析过**的函数且 `Fn.ret_t == TY_F64`。
+///
+/// 边界（诚实标注）：`p.fns` 里没有的函数交给 `_prescan_f64_fns` 的签名表
+/// （同文件、同模块、非泛型模板）。仍判不出的是**数组元素 / 结构体字段**
+/// 之类的值（解析期没有元素类型），以及其他表达式形态 —— 返回 0（保守
+/// 不拒，残差见 S2-WIDEN-REPORT.md）。导入模块先 parse，其函数在 `p.fns`。
+fn _expr_f64(p: P, e: int) -> int {
+    if e < 0 || e >= len(p.nodes) { return 0 }
+    let nd = p.nodes.get(e)
+    if nd.op == E_FNUM { return 1 }
+    if nd.op == E_NUM {
+        if nd.ty == TY_F64 { return 1 }
+        return 0
+    }
+    if nd.op == E_UN {
+        if nd.a == P_MINUS && nd.b >= 0 { return _expr_f64(p, nd.b) }
+        return 0
+    }
+    if nd.op == E_BIN {
+        let mut arith = 0
+        if nd.a == P_PLUS || nd.a == P_MINUS || nd.a == P_STAR ||
+           nd.a == P_SLASH || nd.a == P_PERCENT {
+            arith = 1
+        }
+        if arith == 1 {
+            if _expr_f64(p, nd.b) == 1 { return 1 }
+            if _expr_f64(p, nd.c) == 1 { return 1 }
+        }
+        return 0
+    }
+    if nd.op == E_VAR {
+        if nd.a >= 0 && nd.a < len(p.letty) {
+            if p.letty.get(nd.a) == TY_F64 { return 1 }
+        }
+        return 0
+    }
+    if nd.op == E_CALL {
+        if _p_fn_ret_f64(p, nd.a) == 1 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+/// v5.55+（S2+）：**预扫描**本文件顶层函数签名，记下"返回类型是 f64"的名字。
+///
+/// 为什么要预扫描：`p.fns` 是**顺序**增长的，`fn main` 写在前面（很常见的
+/// 风格）时，`let mut s = mk_f64(0)` 解析的那一刻后面函数还不存在 ——
+/// 修前这条形状在 qlmc 上**编过、静默错值**（`s` 是 f64 而 worker 的累加器
+/// 是 int，归约整段丢失；实测打印 0.25 而不是 4950.25）。
+///
+/// 扫法：只认**花括号深度 0** 的 `fn 名字 ( … ) -> f64`，且名字后面紧跟
+/// `(`（`fn 名[T]` 的泛型模板类型参数要等实例化，保守跳过）。字符串 /
+/// 注释在词法期已经消掉，`fn(…)` 闭包字面量的 `fn` 后面不是名字，天然排除。
+/// 存名字字符串 + 当前模块号，**不提前调用 `_name_id`**，避免名字表顺序
+/// 被预扫描扰动。
+fn _prescan_f64_fns(p: P) {
+    let mut depth = 0
+    let mut i = 0
+    while i < len(p.toks) {
+        let t = p.toks.get(i)
+        if t.k == T_PUNCT && t.n == P_LBRACE {
+            depth = depth + 1
+        } else if t.k == T_PUNCT && t.n == P_RBRACE {
+            if depth > 0 { depth = depth - 1 }
+        } else if depth == 0 && t.k == T_KW && t.n == K_FN && i + 2 < len(p.toks) {
+            let nm = p.toks.get(i + 1)
+            if nm.k == T_NAME {
+                let lp = p.toks.get(i + 2)
+                if lp.k == T_PUNCT && lp.n == P_LPAREN {
+                    // 配平形参表（形参类型里可能有 `fn(int)->int` 这样的括号）。
+                    let mut pd = 0
+                    let mut k = i + 2
+                    let mut close = 0 - 1
+                    while k < len(p.toks) {
+                        let tk = p.toks.get(k)
+                        if tk.k == T_PUNCT && tk.n == P_LPAREN {
+                            pd = pd + 1
+                        } else if tk.k == T_PUNCT && tk.n == P_RPAREN {
+                            pd = pd - 1
+                            if pd == 0 {
+                                close = k
+                                k = len(p.toks)
+                            }
+                        }
+                        k = k + 1
+                    }
+                    if close >= 0 && close + 2 < len(p.toks) {
+                        let ar = p.toks.get(close + 1)
+                        let rt = p.toks.get(close + 2)
+                        if ar.k == T_PUNCT && ar.n == P_ARROW && rt.k == T_NAME &&
+                           (rt.s == "f64" || rt.s == "float") {
+                            p.f64fnname.push(nm.s)
+                            p.f64fnmod.push(_cur_mod())
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// v5.55+（S2+）：被调函数是否**确定返回 f64**。
+///
+/// 作用域口径照抄降低期的 `_fn_index`：先找**同模块**同名函数，找不到再
+/// 看全表是否**唯一**同名函数 —— 只有唯一命中才敢拿 `ret_t` 下判断
+/// （不同模块可以有同名私有函数、返回类型不同）。
+///
+/// `p.fns` 里没有（后面才声明的）时查预扫描表 `p.f64fnname`（同模块）。
+/// `to_float` / `to_f64` 是编译器内建（不在 `p.fns` 里），固定返回 f64。
+fn _p_fn_ret_f64(p: P, nid: int) -> int {
+    if nid >= 0 && nid < len(p.names) {
+        let nm = p.names.get(nid)
+        if nm == "to_float" || nm == "to_f64" { return 1 }
+    }
+    let mcur = _cur_mod()
+    let mut i = 0
+    while i < len(p.fns) {
+        let f = p.fns.get(i)
+        if f.name == nid && p.stt.get(FMOD_BASE + i) == mcur {
+            if f.ret_t == TY_F64 { return 1 }
+            return 0
+        }
+        i = i + 1
+    }
+    // 还没解析到的**本文件**函数：查预扫描表（同模块、同名 → 返回 f64）。
+    // 只认同模块，避免"别的模块有同名 f64 函数"造成误拒。
+    if nid >= 0 && nid < len(p.names) {
+        let nm = p.names.get(nid)
+        let mut q = 0
+        while q < len(p.f64fnname) {
+            if p.f64fnmod.get(q) == mcur && p.f64fnname.get(q) == nm { return 1 }
+            q = q + 1
+        }
+    }
+    let mut hit = 0 - 1
+    let mut cnt = 0
+    i = 0
+    while i < len(p.fns) {
+        if p.fns.get(i).name == nid {
+            hit = i
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    if cnt == 1 {
+        if p.fns.get(hit).ret_t == TY_F64 { return 1 }
+    }
+    return 0
+}
+
+/// v5.55+（S2+）：写 `letty[nid]`（按需扩容）。**每次声明都写**，不只写 f64：
+/// 名字 id 是**编译期全局**的（同名局部变量在不同函数里共用同一个 id），
+/// 只写不擦会让"某个函数里有个 `let s: f64`"污染后面所有函数里的 `s`，
+/// 把普通 int 归约误拒。声明处回写 TY_INT（或真实标注）就是擦除点。
+fn _letty_put(p: P, nid: int, t: int) {
+    if nid < 0 { return }
+    while len(p.letty) <= nid {
+        p.letty.push(TY_INT)
+    }
+    p.letty.set(nid, t)
+}
+
+/// v5.55（S2）/ v5.55+（S2+）：记录 `let` 的声明类型（名字 id → `TY_*`）。
+///
+/// 判据（保守，拿不准就记 int —— 失败方向必须是"编得过"）：
 ///   * 带类型标注 `let s: f64 = ...` → 用标注；
-///   * 不带标注、初值是 **f64 字面量**（`E_NUM` 且 `ty == TY_F64`）→ f64；
-///   * 其它一律不记（默认整型）—— 拿不准时**不报**，失败方向是"编得过"。
+///   * 不带标注 → 用 `_expr_f64`（浮点字面量 / 四则运算 / 已知返回 f64 的
+///     函数调用 / 已知 f64 变量）；
+///   * 其它一律记 int。
 fn _letty_note(p: P, nid: int, ty: int, has: int, init: int) {
     if nid < 0 { return }
     let mut t = TY_INT
     if has == 1 {
         t = ty
     } else if init >= 0 && init < len(p.nodes) {
-        // 不带标注时**只认 `0.0` 这种浮点字面量**（`E_NUM` 且 `ty == TY_F64`）。
-        //
-        // 为什么不去问 `E_BIN` 之类的 `ty`：qlmc 的 `_node` 默认把 `ty` 写成
-        // `TY_INT`，非字面量表达式的 `ty` 在解析期**不可靠** —— 实测把判据
-        // 放宽成"`e.ty == TY_F64`"之后，`let mut acc = 7`（初值是整数 7）
-        // 也被记成 f64，随后 `parfor` 的 f64 守卫直接把这个普通程序拒了。
-        // 失败方向必须是"漏报"（编得过）而不是"误报"（把对的程序拒掉）。
-        let e = p.nodes.get(init)
-        if e.op == E_NUM && e.ty == TY_F64 { t = TY_F64 }
+        if _expr_f64(p, init) == 1 { t = TY_F64 }
     }
-    if t != TY_F64 { return }
-    while len(p.letty) <= nid {
-        p.letty.push(TY_INT)
-    }
-    p.letty.set(nid, TY_F64)
+    _letty_put(p, nid, t)
 }
 
 fn _node(p: P, op: int, a: int, b: int, c: int) -> int {
@@ -4504,44 +4716,31 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         // 排除循环体**自己声明**的局部变量，剩下的就是归约变量。
         // 只支持**一个**归约变量（多变量归约在 stage-0 里也没实现，
         // 它只取 `sorted(...)` 的第一个之外的会报错）。
-        if red < 0 {
-            let mut peq = vec[int].new(4)
-            _collect_pluseq(p, body, peq)
-            let mut lets = vec[int].new(4)
-            _collect_let_names(p, body, lets)
-            let loopnid = _name_id(p, nm.s)
-            let mut r = 0
-            while r < len(peq) {
-                let cand = peq.get(r)
-                if cand != loopnid && _vec_has_i(lets, cand) == 0 {
-                    red = cand
-                }
-                r = r + 1
-            }
-        }
-        // v5.55（S2）：**归约形状先拒**（一个归约都没有）。
-        // v5.55（S2）：**一个归约都没有**的拒绝走**区间行**（= stage-0 的 `s[5]`，
-        // 即 `parfor i in lo..hi {` 那一行），用 `_parfor_nored` 而不是
-        // `_fail`（`_fail` 取的是"当前 token 行"= `{` 之后那一行）。
-        if red < 0 {
-            _parfor_nored(_name_id(p, nm.s), ln_par)
+        // v5.55+（S2+）：候选集合 = 体里全部 `+=` 目标（去掉循环变量 / 体内
+        // 自己 let 的局部变量）**并上**显式 `reduce v`。f64 与多归约共用
+        // 这一个集合，与 stage-0 的 `set(reds0) | {red_decl}` 同口径。
+        // 一个候选都没有 → 区间行上报"没有归约"（`_parfor_check_shape` 内）。
+        let mut rcand = vec[int].new(4)
+        red = _parfor_check_shape(p, _name_id(p, nm.s), body, red, ln_par, rcand)
+        // v5.55（S2）/ v5.55+（S2+）：**f64 优先于多归约**，并且按**变量名
+        // 字典序**逐个查 —— stage-0 的守卫是 `for r in sorted(...)`，多归约
+        // 混 f64 时两边必须点名同一个变量，否则正文分叉（甚至一侧报 f64、
+        // 另一侧报"多归约"）。
+        //
+        // 为什么 f64 更根本：用户按"多归约"的提示删掉那个 int 累加器之后，
+        // 剩下 f64 的形状在 qlmc 上会**崩**在降低期的整型槽位表上
+        // （`vec index out of bounds`）。先点名 f64，改完就是能编过的程序。
+        _red_sort_by_name(p, rcand)
+        let mut rq = 0
+        while rq < len(rcand) {
+            _red_must_be_int(p.letty, p.names, rcand.get(rq))
+            rq = rq + 1
         }
         // v4.317：**多归约变量先拒**（stage-0 的共享 out 数组没有"归约变量"
         // 这一维，多变量会静默错值；见 `_parfor_check_multi_red` 的函数头）。
         // 放在捕获诊断之前：多变量时两侧给的是同一条"单一归约变量"消息，
         // 而不是把第二个变量误报成"外部变量"。
-        // v5.55（S2）：**f64 优先于多归约**（与 stage-0 同序，理由见上面
-        // `_red_must_be_int` 那一段）。
-        _red_must_be_int(p.letty, p.names, red)
         _parfor_check_multi_red(p, pos, _name_id(p, nm.s), body)
-        // v5.55（S2）：**f64 排在"多归约"之前**判 —— 顺序必须与 stage-0 的
-        // `lower_parfor` 一致。为什么 f64 更根本：用户按"多归约"的提示删掉
-        // 那个 int 累加器之后，剩下 f64 的那条形状在 qlmc 上会**崩**在降低期
-        // 的整型槽位表上（`vec index out of bounds`）。先点名 f64，改完就是
-        // 一个能编过的程序；先点名多归约，改完还是崩。
-        if red < 0 {
-            _parfor_nored(_name_id(p, nm.s), ln_par)
-        }
         // v4.100：先给"引用了外部变量"一个明确诊断（而不是降低期的
         // 模糊"未定义变量"）。
         _parfor_check_captures(p, pos, _name_id(p, nm.s), red, body)
@@ -4669,6 +4868,13 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         let bin = _node(p, E_BIN, bop, v, rhs0)
         let lv0 = p.nodes.get(v)
         if lv0.op == E_VAR {
+            // v5.55+（S2+）：`s += 0.5` / `s += f()` —— 赋值右侧确定是 f64 时
+            // 把 `s` 记成 f64。这覆盖"声明时是 int、后来被 f64 算术写过的
+            // 累加器"（`let mut s = 0; s = s + 0.5` 之后再 parfor 归约）：
+            // 降低期会把 f64 值塞进 int 槽，修前是 `vec index out of bounds`。
+            // 变体里也走这里（`parfor` 体在归约检查**之前**解析），所以
+            // `let mut s = 0; parfor … { s += 0.5 }` 同样会被记成 f64。
+            if _expr_f64(p, rhs0) == 1 { _letty_put(p, lv0.a, TY_F64) }
             return _node(p, S_ASSIGN, lv0.a, bin, -1)
         }
         if lv0.op == E_FIELD {
@@ -4684,6 +4890,9 @@ fn _stmt_body(p: P, pos: vec[int]) -> int {
         let rhs = _expr(p, pos)
         let lv = p.nodes.get(v)
         if lv.op == E_VAR {
+            // v5.55+（S2+）：`s = 0.5` / `s = s + 0.5` / `s = mk_f64(0)` 把 s
+            // 传播成 f64（与上面复合赋值同一判据、同一理由）。
+            if _expr_f64(p, rhs) == 1 { _letty_put(p, lv.a, TY_F64) }
             return _node(p, S_ASSIGN, lv.a, rhs, -1)
         }
         if lv.op == E_FIELD {
@@ -4974,7 +5183,13 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int,
             _adv(pos)
             pt = _type(p, pos)          // 支持 int/bool/str/struct/enum/[N]T
         }
-        _node(p, E_FPARAM, _name_id(p, pn.s), pt, -1)
+        let pnid = _name_id(p, pn.s)
+        _node(p, E_FPARAM, pnid, pt, -1)
+        // v5.55+（S2+）：形参也登记声明类型 —— 两个用途：
+        //   ① `fn run(s: f64) { parfor … { s += 0.5 } }` 的 f64 归约要拒；
+        //   ② 形参名与其它函数里的局部变量共用同一个名字 id，这里同样是
+        //      擦除点（只写 f64 不擦 int 会污染别的函数）。
+        _letty_put(p, pnid, pt)
         // v5.9：@ffi 形参类型限制（stage-0 `_bind_ffi` 的 FFI_SCALARS）。
         // 报的是**注解行**（@ffi 那一行），不是 fn 行 —— 与 stage-0 同源。
         if ffi_idx >= 0 {
@@ -5632,7 +5847,11 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     let p = P { toks: toks, nodes: nodes, stmtline: stmtline, names: names,
                 strs: strs, fns: fns,
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
-                cisk: cisk, cstr: cstr, letty: vec[int].new(32) }
+                cisk: cisk, cstr: cstr, letty: vec[int].new(32),
+                f64fnname: vec[str].new(1), f64fnmod: vec[int].new(1) }
+    // v5.55+（S2+）：先扫一遍本文件的函数签名（返回 f64 的名字/模块）。
+    // 必须在主循环之前：`let` 的 f64 判据要能看到**后面**声明的函数。
+    _prescan_f64_fns(p)
     let pos = vec[int].new(1)
     pos.push(0)
     let mut pending_pub = 0
@@ -7043,42 +7262,6 @@ fn _a64_ldp(rt: int, rt2: int, rn: int, imm: int) -> int {
     return 0xA9400000 | ((q & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
 }
 
-/// STP Xt, Xt2, [Xn, #imm]! —— **前索引**（先算地址再存，Xn 回写）。
-///
-/// 与 `_a64_stp` 的唯一差别是 op 段：signed-offset 是 `0xA9000000`，
-/// pre-index 是 `0xA9800000`（LDP/STP 的 bit11:10: 00=no-alloc, 01=post,
-/// 10=offset, 11=pre）。**不能混用**：块 4 接线 `__str_cat` 时第一次执行就
-/// SIGSEGV，因为它把 `stp ...[sp,#-16]`（无回写）当成了 `!` 形态 ——
-/// 值写到了 sp 之下、`ldr x9,[sp]` 读到上一帧的垃圾（x9 后来是 0）。
-fn _a64_stp_pre(rt: int, rt2: int, rn: int, imm: int) -> int {
-    _a64_ck_reg(rt)
-    _a64_ck_reg(rt2)
-    _a64_ck_reg(rn)
-    if (imm % 8) != 0 {
-        _a64_fail("STP 前索引偏移 " + imm.to_str() + " 不是 8 的倍数")
-    }
-    let q = imm >> 3
-    if q < -64 || q > 63 {
-        _a64_fail("STP 前索引偏移 " + imm.to_str() + " 超出 imm7×8")
-    }
-    return 0xA9800000 | ((q & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
-}
-
-/// LDP Xt, Xt2, [Xn], #imm —— **后索引**（先读，再 Xn += imm）。
-fn _a64_ldp_post(rt: int, rt2: int, rn: int, imm: int) -> int {
-    _a64_ck_reg(rt)
-    _a64_ck_reg(rt2)
-    _a64_ck_reg(rn)
-    if (imm % 8) != 0 {
-        _a64_fail("LDP 后索引偏移 " + imm.to_str() + " 不是 8 的倍数")
-    }
-    let q = imm >> 3
-    if q < -64 || q > 63 {
-        _a64_fail("LDP 后索引偏移 " + imm.to_str() + " 超出 imm7×8")
-    }
-    return 0xA8C00000 | ((q & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
-}
-
 // ---------------------------------------------------------------------------
 // PC 相对地址
 // ---------------------------------------------------------------------------
@@ -7281,16 +7464,7 @@ fn _a64_msub(rd: int, rn: int, rm: int, ra: int) -> int {
 // 别名（SXTB/SXTH/SXTW、UXTB/UXTH）与 `mov wD, wS`（写 32 位天然清高）。
 //
 // **全部用 X 形态做符号扩展**：`sxtb wD, wS` 只扩到 32 位，写 W 寄存器会
-// 把高 32 位清零 —— 对 64 位值来说那是"先符号扩展再零扩展"，正数没问题、
-// 负数就错了（例如 i8 的 -1 会变成 0x00000000FFFFFFFF）。所以：
-//
-//   i8  → SXTB Xd, Wn   (SBFM Xd, Xn, #0, #7)   0x93401C00
-//   i16 → SXTH Xd, Wn   (SBFM Xd, Xn, #0, #15)  0x93403C00
-//   i32 → SXTW Xd, Wn   (SBFM Xd, Xn, #0, #31)  0x93407C00
-//   u8  → UXTB Wd, Wn   (UBFM Wd, Wn, #0, #7)   0x53001C00（写 W → 清高）
-//   u16 → UXTH Wd, Wn   (UBFM Wd, Wn, #0, #15)  0x53003C00
-//   u32 → MOV  Wd, Wn   (ORR Wd, WZR, Wn)       0x2A0003E0（自动零扩展）
-//
+// 把高 32 位清零 —— 对 64 位值来说那是"先符号扩展再零扩展"，负数就错了。
 // 六条都与 `aarch64-linux-gnu-as` 逐字对拍过（`sxtb x19, w9` = 0x93401D33）。
 // ---------------------------------------------------------------------------
 
@@ -7335,7 +7509,6 @@ fn _a64_mov_w(rd: int, rn: int) -> int {
     _a64_ck_reg(rn)
     return 0x2A0003E0 | (rn << 16) | rd
 }
-
 
 /// LSLV Xd, Xn, Xm —— 变量移位量。
 fn _a64_lslv(rd: int, rn: int, rm: int) -> int {
@@ -22043,7 +22216,6 @@ fn _emit_ir_a64_zero(fc: FnCtx, ins: Ir) {
     _a64_put(fc.code, 0x94000000)
     _addfix(fc.fixes, at, RT_ZERO, _a64_fixkind(0, FK_RT))
 }
-
 /// `ZERON a, b`：把 `[a, a+b)` 清零，**长度是运行期值**（x86 `OP_ZERON` 走
 /// `RT_ZERO`）。A64 侧直接内联一段 8 字节 `str xzr` 循环 + 尾部逐字节：
 ///
@@ -22553,12 +22725,13 @@ fn _emit_ir_a64_divmod(fc: FnCtx, ins: Ir) {
 fn _a64_unsupported_rt(rt: int) {
     eprint("qlmc: --target arm64 尚未实现运行库例程 RT_" + rt.to_str()
            + "（CALLRT 的 imm）")
-    eprint("      A64 侧**已生成**（全部按需发射）：PINT(0)/PSTR(1)/MEMCPY(2)/"
-           + "ALLOC(3)/CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/"
-           + "MEMCMP(12)/I64FMT(13)/NCORES(33)/MEMMOVE(35)/STRCMP(36)；"
-           + "精确清单见 `_a64_emit_late_runtime` 与 `_a64_gen_runtime`。")
-    eprint("      其余（STR2INT/FPARSE/F64*/FREE/线程/网络）仍缺：")
-    eprint("      f64 属块 7、线程属块 8、字符串转数与网络属块 6。")
+    // 块 3 起：**这张清单必须与 `_a64_rt_supported` 逐项一致**。
+    eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
+           + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
+           + "I64FMT(13)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
+           + "（除 PINT/PSTR 外均按需发射）。")
+    eprint("      其余（STR2INT(14)/f64 系(15-23)/线程(9,10)/"
+           + "memchr(24)/原子(27,28)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
     _die(2)
 }
 
@@ -22732,10 +22905,10 @@ fn _a64_unsupported(op: int) {
            + "SPIN/DIV/MOD/COPY/MEMCPYN/MEMMOVEN/ZERO/JCMPSTR/JCMPVLEN/CALLRT"
            + "（白名单内）")
     eprint("      已放行（块 4）：PARAM/ARG 扩到 x0-x7、PARAMSTK/STKALLOC/"
-           + "STKARG/STKFREE（>8 实参）、TRUNC（i8/i16/i32/u8/u16/u32）、ZERON、"
-           + "DIVC/CSUBNS/RETAGG/RETSRET")
-    eprint("      未放行：CALLRT 白名单外的运行库例程（RT_I64FMT/RT_JOIN/…）"
-           + "、SYSCALL（块 6）、f64（块 7）、线程（块 8）、SIMD（块 9）")
+           + "STKARG/STKFREE（>8 实参）、TRUNC（i8/i16/i32/u8/u16/u32）、ZERON（内联 8B）、"
+           + "DIVC/CSUBNS/RETAGG/RETSRET、CALLV/CALLR、SYSCALL/SYSARG、PRINT(bool)")
+    eprint("      未放行：白名单外的运行库例程（RT_STR2INT/RT_F64*/RT_JOIN/"
+           + "RT_SPAWN/RT_NOWN/… 属块 6/7/8）、f64（块 7）、SIMD（块 9）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
     _die(2)
 }
@@ -22769,7 +22942,7 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     if op == OP_ARG {
         return _emit_ir_a64_arg(fc, ins)
     }
-    // ---- 块 4（A 档）：栈形参 / 栈实参区 ----
+    // ---- 块 4（A 档）：栈形参 / 栈实参区 / 窄化 / 常量除 / 聚合返回 ----
     if op == OP_PARAMSTK {
         return _emit_ir_a64_paramstk(fc, ins)
     }
@@ -22865,7 +23038,7 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     if op == OP_CALLRT {
         return _emit_ir_a64_callrt(fc, ins)
     }
-    // ---- 间接调用与裸 syscall（std/gfx 的注入点与 X11 传输层要用）----
+    // ---- 块 4：间接调用与裸 syscall（std/gfx 的注入点与 X11 传输层）----
     if op == OP_CALLV {
         return _emit_ir_a64_callv(fc, ins)
     }
@@ -23173,9 +23346,11 @@ fn _emit_ir_a64_lea(fc: FnCtx, ins: Ir) {
 
 /// `PRINT(TY_STR)`：x0 = 串指针，`bl` 运行库 `RT_PSTR`；
 /// `PRINT(TY_INT)`：x0 = 值，`bl` 运行库 `RT_PINT`（块 2-a 新增）。
+/// `PRINT(TY_BOOL)`：x0 = 值，`bl` 运行库 `RT_PBOOL`（块 3 新增；例程内部
+/// 再 `bl __print_str` 打 `true`/`false`）。
 ///
-/// TY_BOOL（`print_bool`）与 f64 的 print **明确拒绝**，不做"打到 stdout 上
-/// 看着像对"的降级；诊断里点名它是哪一块的事。
+/// f64 的 print **明确拒绝**，不做"打到 stdout 上看着像对"的降级；
+/// 诊断里点名它是哪一块的事。
 fn _emit_ir_a64_print(fc: FnCtx, ins: Ir) {
     let code = fc.code
     if ins.imm == TY_INT {
@@ -23188,9 +23363,9 @@ fn _emit_ir_a64_print(fc: FnCtx, ins: Ir) {
         return
     }
     if ins.imm == TY_BOOL {
-        // v5.56：`print(bool)` 补上（std/gfx 的判据行 `mismatch=...` 走这里）。
-        // A64 的 `__print_bool` 早就在 `_a64_gen_pbool_a64` 里写好了，
-        // 只差这一条分派 + 运行库接线（`_a64_emit_late_runtime`）。
+        // 块 3：`print(bool)` 走 `RT_PBOOL`（x0 = 0/1）。发射口径与 int 完全
+        // 相同（值进 x0 + FK_RT 回填），只是例程不同；例程自己负责
+        // `bl __print_str` 打 `true`/`false` + 换行。
         _a64_to_reg(fc, 0, ins.a)
         let at = len(code)
         _a64_put(code, 0x94000000)              // bl 占位（imm26=0）
@@ -34227,24 +34402,32 @@ fn _mov_bss_store(ctx: Ctx, off: int, src: int) {
 // ## 统一 ABI（施工图 §5.1）
 //
 //   入参 **x0-x3**、返回 **x0**；例程内部自由用 x0-x17；
-//   **x19-x28 / x29 / x30 一律不改**（用户函数的帧基址在 x28，变量住在
-//   x19-x23，临时池 x9-x12）。因此这些例程**没有序言**，直接 `ret` ——
-//   比 x86 侧 `_gen_*_elf`（push rsi/rdi、对齐 rsp）简单一档。
+//   **x19-x28 / x29 一律不改**（用户函数的帧基址在 x28，变量住在
+//   x19-x23，临时池 x9-x12）。因此多数例程**没有序言**，直接 `ret`。
 //
-//   两个例外（都是"跨 `bl` 要留住值"，且都成对保存/恢复、**x28 仍不碰**）：
-//     * `__str_cat`   借 x19/x20（跨两次 __memcpy）；
-//     * `__print_bool` 借 x19（跨一次 __print_str，只为栈对齐占位）。
+//   **例外：自己 `bl` 别的例程的两个**（`__str_cat` 两次 `bl __memcpy`、
+//   `__print_bool` 一次 `bl __print_str`）必须**保存 x30**，否则 `ret` 回到
+//   的是被调例程返回后的下一条。两者都 `sub sp, #16/48` 开帧、把 x30 存进
+//   栈槽，回来 `ldr` + `add sp` 还原；**不碰 x19-x28**。
 //
 // ## 栈
 //
 //   `bl` 处 sp 必须 16 对齐（AAPCS64）。用户函数恒满足（序言 96B + 帧 F
-//   都是 16 的倍数），例程内部开栈一律 `stp/ldp` **成对**（16B 的倍数），
-//   绝不用 `sub sp, #8` —— 那会让被调方的栈错 8 字节。
+//   都是 16 的倍数），例程内部开帧一律 **16 的倍数**、先 `sub sp` 再按
+//   偏移 `str`/`ldr`。
+//
+//   ⚠ 本文件的 `_a64_stp/_a64_ldp` 是 **signed-offset 形态（0xA9000000 /
+//   0xA9400000，不写回 sp）**，不是 pre/post-index。序言/尾声就是
+//   `sub sp, #96` + `stp [sp, #0]`。块 3 早期草稿（str_cat/pbool）按
+//   `stp ..., [sp, #-16]!` 写，实际 sp 根本没动、存/取全错位 ——
+//   接线后在 qemu 上实测才暴露，指令级定位见 A64-BLOCK3-REPORT.md §4。
 //
 // ## 裁剪
 //
-//   只生成块 3/4 判据真正需要的例程；其余 `RT_*` 在 A64 上**不生成**
-//   （`rt_pos` 保持 -1），引用到时 `_emit_ir_a64_callrt` 编译期点名。
+//   块 3 已接线：PINT/PSTR **无条件发**；MEMCPY/MEMMOVE/ZERO/CAT/EQ/STRCMP/
+//   MEMCMP/ALLOC/NCORES/PBOOL/DIE/EPRINT **按需发**（`_a64_rt_used` 扫用户
+//   函数 fix 表 + CAT→MEMCPY 依赖闭包）。其余 `RT_*` 在 A64 上**不生成**，
+//   引用到时编译期点名（`_emit_ir_a64_callrt` 白名单 + `_a64_check_rt_refs`）。
 // ---------------------------------------------------------------------------
 
 /// `b.cond` 占位 → 目标（同一段顺序代码内的前向/后向跳转）。
@@ -34304,51 +34487,36 @@ fn _a64_gen_memcpy_a64(ctx: Ctx) {
     _a64_put(code, _a64_ret(A64_LR))
 }
 
-/// `__memmove(x0 = dst, x1 = src, x2 = n)` —— 区间重叠安全的拷贝。
+/// `__memmove(x0 = dst, x1 = src, x2 = n)` —— **无条件反向**逐字节拷贝。
 ///
-/// 与 `_gen_memmove` 同语义：`dst > src`（无符号）时**从末尾往前**拷，
-/// 否则前向。前向段与 `__memcpy` 的循环同形，但**不 `bl` 它** ——
-/// 例程之间不嵌套，省一次调用，也不必担心 x30 被覆盖。
+/// 语义必须与 x86 `_gen_memmove` **逐条同形**：那个实现（v4.227）是
+/// "游标推到末尾、从后往前拷"，**不做 dst/src 方向判定** —— 文档
+/// （`02-language.md` §内建）也把 `mem_move` 定义为"**反向**批量拷贝，
+/// 用于 `dst > src` 且区间重叠"。
+///
+/// A64 早期草稿按"`dst > src` 才反向、否则前向"实现（注释写的是
+/// "与 `_gen_memmove` 同语义"，但那句是错的）。两者在 `dst < src` 且重叠时
+/// **输出不同**：x86 的反向拷贝会让后面的源字节先被覆盖，A64 的前向拷贝
+/// 反而正确。对拍夹具（`tests/a64_memmove.qma` 第 2 段）实测 x86 输出
+/// `26 27 25 26 27`，所以这里改成与 x86 完全一致的无条件反向 ——
+/// 目标始终是"两个后端逐字节一致"，不是"A64 更正确"。
+///
+/// 不 `bl __memcpy`（例程之间不嵌套，省一次调用，也不必担心 x30 被覆盖）。
 fn _a64_gen_memmove_a64(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_MEMMOVE, len(code))
-    let ldec = len(code)
-    _a64_put(code, 0x14000000)                          // b .decide（占位）
-    // ---- 前向 ----
-    _a64_put(code, _a64_movz(3, 0, 0))                  // x3 = i = 0
-    let lfwd = len(code)
-    _a64_put(code, _a64_cmp(3, 2, 0))
-    let pf = len(code)
-    _a64_put(code, _a64_bcond_ph(2))                    // b.hs .done
-    _a64_put(code, _a64_ldrb_reg(4, 1, 3))
-    _a64_put(code, _a64_strb_reg(4, 0, 3))
-    _a64_put(code, _a64_add_imm(3, 3, 1, 0))
-    let pfb = len(code)
-    _a64_put(code, 0x14000000)                          // b .top_f
-    _a64_b_to(code, pfb, lfwd)
-    let pdone = len(code)
-    _a64_put(code, 0x14000000)                          // b .done（占位）
-    // ---- 决策：dst > src 才反向 ----
-    _a64_b_to(code, ldec, len(code))
-    _a64_put(code, _a64_cmp(0, 1, 0))                   // cmp x0, x1
-    let ple = len(code)
-    _a64_put(code, _a64_bcond_ph(9))                    // b.ls .fwd（LS = 9）
-    _a64_bcond_to(code, ple, lfwd, 9)
-    // ---- 反向 ----
     _a64_put(code, _a64_mov(3, 2))                      // x3 = n
-    let lb = len(code)
+    let ltop = len(code)
     _a64_put(code, _a64_cmp_imm(3, 0, 0))               // cmp x3, #0
-    let pbz = len(code)
+    let pdone = len(code)
     _a64_put(code, _a64_bcond_ph(0))                    // b.eq .done（EQ = 0）
-    _a64_put(code, _a64_sub_imm(3, 3, 1, 0))            // --i
-    _a64_put(code, _a64_ldrb_reg(4, 1, 3))
-    _a64_put(code, _a64_strb_reg(4, 0, 3))
-    let pbb = len(code)
-    _a64_put(code, 0x14000000)                          // b .top_b
-    _a64_b_to(code, pbb, lb)
-    _a64_bcond_to(code, pbz, len(code), 0)
-    _a64_b_to(code, pdone, len(code))
-    _a64_bcond_to(code, pf, len(code), 2)
+    _a64_put(code, _a64_sub_imm(3, 3, 1, 0))            // --x3
+    _a64_put(code, _a64_ldrb_reg(4, 1, 3))              // ldrb w4, [x1, x3]
+    _a64_put(code, _a64_strb_reg(4, 0, 3))              // strb w4, [x0, x3]
+    let pb = len(code)
+    _a64_put(code, 0x14000000)                          // b .top
+    _a64_b_to(code, pb, ltop)
+    _a64_bcond_to(code, pdone, len(code), 0)
     _a64_put(code, _a64_ret(A64_LR))
 }
 
@@ -34456,83 +34624,79 @@ fn _a64_gen_i64_fmt_a64(ctx: Ctx) {
 /// 起、末尾一个 NUL。`OP_LEN` / `RT_PSTR` / `RT_EQ` 全靠 `[p-8]` 这个长度
 /// 前缀 —— 形状错了整个字符串层就跟着错。
 ///
-/// 栈帧 16B（`stp/ldp` 成对，sp 恒 16 对齐）：
+/// ## 栈帧 48B（sp 恒 16 对齐）
 ///
-///     [sp+0]  = a         调用方串指针
-///     [sp+8]  = la        调用方串长度（= [a-8]）
+///     [sp+0]  = a            [sp+8]  = b
+///     [sp+16] = la           [sp+24] = lb
+///     [sp+32] = 块首         [sp+40] = x30（两次 `bl __memcpy` 前必须存）
 ///
-/// 活值分配：x19 = data（新块正文基址）、x20 = len(b)、x10 = la。
-/// 借 x19/x20 的理由：两次 `__memcpy` 之间要留住 data/la/len(b)，而
-/// x0-x4 全会被 memcpy 当实参与循环变量踩掉；x19/x20 是 callee-saved，
-/// `stp` 进来 `ldp` 出去对调用方透明。
+/// **不能用"`stp x0, x1, [sp, #-16]!` + `ldp ..., #16`"那种 pre/post-index
+/// 写法**：本文件的 `_a64_stp`/`_a64_ldp` 是 **signed-offset 形态**
+/// （`0xA9000000` / `0xA9400000`，**不带写回**）—— 序言/尾声都是"先 `sub sp`
+/// 再按偏移 `stp`"（见 `_a64_emit_prologue`）。早期草稿按写回形态写，实际
+/// sp 根本没动、两个 `stp` 还互相覆盖：`ldr x0, [sp, #16]` 读回来的是调用方
+/// 栈字，两段 memcpy 都拷同一个串。指令级定位见 `A64-BLOCK3-REPORT.md` §4。
+///
+/// 不用 callee-saved x19/x20：本例程的暂存全在栈槽里，调用方（用户函数
+/// 的 x19-x23 变量池）不需要额外保存/恢复。
 ///
 /// 堆走裸 `mmap`（syscall 222）而不是 `__alloc`：块 3 不生成 x86 的 bump
 /// 分配器（自旋锁 + OOM 诊断 + free 链，属独立工作），`mmap` 一条就够、
-/// 按页零初始化。副作用（登记在 A64-REPORT.md）：**每次拼接吃整页、
-/// 不与 free 配套** —— 块 3/4 只承诺"跑通 + 与 x86 逐字节一致"。
+/// 按页零初始化。副作用（登记在 A64-BLOCK3-REPORT.md）：每次拼接吃整页、
+/// 不与 free 配套 —— 块 3 只承诺"跑通 + 与 x86 逐字节一致"。
 fn _a64_gen_str_cat_a64(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_CAT, len(code))
-    // 栈帧（sp 恒 16 对齐）：
-    //   [sp+0]  = a（原串指针）      [sp+8]  = la（= [a-8]）
-    //   [sp+16] = b（原串指针）      [sp+24] = x30（**必须存**，见下）
-    // 保存区：x19/x20（callee-saved，例程对调用方透明）、a/b。
-    _a64_put(code, _a64_stp_pre(19, 20, A64_SP, -16))   // stp x19, x20, [sp, #-16]!
-    _a64_put(code, _a64_stp_pre(0, 1, A64_SP, -16))     // stp x0, x1, [sp, #-16]!
-    _a64_put(code, _a64_ldr(9, A64_SP, 0))              // x9 = a
-    _a64_put(code, _a64_ldur(1, 9, -8))                 // x1 = la
-    _a64_put(code, _a64_ldr(0, A64_SP, 8))              // x0 = b
-    _a64_put(code, _a64_ldur(20, 0, -8))                // x20 = len(b)
-    _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, 32, 0)) // 32B 暂存
-    _a64_put(code, _a64_str(9, A64_SP, 0))              // [sp+0] = a
-    _a64_put(code, _a64_str(1, A64_SP, 8))              // [sp+8] = la
-    _a64_put(code, _a64_str(0, A64_SP, 16))             // [sp+16] = b
-    // **x30 必须存**：本函数 `bl __memcpy` 两次，`bl` 会把 x30 改成返回地址；
-    // 不保存的话末尾 `ret` 会跳回第一次 `bl` 的下一条指令（实测死循环后
-    // 在 `strb wzr,[x9]` 上 SIGSEGV，si_addr=1 —— x19 在第二轮已被恢复成 0）。
-    _a64_put(code, _a64_str(A64_LR, A64_SP, 24))        // [sp+24] = x30
-    _a64_put(code, _a64_ldr(10, A64_SP, 8))             // x10 = la
-    _a64_put(code, _a64_add_reg(2, 10, 20, 0))          // x2 = la + lb
+    _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, 48, 0)) // 开 48B 帧
+    _a64_put(code, _a64_str(0, A64_SP, 0))              // [sp+0] = a
+    _a64_put(code, _a64_str(1, A64_SP, 8))              // [sp+8] = b
+    _a64_put(code, _a64_str(A64_LR, A64_SP, 40))        // [sp+40] = x30
+    _a64_put(code, _a64_ldur(9, 0, -8))                 // x9 = la
+    _a64_put(code, _a64_str(9, A64_SP, 16))             // [sp+16] = la
+    _a64_put(code, _a64_ldur(10, 1, -8))                // x10 = lb
+    _a64_put(code, _a64_str(10, A64_SP, 24))            // [sp+24] = lb
+    _a64_put(code, _a64_add_reg(2, 9, 10, 0))           // x2 = la + lb
     _a64_put(code, _a64_add_imm(2, 2, 9, 0))            // n = la + lb + 8 + 1
-    // Linux arm64 的 mmap 约定是 x0=addr / x1=len / x2=prot / x3=flags /
-    // x4=fd / x5=off。**这一块原来按 x86 的顺序摆**（x3=prot、x4=flags、
-    // x5=fd、x6=off，且长度留在 x2 没进 x1）—— 它属于"写了但从未接线"的
-    // 例程，所以一直没暴露：块 4 第一次把它接上（gfx 的 `"x=" + int.to_str()`）
-    // 时，qemu 在 `[p-8]` 上 SIGSEGV，p 是 mmap 的返回值。
-    _a64_put(code, _a64_mov(1, 2))                      // x1 = 长度
+    _a64_put(code, _a64_mov(1, 2))                      // mmap 的 length = n
+    _a64_mov_imm(code, 8, 222)                          // x8 = mmap
     _a64_put(code, _a64_movz(0, 0, 0))                  // addr = NULL
     _a64_put(code, _a64_movz(2, 3, 0))                  // PROT_READ|PROT_WRITE
     _a64_mov_imm(code, 3, 0x22)                         // MAP_PRIVATE|MAP_ANON
     _a64_mov_imm(code, 4, -1)                           // fd = -1
     _a64_put(code, _a64_movz(5, 0, 0))                  // offset = 0
-    _a64_mov_imm(code, 8, 222)                          // x8 = mmap
     _a64_put(code, _a64_svc(0))                         // x0 = 块首
-    _a64_put(code, _a64_add_reg(1, 10, 20, 0))          // x1 = 总长
-    _a64_put(code, _a64_str(1, 0, 0))                   // [块首] = 总长
-    _a64_put(code, _a64_add_imm(19, 0, 8, 0))           // x19 = data
+    _a64_put(code, _a64_str(0, A64_SP, 32))             // [sp+32] = 块首
+    _a64_put(code, _a64_ldr(9, A64_SP, 16))             // x9 = la
+    _a64_put(code, _a64_ldr(10, A64_SP, 24))            // x10 = lb
+    _a64_put(code, _a64_add_reg(11, 9, 10, 0))          // x11 = 总长
+    _a64_put(code, _a64_str(11, 0, 0))                  // [块首] = 总长
+    _a64_put(code, _a64_add_imm(12, 0, 8, 0))           // x12 = data = 块首 + 8
     // memcpy(data, a, la)
-    _a64_put(code, _a64_mov(0, 19))
+    _a64_put(code, _a64_mov(0, 12))
     _a64_put(code, _a64_ldr(1, A64_SP, 0))
-    _a64_put(code, _a64_mov(2, 10))
+    _a64_put(code, _a64_mov(2, 9))
     _a64_bl_rt(ctx, RT_MEMCPY)
-    // memcpy(data + la, b, len(b))
-    _a64_put(code, _a64_add_reg(0, 19, 10, 0))
-    _a64_put(code, _a64_ldr(1, A64_SP, 16))
-    _a64_put(code, _a64_mov(2, 20))
+    // memcpy(data + la, b, lb)
+    _a64_put(code, _a64_ldr(12, A64_SP, 32))
+    _a64_put(code, _a64_add_imm(12, 12, 8, 0))
+    _a64_put(code, _a64_ldr(9, A64_SP, 16))
+    _a64_put(code, _a64_add_reg(0, 12, 9, 0))
+    _a64_put(code, _a64_ldr(1, A64_SP, 8))
+    _a64_put(code, _a64_ldr(2, A64_SP, 24))
     _a64_bl_rt(ctx, RT_MEMCPY)
-    // NUL 终结符
-    _a64_put(code, _a64_add_reg(9, 19, 10, 0))
-    _a64_put(code, _a64_add_reg(9, 9, 20, 0))
-    _a64_put(code, _a64_strb_reg(31, 9, 31))            // strb wzr, [x9]
-    _a64_put(code, _a64_mov(0, 19))                     // 返回 data
-    _a64_put(code, _a64_ldr(A64_LR, A64_SP, 24))        // 恢复 x30
-    // **不能再 ldp x0,x1 恢复 a/b**：x0 是返回值（data）！那对寄存器是
-    // caller-saved，保存它们只是为了留 a/b，返回前直接扔——用 add sp 跳过
-    // 32B 暂存 + 16B（a/b 对），再弹 x19/x20。
-    // 第一版照抄了 `ldp x0,x1`，于是每条 `"a" + "b"` 都返回**左串指针**，
-    // 输出被截成 la 字节（实测 `"x=" + 42.to_str()` 打成 "x="）。
-    _a64_put(code, _a64_add_imm(A64_SP, A64_SP, 48, 0))
-    _a64_put(code, _a64_ldp_post(19, 20, A64_SP, 16))   // ldp x19, x20, [sp], #16
+    // NUL 终结符：data[la + lb] = 0
+    _a64_put(code, _a64_ldr(12, A64_SP, 32))
+    _a64_put(code, _a64_add_imm(12, 12, 8, 0))
+    _a64_put(code, _a64_ldr(9, A64_SP, 16))
+    _a64_put(code, _a64_ldr(10, A64_SP, 24))
+    _a64_put(code, _a64_add_reg(12, 12, 9, 0))
+    _a64_put(code, _a64_add_reg(12, 12, 10, 0))
+    _a64_put(code, _a64_strb_reg(31, 12, 31))           // strb wzr, [x12]
+    // 返回 data
+    _a64_put(code, _a64_ldr(0, A64_SP, 32))
+    _a64_put(code, _a64_add_imm(0, 0, 8, 0))
+    _a64_put(code, _a64_ldr(A64_LR, A64_SP, 40))        // 恢复 x30
+    _a64_put(code, _a64_add_imm(A64_SP, A64_SP, 48, 0)) // 撤帧
     _a64_put(code, _a64_ret(A64_LR))
 }
 
@@ -34873,11 +35037,21 @@ fn _a64_gen_ncores_a64(ctx: Ctx) {
 ///
 /// **必须走 `RT_PSTR`**（而不是自己 `write`）：换行字节与长度前缀都来自
 /// 串表（`"true"`/`"false"` 的 id 由 `main` 分配、换行是 id -3），自己写
-/// 就会与 x86 差字节。借 x19 只为"sp 16 对齐"占位（跨 `bl __print_str`）。
+/// 就会与 x86 差字节。
+///
+/// 本函数自己 `bl __print_str`，所以必须**保存 x30**：否则 `ret` 回到的是
+/// `__print_str` 返回后的下一条，而不是调用方。帧开 16B 只放 x30
+/// （AAPCS64 保证入口 sp 16 对齐，`sub #16` 之后 `bl` 处仍对齐）。
+///
+/// 早期草稿写成 `stp x19, x30, [sp, #-16]!` + `ldp x19, x30, [sp, #16]`：
+/// 但 `_a64_stp/_a64_ldp` 是 signed-offset 形态（**不写回 sp**），
+/// 于是 sp 没动、`ldp` 的 `+16` 读到调用方栈 —— 恢复出来的 x30 是垃圾，
+/// `ret` 直接跳飞。见 `A64-BLOCK3-REPORT.md` §4 的指令级证据。
 fn _a64_gen_pbool_a64(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_PBOOL, len(code))
-    _a64_put(code, _a64_stp_pre(19, A64_LR, A64_SP, -16))  // stp x19, x30, [sp, #-16]!
+    _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, 16, 0))
+    _a64_put(code, _a64_str(A64_LR, A64_SP, 0))         // 存 x30
     _a64_put(code, _a64_cmp_imm(0, 0, 0))               // cmp x0, #0
     let pfalse = len(code)
     _a64_put(code, _a64_bcond_ph(0))                    // b.eq .false（EQ = 0）
@@ -34891,7 +35065,8 @@ fn _a64_gen_pbool_a64(ctx: Ctx) {
     let call = len(code)
     _a64_put(code, 0x94000000)                          // bl RT_PSTR
     _addfix(ctx.fixes, call, RT_PSTR, _a64_fixkind(0, FK_RT))
-    _a64_put(code, _a64_ldp_post(19, A64_LR, A64_SP, 16))
+    _a64_put(code, _a64_ldr(A64_LR, A64_SP, 0))         // 恢复 x30
+    _a64_put(code, _a64_add_imm(A64_SP, A64_SP, 16, 0))
     _a64_put(code, _a64_ret(A64_LR))
 }
 
@@ -35005,116 +35180,169 @@ fn _a64_rt_used(arb: int, nfunc: int, rt: int) -> int {
     return 0
 }
 
-/// 按需发射 A64 块 3 的三个运行库例程（顺序固定：memcpy → alloc → ncores）。
+/// A64 侧**有真实例程**的 `RT_*` 集合（`rt_pos.set` 过的那些）。
+///
+/// 这张表与 `_emit_ir_a64_callrt` 的白名单是**同一件事的两面**：
+///   * 白名单（编译期）决定 "CALLRT 能不能发"；
+///   * 这张表（回填前）决定 "这个 FK_RT 引用在 A64 上有没有落点"。
+/// 两边必须相等 —— 新增例程时一起改，`_a64_check_rt_refs` 会拿它兜底。
+///
+/// PINT/PSTR 也在表里：它们由 `_a64_gen_runtime` **无条件**发射（不 gated），
+/// 用户函数的 print 直接引用它们，所以是"支持"而不是"按需"。
+fn _a64_rt_supported(rt: int) -> int {
+    if rt == RT_PINT || rt == RT_PSTR {
+        return 1
+    }
+    if rt == RT_MEMCPY || rt == RT_MEMMOVE || rt == RT_ZERO || rt == RT_ALLOC {
+        return 1
+    }
+    if rt == RT_CAT || rt == RT_EQ || rt == RT_STRCMP || rt == RT_MEMCMP {
+        return 1
+    }
+    if rt == RT_PBOOL || rt == RT_EPRINT || rt == RT_DIE || rt == RT_NCORES {
+        return 1
+    }
+    // 块 4：整数格式化（`int.to_str()` 的必经之路）与 mem_free 的空闲链。
+    if rt == RT_I64FMT || rt == RT_FREE {
+        return 1
+    }
+    return 0
+}
+
+/// 用户函数 fix 表里**每一个** FK_RT 引用都必须是 `_a64_rt_supported` 的。
+///
+/// 为什么 `_emit_ir_a64_callrt` 的白名单之外还要第二道闸：
+///   * `CALLRT` 有白名单，但 `RTADDR`（`spawn` 取线程入口地址、块 8）直接发
+///     `FK_RT`，绕过 `_a64_unsupported_rt`；
+///   * 而 `_gen_spawn/_gen_join/...` 这些 **x86 例程在 A64 产物里也会无条件
+///     发射**（死字节），它们的 `rt_pos` 早就是合法偏移 —— 于是"没接线"的
+///     `RT_SPAWN` 会安静地 `bl` 进 x86 指令流，而不是像 `rt_pos == -1` 那样
+///     被 `_target_of` 抓到。
+///
+/// 所以按**用户函数实际引用**逐个判：没接线就编译期点名，绝不静默放行。
+fn _a64_check_rt_refs(arb: int, nfunc: int) {
+    let mut fi = 0
+    while fi < nfunc {
+        let h = HDR_BASE + fi * FN_HDR
+        let rbase = mem_load64(arb, h + 6)
+        let foff = mem_load64(arb, h + 4)
+        let fcnt = mem_load64(arb, h + 5)
+        let mut k = 0
+        while k < fcnt {
+            let id = mem_load64(rbase, foff / 8 + k * 3 + 1)
+            let kind = mem_load64(rbase, foff / 8 + k * 3 + 2)
+            let mut tk = kind
+            if kind >= FK_A64_BASE {
+                tk = (kind - FK_A64_BASE) % 8
+            }
+            if tk == FK_RT && _a64_rt_supported(id) == 0 {
+                _a64_unsupported_rt(id)
+            }
+            k = k + 1
+        }
+        fi = fi + 1
+    }
+}
+
+/// 例程之间补到 4 字节边界：`code` 尾部可能停在 x86 死字节的半字起点，
+/// A64 指令必须 4 对齐。只补 0（不会被执行的填充，不是 `nop`）。
+fn _a64_rt_pad(code: vec[int]) {
+    while (len(code) % 4) != 0 {
+        code.push(0)
+    }
+}
+
+/// 按需发射 A64 块 3 的全部运行库例程（顺序固定）。
+///
+/// 顺序：memcpy → memmove → zero → str_cat → str_eq → strcmp → memcmp →
+/// alloc → ncores → pbool → die → eprint。
+///
+/// **已经接过的 4 个（memcpy/alloc/ncores/eprint）相对顺序不变** ——
+/// 所以只用旧例程的程序（`t_mem` / `s6_vec`）产物仍与 P0 验收时逐字节相同；
+/// 新例程只在"程序真的用到"时出现，纯 print 程序的产物零变化。
+///
+/// 依赖闭包：`__str_cat` 内部 `bl __memcpy`（`_a64_bl_rt` 发 `FK_RT`），
+/// 那个 fix 落在 `ctx.fixes`（顺序段）而不是任何函数的 fix 表里，
+/// 所以**用了 CAT 就必须连带发 MEMCPY**，否则回填到 x86 的 memcpy。
 ///
 /// `RT_EPRINT` 也走同一机制：vec 下标的 fail-fast 冷路径要 `bl __eprint_str`
 /// （`_vec_check` 发的那条），不发它 `vec[...]` 一律卡在 BL 回填上。
-/// 它不在"3 个例程"的清单里，但同样是 gated —— 纯 print 程序产物不受影响。
 fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     let code: vec[int] = ctx.code
-    // `__str_cat` 内部要 `bl __memcpy`（两次），所以 CAT 的使用者必须连带
-    // 发 MEMCPY —— 否则那条 bl 会回填到**x86 的 `_gen_memcpy` 死字节**上
-    // （rt_pos 的最后写入者不是 A64 例程），qemu 第一条就 SIGILL。
+    _a64_check_rt_refs(arb, nfunc)
     let mut need_memcpy = _a64_rt_used(arb, nfunc, RT_MEMCPY)
+    let need_memmove = _a64_rt_used(arb, nfunc, RT_MEMMOVE)
+    let need_zero = _a64_rt_used(arb, nfunc, RT_ZERO)
     let need_cat = _a64_rt_used(arb, nfunc, RT_CAT)
+    let need_eq = _a64_rt_used(arb, nfunc, RT_EQ)
+    let need_strcmp = _a64_rt_used(arb, nfunc, RT_STRCMP)
+    let need_memcmp = _a64_rt_used(arb, nfunc, RT_MEMCMP)
+    let need_alloc = _a64_rt_used(arb, nfunc, RT_ALLOC)
+    let need_ncores = _a64_rt_used(arb, nfunc, RT_NCORES)
+    let need_pbool = _a64_rt_used(arb, nfunc, RT_PBOOL)
+    let need_die = _a64_rt_used(arb, nfunc, RT_DIE)
+    let need_eprint = _a64_rt_used(arb, nfunc, RT_EPRINT)
+    let need_i64fmt = _a64_rt_used(arb, nfunc, RT_I64FMT)
+    let need_free = _a64_rt_used(arb, nfunc, RT_FREE)
     if need_cat == 1 {
         need_memcpy = 1
     }
     if need_memcpy == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+        _a64_rt_pad(code)
         _a64_gen_memcpy_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        // with_free 与 `_uses_free_now()` 同判据：这条快路径要读
-        // `bss + FREE_HEADS_OFF` 的空闲链表头，而那块 bss 只在
-        // uses_free=1 时存在（main 里按 AST 扫描决定）。
-        _a64_gen_alloc_a64(ctx, _uses_free_now())
-    }
-    if _a64_rt_used(arb, nfunc, RT_FREE) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        _a64_gen_free_a64(ctx)
-    }
-    if _a64_rt_used(arb, nfunc, RT_NCORES) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        _a64_gen_ncores_a64(ctx)
-    }
-    if _a64_rt_used(arb, nfunc, RT_EPRINT) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        _a64_gen_eprint_a64(ctx)
-    }
-    // ---- v5.56（块 4 收口）：把块 2/3 已写好但**从未接线**的 A64 例程接上 ----
-    //
-    // 这些 `_a64_gen_*` 早就在本文件里（块 3 写的），但 `_a64_emit_late_runtime`
-    // 当时只挂了 MEMCPY/ALLOC/NCORES/EPRINT，其余 `rt_pos` 仍是 -1 —— 用户
-    // 一用就编译期点名。gfx 的字符串/清零/布尔判据把这条欠账全部暴露出来，
-    // 这里按同一"按需发射"口径补齐（纯 print 程序的 A64 产物零变化）。
-    //
-    // 顺序固定（与 x86 侧 `_gen_memcpy → _gen_zero → …` 无关，A64 只要求
-    // **MEMCPY 在任何可能 `bl` 它的例程之前**；其余互不依赖）。
-    if _a64_rt_used(arb, nfunc, RT_ZERO) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        _a64_gen_zero_a64(ctx)
-    }
-    if _a64_rt_used(arb, nfunc, RT_MEMMOVE) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_memmove == 1 {
+        _a64_rt_pad(code)
         _a64_gen_memmove_a64(ctx)
     }
+    if need_zero == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_zero_a64(ctx)
+    }
     if need_cat == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+        _a64_rt_pad(code)
         _a64_gen_str_cat_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_EQ) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_eq == 1 {
+        _a64_rt_pad(code)
         _a64_gen_str_eq_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_STRCMP) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_strcmp == 1 {
+        _a64_rt_pad(code)
         _a64_gen_strcmp_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_MEMCMP) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_memcmp == 1 {
+        _a64_rt_pad(code)
         _a64_gen_memcmp_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_PBOOL) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_alloc == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_alloc_a64(ctx, _uses_free_now())
+    }
+    if need_ncores == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_ncores_a64(ctx)
+    }
+    if need_pbool == 1 {
+        _a64_rt_pad(code)
         _a64_gen_pbool_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_I64FMT) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
+    if need_die == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_die_a64(ctx)
+    }
+    if need_eprint == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_eprint_a64(ctx)
+    }
+    // ---- 块 4 追加：整数格式化 与 mem_free 空闲链 ----
+    if need_i64fmt == 1 {
+        _a64_rt_pad(code)
         _a64_gen_i64_fmt_a64(ctx)
     }
-    if _a64_rt_used(arb, nfunc, RT_DIE) == 1 {
-        while (len(code) % 4) != 0 {
-            code.push(0)
-        }
-        _a64_gen_die_a64(ctx)
+    if need_free == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_free_a64(ctx)
     }
 }
 
@@ -36040,7 +36268,15 @@ fn _gen_memcpy(ctx: Ctx) {
 fn _gen_memmove(ctx: Ctx) {
     let code: vec[int] = ctx.code
     let labs = ctx.labs
-    ctx.rt_pos.set(RT_MEMMOVE, len(code))
+    // A64 目标：`_gen_memmove` 在 `main` 里是**用户函数拼接之后**才调用的
+    // （v4.227 为了 x86 布局效应把它挪到末尾），而块 3 的 A64 版
+    // `__memmove` 在 `_a64_emit_late_runtime` 里更早发射。这里如果再
+    // `rt_pos.set`，就会把 A64 的位置**覆盖回 x86 死字节** —— 实测
+    // `bl __memmove` 的 target-pc 不是 4 的倍数（落进 x86 指令流）。
+    // x86 目标的 bookkeeping 完全不变。
+    if _cur_arch() != ARCH_A64 {
+        ctx.rt_pos.set(RT_MEMMOVE, len(code))
+    }
     let lq = _newlab(labs)          // 进入 qword 段
     let lqq = _newlab(labs)         // qword 循环体
     let lb = _newlab(labs)
@@ -36217,7 +36453,12 @@ fn _gen_str_cat(ctx: Ctx) {
 fn _gen_strcmp(ctx: Ctx) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
-    ctx.rt_pos.set(RT_STRCMP, len(code))
+    // 与 `_gen_memmove` 同一个坑：本函数调用点在 A64 的 late runtime 之后，
+    // 会把 `RT_STRCMP` 覆盖成 x86 位置（实测 A64 的 str 比较 `bl` 进 x86
+    // 指令流 → qemu SIGSEGV）。A64 的 `__strcmp` 由 late runtime 发射。
+    if _cur_arch() != ARCH_A64 {
+        ctx.rt_pos.set(RT_STRCMP, len(code))
+    }
     let ltop = _newlab(labs)
     let ldiff = _newlab(labs)
     let lgt = _newlab(labs)
@@ -39969,10 +40210,16 @@ _gen_memcmp(ctx)
         fi = fi + 1
     }
 
-    // A64 的按需运行库**挪到 `_gen_memmove`/`_gen_strcmp` 之后**（见下方）。
-    // 原因：那两个 x86 共享例程在 A64 产物里是死字节，但它们会**覆盖**
-    // `rt_pos[RT_MEMMOVE]` / `rt_pos[RT_STRCMP]`。A64 例程必须在最后写，
-    // 否则 `bl __memmove` / `bl __strcmp` 会回填到 x86 代码上（qemu SIGILL）。
+    // A64 块 3：按需发射 `RT_MEMCPY` / `RT_ALLOC` / `RT_NCORES`。
+    //
+    // **必须在用户函数拼接之后**：per-function fix 表此时才齐全，能精确
+    // 判断"用没用到"；而且 `_gen_memcpy` / `_gen_alloc` 这两个 x86 共享
+    // 例程已经把 `rt_pos` 写成 x86 位置了，这里后发才能覆盖回 A64 例程
+    // （早发实测会让 `bl __alloc` 落进 x86 字节 → qemu SIGILL）。
+    // 详见 `_a64_emit_late_runtime` 上的注释。
+    if tgt == 1 && _cur_arch() == ARCH_A64 {
+        _a64_emit_late_runtime(ctx, arb, nfunc)
+    }
 
     // v4.224：`RT_NOWN`（rdtsc 快速时钟）**追加在用户函数之后**。
     //
@@ -39989,19 +40236,6 @@ _gen_memcmp(ctx)
     // （+15%，纯代码布局效应，b9 根本不用 mem_move）。放末尾后 b9 恢复。
     _gen_memmove(ctx)
     _gen_strcmp(ctx)
-
-    // A64 块 3/4：按需发射 A64 运行库（MEMCPY/ALLOC/NCORES/EPRINT/ZERO/
-    // MEMMOVE/CAT/EQ/STRCMP/MEMCMP/PBOOL/I64FMT/DIE）。
-    //
-    // **必须在用户函数拼接之后**：per-function fix 表此时才齐全，能精确
-    // 判断"用没用到"；而且 x86 的共享例程（`_gen_memcpy` / `_gen_alloc` /
-    // `_gen_zero` / `_gen_str_cat` …，以及末尾的 `_gen_memmove` /
-    // `_gen_strcmp`）已经把 `rt_pos` 写成 x86 位置了，这里后发才能覆盖回
-    // A64 例程（早发实测会让 `bl __alloc` 落进 x86 字节 → qemu SIGILL）。
-    // 这也是本调用点放在 `_gen_memmove`/`_gen_strcmp` **之后**的原因。
-    if tgt == 1 && _cur_arch() == ARCH_A64 {
-        _a64_emit_late_runtime(ctx, arb, nfunc)
-    }
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----
     //

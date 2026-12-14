@@ -319,3 +319,26 @@ $ GFX_QLMC=/tmp/b4/qlmc_new python3 tests/gfx_test.py
 * `std/x11.qma` 的 "syscall 编号在 x86-64 与 AArch64 上相同" 是**错的**：
   read/write/close/socket/connect/openat 在 AArch64 上是 63/64/57/198/203/56。
   块 4 用 `target_arch()` 编译期分支修正（细节见 `A64-BLOCK4-REPORT.md` §2.2）。
+
+### 7.3 合并 master（a64b3）后的复跑
+
+块 4 分支在交付后 `git merge master`（master 已合入 a64b3 的运行库全接线），
+冲突只在 `bootstrap/qlmc/qlmc.qma`，按"块 3 底座 + 块 4 新增面"逐函数重放
+（细节见 `A64-BLOCK4-REPORT.md` §7）。合并后的复跑：
+
+```text
+$ GFX_QLMC=/tmp/b4/qlmc_merge python3 tests/gfx_test.py     # md5 46a6226fb1aa81b7b36e09652f2fa864
+    [qlmc] tests/gfx/gfx_hello.qma -> .../arm64_hello  (50018 字节, 子集 S12)
+[PASS] [1b] arm64 可编 —— 50018 字节
+    rc: elf=0 arm64=0      # 两端 stdout 仍是那 7 行、逐字节相同
+[PASS] [5]  arm64 可跑（与 x86-64 逐字节相同） —— 7 行 stdout 相同（DISPLAY=:90）
+[PASS] [5b] arm64 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+[PASS] [5c] arm64 无 socket → 明确失败 —— rc=1 用时 0.01s
+[PASS] [5d] arm64 X11 协议编码逐字节相同 —— 8 行 request 字节相同
+== 汇总：11 PASS / 0 FAIL / 1 SKIP ==
+```
+
+另外：master 块 3 的 `tests/a64_mem_test.py` 在合并树上 **41 项 PASS / 0 FAIL /
+0 SKIP**（含 memmove 无条件反向、str_cat、zero、strcmp、pbool、eprint）；
+`t15`/`fib`/`t_mem`/`s6_vec` 的 `--target arm64` 产物与 master 编译器输出
+**逐字节相同**。
