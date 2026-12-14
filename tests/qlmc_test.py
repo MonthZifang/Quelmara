@@ -948,6 +948,8 @@ CASES = [
 
     ("t111_multipart", "tests/t111_multipart.qma"),
 
+    ("t112_httpdate", "tests/t112_httpdate.qma"),
+
 ]
 
 
