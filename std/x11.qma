@@ -579,17 +579,109 @@ pub fn x11_ev_client_data0(p: int) -> int {
     return x11_rd32(p, 12)
 }
 
-// ---- 传输层参数（syscall 编号；x86-64 与 AArch64 相同）----
+// ---- 传输层参数（syscall 编号 **架构相关**）----
 //
-// 这些编号只在本文件的 `x11_connect` 里用，编码/解析函数不碰。
+// v5.56 正名：这里原来写的是"x86-64 与 AArch64 相同"，**这是错的** ——
+//   read/write/close/socket/connect/openat：
+//     x86-64 = 0/1/3/41/42/257
+//     AArch64 = 63/64/57/198/203/56
+// `--target elf` 的产物一直用 x86 号，所以谁都没发现；arm64 后端跑同一份
+// 源码时 `socket` 拿到 41（AArch64 的 io_setup）→ 负值，表现为
+// `gfx: x11 connect failed (code=-1)`。
+//
+// 语言没有条件编译，但 `target_arch()` 是**编译期立即数**（1 = x86-64、
+// 2 = AArch64），所以按 `std/park_linux.qma` 的既有写法：两个 `syscall`
+// 字面量各写一次，用编译期分支选。编码/解析函数仍然架构无关（判据正是
+// 它们的输出逐字节相同）。
 
-const SC_READ = 0
-const SC_WRITE = 1
-const SC_CLOSE = 3
-const SC_SOCKET = 41
-const SC_CONNECT = 42
+const SC_READ_X64 = 0
+const SC_READ_A64 = 63
+const SC_WRITE_X64 = 1
+const SC_WRITE_A64 = 64
+const SC_CLOSE_X64 = 3
+const SC_CLOSE_A64 = 57
+const SC_SOCKET_X64 = 41
+const SC_SOCKET_A64 = 198
+const SC_CONNECT_X64 = 42
+const SC_CONNECT_A64 = 203
+const SC_POLL_X64 = 7          // AArch64 没有 poll(2)，用 ppoll(73) + 零超时
+const SC_PPOLL_A64 = 73
+const SC_OPENAT_X64 = 257
+const SC_OPENAT_A64 = 56
+const SC_RECVFROM_X64 = 45
+const SC_RECVFROM_A64 = 207
 
 const AF_UNIX = 1
+
+/// `read(fd, buf, n)`（跨架构；见上面的编号表）。
+pub fn x11_sys_read(fd: int, buf: int, n: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_READ_A64, fd, buf, n)
+    }
+    return syscall(SC_READ_X64, fd, buf, n)
+}
+
+/// `write(fd, buf, n)`。
+pub fn x11_sys_write(fd: int, buf: int, n: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_WRITE_A64, fd, buf, n)
+    }
+    return syscall(SC_WRITE_X64, fd, buf, n)
+}
+
+/// `close(fd)`。
+pub fn x11_sys_close(fd: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_CLOSE_A64, fd, 0, 0)
+    }
+    return syscall(SC_CLOSE_X64, fd, 0, 0)
+}
+
+/// `socket(domain, type, proto)`。
+pub fn x11_sys_socket(domain: int, typ: int, proto: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_SOCKET_A64, domain, typ, proto)
+    }
+    return syscall(SC_SOCKET_X64, domain, typ, proto)
+}
+
+/// `connect(fd, sockaddr, len)`。
+pub fn x11_sys_connect(fd: int, sa: int, len: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_CONNECT_A64, fd, sa, len)
+    }
+    return syscall(SC_CONNECT_X64, fd, sa, len)
+}
+
+/// `openat(dirfd, path, flags, 0)`。
+pub fn x11_sys_openat(dirfd: int, path: int, flags: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_OPENAT_A64, dirfd, path, flags, 0)
+    }
+    return syscall(SC_OPENAT_X64, dirfd, path, flags, 0)
+}
+
+/// `recvfrom(fd, buf, cap, flags, NULL, NULL)`。
+pub fn x11_sys_recvfrom(fd: int, buf: int, cap: int, flags: int) -> int {
+    if target_arch() == 2 {
+        return syscall(SC_RECVFROM_A64, fd, buf, cap, flags, 0, 0)
+    }
+    return syscall(SC_RECVFROM_X64, fd, buf, cap, flags, 0, 0)
+}
+
+/// 非阻塞探活：`poll(pfd, 1, 0)`（x86-64）或 `ppoll(pfd, 1, &零超时, 0, 0)`
+/// （AArch64；那边没有 poll(2)，编号 7 是 fsetxattr）。
+pub fn x11_sys_poll_now(pfd: int) -> int {
+    if target_arch() == 2 {
+        let ts = mem_alloc(16)
+        mem_store64(ts, 0, 0)
+        mem_store64(ts, 1, 0)
+        let r = syscall(SC_PPOLL_A64, pfd, 1, ts, 0, 0)
+        mem_free(ts, 16)
+        return r
+    }
+    return syscall(SC_POLL_X64, pfd, 1, 0)
+}
 
 /// 读 server 的 `max-request-length` 上限（单位 4 字节字）。
 ///
@@ -608,7 +700,7 @@ pub fn x11_max_request_len(p_setup: int) -> int {
 /// 打开 `/tmp/.X11-unix/X<n>` 并整块写 `buf`（一次 write；X11 请求必须
 /// 在单个连接上原子到达）。返回写入字节数或负错误码。
 pub fn x11_write_all(fd: int, buf: int, n: int) -> int {
-    let w = syscall(SC_WRITE, fd, buf, n)
+    let w = x11_sys_write(fd, buf, n)
     if w != n {
         if w < 0 {
             return X11_ERR_IO
@@ -625,7 +717,7 @@ pub fn x11_write_all(fd: int, buf: int, n: int) -> int {
 pub fn x11_read_full(fd: int, buf: int, n: int) -> int {
     let mut got = 0
     while got < n {
-        let r = syscall(SC_READ, fd, buf + got, n - got)
+        let r = x11_sys_read(fd, buf + got, n - got)
         if r <= 0 {
             return X11_ERR_IO
         }
@@ -636,7 +728,7 @@ pub fn x11_read_full(fd: int, buf: int, n: int) -> int {
 
 /// 关闭连接。
 pub fn x11_close(fd: int) {
-    let _r = syscall(SC_CLOSE, fd, 0, 0)
+    let _r = x11_sys_close(fd)
 }
 
 /// 在 `buf` 里填 `sockaddr_un { family=AF_UNIX, path }`。返回路径长度。
@@ -654,7 +746,7 @@ pub fn x11_enc_sockaddr_un(buf: int, path: int, path_len: int) -> int {
 
 /// socket(AF_UNIX, SOCK_STREAM, 0) + connect(path)。返回 fd 或负错误码。
 pub fn x11_connect(path: str) -> int {
-    let fd = syscall(SC_SOCKET, AF_UNIX, 1, 0)
+    let fd = x11_sys_socket(AF_UNIX, 1, 0)
     if fd < 0 {
         return X11_ERR_CONNECT
     }
@@ -669,25 +761,22 @@ pub fn x11_connect(path: str) -> int {
     // `SUN_LEN = offsetof(sun_path) + strlen(path) + 1 = 2 + plen + 1` 给值
     // 才是与 libX11 逐字节等价的那份。
     let alen = 2 + plen + 1
-    let r = syscall(SC_CONNECT, fd, sa, alen)
+    let r = x11_sys_connect(fd, sa, alen)
     mem_free(sa, 128)
     if r < 0 {
-        let _c = syscall(SC_CLOSE, fd, 0, 0)
+        let _c = x11_sys_close(fd)
         return X11_ERR_CONNECT
     }
     return fd
 }
 
-// ---- 非阻塞探活（poll + fcntl + recvmsg，仍是五个系统调用之外的三个）----
+// ---- 非阻塞探活（poll/ppoll + recvfrom）----
 //
 // X11 事件是定长 32 字节，但**一次 read 只保证"至少到了一点"**。要"没有
-// 数据就立刻返回"，标准做法是 `poll(fd, &pfd, 1, 0)`；要"读回 32 字节但
-// 不阻塞"，标准做法是 `recvmsg(MSG_DONTWAIT)`。两个编号在 x86-64 与
-// AArch64 上也相同（7 / 47），所以这里照样是架构无关的。
-
-const SC_POLL = 7
-const SC_OPENAT = 257            // openat(2)：x86-64 与 AArch64 同号
-const SC_RECVFROM = 45          // recvfrom —— A64 没有 recvmsg（47 是 fcntl）
+// 数据就立刻返回"，标准做法是 `poll(fd, 1, 0)`；要"读回 32 字节但不阻塞"，
+// 标准做法是 `recvfrom(MSG_DONTWAIT)`。**编号是架构相关的**（x86-64 是
+// 7 / 45，AArch64 是 ppoll 73 / recvfrom 207），包装函数见上面的
+// `x11_sys_poll_now` / `x11_sys_recvfrom`。
 
 /// `poll(fd, POLLIN, 0)`：返回 1 = 有数据可读，0 = 没有，负 = 错误。
 pub fn x11_readable(fd: int) -> int {
@@ -697,7 +786,7 @@ pub fn x11_readable(fd: int) -> int {
     x11_u32(pfd, 0, fd)
     x11_u16(pfd, 4, 1)              // POLLIN
     x11_u16(pfd, 6, 0)
-    let r = syscall(SC_POLL, pfd, 1, 0)
+    let r = x11_sys_poll_now(pfd)
     let rev = x11_rd16(pfd, 6)
     mem_free(pfd, 16)
     if r < 0 {
@@ -717,7 +806,7 @@ pub fn x11_readable(fd: int) -> int {
 /// 的单次调用等价于非阻塞 recv。
 pub fn x11_recv_some(fd: int, buf: int, cap: int) -> int {
     // recvfrom(fd, buf, cap, MSG_DONTWAIT=0x40, NULL, NULL)
-    let r = syscall(SC_RECVFROM, fd, buf, cap, 0x40, 0, 0)
+    let r = x11_sys_recvfrom(fd, buf, cap, 0x40)
     if r < 0 {
         // -EAGAIN / -EWOULDBLOCK = 11：没有数据（不是错误）
         if r == 0 - 11 {

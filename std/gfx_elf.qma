@@ -823,8 +823,13 @@ pub fn x11_hex(p: int, n: int) -> str {
 /// **为什么不用 `read_text`**：qlmc 的 ELF 版 `read_text` 走 `lseek(SEEK_END)`
 /// 量大小，而 `/proc/self/environ` 的 lseek 返回 **0**（伪文件），于是读回
 /// 空串（实测：`len(read_text("/proc/self/environ")) == 0`、`b[0]` 越界）。
-/// 这里直接用 `syscall` 读写：openat / read / close 三个编号在 x86-64 与
-/// AArch64 上**相同**（257 / 0 / 3），所以 arm64 复用同一份代码。
+/// 这里直接用 `syscall` 读写。
+///
+/// v5.56 正名：openat / read / close 的编号在 x86-64 与 AArch64 上**不同**
+/// （257/0/3 vs 56/63/57）—— 早前这里写着"相同"，是错的，arm64 上直接
+/// 读不到 DISPLAY（`gfx_elf_env("DISPLAY")` 返回空串 → connect 失败）。
+/// 现在统一走 `std/x11` 的 `x11_sys_openat` / `x11_sys_read` / `x11_sys_close`
+/// （内部按 `target_arch()` 编译期分支选字面量）。
 pub fn gfx_elf_env(name: str) -> str {
     let n = len(name)
     if n == 0 {
@@ -874,13 +879,13 @@ const READ_CAP = 65536
 fn _elf_environ(cap: int) -> str {
     let path = str_ptr("/proc/self/environ")
     // openat(AT_FDCWD=-100, path, O_RDONLY=0, 0) → fd 或负 errno
-    let fd = syscall(SC_OPENAT, 0 - 100, path, 0, 0)
+    let fd = x11_sys_openat(0 - 100, path, 0)
     if fd < 0 {
         return ""
     }
     let buf = mem_alloc(cap + 16)
-    let got = syscall(SC_READ, fd, buf, cap)
-    let _c = syscall(SC_CLOSE, fd, 0, 0)
+    let got = x11_sys_read(fd, buf, cap)
+    let _c = x11_sys_close(fd)
     if got <= 0 {
         mem_free(buf, cap + 16)
         return ""

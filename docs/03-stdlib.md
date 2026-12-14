@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**807 个公开函数**（另有 590 个内部函数）
+78 个模块，**815 个公开函数**（另有 590 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -87,7 +87,7 @@
 | `std/utf8` | UTF-8 **字符级** API（严格解码/编码/校验，RFC 3629）；`str` 的 len/substr 按字节，见 02-language.md §2.3 | 7 / 8 |
 | `std/uuid` | UUID v4 生成 + nil + 校验/版本/变体位（随机源为 std/rand，非密码学） | 5 / 9 |
 | `std/ws` | WebSocket 服务端（RFC 6455） | 12 / 25 |
-| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 46 / 46 |
+| `std/x11` | X11 协议编解码（纯函数）+ 裸 socket 传输（syscall，x86-64 与 AArch64 同编号） | 54 / 54 |
 | `std/x25519` | Curve25519 上的 X25519 密钥交换（RFC 7748，TLS ECDHE 地基） | 3 / 21 |
 | `std/x509` | X.509 解析 + P-256 验签 + 证书链/有效期/域名校验 | 19 / 42 |
 | `std/x509roots` | 内置 TLS 根证书库（12 个主流根 + 按 DN 配锚 + 一键验证到表内锚；v2.97） | 6 / 7 |
@@ -592,8 +592,12 @@ fn x11_hex(p: int, n: int) -> str
 /// **为什么不用 `read_text`**：qlmc 的 ELF 版 `read_text` 走 `lseek(SEEK_END)`
 /// 量大小，而 `/proc/self/environ` 的 lseek 返回 **0**（伪文件），于是读回
 /// 空串（实测：`len(read_text("/proc/self/environ")) == 0`、`b[0]` 越界）。
-/// 这里直接用 `syscall` 读写：openat / read / close 三个编号在 x86-64 与
-/// AArch64 上**相同**（257 / 0 / 3），所以 arm64 复用同一份代码。
+/// 这里直接用 `syscall` 读写。
+/// v5.56 正名：openat / read / close 的编号在 x86-64 与 AArch64 上**不同**
+/// （257/0/3 vs 56/63/57）—— 早前这里写着"相同"，是错的，arm64 上直接
+/// 读不到 DISPLAY（`gfx_elf_env("DISPLAY")` 返回空串 → connect 失败）。
+/// 现在统一走 `std/x11` 的 `x11_sys_openat` / `x11_sys_read` / `x11_sys_close`
+/// （内部按 `target_arch()` 编译期分支选字面量）。
 fn gfx_elf_env(name: str) -> str
 /// 诊断用：当前窗口 id（0 = 还没建）。
 fn gfx_elf_wid() -> int
@@ -2779,6 +2783,23 @@ fn x11_ev_code(p: int) -> int
 fn x11_ev_client_type(p: int) -> int
 /// ClientMessage 的第一个 32 位数据（`p + 12`）。
 fn x11_ev_client_data0(p: int) -> int
+/// `read(fd, buf, n)`（跨架构；见上面的编号表）。
+fn x11_sys_read(fd: int, buf: int, n: int) -> int
+/// `write(fd, buf, n)`。
+fn x11_sys_write(fd: int, buf: int, n: int) -> int
+/// `close(fd)`。
+fn x11_sys_close(fd: int) -> int
+/// `socket(domain, type, proto)`。
+fn x11_sys_socket(domain: int, typ: int, proto: int) -> int
+/// `connect(fd, sockaddr, len)`。
+fn x11_sys_connect(fd: int, sa: int, len: int) -> int
+/// `openat(dirfd, path, flags, 0)`。
+fn x11_sys_openat(dirfd: int, path: int, flags: int) -> int
+/// `recvfrom(fd, buf, cap, flags, NULL, NULL)`。
+fn x11_sys_recvfrom(fd: int, buf: int, cap: int, flags: int) -> int
+/// 非阻塞探活：`poll(pfd, 1, 0)`（x86-64）或 `ppoll(pfd, 1, &零超时, 0, 0)`
+/// （AArch64；那边没有 poll(2)，编号 7 是 fsetxattr）。
+fn x11_sys_poll_now(pfd: int) -> int
 /// 读 server 的 `max-request-length` 上限（单位 4 字节字）。
 /// `p_setup` 指向 setup 数据起点（紧跟 8 字节 setup 头之后）。布局
 /// （X11 1.0 §8.1，v5.56 用 X11::Protocol 的解析式交叉核对）：
