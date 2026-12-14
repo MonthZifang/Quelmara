@@ -10665,7 +10665,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | S2 归约形状响亮拒绝 | ✅ v5.54 首版 / v5.55 扩宽 | `check_bad` 102 个负向用例全绿，36 个两侧正文逐字相同；5 条新夹具含行号逐字相同 |
 | stage-0 对等 | ✅ v5.55（cfix2 收口） | `check_ucore_parity.py` 10/10；`run_native_tests.sh` **169 通过 / 0 失败**（UCORE 交付时为 166 通过 / 3 失败；3 条历史红已由 cfix2 修，证据 `STAGE0-CFIX-REPORT.md`） |
 | 候选 A 基准门禁 | ✅ v5.56 | 76/76 基准四趟产物 sha256 全同；无一 ≥+5% 慢项（终测最大 +2.6%，初测 4 条疑似均复测为噪声）；76 项中 0 项命中提升形状（都是 `while`），派生探针 span=2e8 为 11.7× |
-| 未做 | — | 运行期 span 守卫、`@serial` 函数级、`[core] multicore` 接进 qlmc；循环变量作用域既有缺陷 |
+| 未做 | — | 运行期 span 守卫、`@serial` 函数级；循环变量作用域既有缺陷（`[core] multicore` 已由 v5.57 的 G5 接上，见下节） |
 
 ## A64 第三后端
 
@@ -10676,7 +10676,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 块 4 栈形参/窄化 | ✅ v5.56 | `gfx/*.qma` 三端可编；A64 套件 arch 11、fn_prologue 5、container 7、hello 12、iface 7、fib 28、frame_slot 12 全过 |
 | `std/x11` syscall 编号 | ✅ v5.56 | x86-64 与 AArch64 编号不同（0/1/3/41/42/257 vs 63/64/57/198/203/56），旧注释是错的 |
 | x86 产物红线 | ✅ | A/B 28/28 逐字节相同；冷编不动点；注释扰动同 md5 |
-| 未做 | — | f64（块 7）、线程/原子（块 8）、SIMD（块 9）、`RT_STR2INT`/网络/交叉自举（块 10） |
+| 未做 | — | f64（块 7）、线程面（块 8 其余）、SIMD（块 9）、网络/交叉自举（块 10）；`RT_STR2INT`（块 5）与原子加/CAS（块 8a）已由 v5.57 补上，见下节 |
 
 ## 三端图形（AGFX）
 
@@ -10686,11 +10686,69 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | elf | ✅ v5.55 | Xvfb 下 `gfx_hello` rc=0、`client=64x48`；PutImage → GetImage 校验和相等；负向 0.00s 明确失败 |
 | arm64 | ✅ v5.56 | qemu 下 7 行 stdout 与 x86-64 逐字节相同；`tests/gfx_test.py` 16 通过 / 0 失败 / 1 跳过 |
 | X11 协议错 | ✅ 已修 5 处 | 资源 id 空间、CreateWindow length/title、事件掩码、GetImage reply 长度、PutImage 8→4 字节 |
-| 未做 | — | 标题 WM_NAME、非默认 visual/depth、WM_DELETE 协商、屏幕可见像素证据、单次 present ≤65529 像素 |
+| 未做 | — | 非默认 visual/depth、无窗口管理器时标题栏的视觉证据、屏幕可见像素证据（win）；标题 WM_NAME、WM_DELETE 协商、大窗口 present 已由 v5.57 补上，见下节 |
 
-## 逐版速查（v5.55–v5.56）
+## 逐版速查（v5.55–v5.57）
 
 | 版本 | 一句话 | 关键数字 |
 |---|---|---|
 | v5.55 | 统一核心 S1 自动提升 + S2+ 扩宽 + AGFX elf 打通 + A64 P0/块 3 | `unified_core_test` 20/20；`a64_mem_test` 41/41；`gfx_test` 6 通过 / 0 失败 / 2 跳过；`check_bad` 102 |
 | v5.56 | A64 块 4 + 三端图形 arm64 打通（syscall 编号按架构） | `gfx_test` 16 通过 / 0 失败 / 1 跳过；arm64 像素校验和 3375135557；A64 套件 82 项全过 |
+| v5.57 | A64 块 5/8a + 统一核心 G5/候选 B 半步 + 图形收口 + ELF fparse | `elf_diff` 253 通过 / 4 跳过 / 0 已知红；`run_native_tests` 169 通过 / 0 失败；A64 七级门禁 7 PASS / 0 FAIL；`gfx_test` 23 通过 / 0 失败 / 1 跳过 |
+
+# v5.57 状态更新（A64 块 5/8a、统一核心 G5/候选 B 半步、图形收口、ELF fparse）
+
+> 本节按 `00-convention.md §4` 只记实测数字；逐条证据在
+> `docs/versions/v5.57/CHANGELOG.md` 与根级交付报告（`A64-BLOCK5-REPORT.md`、
+> `A64-BLOCK8A-REPORT.md`、`TOML-SERIAL-REPORT.md`、`PARFOR-GRAIN-REPORT.md`、
+> `GFX-WIN-REPORT.md`、`GFX-WINTITLE-REPORT.md`、`GFX-PRESENT-REPORT.md`、
+> `GFX-TITLE-REPORT.md`、`GFX-WMDELETE-REPORT.md`、`ELF-STRTOD-REPORT.md`、
+> `STAGE0-CFIX-REPORT.md`、`GATES-SYNC-REPORT.md`、`BENCH-AUTO-REPORT.md`、
+> `BENCH-WIN-REPORT.md`）。
+>
+> 口径：2026-12-14（UTC），Linux x86-64（24 核）+ qemu-aarch64 10.2.1 + Xvfb + wine 10.0；
+> 除 `gfx_test` / `unified_core_test` / `toml_serial_test` / `check_ucore_parity`
+> 为本轮在 HEAD `71f1e93` 亲跑外，其余数字取自已合入的交付报告。
+
+## 统一核心
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| G5：qlmc 读 `Quelmara.toml [core]` | ✅ v5.57 | ELF 宿主、PE 宿主、CI 的 stage-0 产 PE 三条链路各 **64/64 通过 / 0 失败**；`multicore = false` 与 `threads = 1` 均 **0 clone**，产物与 `--serial` **逐字节相同**；无配置时 23 clone（仍并行）；旧编译器负对照 30/64（证明夹具能抓缺失）；x86 A/B **28/28 逐字节相同**；ELF/PE 冷编不动点与注释扰动通过 |
+| 候选 B 半步：parfor 块数收敛 | ✅ v5.57（仅半步） | `nch = clamp(ceil(span/4096), 1, min(cores,64))`；span=1000 的 parfor **23 → 0 clone**，200 次 span=1000 **147.6 ms → 0.93 ms**；span=2e6 仍 23 clone、结果逐位不变；`unified_core_test.py` 20 组合 **0 失败**；143 条夹具 × 2 目标 = 286 个产物中 **236 个逐字节相同**、20 个（10 条 parfor × 2）因块划分变化但 ELF/WIN stdout 全同、30 个两侧 rc≠0 且相同 |
+| 未做 | — | 动态领块 / 窃取未做；`nch == 1` 时仍分配 512 B 句柄数组；无"每块至少 X µs"的代价模型 |
+
+## A64 第三后端
+
+| 块 | 状态 | 实测 |
+|---|---|---|
+| 块 5：`RT_STR2INT`（字符串 → 整数） | ✅ v5.57 | `tests/a64_str2int_test.py` **48 通过 / 0 失败 / 0 跳过**（合法 / 非法字面量 / 运行期非法 / INT64_MIN / MAX+1 / 空串 / 只有符号 7 组）；elf 与 qemu arm64 的 stdout + stderr + rc **逐字节相同**；`a64_mem_test` 41/41；x86 A/B **28/28**；冷编不动点 + 注释扰动 |
+| 块 8a：原子加 / 原子 CAS | ✅ v5.57（合入 master `71f1e93`） | `tests/a64_atomic_test.py` **29 通过 / 0 失败 / 0 跳过**；返回值 / 内存结果 / 负增量 / 64 位回绕 / CAS 成功与失败 / 1000 次 add / 1000 次 CAS 全部与 x86-64 三通道逐字节相同；x86 A/B **28/28**；A64 既有套件 mem 41 / str2int 48 / arch 11 / fn_prologue 5 / container 7 / hello 12 / iface 7 / fib 28 / frame_slot 12 全过；冷编不动点 |
+| 边界 | — | A64 仍没有线程（`spawn` 未接线），原子例程目前**只能单线程使用**；`stlxr` 失败重试分支由反汇编（`cbnz` 回边）证明，qemu-user 单线程下**没有竞争下的动态证据** |
+| 未做 | — | f64（块 7）只有施工图（`A64-F64-DESIGN.md`）；块 8 的线程 / 完整原子面、块 9 SIMD、块 10 网络 / 交叉自举仍为编译期点名拒绝 |
+
+## 三端图形
+
+| 端 / 项 | 状态 | 实测 |
+|---|---|---|
+| win 真窗口 | ✅ v5.57 | 有 X 会话时 `hwnd≠0`、`screen_pix=16711935`；`[2]`（回退）与 `[2c]`（真窗口）都 PASS |
+| win 标题 | ✅ v5.57 | `SetWindowTextW` 后 `GetWindowTextW` 读回 UTF-16LE 与传入 title 逐字节相同（ASCII 15 码元 + 非 ASCII 两个窗口）；`[2d]` / `[2e]` |
+| win 关闭 | ✅ v5.57 | `PostMessageW(hwnd, WM_CLOSE)` → `gfx_pump` 返回 1 且粘滞，窗口仍活；close 三连后 `WM_DESTROY` 仍只发生 1 次（`destroy_count=1`，幂等） |
+| present 分块（elf / arm64） | ✅ v5.57 | 320x240 = 76800 像素：`present=0`（旧实现 -4）；按行分 2 块、65280 像素/块（≤ 65529）；整窗 `cpu_cs == dc_cs == 88660037`；elf 与 arm64 stdout 逐字节相同；`[7]` / `[7b]` |
+| 窗口标题 WM_NAME（elf / arm64） | ✅ v5.57 | 独立 X11 客户端 `GetProperty(WM_NAME)` 读回 `wm_name_hex=67667820776d6e616d65203536`（STRING / format=8，13 字节）与传入 title 逐字节相同；空标题 → 无 WM_NAME；`[8]` |
+| 关闭语义 WM_DELETE（elf / arm64） | ✅ v5.57 | `WM_PROTOCOLS` 读回 ATOM[] 且含 WM_DELETE_WINDOW（`wm_protocols_hex=e8000000`）；ClientMessage 投递后 `gfx_pump` 返回 1（`pump_close=1`、`close_requested=1`）；elf 与 arm64 stdout 逐字节相同；`[8b]` |
+| `tests/gfx_test.py` | ✅ 本轮实测 | **23 通过 / 0 失败 / 1 跳过**（HEAD `71f1e93`；SKIP 是既有的 `[2b]` win 无显示不可复现） |
+
+> 口径注：v5.57 CHANGELOG §四 写的是该 CHANGELOG 落笔时点的 `gfx_test` 20 通过
+> （WM_NAME 之后、WM_DELETE 与 win 标题 / 关闭之前）。此后 `[8b]`、`[2d]`、`[2e]`
+> 相继合入，当前 HEAD 的实测值是上表的 23 通过 / 0 失败 / 1 跳过。
+
+## ELF 运行时 / stage-0 / 门禁
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| ELF 运行时 f64 解析 | ✅ v5.57 | `tests/elf_diff.py` **253 通过 / 4 跳过 / 0 已知红 / 0 失败**（257/257，exit 0）；`s22_f64print` 三链路 stdout 173 B、md5 `2157a8acc9adac5375b7245da3e4ba7f`、rc=0；`check_bad` 102/102；product A/B：PE 0 差异、ELF 仅 2 条预期差异（`s22_f64print`、`t64_math` 从编不出 → 可编），其余 577 组逐字节相同 |
+| stage-0 C 后端 parfor 元组 | ✅ v5.57 | `tests/run_native_tests.sh` **169 通过 / 0 失败**（166/3 → 169/0）；`check_ucore_parity.py` 10/10；`check_bad --stage0-only` 102/102；三条历史红（`t10`、`game_loop`、`prime_parallel`）单跑 rc=0 且与 native 输出逐字节相同 |
+| A64 七级门禁 | ✅ v5.57 | `tools/dev/run_a64_gates.sh` 扩到 **7 级**（a64_mem / a64_arch / a64_prologue / gfx / ucore_parity / a64_str2int / toml_serial），一次运行 **7 PASS / 0 FAIL / 0 SKIP**；子项 a64_mem 41 / a64_arch 21 / a64_prologue 5 / gfx 16+1 SKIP（当时口径，当前 23+1 SKIP）/ ucore_parity 10 / a64_str2int 48 / toml_serial 64；`.github/workflows/ci.yml` 增 `a64gates` job |
+| ELF / win 基准 | ✅ v5.57 | ELF `ab_compare` 与 win `win_ab_compare` 两组都 PASS：**76/76** 基准四趟产物 sha256 全同；终测最大 **+2.6%**（ELF）/ **+3.2%**（win），0 项 ≥ +5%；win 与 ELF 的 stdout 校验和 76/76 相同 |
+| 备注 | — | v5.57 **没有**再全量重跑 `gate_all`：`FINAL-GATE.md` 是 v5.56 口径；本轮集成证据 = 七级 A64 门禁 + 分项套件 + 两组基准。`qlmc_test` 的 5 条版本差 + wine `XDG_RUNTIME_DIR` 噪声已知红仍在，**不是本轮引入**（`GATE-BASELINE.md`） |

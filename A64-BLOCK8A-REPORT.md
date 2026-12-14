@@ -185,7 +185,7 @@ plain 程序（不用原子）的 A64 产物 LDAXR=0，说明"按需发射"不�
 ```
 $ python3 tests/a64_atomic_test.py --qlmc /tmp/at/qlmc_new
 ...
-PASS=29 FAIL=0 SKIP=0
+通过 29  失败 0  SKIP 0
 ```
 
 含 legal / fail 两阶段的 6 项（stdout/stderr/rc 各自逐字节 + 各自精确值）
