@@ -2426,11 +2426,19 @@ def main():
                 bad(f"qlmc {fname} 的寄存器映射变了：{got}（期望 {_MAP_WANT}）"
                     " —— C 回调 / 出向 @ffi 的 Win64 前提被破坏")
         body = _qlmc_fn_body(_qsrc, "_emit_call_args")
-        need = ("OP_STKALLOC", "OP_STKARG", "32 + 8 * k",
-                "OP_ARG", "argbase + ai", "stk = 32 + 8 * nstk")
+        need = ("OP_STKALLOC", "OP_STKARG", "OP_ARG", "argbase + ai")
         missing = [p for p in need if p not in body]
         if missing:
             bad(f"qlmc _emit_call_args 的 Win64 布局代码不见了：缺 {missing}")
+        # v5.56（A64 块 4）：两条布局字面量搬进了 `_emit_call_stack` /
+        # `_emit_call_stkoff`（A64 没有影子空间，需要按 arch 分叉）。契约
+        # 因此改成在 helper 里钉住 —— 顺序/公式/名字任一变化仍然判红。
+        elif "stk = 32 + 8 * nstk" not in _qlmc_fn_body(_qsrc, "_emit_call_stack"):
+            bad("qlmc _emit_call_stack 的 Win64 影子空间公式不见了"
+                "（期望 stk = 32 + 8 * nstk）")
+        elif "32 + 8 * k" not in _qlmc_fn_body(_qsrc, "_emit_call_stkoff"):
+            bad("qlmc _emit_call_stkoff 的 Win64 栈实参偏移不见了"
+                "（期望 32 + 8 * k）")
         else:
             ok("qlmc _emit_call_args: shadow / 栈实参 / 寄存器实参布局代码在位")
 
