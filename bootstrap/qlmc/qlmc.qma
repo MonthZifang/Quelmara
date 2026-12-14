@@ -21919,14 +21919,29 @@ fn _a64_emit_prologue(fc: FnCtx, code: vec[int], frame: int) {
     //
     // 都在 `add x28, sp, #0` 之后：槽偏移全靠 x28，且这三类槽由 `_st_slot`
     // 分配 → 有它们必然 frame > 0（`_a64_slot_off` 会断言槽在帧内）。
-    let mut xk = 0
-    while xk < N_XMMVAR {
-        let sl = fc.cells.get(C_XSAV0 + xk)
-        if sl >= 0 {
-            _a64_put(code, _a64_str_d(XMM_VAR0 + xk, A64_FBASE,
-                                      _a64_slot_off(fc, sl)))
+    // **先看这个函数有没有 D6-D15 的值**：`qlmc a64-fn-selftest` 走"空 FnCtx"
+    // （没跑过 `_alloc`），`C_XSAV0` 区是未初始化的 0 —— 直接读会把 10 个
+    // "槽 0" 都当成"用到了"，裸函数骨架从 76B 涨到 156B
+    // （tests/a64_fn_prologue_test.py 第 1 层立刻红）。
+    // 判据用 `fc.vloc`（`_alloc` 唯一必写的表）：没有 `d6-d15` 的落点 = 不用保存。
+    let mut anyd = 0
+    let mut vi = 1
+    while vi < len(fc.vloc) {
+        if fc.vloc.get(vi) >= XLOC + XMM_VAR0 {
+            anyd = 1
         }
-        xk = xk + 1
+        vi = vi + 1
+    }
+    if anyd == 1 {
+        let mut xk = 0
+        while xk < N_XMMVAR {
+            let sl = fc.cells.get(C_XSAV0 + xk)
+            if sl >= 0 {
+                _a64_put(code, _a64_str_d(XMM_VAR0 + xk, A64_FBASE,
+                                          _a64_slot_off(fc, sl)))
+            }
+            xk = xk + 1
+        }
     }
     if len(fc.cells) > C_F64K_N {
         let nk = fc.cells.get(C_F64K_N)
@@ -21966,14 +21981,25 @@ fn _a64_emit_prologue(fc: FnCtx, code: vec[int], frame: int) {
 fn _a64_emit_epilogue(fc: FnCtx, code: vec[int], frame: int) {
     // 块 7：恢复 D6-D15（必须在 `add sp, sp, #F` 之前 —— x28 这时还指着帧区；
     // 之后 `ldp x27, x28` 会把 x28 换成调用方的值）。
-    let mut xk = N_XMMVAR - 1
-    while xk >= 0 {
-        let sl = fc.cells.get(C_XSAV0 + xk)
-        if sl >= 0 {
-            _a64_put(code, _a64_ldr_d(XMM_VAR0 + xk, A64_FBASE,
-                                      _a64_slot_off(fc, sl)))
+    // 与序言同一判据（有 `d6-d15` 落点才恢复）。
+    let mut anyd = 0
+    let mut vi = 1
+    while vi < len(fc.vloc) {
+        if fc.vloc.get(vi) >= XLOC + XMM_VAR0 {
+            anyd = 1
         }
-        xk = xk - 1
+        vi = vi + 1
+    }
+    if anyd == 1 {
+        let mut xk = N_XMMVAR - 1
+        while xk >= 0 {
+            let sl = fc.cells.get(C_XSAV0 + xk)
+            if sl >= 0 {
+                _a64_put(code, _a64_ldr_d(XMM_VAR0 + xk, A64_FBASE,
+                                          _a64_slot_off(fc, sl)))
+            }
+            xk = xk - 1
+        }
     }
     if frame > 0 {
         _a64_frame_adjust(code, 0, frame)

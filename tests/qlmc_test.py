@@ -1055,6 +1055,13 @@ CASES = [
     # ELF / PE 四份产物，无参 stdout 逐字节相同、rc=0；再逐阶段用 argv 跑，
     # 7/7 的 stdout+stderr+rc 全等。所以它是**真差分**（2 元组），不是 qlmc-only。
     ("a64_str2int", "tests/a64_str2int.qma"),
+    # ---- v5.57（A64 块 7）：f64 差分夹具 ----
+    # 64 行精确 stdout：五个最小冒烟 + 四则/别名 + 六种比较 + NaN + to_int
+    # 边界 + 形参/返回值/10 参栈形参 + 结构体 f64 字段 + F64FMT 全套 +
+    # 插值串/`.to_str()`。stage-0 native 与 qlmc ELF/PE 实跑 stdout 逐字节
+    # 相同、rc=0，所以是**真差分**（2 元组）；完整 qemu 对拍见
+    # `tests/a64_f64_test.py`。
+    ("a64_f64", "tests/a64_f64.qma"),
 ]
 
 

@@ -1,0 +1,114 @@
+// A64 块 7（f64）差分夹具 —— qemu-aarch64 与 --target elf **逐字节**对拍。
+//
+// 判据在 `tests/a64_f64_test.py`：同一个 qlmc 编两份（x86-64 ELF 本机跑、
+// AArch64 ELF 用 qemu-aarch64 跑），stdout/stderr/rc 三者逐字节相同，
+// 且 stdout 等于**精确 golden**（防止两侧一致地错）。
+//
+// 覆盖（每段都对应 A64-F64-DESIGN.md 的一层）：
+//   1. 五个最小冒烟：print(f64) / 加法 / 比较 / to_int / 取负 —— 块 7 的入口判据；
+//   2. 四则与别名（`v = 0.0 - v` 形状）：D 寄存器工作寄存器选择；
+//   3. 六种比较 + NaN（`fcmp` 的专用条件码表：GT/GE 不能用 HI/HS）；
+//   4. to_int 的 NaN/±Inf/越界修正（`fcvtZS` 饱和 ≠ x86 `cvttsd2si`）；
+//   5. 形参/返回值 / 10 参（第 9、10 个 f64 走栈：PARAMSTK/STKARG）/ 结构体字段；
+//   6. F64FMT：定点、科学计数、去尾零、进位、次正规、±0/±Inf/NaN；
+//   7. 另外两个 F64FMT 调用点：f-string 插值、`.to_str()`。
+//
+// **不 import std.f64**：那个模块在 ELF/A64 上有 19 位字面量缺口（M30，
+// 与块 7 无关），块 7 的判据用内联语义夹具。
+struct V { x: f64, y: f64 }
+
+fn half(v: f64) -> f64 {
+    return v / 2.0
+}
+
+fn sq(x: f64) -> f64 {
+    return x * x
+}
+
+// 10 个 f64 形参：第 9、10 个在栈上（PARAMSTK 的 f64 落点）。
+fn add10(a: f64, b: f64, c: f64, d: f64, e: f64,
+         f: f64, g: f64, h: f64, i: f64, j: f64) -> f64 {
+    return a + b + c + d + e + f + g + h + i + j
+}
+
+fn main() {
+    // ---- 1. 五个最小冒烟（块 7 判据 3 的原样夹具）----
+    print(1.5)                    // 1.5
+    print(1.5 + 2.5)              // 4
+    print(1.5 < 2.5)              // true
+    print(to_int(1.5))            // 1
+    print(-1.5)                   // -1.5
+    // ---- 2. 四则 + 变量（D 寄存器路径，含 dst==b 的别名）----
+    let a = 1.5
+    let b = 2.25
+    let c = a + b
+    let d = c * 2.0
+    print(c)                      // 3.75
+    print(b - a)                  // 0.75
+    print(a * 4.0)                // 6
+    print(b / 3.0)                // 0.75
+    print(-d)                     // -7.5
+    print(-a)                     // -1.5
+    // ---- 3. 六种比较 + NaN 语义（fcmp 的条件码表）----
+    print(a < b)                  // true
+    print(a > b)                  // false
+    print(a <= 1.5)               // true
+    print(b >= 2.25)              // true
+    print(a == 1.5)               // true
+    print(a != b)                 // true
+    print(a == b)                 // false
+    let nan = 0.0 / 0.0
+    print(nan == nan)             // false
+    print(nan != nan)             // true
+    print(nan < 1.0)              // false
+    print(nan <= 1.0)             // false
+    print(nan > 1.0)              // false
+    print(nan >= 1.0)             // false
+    print(0.0 == -0.0)            // true
+    print(1.0 / 0.0 > 1.0e20)     // true
+    print(-1.0 / 0.0 < 0.0)       // true
+    // ---- 4. to_int / to_float（FTOI 的位模式阈值修正）----
+    print(to_int(3.99))           // 3
+    print(to_int(-3.99))          // -3
+    print(to_int(0.999))          // 0
+    print(to_int(-0.999))         // 0
+    print(to_int(nan))            // -9223372036854775808
+    print(to_int(1.0 / 0.0))      // -9223372036854775808
+    print(to_int(-1.0 / 0.0))     // -9223372036854775808
+    print(to_int(2.0e18))         // 2000000000000000000
+    print(to_int(-2.0e18))        // -2000000000000000000
+    print(to_float(7) == 7.0)     // true
+    print(to_float(-3) == -3.0)   // true
+    // ---- 5. 形参/返回值 / 栈形参 / 结构体字段 ----
+    print(half(5.0))              // 2.5
+    print(sq(3.0))                // 9
+    print(add10(1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5)) // 60
+    let v = V { x: 1.5, y: 2.5 }
+    print(v.x)                    // 1.5
+    print(v.x + v.y)              // 4
+    // ---- 6. F64FMT：定点 / 科学 / 去尾零 / 进位 / 次正规 / 特殊值 ----
+    print(0.1)                    // 0.1
+    print(1.0 / 3.0)              // 0.333333
+    print(0.000001)               // 0.000001
+    print(0.0000009)              // 9e-7
+    print(1.000001)               // 1.000001
+    print(1.0e12)                 // 1e+12
+    print(999999999999.0)         // 999999999999.000064（x86 算法性怪值，必须原样复刻）
+    print(9.99e11)                // 999000000000
+    print(1.23456789e-7)          // 1.234568e-7
+    print(1.0e-20)                // 1e-20
+    print(2.0e19)                 // 2e+19
+    print(0.0)                    // 0
+    print(-0.0)                   // 0
+    print(1.0 / 0.0)              // inf
+    print(-1.0 / 0.0)             // -inf
+    print(nan)                    // nan
+    print(1.0e-320)               // 9.999889e-321
+    print(0.5)                    // 0.5
+    print(0.25)                   // 0.25
+    // ---- 7. 另两个 F64FMT 调用点：插值串 / to_str ----
+    print(f"f64={a}")             // f64=1.5
+    print(f"{c} {v.y}")           // 3.75 2.5
+    print(a.to_str())             // 1.5
+    print(d.to_str())             // 7.5
+}
