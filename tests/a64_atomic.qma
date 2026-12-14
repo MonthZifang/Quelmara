@@ -1,0 +1,103 @@
+// tests/a64_atomic.qma —— A64 块 8-a：原子加 / 原子 CAS（RT_AADD / RT_ACAS）
+//
+// ## 为什么用 mem_alloc 而不是 static_word
+//
+// `static_word(i)` 是**进程级登记槽**（`tools/dev/check_static_words.py`
+// 强制 src ↔ 登记表双向一致）；夹具擅自取号会让那道门禁红。原子原语只需要
+// "一块可写的 8 字节"，`mem_alloc(16)` 就够，而且顺带压到 A64 的 `__alloc`
+// （块 3 已接线）。
+//
+// ## 为什么按参数分阶段
+//
+// `assert` 失败是 fail-fast（stderr + exit 1），一组就会终止进程 —— 所以
+// "正向语义"与"fail-fast 负向"必须分进程跑。`args()` 第一项选阶段：
+//
+//   （无参）  正向：atomic_add 返回值/内存、负增量、64 位回绕、
+//             atomic_cas 成功 / 失败两条路径、1000 次 add 累加、
+//             1000 次 CAS 累加（成功与失败尝试交替）
+//   fail      负向：CAS 失败返回**当前值**且不写内存，随后 assert 故意
+//             失败 -> rc=1 + 固定 stderr（fail-fast 通道）
+//
+// 判据：`--target elf`（x86-64 本机）与 `--target arm64`（qemu-aarch64）
+// 的 stdout / stderr / 退出码三者逐字节相同（tests/a64_atomic_test.py）。
+fn main() {
+    let a = args()
+    if len(a) > 0 {
+        if a[0] == "fail" {
+            // CAS 失败：返回值是**被观察到的当前值**（x86 cmpxchg 的 rax
+            // 口径是"无论成败都返回旧值"，不是 1/0 成功位），内存一个字节
+            // 都不写。这里先用一轮成功的 add 证明原子原语本身可用，再让
+            // 故意写错的 assert 触发 fail-fast。
+            let q = mem_alloc(16)
+            mem_store64(q, 0, 7)
+            print(atomic_add(q, 1))             // 7（旧值）
+            print(mem_load64(q, 0))             // 8
+            let got = atomic_cas(q, 0 - 1, 0)
+            print(got)                          // 8（失败时返回当前值）
+            print(mem_load64(q, 0))             // 8（没写）
+            assert(got == 9, "atomic fail-fast probe")
+            print("unreachable")
+            return
+        }
+        print("unknown phase")
+        return
+    }
+
+    let p = mem_alloc(16)
+    mem_store64(p, 0, 10)
+
+    // ---- atomic_add：返回旧值；[p] += delta ----
+    print(atomic_add(p, 5))                     // 10
+    print(mem_load64(p, 0))                     // 15
+    print(atomic_add(p, 0 - 3))                 // 15
+    print(mem_load64(p, 0))                     // 12
+
+    // ---- CAS 成功：返回旧值；写入 new ----
+    mem_store64(p, 0, 50)
+    print(atomic_cas(p, 50, 99))                // 50
+    print(mem_load64(p, 0))                     // 99
+
+    // ---- CAS 失败：返回当前值；不写 ----
+    print(atomic_cas(p, 50, 1))                 // 99
+    print(mem_load64(p, 0))                     // 99
+
+    // ---- 负值：CAS 成功路径 ----
+    print(atomic_cas(p, 99, 0 - 7))             // 99
+    print(mem_load64(p, 0))                     // -7
+
+    // ---- 64 位回绕：MAX + 1 -> MIN；MIN - 1 -> MAX ----
+    mem_store64(p, 0, 9223372036854775807)
+    print(atomic_add(p, 1))                     // 9223372036854775807
+    print(mem_load64(p, 0))                     // -9223372036854775808
+    print(atomic_add(p, 0 - 1))                 // -9223372036854775808
+    print(mem_load64(p, 0))                     // 9223372036854775807
+
+    // ---- 1000 次 atomic_add 累加 ----
+    mem_store64(p, 0, 0)
+    let mut i = 0
+    while i < 1000 {
+        atomic_add(p, 1)
+        i = i + 1
+    }
+    print(mem_load64(p, 0))                     // 1000
+
+    // ---- 1000 次 CAS 累加：偶数轮先做一次**必然失败**的 CAS（期望值
+    //      故意错），再走一次成功 CAS。mism 统计所有"返回值/内存不符"
+    //      的次数，正常必须为 0。----
+    let mut mism = 0
+    i = 0
+    while i < 1000 {
+        let cur = mem_load64(p, 0)
+        if (i % 2) == 0 {
+            let miss = atomic_cas(p, cur + 7, 0 - 1)
+            if miss != cur { mism = mism + 1 }
+            if mem_load64(p, 0) != cur { mism = mism + 1 }
+        }
+        let hit = atomic_cas(p, cur, cur + 1)
+        if hit != cur { mism = mism + 1 }
+        i = i + 1
+    }
+    print(mism)                                 // 0
+    print(mem_load64(p, 0))                     // 2000
+    print("ok")
+}
