@@ -960,6 +960,8 @@ CASES = [
 
     ("t42_crypto", "tests/t42_crypto.qma"),
 
+    ("t99_regex", "tests/t99_regex.qma"),
+
 ]
 
 
