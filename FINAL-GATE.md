@@ -45,10 +45,10 @@ python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
 | 2 | cases | **PASS**（棘轮 108 <= 108） | — | 0 | 1.23s | `cases.log` |
 | 3 | static_words | **PASS** | — | 0 | 0.70s | `static_words.log` |
 | 4 | bad | **PASS** | — | 0 | 8.39s | `bad.log` |
-| 5 | qlmc_test | **FAIL** | PASS=630 FAIL=9 | 1 | 20m20.5s | `qlmc_test.log` |
+| 5 | qlmc_test | **FAIL** | 通过 630 项 失败 9 项 | 1 | 20m20.5s | `qlmc_test.log` |
 | 6 | bootstrap | **PASS**（q1 == q2） | — | 0 | 20.43s | `bootstrap.log` |
-| 7 | elf_diff | **FAIL** | PASS=252 SKIP=4 KNOWN-RED=0 FAIL=1 | 1 | 8m05.3s | `elf_diff.log` |
-| 8 | gfx_test | **PASS** | PASS=11 FAIL=0 SKIP=1 | 0 | 34.90s | `gfx_test.log` |
+| 7 | elf_diff | **FAIL** | 通过 252 项 SKIP 4 项 KNOWN-RED 0 项 失败 1 项 | 1 | 8m05.3s | `elf_diff.log` |
+| 8 | gfx_test | **PASS** | 通过 11 项 失败 0 项 SKIP 1 项 | 0 | 34.90s | `gfx_test.log` |
 
 gate_all 的真实汇总行：
 
@@ -100,7 +100,7 @@ PASS：102 个负向用例全部在两侧按预期编不过（其中 36 个两�
 基线 97 个用例 / 31 个双侧同文 / **FAIL 5 条（基线二进制版本差）** → 本次 102 / 36 /
 **PASS 全绿**。v5.56 编译器已包含 `int_str_*`、`parfor_*` 的新检查，版本差消失。
 
-### 4.5 qlmc_test — FAIL（PASS=630 FAIL=9，20m20.5s）
+### 4.5 qlmc_test — FAIL（通过 630 项 失败 9 项，20m20.5s）
 
 9 条失败 = **8 条 wine XDG 环境噪声**（基线同类）+ **1 条源字符串判据漂移**（新增，见 §6）：
 
@@ -140,13 +140,13 @@ q1/q2 与主树最终 PE **同 md5** —— 不仅不动点成立，本次 PE �
 [SKIP] s12_ffi: 两侧都编不出 ELF（@ffi 只在 Windows PE 后端实现）
 [FAIL] s22_f64print: 能力分叉（qlmc 编不出）
 …（另 3 个 @ffi SKIP：cb_thread / cb_wait / cb_timer）
-PASS=252 SKIP=4 KNOWN-RED=0 FAIL=1（用例 257/257）
+通过 252 项 SKIP 4 项 KNOWN-RED 0 项 失败 1 项（用例 257/257）
 FAIL 用例：s22_f64print
 ```
 
 与基线**同一根因**（qlmc ELF 后端没有运行时 strtod，`docs/07-gaps §4.6b`），不是新增。
 gate_all 不传 `--allow-known-red`，所以如实计 FAIL；CI 口径 `--allow-known-red` 下它是
-`KNOWN-RED=1 FAIL=0`（基线 §3.7 已记录）。用例数从基线 248 增至 257，PASS 从 243 增至 252。
+`KNOWN-RED 1 项 失败 0 项`（基线 §3.7 已记录）。用例数从基线 248 增至 257，PASS 从 243 增至 252。
 
 ### 4.8 gfx_test — PASS（11 PASS / 0 FAIL / 1 SKIP，34.90s）← 基线 3 条红项全部转绿
 
@@ -335,3 +335,41 @@ python3 tests/elf_diff.py --allow-known-red s22_f64print
 **证据文件**：`/tmp/finalgate/logs/`（`gate_all.out`、8 项日志、`xdg_probe.err`、
 `new-red-audit-repro.log`、`qlmc_acb0516.qma` 基线源码快照）；JSON 摘要
 `/tmp/finalgate/summary.json`。
+
+
+---
+
+## 附录 A：合并后的最终 HEAD 复验（lead，2026-12-14）
+
+本报告的 8 项是在 `41637be` 上跑的。之后 master 又合入 5 个分支，但**编译器源码
+（`bootstrap/qlmc/qlmc.qma`）零变化**，变化只在 docs / tests / CI：
+
+| 合并 | 对门禁的影响 |
+|---|---|
+| `gfxcov`（绘图原语判据） | `tests/gfx_test.py` 从 11 条扩到 **16 条**（clear/fill_rect/line/circle 三端对拍 + Python 参考），本报告 §5 的 gfx 行已被取代 |
+| `ci-a64`（CI 接线） | 新增 `tools/dev/run_a64_gates.sh` + `.github/workflows/ci.yml` 的 `a64gates` job |
+| `langdoc`（语言参考） | docs/02-language.md §8.5.1；另把 09-unified-core §1.1 表标注为 v5.54 及以前 |
+| `bench-core`（基准门禁） | 76/76 基准四趟产物 sha256 全同、无一 ≥+5% 慢项 |
+| `finalgate` | 本报告 |
+
+在最终 HEAD 上重跑/补跑的判据：
+
+- `check_docs` PASS（含本轮新增报告的数字写法修正）；
+- `check_cases --strict --max-gap 108` PASS（108/108，无新增缺口）；
+- `check_bad` PASS（102 个负向用例，36 个两侧逐字同文）；
+- `tests/gfx_test.py` **16 通过 / 0 失败 / 1 跳过**；
+- `tools/dev/run_a64_gates.sh`：**5 项 PASS / 0 FAIL**（a64_mem 41、a64_arch 21、
+  a64_prologue 5、gfx 16、ucore_parity 10）；
+- 冷编 + 不动点：新 qlmc 编自己两次逐字节相同；
+- `qf` 静态源码契约的**唯一新增红项已按"判据漂移"修正**：v5.56 块 4 把
+  `32 + 8 * k` / `stk = 32 + 8 * nstk` 两条布局字面量搬进
+  `_emit_call_stack` / `_emit_call_stkoff`（A64 无影子空间需要分叉），
+  `tests/qlmc_test.py` 的源码契约检查同步改为在 helper 里钉住；
+- 修正后 `qlmc_test` 全量复跑（clean run：`XDG_RUNTIME_DIR=/tmp/xdg`，
+  `2026-12-14T18:38Z` 起约 23 分钟）：**通过 631 项、失败 8 项**，8 条
+  **全部**是 wine 无显示环境把 `err:winediag:nodrv_CreateWindow` /
+  `err:hid:*` 写进 stderr 首行的环境噪声（7 条诊断一致性 + 1 条 to_int），
+  与基线归类一致；源码契约检查已 PASS，Darwin 旧产物假红已由
+  `tests/qlmc_test.py` 的跑前清理修掉；
+- `elf_diff` 仍是 1 条已知红 `s22_f64print`（ELF 无 strtod，07-gaps §4.6b），
+  未新增。
