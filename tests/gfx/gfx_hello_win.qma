@@ -8,6 +8,13 @@
 import std.gfx
 import std.gfx_win
 
+// v5.58：真窗口现在是 WS_OVERLAPPEDWINDOW。判据脚本要确认"说好的 overlapped
+// 真的建成了"，所以夹具自己用 user32 读回样式（不经后端转述）。
+@ffi("user32.dll", "GetWindowLongW")
+fn _GetWindowLongW(hwnd: int, idx: int) -> int
+
+const GWL_STYLE = 0 - 16
+
 fn main() {
     let win = gfx_win_open(64, 48, "GfxHello")
     if win < 0 {
@@ -18,6 +25,13 @@ fn main() {
     // 真窗口判据：有显示会话时 > 0（真 HWND）；0 = 回退到屏幕 DC 路径
     // （wine 无显示驱动时 CreateWindowExW 恒 0/1400，见 docs/13-gfx.md §4）。
     print("hwnd=" + gfx_win_hwnd().to_str())
+    // 标题读回（GetWindowTextW → UTF-16LE 十六进制）与窗口样式：
+    // [2c] 在真窗口路径上要求标题逐字节正确、样式含 WS_CAPTION。
+    // 回退屏幕 DC 路径没有 HWND：title_hex 为空、不打印 style。
+    print("title_hex=" + gfx_win_title_hex())
+    if gfx_win_hwnd() > 0 {
+        print("style=" + _GetWindowLongW(gfx_win_hwnd(), GWL_STYLE).to_str())
+    }
 
     gfx_clear(win, gfx_rgb(0, 0, 0))
     gfx_fill_rect(win, 4, 4, 4, 4, gfx_rgb(255, 0, 255))

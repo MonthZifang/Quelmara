@@ -17,7 +17,8 @@
 //           GetWindowTextW / GetWindowTextLengthW / PeekMessageW /
 //           TranslateMessage / DispatchMessageW / IsWindow / ShowWindow /
 //           UpdateWindow / DestroyWindow / GetDC / ReleaseDC /
-//           GetSystemMetrics / LoadCursorW / DefWindowProcW
+//           GetSystemMetrics / LoadCursorW / DefWindowProcW /
+//           AdjustWindowRectEx / GetClientRect
 //   gdi32 : StretchDIBits / SetPixel / GetPixel / CreateCompatibleDC /
 //           CreateCompatibleBitmap / SelectObject / DeleteObject / GetDIBits
 //   kernel32: GetModuleHandleW / GetStdHandle / WriteFile / GetLastError
@@ -35,11 +36,32 @@
 // `GFX-WIN-REPORT.md` 与 `docs/13-gfx.md` §4/§5。
 //
 // 于是 `_bk_open` 的选路是：
-//   1. **优先真窗口**：`RegisterClassExW`（自研类 `QuelmaraGfx` + 自己的
-//      `WNDPROC`，UTF-16 类名/标题）→ `CreateWindowExW`（`WS_POPUP |
-//      WS_VISIBLE`，客户区严格 w×h）→ `GetDC(hwnd)`，HWND 存 static_word(58)；
-//   2. **失败才退回**：`GetDC(NULL)` 屏幕 DC + 左上角 (8,8) 的客户区矩形，
-//      与 v5.55 的旧路径逐字节相同（无显示环境下唯一能出像素的路径）。
+//   1. **优先真窗口（overlapped，v5.58 起）**：`RegisterClassExW`（自研类
+//      `QuelmaraGfx` + 自己的 `WNDPROC`，UTF-16 类名/标题）→
+//      `AdjustWindowRectEx(64×48)` 把客户区 w×h 换算成**外框** →
+//      `CreateWindowExW(WS_OVERLAPPEDWINDOW | WS_VISIBLE)` →
+//      `ShowWindow(SW_SHOWNORMAL)` → `UpdateWindow` → `GetClientRect`
+//      **实测复核客户区严格 w×h** → `GetDC(hwnd)`，HWND 存 static_word(58)；
+//   2. **建窗失败 / 客户区复核不是 w×h**：销毁候选窗口、回滚它留下的
+//      状态位与 `WM_DESTROY` 计数，再用 `WS_POPUP | WS_VISIBLE` 建
+//      v5.57 的无边框窗口（客户区天然严格 w×h，作为保底）；
+//   3. **两条真窗口路径都失败才退回**：`GetDC(NULL)` 屏幕 DC + 左上角
+//      (8,8) 的客户区矩形，与 v5.55 的旧路径逐字节相同（无显示环境下
+//      唯一能出像素的路径）。
+//
+// ## 为什么 overlapped 能在这里工作（v5.58 实测，别再退回"装饰计算坏了"）
+//
+// 本机没有窗口管理器（WM），v5.57 的 C 探针测到 `WS_OVERLAPPEDWINDOW`
+// "客户区计算不正常"：请求 64×48 得到客户区 111×14。v5.58 定位到根因
+// **不是**装饰计算错误，而是 wine 对 overlapped 窗口套用了**最小跟踪
+// 尺寸**：`SM_CXMINTRACK=119` / `SM_CYMINTRACK=34`，请求宽度被夹到 119
+// 外框（客户区 111），高度则按"未调整的外框 48 - 30 标题区 = 14"算。
+// 自研 `WNDPROC` 处理 `WM_GETMINMAXINFO`（把 `ptMinTrackSize` 放到 1×1）
+// 之后：`AdjustWindowRectEx(64×48) = 72×82` 外框建窗，`GetClientRect`
+// **严格** 64×48、`GetWindowRect` 72×82，非客户区 = l4/t30/r4/b4
+// （l/r = `SM_CXFRAME`，t = `SM_CYFRAME + SM_CYCAPTION`，b = `SM_CYFRAME`）。
+// C 探针 `tests/gfx/win_border_probe.c`（含"不处理 WM_GETMINMAXINFO"的
+// 对照组）与 qma 夹具 `tests/gfx/gfx_winborder.qma` 都逐项取证。
 //
 // 两条路径共用同一份 `present`/`readback`：`present` 把 CPU 缓冲压成紧凑
 // 32bpp DIB 后用 `StretchDIBits` 贴到 `GW_DC`（窗口客户区或屏幕），同一块
@@ -59,12 +81,16 @@
 //     `gfx_close` 幂等：后端 close 重复调用只真正 `DestroyWindow` 一次。
 //
 // 诚实边界（docs/13-gfx.md 同步登记）：
-//   * 窗口是 `WS_POPUP`（无边框），因为本环境无窗口管理器时
-//     `WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 探针实测：请求
-//     64×48 得到客户区 111×14）；真桌面上若要标题栏应换成 overlapped +
-//     `AdjustWindowRectEx` + `SetWindowPos`，本版没做。**所以"标题生效"指的是
-//     窗口文本（GetWindowTextW 读得回来），不是"标题栏看得见"** —— 没有
-//     WS_CAPTION 就没有标题栏，本环境也没有截图级证据。
+//   * 真窗口默认是 `WS_OVERLAPPEDWINDOW`（v5.58 起）：`AdjustWindowRectEx`
+//     算外框、`WM_GETMINMAXINFO` 放开最小尺寸、`ShowWindow(SW_SHOWNORMAL)`
+//     + `UpdateWindow`，最后 `GetClientRect` **实测**客户区严格 w×h 才
+//     接受；任何一步不成立就销毁候选窗口并回退 `WS_POPUP`（保底）。
+//     **但本机没有窗口管理器**：X server 不会画标题栏/边框（非客户区由
+//     WM 画），所以"标题栏可见"仍**没有视觉证据**；`GetWindowRect` 与
+//     `GetClientRect` 的差值是 user32 的**计算值**（l4/t30/r4/b4），
+//     不是屏幕像素。真桌面（有 WM）下同一路径应显示系统装饰，本任务
+//     **没有在真 WM 下实测**（机器上没装 WM）；判据是"客户区严格 w×h +
+//     样式含 WS_CAPTION + 客户区/外框差值等于非客户区度量"。
 //   * 没有窗口管理器 → 没有"用户点右上角关闭"的真实输入；关闭判据用
 //     `PostMessageW(hwnd, WM_CLOSE)` 注入（这正是 WM 给窗口发关闭的同一个
 //     消息，C 探针 `tests/gfx/win_title_probe.c` 与 qma 夹具都这么做）。
@@ -134,6 +160,14 @@ fn _RegisterClassExW(p: int) -> int
 fn _CreateWindowExW(ex_style: int, cls: int, title: int, style: int,
                     x: int, y: int, w: int, h: int,
                     parent: int, menu: int, inst: int, param: int) -> int
+
+// v5.58 overlapped 外框：`AdjustWindowRectEx` 把客户区尺寸换成外框尺寸；
+// `GetClientRect` 在 ShowWindow/UpdateWindow 之后**复核**客户区。
+@ffi("user32.dll", "AdjustWindowRectEx")
+fn _AdjustWindowRectEx(rect: int, style: int, menu: int, ex_style: int) -> int
+
+@ffi("user32.dll", "GetClientRect")
+fn _GetClientRect(hwnd: int, rect: int) -> int
 
 @ffi("user32.dll", "ShowWindow")
 fn _ShowWindow(hwnd: int, cmd: int) -> int
@@ -257,6 +291,13 @@ const MSG_SIZE = 48
 const WM_DESTROY = 2
 const WM_CLOSE = 16
 const WM_QUIT = 18
+// v5.58：wine 对 overlapped 窗口套用最小跟踪尺寸（本环境
+// SM_CXMINTRACK=119/SM_CYMINTRACK=34），不处理这条消息请求 64×48 会被夹成
+// 客户区 111×14。在 WNDPROC 里把 ptMinTrackSize 放到 1×1 才是"真桌面尺寸"。
+const WM_GETMINMAXINFO = 0x0024
+// MINMAXINFO 里 ptMinTrackSize 的字节偏移：ptReserved(8) + ptMaxSize(8)
+// + ptMaxPosition(8) = 24；x/y 各 4 字节（LONG）。
+const MINMAXINFO_MINTRACK = 24
 const PM_REMOVE = 1
 // **必须是完整的 sizeof(BITMAPINFO)**（bmiColors 是一个 1 元素的 RGBQUAD
 // 数组，Win32 SDK 里写的是 `rgbBlue = 0` 的伪数组）：sizeof(BITMAPINFO) = 44。
@@ -277,8 +318,14 @@ fn _hwnd() -> int {
 
 const WS_POPUP = 0x80000000
 const WS_VISIBLE = 0x10000000
+// WS_OVERLAPPEDWINDOW = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
+// WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX（winuser.h 0x00CF0000）。
+const WS_OVERLAPPEDWINDOW = 0x00CF0000
 const SW_SHOW = 5
+const SW_SHOWNORMAL = 1
 const IDC_ARROW = 32512
+// sizeof(RECT) / sizeof(POINT)：4 个 32 位 LONG = 16 / 2 个 = 8。
+const RECT_SIZE = 16
 // sizeof(WNDCLASSEXW)：cbSize(4) + style(4) + lpfnWndProc(8) + cbClsExtra(4)
 // + cbWndExtra(4) + hInstance(8) + hIcon(8) + hCursor(8) + hbrBackground(8)
 // + lpszMenuName(8) + lpszClassName(8) + hIconSm(8) = 80（x86-64）。
@@ -393,6 +440,21 @@ fn _utf16_at(p: int, n: int) -> int {
 ///     交给 `DefWindowProcW`（`WM_NCCREATE` 的返回值就是 FALSE/TRUE 的
 ///     "要不要建窗"开关，不能吞）。
 fn _gfx_wndproc(hwnd: int, msg: int, wp: int, lp: int) -> int {
+    // `WM_GETMINMAXINFO`：**放开最小跟踪尺寸**（v5.58）。
+    //
+    // wine 在无 WM 的会话里按 `SM_CXMINTRACK/SM_CYMINTRACK`（本机 119/34）
+    // 夹 overlapped 窗口：不处理这条消息时，请求 72×82 外框会得到客户区
+    // 111×48（请求 64×48 外框则得到 111×14 —— v5.57 把它误记成"装饰计算
+    // 不正常"）。MINMAXINFO 是 user32 在尺寸变更前塞给 WNDPROC 的，把
+    // `ptMinTrackSize` 改成 1×1 就能保住请求的客户区尺寸；真桌面上这等价于
+    // "允许用户把窗口缩到很小"，不影响标题栏/边框。
+    if msg == WM_GETMINMAXINFO {
+        if lp != 0 {
+            _w32(lp, MINMAXINFO_MINTRACK, 1)
+            _w32(lp, MINMAXINFO_MINTRACK + 4, 1)
+        }
+        return 0
+    }
     if msg == WM_CLOSE {
         let s = mem_load64(static_word(GW_STATE), 0)
         mem_store64(static_word(GW_STATE), 0, s | GW_ST_CLOSE)
@@ -408,13 +470,92 @@ fn _gfx_wndproc(hwnd: int, msg: int, wp: int, lp: int) -> int {
     return _DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// 客户区是否**严格**等于 w×h（`GetClientRect` 实测，不信任传进来的数）。
+///
+/// overlapped 窗口的客户区由"外框尺寸 - 非客户区"决定，而外框尺寸又可能
+/// 被系统的最小跟踪尺寸/桌面策略改写 —— 所以建完窗必须实测一次；只有
+/// 实测等于请求值才允许把它当成"用户看到的客户区"。
+fn _client_size_ok(hwnd: int, w: int, h: int) -> int {
+    let r = mem_alloc(RECT_SIZE)
+    mem_zero(r, RECT_SIZE)
+    let gr = _GetClientRect(hwnd, r)
+    let mut ok = 0
+    if gr != 0 {
+        let cw = _i32(r, 8) - _i32(r, 0)
+        let ch = _i32(r, 12) - _i32(r, 4)
+        if cw == w && ch == h {
+            ok = 1
+        }
+    }
+    mem_free(r, RECT_SIZE)
+    return ok
+}
+
+/// `AdjustWindowRectEx(WS_OVERLAPPEDWINDOW)`：客户区 `w×h` → 外框尺寸。
+/// 把外框宽/高写进 `out`（两个 32 位 LONG），成功返回 1。
+fn _overlapped_outer(w: int, h: int, out: int) -> int {
+    let r = mem_alloc(RECT_SIZE)
+    mem_zero(r, RECT_SIZE)
+    _w32(r, 0, 0)
+    _w32(r, 4, 0)
+    _w32(r, 8, w)
+    _w32(r, 12, h)
+    let ar = _AdjustWindowRectEx(r, WS_OVERLAPPEDWINDOW, 0, 0)
+    let mut ok = 0
+    if ar != 0 {
+        _w32(out, 0, _i32(r, 8) - _i32(r, 0))
+        _w32(out, 4, _i32(r, 12) - _i32(r, 4))
+        ok = 1
+    }
+    mem_free(r, RECT_SIZE)
+    return ok
+}
+
+/// 建 `WS_POPUP | WS_VISIBLE` 的无边框窗口（v5.57 保底路径），
+/// 成功把 HWND/DC/视口偏移写进槽位并返回 1。
+fn _try_popup_window(w: int, h: int, inst: int, cls16: int, title16: int) -> int {
+    let hwnd = _CreateWindowExW(0, cls16, title16, WS_POPUP | WS_VISIBLE,
+                                8, 8, w, h, 0, 0, inst, 0)
+    if hwnd == 0 {
+        return 0
+    }
+    let trc = _SetWindowTextW(hwnd, title16)
+    if trc != 0 {
+        let s = mem_load64(static_word(GW_STATE), 0)
+        mem_store64(static_word(GW_STATE), 0, s | GW_ST_TITLE_OK)
+    }
+    let _shown = _ShowWindow(hwnd, SW_SHOW)
+    let _updated = _UpdateWindow(hwnd)
+    let dc = _GetDC(hwnd)
+    if dc == 0 {
+        let _d = _DestroyWindow(hwnd)
+        return 0
+    }
+    _put64(static_word(GW_HWND), 0, hwnd)
+    _put64(static_word(GW_DC), 0, dc)
+    _put64(static_word(GW_VIEWX), 0, 0)
+    _put64(static_word(GW_VIEWY), 0, 0)
+    return 1
+}
+
 /// 尝试建真窗口；成功把 HWND/DC/视口偏移写进槽位并返回 1，失败返回 0。
 ///
 /// 类名用固定的 `QuelmaraGfx`（每进程注册一次；重复注册会拿到 1410
-/// `ERROR_CLASS_ALREADY_EXISTS`，忽略即可）。窗口样式是
-/// `WS_POPUP | WS_VISIBLE`：客户区严格等于请求的 w×h（本环境无窗口管理器，
-/// `WS_OVERLAPPEDWINDOW` 的装饰计算不正常 —— C 探针实测请求 64×48 得到
-/// 客户区 111×14）。
+/// `ERROR_CLASS_ALREADY_EXISTS`，忽略即可）。
+///
+/// **选路（v5.58）**：
+///   1. `WS_OVERLAPPEDWINDOW`：`AdjustWindowRectEx` 算外框 →
+///      `CreateWindowExW` → `SetWindowTextW` → `ShowWindow(SW_SHOWNORMAL)` →
+///      `UpdateWindow` → `GetClientRect` **实测客户区严格 w×h** →
+///      `GetDC(hwnd)`；
+///   2. 上面任一步不成立：`DestroyWindow` 候选窗口，**回滚**候选窗口留下的
+///      状态位/`WM_DESTROY` 计数（它不能被当成调用方窗口的生命周期事件），
+///      然后走 `WS_POPUP` 保底（v5.57 的形态，客户区天然严格 w×h）；
+///   3. 两条都失败：返回 0，由 `_bk_open` 退回屏幕 DC。
+///
+/// 为什么要有 2：overlapped 的客户区依赖窗口管理器/系统策略，不能假设。
+/// 本机实测（wine 10.0 + Xvfb，无 WM）在 `WM_GETMINMAXINFO` 放开最小尺寸
+/// 后路径 1 直接成立（64×48），回退分支在别的环境里仍是安全网。
 fn _try_real_window(w: int, h: int, title: int) -> int {
     let inst = _GetModuleHandleW(0)
     if inst == 0 {
@@ -434,35 +575,56 @@ fn _try_real_window(w: int, h: int, title: int) -> int {
     let _atom = _RegisterClassExW(wc)      // 1410 = 已注册，忽略
     // 新窗口 = 新的一份状态（关闭请求/销毁位/标题结果都只对本窗口有效）。
     mem_store64(static_word(GW_STATE), 0, 0)
-    let hwnd = _CreateWindowExW(0, cls16, title16,
-                                WS_POPUP | WS_VISIBLE,
-                                8, 8, w, h, 0, 0, inst, 0)
-    if hwnd == 0 {
-        return 0
+    // 候选窗口若被否决会触发一次 `WM_DESTROY`；`GW_DESTROY_CNT` 是
+    // **进程内累计**的"调用方窗口销毁次数"，回滚时不能清零 —— 要恢复到
+    // 候选窗口创建前的值（v5.58 演练实测：清零会让第二个窗口的累计少 1）。
+    let destroyed_before = mem_load64(static_word(GW_DESTROY_CNT), 0)
+    let sz = mem_alloc(8)
+    let mut got = 0
+    if _overlapped_outer(w, h, sz) != 0 {
+        let ow = _w32r(sz, 0)
+        let oh = _w32r(sz, 4)
+        let hwnd = _CreateWindowExW(0, cls16, title16,
+                                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                    8, 8, ow, oh, 0, 0, inst, 0)
+        if hwnd != 0 {
+            // 标题：建窗参数里的 lpWindowName 只是初值，显式 Set 一次才是
+            // 判据可判定的路径（v5.57 结论，不变）。
+            let trc = _SetWindowTextW(hwnd, title16)
+            if trc != 0 {
+                let s = mem_load64(static_word(GW_STATE), 0)
+                mem_store64(static_word(GW_STATE), 0, s | GW_ST_TITLE_OK)
+            }
+            let _shown = _ShowWindow(hwnd, SW_SHOWNORMAL)
+            let _updated = _UpdateWindow(hwnd)
+            if _client_size_ok(hwnd, w, h) != 0 {
+                let dc = _GetDC(hwnd)
+                if dc != 0 {
+                    _put64(static_word(GW_HWND), 0, hwnd)
+                    _put64(static_word(GW_DC), 0, dc)
+                    _put64(static_word(GW_VIEWX), 0, 0)
+                    _put64(static_word(GW_VIEWY), 0, 0)
+                    got = 1
+                } else {
+                    let _d = _DestroyWindow(hwnd)
+                }
+            } else {
+                let _d = _DestroyWindow(hwnd)
+            }
+            if got == 0 {
+                // 候选窗口不是调用方的窗口：它带来的关闭/销毁/标题状态
+                // 必须回滚，否则 [2d] 的 destroy_count 语义会被污染。
+                mem_store64(static_word(GW_STATE), 0, 0)
+                mem_store64(static_word(GW_DESTROY_CNT), 0, destroyed_before)
+            }
+        }
     }
-    // v5.57：建窗之后再显式 `SetWindowTextW` 一次。
-    //
-    // `CreateWindowExW` 的 `lpWindowName` 本来就会设窗口文本，但（a）判据要求
-    // "真窗口路径调用 SetWindowTextW"，（b）实测 wine 上建窗参数里带标题 **不**
-    // 保证窗口文本一定落库（`GetWindowTextW` 读回 0 的情形存在），显式设一次
-    // 才是可判定的；返回 0 = 失败，记进 `GW_STATE` 的 bit2，由
-    // `gfx_win_title_set_rc()` 读回。
-    let trc = _SetWindowTextW(hwnd, title16)
-    if trc != 0 {
-        mem_store64(static_word(GW_STATE), 0, GW_ST_TITLE_OK)
+    mem_free(sz, 8)
+    if got != 0 {
+        return 1
     }
-    let _shown = _ShowWindow(hwnd, SW_SHOW)
-    let _updated = _UpdateWindow(hwnd)
-    let dc = _GetDC(hwnd)
-    if dc == 0 {
-        let _d = _DestroyWindow(hwnd)
-        return 0
-    }
-    _put64(static_word(GW_HWND), 0, hwnd)
-    _put64(static_word(GW_DC), 0, dc)
-    _put64(static_word(GW_VIEWX), 0, 0)
-    _put64(static_word(GW_VIEWY), 0, 0)
-    return 1
+    // 保底：WS_POPUP（v5.57 的窗口形态）。
+    return _try_popup_window(w, h, inst, cls16, title16)
 }
 
 /// `open(w, h, title)`：优先建真窗口；没有显示驱动时退回屏幕 DC。
@@ -884,6 +1046,24 @@ fn _w32r(p: int, off: int) -> int {
     return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) & 0xFFFFFFFF
 }
 
+/// 读一个**有符号** 32 位 LONG（`RECT.left/top` 可能是负数：例如
+/// `AdjustWindowRectEx(64×48)` 得到 left=-4、top=-30）。
+///
+/// **别用 `_w32r` 算 RECT 尺寸**：它把 -4 读成 4294967292，
+/// `right - left` 会变成 -4294967224；虽然传给 Win32 的 int64 参数会被截成
+/// 低 32 位"碰巧对"，但 qma 里打印/比较就是错的（v5.58 实测踩到）。
+fn _i32(p: int, off: int) -> int {
+    let b0 = mem_load8(p + off, 0)
+    let b1 = mem_load8(p + off + 1, 0)
+    let b2 = mem_load8(p + off + 2, 0)
+    let b3 = mem_load8(p + off + 3, 0)
+    let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    if v >= 0x80000000 {
+        return v - 0x100000000
+    }
+    return v
+}
+
 /// **`GetDIBits` 设备侧回读**：从 present 时同步绘制的内存 DC 位图读回
 /// 整窗到 CPU 缓冲，返回 `GetDIBits` 的行数。
 ///
@@ -983,9 +1163,10 @@ pub fn gfx_win_screen_h() -> int {
     return _GetSystemMetrics(SM_CYSCREEN)
 }
 
-/// **客户区**尺寸。真窗口路径下窗口是 `WS_POPUP | WS_VISIBLE`，客户区严格
-/// 等于请求的 w×h（C/qma 探针实测 `GetClientRect = 64×48`）；回退屏幕 DC
-/// 路径下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
+/// **客户区**尺寸。v5.58 起真窗口优先 `WS_OVERLAPPEDWINDOW`，建窗后
+/// `GetClientRect` **实测**必须严格等于请求 w×h（否则 `_try_real_window`
+/// 已回退 `WS_POPUP`），所以这里返回的请求值就是实测值；回退屏幕 DC 路径
+/// 下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
 pub fn gfx_win_client_w() -> int {
     let dc = mem_load64(static_word(GW_DC), 0)
     if dc == 0 {

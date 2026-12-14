@@ -1,0 +1,171 @@
+// tests/gfx/gfx_winborder.qma —— win 端 overlapped 外框 / 客户区几何判据夹具
+// （v5.58，qlmc 产物；几何全部用 **user32 原始调用** 读回，不经过后端的
+// `gfx_win_client_w/h`，所以不是"后端自己说自己对"）
+//
+// 判据链路（`tests/gfx_test.py` 的 [2f] 逐项断言）：
+//
+//   gfx_win_open(64, 48, "gfx winborder 58")
+//     → std/gfx_win：AdjustWindowRectEx → CreateWindowExW(WS_OVERLAPPEDWINDOW)
+//       → ShowWindow(SW_SHOWNORMAL) → UpdateWindow → GetClientRect 复核
+//   夹具再做（独立于后端实现）：
+//     → GetClientRect(hwnd)        客户区必须严格 64×48
+//     → GetWindowRect(hwnd)        外框必须等于 AdjustWindowRectEx 的预测
+//     → ClientToScreen(hwnd, 0,0)  客户区原点到外框四边的差值 = 边框
+//     → GetWindowLongW(GWL_STYLE)  样式必须含 WS_OVERLAPPEDWINDOW 的
+//                                  WS_CAPTION / WS_THICKFRAME（真桌面看着
+//                                  就是标题栏 + 可拖拽边框）
+//     → gfx_win_title_hex()        GetWindowTextW 读回的 UTF-16LE 十六进制
+//     → GetSystemMetrics           非客户区度量（SM_CXFRAME / SM_CYFRAME /
+//                                  SM_CYCAPTION），边框必须与之一致
+//
+// 输出（机器可读）：
+//   hwnd_ok        真窗口路径（hwnd≠0）才算测到；hwnd=0 是回退屏幕 DC 路径
+//   client=WxH      GetClientRect 实测客户区（期望 64x48）
+//   outer=WxH       GetWindowRect 实测外框（期望 = adjusted）
+//   adjusted=WxH    AdjustWindowRectEx(64×48) 的预测外框
+//   border_l/t/r/b  外框减客户区的四边差值（期望 = 非客户区度量）
+//   frame_x/frame_y/caption_y  SM_CXFRAME / SM_CYFRAME / SM_CYCAPTION
+//   style           十进制 GWL_STYLE（Python 侧按位判定 overlapped/caption）
+//   title_hex       GetWindowTextW 读回的 UTF-16LE 字节
+//   result=ok
+import std.gfx
+import std.gfx_win
+
+// ---- user32 原始调用（测试夹具自己的 FFI，不用后端读回口）----
+
+@ffi("user32.dll", "GetClientRect")
+fn _GetClientRect(hwnd: int, r: int) -> int
+
+@ffi("user32.dll", "GetWindowRect")
+fn _GetWindowRect(hwnd: int, r: int) -> int
+
+@ffi("user32.dll", "ClientToScreen")
+fn _ClientToScreen(hwnd: int, pt: int) -> int
+
+@ffi("user32.dll", "GetWindowLongW")
+fn _GetWindowLongW(hwnd: int, idx: int) -> int
+
+@ffi("user32.dll", "GetSystemMetrics")
+fn _GetSystemMetricsW(idx: int) -> int
+
+@ffi("user32.dll", "AdjustWindowRectEx")
+fn _AdjustWindowRectExW(r: int, style: int, menu: int, ex: int) -> int
+
+// ---- 常量（winuser.h）----
+const GWL_STYLE = 0 - 16
+const SM_CYCAPTION = 4
+const SM_CYFRAME = 33
+const SM_CXFRAME = 32
+const WS_OVERLAPPEDWINDOW = 0x00CF0000
+const WS_CAPTION = 0x00C00000
+const WS_THICKFRAME = 0x00040000
+const RECT_SIZE = 16
+const TITLE = "gfx winborder 58"
+
+fn _r4(p: int, off: int) -> int {
+    let b0 = mem_load8(p + off, 0)
+    let b1 = mem_load8(p + off + 1, 0)
+    let b2 = mem_load8(p + off + 2, 0)
+    let b3 = mem_load8(p + off + 3, 0)
+    let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    // 有符号 LONG：AdjustWindowRectEx 的 left/top 是负数（-4/-30）。
+    if v >= 0x80000000 {
+        return v - 0x100000000
+    }
+    return v
+}
+
+fn _w4(p: int, off: int, v: int) {
+    mem_store8(p + off, 0, v & 0xFF)
+    mem_store8(p + off + 1, 0, (v >> 8) & 0xFF)
+    mem_store8(p + off + 2, 0, (v >> 16) & 0xFF)
+    mem_store8(p + off + 3, 0, (v >> 24) & 0xFF)
+}
+
+fn _rect_w(p: int) -> int {
+    return _r4(p, 8) - _r4(p, 0)
+}
+
+fn _rect_h(p: int) -> int {
+    return _r4(p, 12) - _r4(p, 4)
+}
+
+fn main() {
+    let win = gfx_win_open(64, 48, TITLE)
+    if win < 0 {
+        eprint("gfx: win border open failed (code=" + win.to_str()
+               + " err=" + gfx_win_error().to_str() + ")")
+        exit(1)
+    }
+    let hwnd = gfx_win_hwnd()
+    print("hwnd_ok=" + (hwnd > 0).to_str())
+    if hwnd == 0 {
+        // 没有显示会话：后端按设计退回屏幕 DC，没有窗口就没有几何可测。
+        // 判据脚本把这种情况记 FAIL/SKIP 并写原因，不在这里假造数字。
+        print("result=nodev")
+        exit(3)
+    }
+
+    let cr = mem_alloc(RECT_SIZE)
+    let wr = mem_alloc(RECT_SIZE)
+    let pt = mem_alloc(8)
+    mem_zero(cr, RECT_SIZE)
+    mem_zero(wr, RECT_SIZE)
+    mem_zero(pt, 8)
+    let grc = _GetClientRect(hwnd, cr)
+    let grw = _GetWindowRect(hwnd, wr)
+    let gcs = _ClientToScreen(hwnd, pt)
+    let cw = _rect_w(cr)
+    let ch = _rect_h(cr)
+    let ww = _rect_w(wr)
+    let wh = _rect_h(wr)
+    let ox = _r4(pt, 0)
+    let oy = _r4(pt, 4)
+    let bl = ox - _r4(wr, 0)
+    let bt = oy - _r4(wr, 4)
+    let br = _r4(wr, 8) - ox - cw
+    let bb = _r4(wr, 12) - oy - ch
+
+    // AdjustWindowRectEx 的预测（与后端用的是同一个 Win32 函数，但这里是
+    // 夹具独立调用一次，用于比较"实际外框 == 预测外框"）。
+    let ar = mem_alloc(RECT_SIZE)
+    mem_zero(ar, RECT_SIZE)
+    _w4(ar, 0, 0)
+    _w4(ar, 4, 0)
+    _w4(ar, 8, cw)
+    _w4(ar, 12, ch)
+    let adj = _AdjustWindowRectExW(ar, WS_OVERLAPPEDWINDOW, 0, 0)
+    let aw = _rect_w(ar)
+    let ah = _rect_h(ar)
+
+    let style = _GetWindowLongW(hwnd, GWL_STYLE)
+    let frmx = _GetSystemMetricsW(SM_CXFRAME)
+    let frmy = _GetSystemMetricsW(SM_CYFRAME)
+    let capy = _GetSystemMetricsW(SM_CYCAPTION)
+
+    print("client=" + cw.to_str() + "x" + ch.to_str())
+    print("outer=" + ww.to_str() + "x" + wh.to_str())
+    print("adjusted=" + aw.to_str() + "x" + ah.to_str())
+    print("client_rc=" + grc.to_str())
+    print("window_rc=" + grw.to_str())
+    print("client_to_screen_rc=" + gcs.to_str())
+    print("adjust_rc=" + adj.to_str())
+    print("border_l=" + bl.to_str())
+    print("border_t=" + bt.to_str())
+    print("border_r=" + br.to_str())
+    print("border_b=" + bb.to_str())
+    print("outer_minus_client=" + (ww - cw).to_str() + "x"
+          + (wh - ch).to_str())
+    print("frame_x=" + frmx.to_str())
+    print("frame_y=" + frmy.to_str())
+    print("caption_y=" + capy.to_str())
+    print("style=" + style.to_str())
+    print("title_hex=" + gfx_win_title_hex())
+
+    mem_free(cr, RECT_SIZE)
+    mem_free(wr, RECT_SIZE)
+    mem_free(ar, RECT_SIZE)
+    mem_free(pt, 8)
+    print("close=" + gfx_close(win).to_str())
+    print("result=ok")
+}

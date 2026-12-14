@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**831 个公开函数**（另有 613 个内部函数）
+78 个模块，**831 个公开函数**（另有 619 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -28,7 +28,7 @@
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
 | `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 26 / 42 |
-| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 32 / 77 |
+| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 32 / 83 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
 | `std/hex` | 十六进制编解码 | 4 / 5 |
@@ -691,9 +691,10 @@ fn gfx_win_dib_hex(win: int) -> str
 fn gfx_win_screen_w() -> int
 /// 屏幕高。
 fn gfx_win_screen_h() -> int
-/// **客户区**尺寸。真窗口路径下窗口是 `WS_POPUP | WS_VISIBLE`，客户区严格
-/// 等于请求的 w×h（C/qma 探针实测 `GetClientRect = 64×48`）；回退屏幕 DC
-/// 路径下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
+/// **客户区**尺寸。v5.58 起真窗口优先 `WS_OVERLAPPEDWINDOW`，建窗后
+/// `GetClientRect` **实测**必须严格等于请求 w×h（否则 `_try_real_window`
+/// 已回退 `WS_POPUP`），所以这里返回的请求值就是实测值；回退屏幕 DC 路径
+/// 下没有 HWND，客户区就是屏幕左上角 w×h 的矩形。返回 -1 表示没有 DC。
 fn gfx_win_client_w() -> int
 /// 客户区高。
 fn gfx_win_client_h() -> int
