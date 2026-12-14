@@ -10648,3 +10648,48 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | v5.43 | **修 stage-0 `__str_cmp`** | 487/0；`[2]` 110/110；纯 stage-0 单侧 |
 | v5.44 | **3 条 `own_*` 清零，`check_bad` exit 0** | 488/0；`[2]` 110/110；单侧分叉 0 |
 | v5.45 | **A64 块 1 `print("hi")` 跑通** | qemu rc=0；a64_hello 12/12；帧 65/244/58/336 |
+
+# v5.55–v5.56 状态更新（统一核心 / A64 三端 / 三端图形）
+
+> 本节按 `00-convention.md §4` 只记实测数字；逐条证据在
+> `docs/versions/v5.55/CHANGELOG.md`、`docs/versions/v5.56/CHANGELOG.md`
+> 与根级交付报告（`S1-REPORT.md`、`S2-WIDEN-REPORT.md`、`P0-A64-ROOTCAUSE.md`、
+> `A64-BLOCK3-REPORT.md`、`A64-BLOCK4-REPORT.md`、`GATE-BASELINE.md`）。
+
+## 统一核心
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| 候选 0：`--serial` 单核开关 | ✅ v5.55 | `ordinary`/`spawn`/`explicit` 的 `--serial` 产物 0 clone，stdout 与默认逐字节相同 |
+| 候选 A：普通归约 `for` 自动提升 | ✅ v5.55 | `unified_core_test.py` 20 个组合 0 失败；`ordinary` 默认 23–29 clone、`--serial` 0；`effect`/`small` 0；`--target arm64` `dump` fns=1（不提升） |
+| S2 归约形状响亮拒绝 | ✅ v5.54 首版 / v5.55 扩宽 | `check_bad` 102 个负向用例全绿，36 个两侧正文逐字相同；5 条新夹具含行号逐字相同 |
+| stage-0 对等 | ✅ v5.55 | `check_ucore_parity.py` 10/10；`run_native_tests.sh` 166 通过 / 3 失败（3 条在基线即存在） |
+| 未做 | — | 运行期 span 守卫、`@serial` 函数级、`[core] multicore` 接进 qlmc；循环变量作用域既有缺陷 |
+
+## A64 第三后端
+
+| 块 | 状态 | 实测 |
+|---|---|---|
+| P0 非确定性 | ✅ 已定位并修复 | 根因 = fix-kind 二次编码（kind=48 → FK_STR → 编译器自身 vec 越界），不是未初始化内存 |
+| 块 3 运行库 | ✅ v5.55 | `tests/a64_mem_test.py` 41/41；selfhost 扫描 22 same / 0 diff / 19 显式拒绝 |
+| 块 4 栈形参/窄化 | ✅ v5.56 | `gfx/*.qma` 三端可编；A64 套件 arch 11、fn_prologue 5、container 7、hello 12、iface 7、fib 28、frame_slot 12 全过 |
+| `std/x11` syscall 编号 | ✅ v5.56 | x86-64 与 AArch64 编号不同（0/1/3/41/42/257 vs 63/64/57/198/203/56），旧注释是错的 |
+| x86 产物红线 | ✅ | A/B 28/28 逐字节相同；冷编不动点；注释扰动同 md5 |
+| 未做 | — | f64（块 7）、线程/原子（块 8）、SIMD（块 9）、`RT_STR2INT`/网络/交叉自举（块 10） |
+
+## 三端图形（AGFX）
+
+| 端 | 状态 | 实测 |
+|---|---|---|
+| win | ✅ 像素证据 | DIB → `GetDIBits`：`dc_cs == cpu_cs == 3375135557`；不是真窗口（wine `CreateWindowEx` 恒 1400） |
+| elf | ✅ v5.55 | Xvfb 下 `gfx_hello` rc=0、`client=64x48`；PutImage → GetImage 校验和相等；负向 0.00s 明确失败 |
+| arm64 | ✅ v5.56 | qemu 下 7 行 stdout 与 x86-64 逐字节相同；`tests/gfx_test.py` 11 通过 / 0 失败 / 1 跳过 |
+| X11 协议错 | ✅ 已修 5 处 | 资源 id 空间、CreateWindow length/title、事件掩码、GetImage reply 长度、PutImage 8→4 字节 |
+| 未做 | — | 标题 WM_NAME、非默认 visual/depth、WM_DELETE 协商、屏幕可见像素证据、单次 present ≤65529 像素 |
+
+## 逐版速查（v5.55–v5.56）
+
+| 版本 | 一句话 | 关键数字 |
+|---|---|---|
+| v5.55 | 统一核心 S1 自动提升 + S2+ 扩宽 + AGFX elf 打通 + A64 P0/块 3 | `unified_core_test` 20/20；`a64_mem_test` 41/41；`gfx_test` 6 通过 / 0 失败 / 2 跳过；`check_bad` 102 |
+| v5.56 | A64 块 4 + 三端图形 arm64 打通（syscall 编号按架构） | `gfx_test` 11 通过 / 0 失败 / 1 跳过；arm64 像素校验和 3375135557；A64 套件 82 项全过 |
