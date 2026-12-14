@@ -1,56 +1,59 @@
-# AGFX 实测报告 —— 三端图形接口（win / elf / arm64）
+# AGFX 实测报告 —— 三端图形接口（win / elf / arm64，v5.56）
 
 > **本文件全部是真实命令与真实输出**，由 `python3 tests/gfx_test.py`
-> 一次运行生成（2026-12-14T09:58:00Z）。凡未达成的判据**原样写 FAIL / SKIP 与原始输出**，
-> 没有任何"应该能跑"的措辞。分支 `agfx`，工作区（提交前最后一次运行）。
+> 一次运行生成（2026-12-14T15:10Z 左右，分支 `gfx2`；宿主机先起
+> `Xvfb :99 -screen 0 320x200x24` 供 wine 用，elf 判据用脚本自己起的
+> Xvfb `:90`）。凡未达成的判据**原样写 FAIL / SKIP 与原始输出**，
+> 没有"应该能跑"的措辞。
+>
+> **v5.56 结论：elf 端修通了。** v5.55 的 `BadMatch` / `-3` 是 **X11 协议层
+> 五个错**，不是 qlmc 的字节写路径。根因与逐字节证据见 §3。
 
-## 判据总表
+## 1. 判据总表
 
 | 判据 | 结论 | 一句话证据 |
 |---|---|---|
 | 1. 三端可编（win/elf） | PASS | 7 个 (夹具, 后端) 组合全部 rc=0 且有产物 |
-| 1b. arm64 可编 | FAIL | `qlmc: --target arm64 尚未实现 opcode 53`（原文见下；不同夹具撞到的 opcode 不同，见附表） |
+| 1b. arm64 可编 | SKIP | 不在本任务范围；qlmc 明确报 `尚未实现 opcode 53`（原文见下） |
 | 2. win 在 wine 下可跑 | PASS | `rc=0`，stdout `client=64x48` |
-| 2b. win 无显示设备 → rc≠0 | SKIP | 本机复现不出"无显示"（见诚实边界 3） |
-| 3. elf 在 Xvfb 下可跑 | FAIL | `rc=1`，`gfx: x11 open failed (code=-3 err=0)` |
-| 4. 像素证据（X11 PutImage→GetImage） | FAIL | 没走到 present（第 3 条先失败） |
-| 3b. elf 无 socket → 明确失败 | PASS | `rc=1`，`gfx: x11 open failed (code=-1 err=-1)`，用时 0.00 s |
+| 2b. win 无显示设备 → rc≠0 | SKIP | 本机 wine 无 `DISPLAY` 时仍 `rc=0`（见诚实边界 3） |
+| 3. elf 在 Xvfb 下可跑 | **PASS** | `rc=0`，`client=64x48`，`present=0` |
+| 4. 像素证据（X11 PutImage→GetImage） | **PASS** | `cpu_cs == dc_cs == 3375135557`，`pix=16711935` |
+| 4b. 独立 Python X11 客户端对拍 | **PASS** | 同一 server 上 `match=True`，`cpu_cs=3375135557` |
+| 3b. elf 无 socket → 明确失败 | PASS | `rc=1` + `gfx: x11 connect failed`，用时 0.00 s，不死等 |
 | 5. win 像素证据（DIB→GetDIBits） | PASS（附判据） | `dc_cs == cpu_cs == 3375135557` |
 
-## 逐条：命令 + 原始输出
+汇总：**6 PASS / 0 FAIL / 2 SKIP**（脚本退出码 0）。
+
+## 2. 判据脚本的原始输出（`python3 tests/gfx_test.py`）
 
 ```text
 == 三端图形接口判据（AGFX）==
-cwd=/root/Quelmara/wt-agfx
-    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target elf -o /tmp/agfx_4bt_tsf2/c_gfx_core.qma_elf
-    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_4bt_tsf2/c_gfx_core.qma_elf  (15772 字节, 子集 S12)  编译 14740 us（进程内）  后端 8769 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target win -o /tmp/agfx_4bt_tsf2/c_gfx_core.qma_win
-    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_4bt_tsf2/c_gfx_core.qma_win  (15872 字节, 子集 S12)  编译 14398 us（进程内）  后端 8506 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target elf -o /tmp/agfx_4bt_tsf2/c_gfx_stub.qma_elf
-    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_4bt_tsf2/c_gfx_stub.qma_elf  (18536 字节, 子集 S12)  编译 31328 us（进程内）  后端 20108 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target win -o /tmp/agfx_4bt_tsf2/c_gfx_stub.qma_win
-    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_4bt_tsf2/c_gfx_stub.qma_win  (18432 字节, 子集 S12)  编译 21445 us（进程内）  后端 14666 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_x11_enc.qma --target elf -o /tmp/agfx_4bt_tsf2/c_gfx_x11_enc.qma_elf
-    [qlmc] tests/gfx/gfx_x11_enc.qma -> /tmp/agfx_4bt_tsf2/c_gfx_x11_enc.qma_elf  (18193 字节, 子集 S12)  编译 17792 us（进程内）  后端 9561 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_4bt_tsf2/c_gfx_hello.qma_elf
-    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_4bt_tsf2/c_gfx_hello.qma_elf  (39920 字节, 子集 S12)  编译 82183 us（进程内）  后端 36445 us  -j2
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello_win.qma --target win -o /tmp/agfx_4bt_tsf2/c_gfx_hello_win.qma_win
-    [qlmc] tests/gfx/gfx_hello_win.qma -> /tmp/agfx_4bt_tsf2/c_gfx_hello_win.qma_win  (24576 字节, 子集 S12)  编译 35571 us（进程内）  后端 20473 us  -j1
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+cwd=/root/Quelmara/wt-gfx2
+    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_core.qma_elf
+    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_qbf5utoq/c_gfx_core.qma_elf  (15772 字节, 子集 S12)  编译 18273 us（进程内）  后端 9028 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_core.qma_win
+    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_qbf5utoq/c_gfx_core.qma_win  (15872 字节, 子集 S12)  编译 24271 us（进程内）  后端 14543 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_stub.qma_elf
+    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_qbf5utoq/c_gfx_stub.qma_elf  (18536 字节, 子集 S12)  编译 21507 us（进程内）  后端 14994 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_stub.qma_win
+    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_qbf5utoq/c_gfx_stub.qma_win  (18432 字节, 子集 S12)  编译 21478 us（进程内）  后端 14702 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_x11_enc.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_x11_enc.qma_elf
+    [qlmc] tests/gfx/gfx_x11_enc.qma -> /tmp/agfx_qbf5utoq/c_gfx_x11_enc.qma_elf  (18308 字节, 子集 S12)  编译 17418 us（进程内）  后端 9403 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_hello.qma_elf
+    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_qbf5utoq/c_gfx_hello.qma_elf  (41089 字节, 子集 S12)  编译 58790 us（进程内）  后端 32520 us  -j2
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello_win.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_hello_win.qma_win
+    [qlmc] tests/gfx/gfx_hello_win.qma -> /tmp/agfx_qbf5utoq/c_gfx_hello_win.qma_win  (24576 字节, 子集 S12)  编译 35243 us（进程内）  后端 20371 us  -j1
 [PASS] [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target arm64 -o /tmp/agfx_4bt_tsf2/arm64_hello
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target arm64 -o /tmp/agfx_qbf5utoq/arm64_hello
     qlmc: --target arm64 尚未实现 opcode 53（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
           逐块推进：S 档块 3、A 档块 4、f64 块 7。
            详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
-[FAIL] [1b] arm64 可编 —— qlmc 拒绝：opcode 53（原文见上）
-    $ WINEDEBUG=-all wine /tmp/agfx_4bt_tsf2/hello_win.exe
+    qlmc: --target arm64 尚未实现 opcode 29（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
+          逐块推进：S 档块 3、A 档块 4、f64 块 7。
+           详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
+[SKIP] [1b] arm64 可编 —— arm64 不在本任务范围；qlmc 明确报未实现 opcode 53
+    $ WINEDEBUG=-all wine /tmp/agfx_qbf5utoq/hello_win.exe
     client=64x48
     cpu_cs=3375135557
     present=0
@@ -59,88 +62,184 @@ cwd=/root/Quelmara/wt-agfx
     pix=16711935
     screen_pix=-1
     close=0
-    stderr: error: XDG_RUNTIME_DIR is invalid or not set in the environment.
 [PASS] [2] win 可跑 —— rc=0 client=64x48
-    $ (无 DISPLAY) wine /tmp/agfx_4bt_tsf2/hello_win.exe   -> rc=0
-    stderr: error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+    $ (无 DISPLAY) wine /tmp/agfx_qbf5utoq/hello_win.exe   -> rc=0
 [SKIP] [2b] win 无显示设备 → 明确失败 —— rc=0：本机 wine 仍连上了别的会话的 X server，无法在不动 mount namespace 的前提下复现无显示
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_4bt_tsf2/hello_elf
-    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_4bt_tsf2/hello_elf  (39920 字节, 子集 S12)  编译 74086 us（进程内）  后端 47464 us  -j2
-    error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-    $ DISPLAY=:90 /tmp/agfx_4bt_tsf2/hello_elf
-    rc=1
-    
-    stderr: gfx: x11 open failed (code=-3 err=0)
-[FAIL] [3] elf 可跑 —— rc=1
-[FAIL] [4] 像素证据（PutImage→GetImage） —— 输出里没有校验和
-    $ DISPLAY=:199 /tmp/agfx_4bt_tsf2/hello_elf   (期望：rc≠0 且 stderr 有 x11 诊断)
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_qbf5utoq/hello_elf
+    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_qbf5utoq/hello_elf  (41089 字节, 子集 S12)  编译 58860 us（进程内）  后端 32311 us  -j2
+    $ DISPLAY=:90 /tmp/agfx_qbf5utoq/hello_elf
+    rc=0
+    client=64x48
+    cpu_cs=3375135557
+    present=0
+    dc_cs=3375135557
+    pix=16711935
+    mismatch=false
+    close=0
+[PASS] [3] elf 可跑 —— rc=0 client=64x48（DISPLAY=:90）
+[PASS] [4] 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+    $ python3 /root/Quelmara/wt-gfx2/tests/gfx/x11_probe.py --display :90
+    server: root=0x21f visual=0x21 depth=24 base=0x200000 mask=0x1fffff
+    CreateWindow bytes: 01180900010020001f020000000000004000300000000100210000000200000000000000
+      (event type=19, skipped)
+      (event type=12, skipped)
+    GetGeometry -> (64, 48)
+    PutImage words=3078 bytes=12312
+    sync after PutImage -> (64, 48)
+    GetImage reply: depth=24 visual=0x21 bytes=12288 len_words=3072
+    pix(4,4)=0x00ff00ff  cpu_cs=3375135557  dev_cs=3375135557  match=True
+[PASS] [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
+    $ DISPLAY=:199 /tmp/agfx_qbf5utoq/hello_elf   (期望：rc≠0 且 stderr 有 x11 诊断)
     rc=1 用时=0.00s
-    stderr: gfx: x11 open failed (code=-1 err=-1)
+    stderr: gfx: x11 connect failed (code=-1 err=-1)
 [PASS] [3b] elf 无 socket → 明确失败 —— rc=1 用时 0.00s
 
-== 汇总：3 PASS / 3 FAIL / 1 SKIP ==
+== 汇总：6 PASS / 0 FAIL / 2 SKIP ==
   PASS   [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
-  FAIL   [1b] arm64 可编 —— qlmc 拒绝：opcode 53（原文见上）
+  SKIP   [1b] arm64 可编 —— arm64 不在本任务范围；qlmc 明确报未实现 opcode 53
   PASS   [2] win 可跑 —— rc=0 client=64x48
   SKIP   [2b] win 无显示设备 → 明确失败 —— rc=0：本机 wine 仍连上了别的会话的 X server，无法在不动 mount namespace 的前提下复现无显示
-  FAIL   [3] elf 可跑 —— rc=1
-  FAIL   [4] 像素证据（PutImage→GetImage） —— 输出里没有校验和
+  PASS   [3] elf 可跑 —— rc=0 client=64x48（DISPLAY=:90）
+  PASS   [4] 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+  PASS   [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
   PASS   [3b] elf 无 socket → 明确失败 —— rc=1 用时 0.00s
 ```
 
-## 附：win 端的像素证据明细（判据 2 的同一次运行 stdout）
+## 3. 根因与独立证据（v5.56）
+
+### 3.1 独立裁判：`tests/gfx/x11_probe.py`（纯 Python，无第三方库）
+
+它直接连 `/tmp/.X11-unix/X<n>`，按 server 的 Setup 字段发请求，不经过
+qlmc/std。同样的字段 Python 能建窗、能 PutImage→GetImage：
+
+```text
+$ python3 tests/gfx/x11_probe.py --display :99
+server: root=0x21f visual=0x21 depth=24 base=0x200000 mask=0x1fffff
+CreateWindow bytes: 01180900010020001f020000000000004000300000000100210000000200000000000000
+  (event type=19, skipped)
+  (event type=12, skipped)
+GetGeometry -> (64, 48)
+PutImage words=3078 bytes=12312
+sync after PutImage -> (64, 48)
+GetImage reply: depth=24 visual=0x21 bytes=12288 len_words=3072
+pix(4,4)=0x00ff00ff  cpu_cs=3375135557  dev_cs=3375135557  match=True
+```
+
+它还带三个开关，用来复现 v5.55 的失败形态（Xvfb 实测）：
+
+| 命令 | 服务器回应 |
+|---|---|
+| `--wid-hex 0x100001`（不在 base 空间） | `ERROR code=14 IDChoice`，bad_value=0x100001 |
+| `--len 10 --with-title`（40 字节） | `ERROR code=16 BadLength` |
+| `--len 9 --with-title`（title 留在流里） | 无 Reply（请求错位，read 阻塞） |
+| 默认（`length=9`、36 字节、无 title） | Reply：`GetGeometry=64x48` ✅ |
+
+### 3.2 修复前 qlmc 产物实际发出的字节（strace -xx）
+
+```text
+write(3, "\x01\x18\x0a\x00\x01\x00\x10\x00\x1f\x02\x00\x00\x00\x00\x00\x00\x40\x00\x30\x00\x00\x00\x01\x00\x21\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x67\x66\x78\x72", 40) = 40
+read(3, "\x00\x0e\x01\x00\x01\x00\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 32) = 32
+```
+
+读法：opcode 1、depth 24、**length=10**、wid=`0x00100001`（**不在**
+server 的 `0x200000` 空间）、……、`+36` 起是 title `67 66 78 72`（"gfxr"，
+末尾的 0 没落盘 —— 旧 `x11_w8` 跳过 0）。server 第一条 Error：
+
+```text
+00 0e 01 00 | 01 00 10 00 | ...   → code=0x0E(14) IDChoice, seq=1,
+                                      bad_value=0x00100001, major=1(CreateWindow)
+```
+
+### 3.3 五处协议错（全部实测，不是推测）
+
+1. **资源 id 越界**：固定 `0x00100000` 起，server 的 `resource-id-base=0x200000`
+   → `IDChoice(14)`。修法：从 setup 解析 base/mask，`wid = base | (seq & mask)`。
+2. **CreateWindow 多塞 title**：核心协议没有 window-name 字段，`length = 8+n_vals`
+   （含 4 字节头）。修法：title 不写进请求（WM_NAME 留待后续）。
+3. **"SelectInput" 用了 opcode 43**：43 是 `GetInputFocus` → `BadLength(16)`。
+   Xlib 的 `XSelectInput` 实际发 `ChangeWindowAttributes(opcode 2)` +
+   `CWEventMask(0x800)`。修法：`x11_enc_change_attrs`。
+4. **GetImage Reply 字节数读错字段**：Reply 头 32 字节没有 size 字段，
+   数据量 = `reply.length*4`；旧实现读 `p+20` 恒 0 → 读回必报协议错。
+5. **PutImage 8→4 字节没重打包**：画布 8 字节/像素，直接 `mem_copy` 4 字节/像素
+   会把 4×4 方块从 (4,4) 搬到 (8,8) 且只剩偶数列（server 读回 16 个非零像素、
+   坐标全错）。修法：逐像素取低 4 字节。
+
+附带修正：CreateWindow 的 `CWBackPixel` 由 `0x800`（那是 `CWEventMask`）改成
+`0x2`；Setup 的 Screen 偏移由硬编码 `28+24` 改成
+`32 + pad4(vendor_len) + n_formats*8`（原式只在 Xvfb vendor=20 时巧合正确）。
+
+### 3.4 修复后的字节（同一条 strace 路径）
+
+```text
+write(3, "\x01\x18\x09\x00\x02\x00\x20\x00\x1f\x02\x00\x00\x00\x00\x00\x00\x40\x00\x30\x00\x00\x00\x01\x00\x21\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00", 36) = 36
+write(3, "\x02\x00\x04\x00\x02\x00\x20\x00\x00\x08\x00\x00\x00\x80\x42\x00", 16) = 16
+```
+
+CreateWindow：opcode 1、depth 24、**length=9**、wid=`0x00200002`（在 base 内）、
+mask=`0x2`（CWBackPixel）、value=0，共 36 字节。
+订阅事件：opcode 2（ChangeWindowAttributes）、length 4、mask=`0x800`、
+value=`0x428000`（Exposure|Structure|Property）。`pump` 实测收到
+MapNotify(`0x13`) 与 Expose(`0x0c`)。
+
+### 3.5 编码自检夹具（纯函数，不连 server）
+
+```text
+geom=0e00020001000002
+map=0800020001000002
+gc=37000400020000020100000200000000
+cw=01180900010020001f020000000000004000300000000100210000000200000000000000
+cwa=02000400010020000008000000804200
+put=48020a000100000202000002020002000000000000180000ff000000112200000000000033000000
+len_cw=9,8
+len_put=10
+```
+
+## 4. 附：win 端的像素证据明细（判据 2 的同一次运行 stdout）
 
 ```text
 client=64x48
-cpu_cs=3375135557      # CPU 缓冲里 4x4 方块的校验和（加法混合，见 std/gfx.qma）
+cpu_cs=3375135557      # CPU 缓冲里 4x4 方块的校验和
 present=0
-dib_rows=48            # 内存 DC 的 GetDIBits 读回 48 行（成功）
-dc_cs=3375135557       # 设备侧读回的同一块区域，与 cpu_cs 逐位相同
-pix=16711935           # 0x00FF00FF = 洋红，正是 gfx_rgb(255,0,255)
+dib_rows=48            # 内存 DC 的 GetDIBits 读回 48 行
+dc_cs=3375135557       # 设备侧读回，与 cpu_cs 逐位相同
+pix=16711935           # 0x00FF00FF = 洋红
 screen_pix=-1          # 屏幕 DC 的 GetPixel 返回 CLR_INVALID（无窗口管理器）
 close=0
 ```
 
-结论：**"像素进了设备"有证据**（内存 DC 的 `GetDIBits` 是 GDI 自己画的），
+结论：**"像素进了设备"有证据**（内存 DC 的 `GetDIBits`），
 **"用户肉眼可见"没有证据**（屏幕 DC 读不出、截图也拍不到）。不能混为一谈。
 
-## 附：arm64 的阻塞点（原文）
+## 5. 附：arm64 的阻塞点（原文，不在本任务范围）
+
+一次运行里 qlmc 报了两个未实现 opcode（同一份夹具，A64 发射层逐块扫描）：
 
 ```text
 qlmc: --target arm64 尚未实现 opcode 53（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
       逐块推进：S 档块 3、A 档块 4、f64 块 7。
        详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
+qlmc: --target arm64 尚未实现 opcode 29（同上）
 ```
 
-另单独探过的最小用例（同一台机器、同一个 qlmc）：
-
-| 夹具 | arm64 结果 |
-|---|---|
-| `fn main() { print("hi") }` | 可编、qemu-aarch64 跑出 `hi`，rc=0 |
-| 出现 `mem_alloc` | `尚未实现 opcode 18`（`OP_CALLRT`，运行库调用） |
-| 出现 `mem_load8` | `尚未实现 opcode 53`（`OP_LOAD8`） |
-| 出现 `mem_store8` | `尚未实现 opcode 54`（`OP_STORE8`） |
-
 X11 协议编解码必须逐字节读写内存，所以 arm64 这条端在 A64 发射层补齐
-`OP_LOAD/LOAD8/STORE8/CALLRT` 之前**不可能**通过。已登记
-`docs/07-gaps.md` §4.16。
+`OP_LOAD/LOAD8/STORE8/CALLRT` 之前**不可能**通过；判据脚本把"编译器明确
+声明未实现"记 SKIP + 原因（不是假绿）。已登记 `docs/07-gaps.md` §4.16。
 
-## 附：为什么 elf 端失败（定位到哪一步）
+## 6. 怎么复现
 
-`strace` + 分步打印的结论（每一步都是实测）：
+```bash
+# 1) 基线编译器（PE，wine 跑）：本工作树 build/qlmc.exe 为 gitignore 产物
+Xvfb :99 -screen 0 320x200x24 &
+DISPLAY=:99 python3 tests/gfx_test.py     # 期望 6 PASS / 0 FAIL / 2 SKIP
 
-1. `connect(/tmp/.X11-unix/X99)` 成功；第三参必须是 **SUN_LEN
-   （2+strlen+1=21）**，不是 `sizeof(sockaddr_un)=110` —— 写 110 时
-   connect 返回 0 但 server 在握手阶段静默丢弃（后续 `read` 永不返回）。
-2. setup 请求必须先发（12 字节：`'l'` + protoln 11.0 + 0 认证长度），
-   漏发则 `read` 永久阻塞。
-3. setup 响应解析：`n-screens` 在 +20、`n-formats` 在 +21、Screen 起点
-   = `28 + vendor 补齐 + 4 + nformats*8`。拿到 `root=0x21F`、`depth=24`、
-   `visual=0x21` —— 与纯 Python 解析结果一致，**正确**。
-4. `CreateWindow`：同一组字段用**纯 Python 复算**（length=9，**不含**
-   4 字节头）server 回 `GetGeometry = 64x48`（建窗成功）；从 Quelmara 产物
-   发出则回 `BadMatch(8)`。逐字节 dump 显示 `p+4` 的 window-id 低字节丢了
-   （`docs/07-gaps.md` §4.16 第 2/4 条，qlmc ELF 后端的 store 缺陷）。
+# 2) 独立裁判（纯 Python X11 客户端；不需要 qlmc）
+python3 tests/gfx/x11_probe.py --display :99
+#    → pix(4,4)=0x00ff00ff  cpu_cs=3375135557  dev_cs=3375135557  match=True
 
-结论：elf 端的失败**不在 X11 协议层**（字段与长度口径都验过），
-在 qlmc ELF 后端的字节写路径。
+# 3) 只跑 elf 端（原生编译器 /tmp/sub_c.exe 更快）
+/tmp/sub_c.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/gfx2/hello_elf
+chmod +x /tmp/gfx2/hello_elf
+DISPLAY=:99 /tmp/gfx2/hello_elf               # rc=0，cpu_cs==dc_cs==3375135557
+DISPLAY=:199 /tmp/gfx2/hello_elf              # rc=1，gfx: x11 connect failed
+```

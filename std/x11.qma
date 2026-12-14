@@ -269,8 +269,7 @@ pub fn x11_len_create_window(title_len: int, n_vals: int) -> int {
 }
 
 /// PutImage 的请求长度（4 字节字，**含** 4 字节头）：头 24 字节 = 6 字 +
-/// 每像素 1 字（这条按协议表是"含头"口径，与 CreateWindow 相反 —— 实测
-/// 依据见 docs/13-gfx.md「协议口径」）。
+/// 每像素 1 字（24bpp。与所有 X11 请求一样，length 含 4 字节请求头）。
 pub fn x11_len_put_image(w: int, h: int) -> int {
     let n = w * h
     let mut body = 6
@@ -534,8 +533,8 @@ pub fn x11_rep_atom(p: int) -> int {
     return x11_rd32(p, 8)
 }
 
-/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][bytes:4]`，
-/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数。
+/// GetImage 的 Reply：`[1][depth][seq:2][len:4][visual:4][20 字节 pad]`，
+/// 像素从 `p + 32` 起；`len` 是**额外数据**的 4 字节字数（= 像素字节数/4）。
 pub fn x11_rep_image_len(p: int) -> int {
     if mem_load8(p, 0) != 1 {
         return 0 - 1

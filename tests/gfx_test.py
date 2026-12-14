@@ -235,6 +235,25 @@ def crit_elf(tmp):
         else:
             record("[4] 像素证据（PutImage→GetImage）", "FAIL", "输出里没有校验和")
 
+        # [4b] 独立裁判：纯 Python X11 客户端（tests/gfx/x11_probe.py）在
+        # 同一个 server 上重跑同一条链。它不经过 qlmc/std，只按协议发字节 ——
+        # 用来区分"协议字段错"和"qlmc 产物错"：两边都通过才算像素证据成立。
+        probe = os.path.join(FIX, "x11_probe.py")
+        if os.path.exists(probe):
+            print(f"    $ python3 {probe} --display {disp}")
+            rc4, out4, err4 = run([sys.executable, probe, "--display", disp],
+                                  timeout=30)
+            print("    " + (out4 or "").strip().replace("\n", "\n    "))
+            if err4.strip():
+                print("    stderr: " + err4.strip().replace("\n", "\n    "))
+            if rc4 == 0 and "match=True" in out4:
+                m4 = re.search(r"cpu_cs=(\d+)", out4)
+                record("[4b] 独立 Python X11 客户端对拍", "PASS",
+                       f"match=True cpu_cs={m4.group(1) if m4 else '?'}")
+            else:
+                record("[4b] 独立 Python X11 客户端对拍", "FAIL",
+                       f"rc={rc4}（期望 0 且 match=True）")
+
         # 负向：DISPLAY 指向不存在的 socket → rc≠0 + 明确诊断（不死等）
         bad = ":%d" % 199
         env3 = dict(ENV, DISPLAY=bad)

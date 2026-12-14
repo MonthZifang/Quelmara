@@ -121,12 +121,38 @@ qlmc   rc=2  line 6: 类型不匹配：int 与 str 不能比较（用 <int>.to_s
 > **为什么必须记这一笔**：按七类排期会照着五个**不存在的**缺陷投入人力 —— 本次就差点如此。
 > 登记"未修缺陷"时，最小复现必须是**独立可跑**的，不能只有"在 AGFX 里观察到的现象"。
 
-#### 仍未解释（独立待查项）
+#### ✅ 已解释（v5.56，`gfx2` 分支）：那些"静默错值"是 X11 协议错，不是编译器缺陷
 
-AGFX 的 X11 `CreateWindow` 回 `BadMatch`、以及"window-id 低字节丢写"的**观察**依然存在，
-但既然基础 store/load 形状（上表 2–6）都是对的，失败点应在**更上层的调用组合**
-（15 形参 + helper 调用链 + `x11_w32` 的"先 `mem_zero` 再 4 个条件 `mem_store8`"）。
-下一步：用 `x11_enc_create_window` 的**精确源码**做最小复刻（Lead 已把该函数原样贴给 p0-dev）。
+v5.55 留下的"X11 `CreateWindow` 回 `BadMatch` / window-id 低字节丢写"观察，在 v5.56
+用**纯 Python X11 客户端**（无第三方库，逐字节对照 `struct.pack`）+ `strace -xx`
+抓 qlmc 产物实际发出的字节后，**全部定位到协议层**，没有再发现 qlmc 的写路径问题：
+
+1. **资源 id 不在 server 分配的空间里**：`_bk_open` 从 `0x00100000` 起固定取 id，
+   而 Xvfb 的 `resource-id-base=0x200000`（mask=`0x1fffff`）→ server 回
+   `IDChoice(14)`，`bad_value=0x100001`。**不是**"低字节丢写"。
+2. **CreateWindow 请求体里多塞了窗口标题**：X11 核心协议的 CreateWindow **没有
+   window-name 字段**（标题走 `ChangeProperty(WM_NAME)`）。多出的 4 字节让
+   `length` 与实际请求对不上：声明 10 字 → `BadLength(16)`；声明 9 字 → 请求本身
+   合法，但 title 的 4 字节留在流里被当成下一条请求的 opcode，后续 `read` 错位
+   （实测永久阻塞）。
+3. **`SelectInput` 用了 opcode 43**：43 是 `GetInputFocus`，核心协议根本没有
+   SelectInput 这个名字；Xlib 的 `XSelectInput` 实际发
+   `ChangeWindowAttributes(opcode 2)` + `value-mask=CWEventMask(0x800)` →
+   旧实现回 `BadLength(16)`。
+4. **GetImage Reply 的字节数读错字段**：Reply 头 32 字节定长
+   （`[1][depth][seq][length][visual][20 pad]`），**没有** size 字段；旧实现读
+   `p+20` 恒 0，读回必然报协议错。
+5. **PutImage 的 8→4 字节重打包缺失**：`std/gfx` 画布是 8 字节/像素，X11 ZPixmap
+   24bpp 要 4 字节/像素连续流；直接 `mem_copy` 实测把 4×4 方块从 (4,4) 搬到
+   (8,8) 且只剩偶数列。
+
+修后实测（Xvfb 320x200x24）：`gfx_hello` rc=0，`client=64x48`，`present=0`，
+`cpu_cs == dc_cs == 3375135557`，`pix=16711935`；负向 `DISPLAY=:199` 立即
+`rc=1` + `gfx: x11 connect failed`。原始输出见 `gfx/REPORT.md`，修复提交
+`5e310b0`。
+
+> 结论：把"库层观察"直接登记成"编译器缺陷"会误导排期 —— 本次的教训是
+> **先抓产物实际发出的字节**，再怀疑编译器。
 
 ### 4.1 C99 交叉验证后端（`--target c`）
 
@@ -5331,4 +5357,3 @@ v5.44 在 qlmc 侧实现 `_own_*` pass（约 599 行，与 stage-0 同在 lower 
 | v5.41 | `import std.gen` 编译器崩溃 | `versions/v5.41/CHANGELOG.md`；t105 / t204 |
 | v5.43 | stage-0 `__str_cmp` | §7.72（本节） |
 | v5.44 | `own_*` 3 条 + `check_bad` exit 0 | §7.76（本节） |
-
