@@ -1231,7 +1231,12 @@ const ARCH_SHIFT = 8
 /// 为什么不新开 static_word 槽：128 个槽已经一个不剩，扩 `STATIC_SLOTS`
 /// 会改每个产物的 .bss 大小 —— 那会动 x86 产物逐字节红线。这里只是把
 /// 已有字的**未用位**用起来：bit 0..7 容器、bit 8..15 架构、bit 16 并行。
-const SW_SERIAL_BIT = 65536
+///
+/// **命名刻意不用 `SW_` 前缀**：`tools/dev/check_static_words.py` 的契约是
+/// "`const SW_* = N` 就是槽号"，位掩码不是槽号，用 `SW_` 会被判"越界
+/// 65536 超出 0..127"。与 `ARCH_SHIFT` / `ARCH_X64` 同属"`SW_TARGET` 的
+/// 内部字段参数"，沿用它们的前缀风格。
+const SERIAL_BIT = 65536
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -8807,7 +8812,7 @@ fn _cur_arch() -> int {
 fn _set_target(t: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & SW_SERIAL_BIT) | t |
+                (raw & SERIAL_BIT) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -8815,7 +8820,7 @@ fn _set_target(t: int) {
 fn _set_arch(a: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (0xFF | SW_SERIAL_BIT)) | (a << ARCH_SHIFT))
+                (raw & (0xFF | SERIAL_BIT)) | (a << ARCH_SHIFT))
 }
 
 /// v5.55（S1-B / 候选 0）：**单核编译开关**（`--serial`）。
@@ -8829,15 +8834,15 @@ fn _set_arch(a: int) {
 /// bit 16 落在"容器 bit 0..7 / 架构 bit 8..15"之后，`_cur_target()` 取低
 /// 8 位、`_cur_arch()` 取 bit 8..15 并**掩掉高位**，三条轴互不干扰。
 fn _serial_mode() -> bool {
-    return (mem_load64(static_word(SW_TARGET), 0) & SW_SERIAL_BIT) != 0
+    return (mem_load64(static_word(SW_TARGET), 0) & SERIAL_BIT) != 0
 }
 
 fn _set_serial(v: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     if v == 1 {
-        mem_store64(static_word(SW_TARGET), 0, raw | SW_SERIAL_BIT)
+        mem_store64(static_word(SW_TARGET), 0, raw | SERIAL_BIT)
     } else {
-        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - SW_SERIAL_BIT))
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - SERIAL_BIT))
     }
 }
 

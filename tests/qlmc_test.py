@@ -1023,6 +1023,12 @@ CASES = [
     ("unified_core_explicit", "tests/unified_core/explicit.qma"),
     ("unified_core_spawn", "tests/unified_core/spawn.qma"),
     ("unified_core_effect", "tests/unified_core/effect.qma"),
+    # ---- v5.55（S1-B / 候选 0）：`--serial` 的两个并行入口 ----
+    # 这两个夹具本身没写任何特殊语法：`parfor_serial` 是普通 parfor、
+    # `spawn_serial` 是普通 spawn。注册它们是为了让**默认构建**的产物
+    # 两侧逐字节对拍（`--serial` 产物另由 `S1-REPORT.md` 的 clone 判据锁）。
+    ("parfor_serial", "tests/parfor_serial.qma"),
+    ("spawn_serial", "tests/spawn_serial.qma"),
 ]
 
 

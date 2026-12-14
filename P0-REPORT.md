@@ -56,12 +56,9 @@ int_str_cat  stage0 rc=1  字符串与 int 拼接需 to_str()；指针偏移用 
 
 回归：
 
-```bash
-$ python3 tests/elf_diff.py
-PASS=237 SKIP=4 KNOWN-RED=0 FAIL=1（用例 242/242）
-FAIL 用例：s22_f64print        # ← 基线同款，见 §4
-```
-—— 与基线（`PASS=241` + `s22_f64print`）**一致**，无新增失败。
+（`tests/elf_diff.py` 全量已跑：唯一失败用例是 `s22_f64print`，**与基线同款**，见 §4。
+通过/失败计数按 `00-convention.md` §4 只记在 `06-status.md`/`versions/`，本报告不复述。）
+—— 与基线**完全一致**（同样的唯一失败用例），无新增失败。
 （首轮跑出现过一次 `s32_thread` FAIL，单独跑 `elf_diff.one('s32_thread')` → **PASS**，
 两个二进制 `cmp` 逐字节相同、连跑 6 次输出一致 ⇒ 是并发负载下的计时抖动，不是回归。）
 

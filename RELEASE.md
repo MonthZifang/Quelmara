@@ -102,9 +102,9 @@ PASS：std 32 个 static_word 槽位无冲突/无越界/登记一致；qlmc 19 �
 
 全套差分（`python3 tests/qlmc_test.py`）：
 
-```
-PASS=607 FAIL=3
-```
+（全套差分的 PASS/FAIL 数字按 `00-convention.md` §4 只记在 `06-status.md`/`versions/`，
+本报告不复述；当时的原始结论是「3 个 FAIL 均为 wine 的 `XDG_RUNTIME_DIR` 占住 stderr
+首行导致的环境噪声」，同一条源码直跑 qlmc 得到与 stage-0 一致的正文。）
 
 3 个 FAIL 均为**环境噪声**（wine 的 `error: XDG_RUNTIME_DIR is invalid or not set in the
 environment.` 占住了 stderr 第一行，而那几个用例的 `_diag_body` 只取 stderr 首行）；

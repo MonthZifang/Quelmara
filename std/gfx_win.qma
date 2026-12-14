@@ -120,13 +120,13 @@ fn _WriteFile(h: int, buf: int, n: int, got: int, ov: int) -> int
 const GW_DC = 57
 const GW_HWND = 58
 const GW_ERR = 59
-const GW_SCRW = 60
-const GW_SCRH = 61
-const GW_DIBBUF = 62
-const GW_VIEWX = 63
-const GW_VIEWY = 64
-const GW_MEMDC = 65
-const GW_MEMBMP = 66
+const GW_SCRW = 62   // 避开 60/61（目标程序 ABI：heap_set_limit_mb / heap_reserved_mb）
+const GW_SCRH = 63
+const GW_DIBBUF = 64   // v5.55：原 62 让位给 GW_SCRW/SCRH 的避让重排
+const GW_VIEWX = 65
+const GW_VIEWY = 66
+const GW_MEMDC = 67
+const GW_MEMBMP = 68
 
 /// 最近一次失败码（0 = 没失败）。
 pub fn gfx_win_error() -> int {

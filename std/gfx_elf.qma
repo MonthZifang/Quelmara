@@ -44,7 +44,7 @@ const X11_SW_GC = 49
 const X11_SW_ROOT = 50
 const X11_SW_DEPTH = 51
 const X11_SW_VISUAL = 52
-const X11_SW_WM_DELETE = 53
+const X11_SW_WM_DELETE = 53   // v5.55：已声明但**当前未使用**（WM_DELETE 协商留待后续），故不进 REGISTRY
 const X11_SW_REQ = 54
 
 // ---- 协议参数 ----

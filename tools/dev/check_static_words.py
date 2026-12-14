@@ -185,6 +185,36 @@ REGISTRY = {
     37: (["std/log"], "输出锁句柄（0 = 还没建）"),
     38: (["std/log"], "时间戳缓存块（惰性分配）"),
     39: (["std/log"], "时间戳缓存键（毫秒×2048+时区+1024）"),
+    # ---- v5.55 AGFX：`std/gfx` 三端图形（平台无关核心 + 两个注入式后端）----
+    # 核心只存注入进 6 个回调指针与后端 id；后端各自独占一段，互不重叠。
+    # ⚠️ 60/61 是**目标程序 ABI**（heap_set_limit_mb / heap_reserved_mb），
+    # gfx_win 第一版占了这两格 —— 会改掉用户程序的堆上限。已重排到 62/63。
+    40: (["std/gfx"], "后端回调 op_open"),
+    41: (["std/gfx"], "后端回调 op_clear"),
+    42: (["std/gfx"], "后端回调 op_present"),
+    43: (["std/gfx"], "后端回调 op_pump"),
+    44: (["std/gfx"], "后端回调 op_readback"),
+    45: (["std/gfx"], "后端回调 op_close"),
+    46: (["std/gfx"], "后端 id（0 = 未注入）"),
+    47: (["std/gfx_elf"], "X11 socket fd"),
+    48: (["std/gfx_elf"], "X11 window id"),
+    49: (["std/gfx_elf"], "X11 GC id"),
+    50: (["std/gfx_elf"], "X11 root window"),
+    51: (["std/gfx_elf"], "X11 screen depth"),
+    52: (["std/gfx_elf"], "X11 screen visual"),
+    54: (["std/gfx_elf"], "X11 请求缓冲块指针"),
+    55: (["std/gfx_elf"], "X11 读缓冲块指针"),
+    56: (["std/gfx_elf"], "X11 最近错误码"),
+    57: (["std/gfx_win"], "HWND 对应的屏幕 DC"),
+    58: (["std/gfx_win"], "窗口句柄（0 = 未建）"),
+    59: (["std/gfx_win"], "最近失败码"),
+    62: (["std/gfx_win"], "屏幕宽"),
+    63: (["std/gfx_win"], "屏幕高"),
+    64: (["std/gfx_win"], "DIB 缓冲块指针"),
+    65: (["std/gfx_win"], "视口 x 偏移"),
+    66: (["std/gfx_win"], "视口 y 偏移"),
+    67: (["std/gfx_win"], "内存 DC（回读用）"),
+    68: (["std/gfx_win"], "内存位图"),
 }
 
 
