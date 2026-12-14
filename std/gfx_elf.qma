@@ -410,6 +410,13 @@ fn _bk_present(win: int) -> int {
     let depth = mem_load64(static_word(X11_SW_DEPTH), 0)
     let p = _iobuf()
     let npix = w * h
+    // 单请求上限：本服务端 max-request-length=65535 字（未启用 BIG-REQUESTS），
+    // PutImage 头 6 字 + 每像素 1 字。超了直接报错，**不**写穿 I/O 缓冲。
+    // 本版上限 = 65529 像素（例如 255×256 可以，256×256 不行）。
+    if npix + 6 > 65535 {
+        _x11_set_err(X11_ERR_TOO_BIG)
+        return X11_ERR_TOO_BIG
+    }
     let raw = _pack_bgrx(gfx_pixels(win), npix)
     let rawsz = npix * 4 + 64
     let n = x11_enc_put_image_depth(p, wid, gc, w, h, raw, depth)

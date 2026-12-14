@@ -1,10 +1,9 @@
 # AGFX 实测报告 —— 三端图形接口（win / elf / arm64，v5.56）
 
 > **本文件全部是真实命令与真实输出**，由 `python3 tests/gfx_test.py`
-> 一次运行生成（2026-12-14T15:10Z 左右，分支 `gfx2`；宿主机先起
-> `Xvfb :99 -screen 0 320x200x24` 供 wine 用，elf 判据用脚本自己起的
-> Xvfb `:90`）。凡未达成的判据**原样写 FAIL / SKIP 与原始输出**，
-> 没有"应该能跑"的措辞。
+> 一次运行生成（2026-12-14T15:12Z 左右，分支 `gfx2`；**没有设置 `DISPLAY`**
+> 的 shell 里直接跑，elf 判据用脚本自己起的 Xvfb `:90`）。凡未达成的判据
+> **原样写 FAIL / SKIP 与原始输出**，没有"应该能跑"的措辞。
 >
 > **v5.56 结论：elf 端修通了。** v5.55 的 `BadMatch` / `-3` 是 **X11 协议层
 > 五个错**，不是 qlmc 的字节写路径。根因与逐字节证据见 §3。
@@ -27,33 +26,33 @@
 
 ## 2. 判据脚本的原始输出（`python3 tests/gfx_test.py`）
 
+> 在**没有设置 `DISPLAY`** 的 shell 里直接运行；elf 判据用脚本自己起的
+> Xvfb `:90`，win 判据在本机不需要外部显示也能跑。退出码 `0`。
+
 ```text
 == 三端图形接口判据（AGFX）==
 cwd=/root/Quelmara/wt-gfx2
-    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_core.qma_elf
-    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_qbf5utoq/c_gfx_core.qma_elf  (15772 字节, 子集 S12)  编译 18273 us（进程内）  后端 9028 us  -j1
-    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_core.qma_win
-    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_qbf5utoq/c_gfx_core.qma_win  (15872 字节, 子集 S12)  编译 24271 us（进程内）  后端 14543 us  -j1
-    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_stub.qma_elf
-    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_qbf5utoq/c_gfx_stub.qma_elf  (18536 字节, 子集 S12)  编译 21507 us（进程内）  后端 14994 us  -j1
-    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_stub.qma_win
-    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_qbf5utoq/c_gfx_stub.qma_win  (18432 字节, 子集 S12)  编译 21478 us（进程内）  后端 14702 us  -j1
-    $ wine build/qlmc.exe build tests/gfx/gfx_x11_enc.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_x11_enc.qma_elf
-    [qlmc] tests/gfx/gfx_x11_enc.qma -> /tmp/agfx_qbf5utoq/c_gfx_x11_enc.qma_elf  (18308 字节, 子集 S12)  编译 17418 us（进程内）  后端 9403 us  -j1
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_qbf5utoq/c_gfx_hello.qma_elf
-    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_qbf5utoq/c_gfx_hello.qma_elf  (41089 字节, 子集 S12)  编译 58790 us（进程内）  后端 32520 us  -j2
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello_win.qma --target win -o /tmp/agfx_qbf5utoq/c_gfx_hello_win.qma_win
-    [qlmc] tests/gfx/gfx_hello_win.qma -> /tmp/agfx_qbf5utoq/c_gfx_hello_win.qma_win  (24576 字节, 子集 S12)  编译 35243 us（进程内）  后端 20371 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target elf -o /tmp/agfx_r8z7htyh/c_gfx_core.qma_elf
+    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_r8z7htyh/c_gfx_core.qma_elf  (15772 字节, 子集 S12)  编译 15188 us（进程内）  后端 9007 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_core.qma --target win -o /tmp/agfx_r8z7htyh/c_gfx_core.qma_win
+    [qlmc] tests/gfx/gfx_core.qma -> /tmp/agfx_r8z7htyh/c_gfx_core.qma_win  (15872 字节, 子集 S12)  编译 15746 us（进程内）  后端 9305 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target elf -o /tmp/agfx_r8z7htyh/c_gfx_stub.qma_elf
+    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_r8z7htyh/c_gfx_stub.qma_elf  (18536 字节, 子集 S12)  编译 22389 us（进程内）  后端 15610 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_stub.qma --target win -o /tmp/agfx_r8z7htyh/c_gfx_stub.qma_win
+    [qlmc] tests/gfx/gfx_stub.qma -> /tmp/agfx_r8z7htyh/c_gfx_stub.qma_win  (18432 字节, 子集 S12)  编译 20956 us（进程内）  后端 14422 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_x11_enc.qma --target elf -o /tmp/agfx_r8z7htyh/c_gfx_x11_enc.qma_elf
+    [qlmc] tests/gfx/gfx_x11_enc.qma -> /tmp/agfx_r8z7htyh/c_gfx_x11_enc.qma_elf  (18308 字节, 子集 S12)  编译 17327 us（进程内）  后端 9289 us  -j1
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_r8z7htyh/c_gfx_hello.qma_elf
+    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_r8z7htyh/c_gfx_hello.qma_elf  (41137 字节, 子集 S12)  编译 60931 us（进程内）  后端 34824 us  -j2
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello_win.qma --target win -o /tmp/agfx_r8z7htyh/c_gfx_hello_win.qma_win
+    [qlmc] tests/gfx/gfx_hello_win.qma -> /tmp/agfx_r8z7htyh/c_gfx_hello_win.qma_win  (24576 字节, 子集 S12)  编译 34256 us（进程内）  后端 19644 us  -j1
 [PASS] [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target arm64 -o /tmp/agfx_qbf5utoq/arm64_hello
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target arm64 -o /tmp/agfx_r8z7htyh/arm64_hello
     qlmc: --target arm64 尚未实现 opcode 53（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
           逐块推进：S 档块 3、A 档块 4、f64 块 7。
            详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
-    qlmc: --target arm64 尚未实现 opcode 29（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
-          逐块推进：S 档块 3、A 档块 4、f64 块 7。
-           详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
 [SKIP] [1b] arm64 可编 —— arm64 不在本任务范围；qlmc 明确报未实现 opcode 53
-    $ WINEDEBUG=-all wine /tmp/agfx_qbf5utoq/hello_win.exe
+    $ WINEDEBUG=-all wine /tmp/agfx_r8z7htyh/hello_win.exe
     client=64x48
     cpu_cs=3375135557
     present=0
@@ -63,11 +62,11 @@ cwd=/root/Quelmara/wt-gfx2
     screen_pix=-1
     close=0
 [PASS] [2] win 可跑 —— rc=0 client=64x48
-    $ (无 DISPLAY) wine /tmp/agfx_qbf5utoq/hello_win.exe   -> rc=0
-[SKIP] [2b] win 无显示设备 → 明确失败 —— rc=0：本机 wine 仍连上了别的会话的 X server，无法在不动 mount namespace 的前提下复现无显示
-    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_qbf5utoq/hello_elf
-    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_qbf5utoq/hello_elf  (41089 字节, 子集 S12)  编译 58860 us（进程内）  后端 32311 us  -j2
-    $ DISPLAY=:90 /tmp/agfx_qbf5utoq/hello_elf
+    $ (无 DISPLAY) wine /tmp/agfx_r8z7htyh/hello_win.exe   -> rc=0
+[SKIP] [2b] win 无显示设备 → 明确失败 —— rc=0：DISPLAY 为空时 wine 仍报 GetDC(NULL) 成功，本机复现不出'无显示'（原因未进一步定位；不动 mount namespace 无法把显示真正藏掉）
+    $ wine build/qlmc.exe build tests/gfx/gfx_hello.qma --target elf -o /tmp/agfx_r8z7htyh/hello_elf
+    [qlmc] tests/gfx/gfx_hello.qma -> /tmp/agfx_r8z7htyh/hello_elf  (41137 字节, 子集 S12)  编译 59832 us（进程内）  后端 33616 us  -j2
+    $ DISPLAY=:90 /tmp/agfx_r8z7htyh/hello_elf
     rc=0
     client=64x48
     cpu_cs=3375135557
@@ -89,7 +88,7 @@ cwd=/root/Quelmara/wt-gfx2
     GetImage reply: depth=24 visual=0x21 bytes=12288 len_words=3072
     pix(4,4)=0x00ff00ff  cpu_cs=3375135557  dev_cs=3375135557  match=True
 [PASS] [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
-    $ DISPLAY=:199 /tmp/agfx_qbf5utoq/hello_elf   (期望：rc≠0 且 stderr 有 x11 诊断)
+    $ DISPLAY=:199 /tmp/agfx_r8z7htyh/hello_elf   (期望：rc≠0 且 stderr 有 x11 诊断)
     rc=1 用时=0.00s
     stderr: gfx: x11 connect failed (code=-1 err=-1)
 [PASS] [3b] elf 无 socket → 明确失败 —— rc=1 用时 0.00s
@@ -98,7 +97,7 @@ cwd=/root/Quelmara/wt-gfx2
   PASS   [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
   SKIP   [1b] arm64 可编 —— arm64 不在本任务范围；qlmc 明确报未实现 opcode 53
   PASS   [2] win 可跑 —— rc=0 client=64x48
-  SKIP   [2b] win 无显示设备 → 明确失败 —— rc=0：本机 wine 仍连上了别的会话的 X server，无法在不动 mount namespace 的前提下复现无显示
+  SKIP   [2b] win 无显示设备 → 明确失败 —— rc=0：DISPLAY 为空时 wine 仍报 GetDC(NULL) 成功，本机复现不出'无显示'（原因未进一步定位；不动 mount namespace 无法把显示真正藏掉）
   PASS   [3] elf 可跑 —— rc=0 client=64x48（DISPLAY=:90）
   PASS   [4] 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
   PASS   [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
@@ -213,13 +212,12 @@ close=0
 
 ## 5. 附：arm64 的阻塞点（原文，不在本任务范围）
 
-一次运行里 qlmc 报了两个未实现 opcode（同一份夹具，A64 发射层逐块扫描）：
+原文（同一份夹具；不同夹具会先撞到不同 opcode，另见 `docs/07-gaps.md` §4.16）：
 
 ```text
 qlmc: --target arm64 尚未实现 opcode 53（已实现 H 档 LEA/PRINT/CONST/RET/LAB/NOP/EXIT + F 档 PARAM/ARG/CALL/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/CMPI/JCMPI/BINI/AND/OR/XOR/SHL/SAR/SHR/BNOT/ALIGN）
       逐块推进：S 档块 3、A 档块 4、f64 块 7。
        详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。
-qlmc: --target arm64 尚未实现 opcode 29（同上）
 ```
 
 X11 协议编解码必须逐字节读写内存，所以 arm64 这条端在 A64 发射层补齐
@@ -230,8 +228,8 @@ X11 协议编解码必须逐字节读写内存，所以 arm64 这条端在 A64 �
 
 ```bash
 # 1) 基线编译器（PE，wine 跑）：本工作树 build/qlmc.exe 为 gitignore 产物
-Xvfb :99 -screen 0 320x200x24 &
-DISPLAY=:99 python3 tests/gfx_test.py     # 期望 6 PASS / 0 FAIL / 2 SKIP
+python3 tests/gfx_test.py                 # 期望 6 PASS / 0 FAIL / 2 SKIP
+#    （elf 判据会自动起 Xvfb；要单独用 Xvfb :99 跑探针见下一节）
 
 # 2) 独立裁判（纯 Python X11 客户端；不需要 qlmc）
 python3 tests/gfx/x11_probe.py --display :99

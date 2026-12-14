@@ -129,6 +129,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 | GetImage Reply 数据量 | Reply 头 32 字节定长，数据 = `reply.length * 4` | 读 `p+20`（不存在的 size 字段）恒 0 |
 | PutImage 像素流 | `std/gfx` 8 字节/像素 → 逐像素取低 4 字节的连续 BGRX | 直接 `mem_copy` 4 字节/像素 → 像素错位 |
 | Setup 的 Screen 偏移 | `32 + pad4(vendor_len) + n_formats*8` | 硬编码 `28+24`，只在 Xvfb vendor=20 时巧合正确 |
+| 单请求长度 | ≤ 65535 字（未启用 BIG-REQUESTS）；PutImage ≤ 65529 像素 | 未检查，大图会写穿 256 KiB I/O 缓冲 |
 
 ## 5. 诚实边界（**没做到 / 没实测**）
 
@@ -143,7 +144,8 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    "像素进了设备（内存 DC）"是实测的，"用户肉眼能看见"**没有证据**。
 3. **win 端"无显示设备"的负向判据未复现**：`DISPLAY=""` 时 wine 仍报
    `rc=0`（`GetDC(NULL)` 成功）—— 本机无法在不动 mount namespace 的前提下
-   真正把显示藏掉。这条判据在报告里记 SKIP，不是 PASS。
+   真正把显示藏掉；具体走了哪条回退路径**没有定位**。这条判据在报告里
+   记 SKIP，不是 PASS。
 4. **elf 端标题未实现**：`gfx_elf_open` 的 `title` 参数本版**不生效**。
    X11 核心协议的 CreateWindow 没有名字字段；正确做法是建窗后发
    `ChangeProperty(WM_NAME)`，本版没接。窗口因此没有标题（Xvfb 下不影响像素）。
@@ -159,7 +161,11 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 8. **arm64 不在本任务范围**：qlmc 的 A64 发射层对
    `mem_load8/mem_store8/OP_CALLRT` 等仍点名拒绝（原文见 REPORT），
    `--target arm64` 记 SKIP 而不是 PASS。
-9. **没有做的功能**：光标/键盘事件、字体/文本、缩放、双缓冲、多窗口、
+9. **elf 端单次 present 有请求长度上限**：本服务端 `max-request-length`
+   = 65535 字，且本版**没启用 BIG-REQUESTS**；PutImage 头 6 字 + 每像素 1 字，
+   所以单次 present 最多 65529 像素（255×256 可以，256×256 会返回 `-4`）。
+   `_bk_present` 在越界时**显式报错**，不会写穿 I/O 缓冲。
+10. **没有做的功能**：光标/键盘事件、字体/文本、缩放、双缓冲、多窗口、
    X11 授权（`~/.Xauthority`；setup 用空认证，需要授权的 server 连不上）。
 
 ## 6. 判据怎么复跑

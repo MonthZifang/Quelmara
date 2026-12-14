@@ -169,8 +169,9 @@ def crit_win(tmp):
         record("[2b] win 无显示设备 → 明确失败", "PASS", f"rc={rc3}")
     else:
         record("[2b] win 无显示设备 → 明确失败", "SKIP",
-               f"rc={rc3}：本机 wine 仍连上了别的会话的 X server，"
-               "无法在不动 mount namespace 的前提下复现无显示")
+               f"rc={rc3}：DISPLAY 为空时 wine 仍报 GetDC(NULL) 成功，"
+               "本机复现不出'无显示'（原因未进一步定位；"
+               "不动 mount namespace 无法把显示真正藏掉）")
 
 
 # ---------------------------------------------------------------------------
