@@ -974,6 +974,15 @@ CASES = [
     ("t79_sse", "tests/t79_sse.qma"),
     ("win_assert", "tests/win_assert.qma"),
     ("win_utf8", "tests/win_utf8.qma"),
+    # ---- BACKLOG B097（原 ❌，v5.53 解锁）----
+    #
+    # v5.53 前 ELF 格必红：`qlmc: 内部错误：ELF 目标上出现了 IAT 调用
+    # （槽 48）` —— std/http 传递导入的 net/reactor 里不可达的 `@ffi`
+    # 函数体仍被发射。v5.53 的「ELF 上跳过不可达且直接调 @ffi 的函数体」
+    # 修好后，同一条夹具四格 PE OK / ELF OK / 横向 same。
+    # 本行原文判 ❌ 的理由（"qlmc ELF 缺该内建分支"）随之失效，按棘轮
+    # 改成登记差分 —— 判据见 `docs/BACKLOG.md` B097 的现状证据。
+    ("t176_slot0_share", "tests/t176_slot0_share.qma"),
 
     # ---- B055（v5.50）：pub 检查过严的第三个实例 ----
     #
