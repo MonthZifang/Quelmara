@@ -1,5 +1,10 @@
 # A64 发射层（块 3 内存/vec）—— 本轮交付报告
 
+> **当前状态**：arm64 仍是 **toy 子集**（fib / print / while / 比较可跑，
+> vec / 字符串 / memcpy 系仍**编译期拒绝**）；块 3 未通过的原因是
+> **P0 级非确定性**（同一份源码两次冷编、产物逐字节相同却一次稳定崩一次稳定过），
+> 已单独登记 → [`handoff/A64-NONDETERMINISM.md`](../handoff/A64-NONDETERMINISM.md)。
+
 - 分支 `a64e`，基线 `f6b14c3`（v5.54.0），工作目录 `/root/Quelmara/wt-a64e`
 - 判据口径：**qemu-aarch64 真实执行 + stdout 与 `--target elf`（x86-64）逐字节比较**；
   `tests/a64_emu.py` 一律不作为判据
@@ -285,3 +290,50 @@ quelmara: vec index out of bounds (fail-fast)
    `alloc`（`s6_vec`）。
 4. 然后才是块 4（CALLRT 字符串）/ 块 5（for + 下标）。
 5. 最后统一刷 `_a64_unsupported` 文案 + `--usage` + `docs/04-compiler.md`。
+
+---
+
+## 6. 本轮收尾追加（lead 指示的 2 件事）
+
+### 6.1 `_a64_unsupported` / `_a64_unsupported_rt` 文案刷新
+
+原来的诊断一直写着"H 档 + F 档"，块 3 发射函数落地后**严重过期**（清单比实际能跑的
+少一大截，而且不告诉用户"缺的是运行库例程"）。现在分三行列出真实放行清单：
+
+```
+qlmc: --target arm64 尚未实现运行库例程 RT_13（CALLRT 的 imm）
+      A64 侧**已生成的例程**只有：PINT(RT_0)/PSTR(RT_1)/MEMCPY(RT_2)。
+      其余（ALLOC/CAT/EQ/STRCMP/I64FMT/NCORES/EPRINT/DIE/…）属**块 3 运行库**，本轮未落地（见 A64-REPORT.md §3.1/§4 的 P0）。
+      f64/线程/网络分别是块 7/8/A64-3。
+```
+
+`_a64_unsupported(op)` 也一样：
+
+```
+qlmc: --target arm64 尚未实现 opcode 62
+      已放行（块 1–2，H/F 档）：CONST/MOV/ADD/SUB/MUL/NEG/NOT/NZ/CMP/JMP/JZ/JNZ/JCMP/JCMPI/CMPI/AND/OR/XOR/SHL/SAR/SHR/BNOT/BINI/PARAM/ARG/CALL/RET/PRINT(str,int)/EXIT/LEA/LAB/NOP/ALIGN
+      已放行（块 3）：ADDRF/ADDRV/ADDRX/ADDRXN/LOAD/STORE/LOAD8*/STORE8*/LOADD/STORED/LOADX/STOREX/LEN/BSSADDR/RTADDR/LEAFN/SPIN/DIV/MOD/COPY/MEMCPYN/MEMMOVEN/ZERO/JCMPSTR/JCMPVLEN/CALLRT（白名单内）
+      未放行：CALLRT 白名单外的运行库例程（RT_I64FMT/RT_NCORES/RT_ALLOC/RT_JOIN/… 需块 3 运行库落地）、f64（块 7）、线程（块 8）、SIMD（块 9）
+```
+
+### 6.2 `--usage` 里的 arm64 说明
+
+`qlmc` 无参时在用法行之后追加一段（以前 `--target arm64` 只字未提，用户按"三端之一"
+的预期去编 vec/字符串，只会拿到一条编译期拒绝）：
+
+```
+      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。
+        可跑：print(str/int)、整数/位运算、if/while/for 的控制流、比较、
+              结构体字段与定长数组的内存访问、fib/递归、多函数调用。
+        编译期拒绝（rc=2，点名 opcode/例程）：vec 扩容、字符串拼接/比较、
+              memcpy 系、f64、线程、SIMD —— 缺的是 A64 侧运行库例程。
+        判据：qemu-aarch64 实跑，stdout 与 --target elf 逐字节相同。
+```
+
+### 6.3 改文案后的回归（重冷编一次）
+
+- x86 产物 A/B：**相同 12 / 不同 0**（同一批命名夹具 × win/elf）
+- 不动点：新 qlmc 编自己两次 → **逐字节相同**，md5 `448727288920f0394729b9ca431ff942`
+- A64 执行差分（无变化）：`fib`→`75025`、`t15`→`1`、`t31`→`1 2 3`、
+  `t30`→`1 0 1 1 0 1 0`，全部与 x86-64 逐字节相同
+- `hello` / `s6_vec` 仍按 §3.1/§3.2 编译期拒绝（触发上面那段新文案）
