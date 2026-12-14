@@ -320,7 +320,8 @@ strcmp ：qemu SIGSEGV（bl 直接进了 x86 指令流）
    内建（stderr 逐字节 + rc 相同）；vec 越界触发 `_vec_check` 的那条
    `bl __eprint_str` 未单独压测。
 7. **不动点只在 ELF（本机）编译器上验**；PE 编译器未重编（本块未改 x86
-   路径，靠 §2.5 的 28 组 + 点名 cmp 兜底）。
+   路径，靠 §2.5 的 28 组 + 点名 cmp 兜底）。**未跑全量
+   `tests/qlmc_test.py`**（与 P0 同口径：只跑点名门禁）。
 8. `tests/a64_emu.py` 没有实现 `mmap`(222)，所以块 3 的执行层判据只用
    qemu；既有块 1/2 门禁里的模拟器层仍然全绿（§2.3）。
 
