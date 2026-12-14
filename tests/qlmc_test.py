@@ -952,6 +952,8 @@ CASES = [
 
     ("t113_csv", "tests/t113_csv.qma"),
 
+    ("t114_path", "tests/t114_path.qma"),
+
 ]
 
 
