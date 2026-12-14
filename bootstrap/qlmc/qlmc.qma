@@ -5007,6 +5007,20 @@ fn _pure_index(p: P, idx: int, iv: int) -> bool {
 /// "小 span 不提升"有可测的负向判据。
 const AUTO_MIN_SPAN = 1048576
 
+/// parfor 的**每块最小迭代数**（grain，2^12 = 4096，与 stage-0 的默认
+/// grain 同值）。块数按 span 收敛：
+/// `nch = clamp(ceil(span/grain), 1, min(cores,64))`。span 不超过一个 grain
+/// 时只有一块、**一次 spawn 都不发**（父线程自己算完），所以小循环不再
+/// 白开 N−1 个空线程（docs/09-unified-core.md §1.1 #7）。
+///
+/// 为什么不是更大的 65536：grain 按**迭代次数**算，而循环体的单次代价
+/// 可以差两个数量级。实测 `examples/prime_parallel.qma`（span=1e5，
+/// 体里调 `is_prime`）：grain=65536 只切 2 块，比基线 24 块慢 4.2×；
+/// grain=4096 在 span≥~1e5 时块数与基线相同（24），中小 span 因为
+/// 少开线程反而更快。标定数据见 PARFOR-GRAIN-REPORT.md。
+/// 只改块数，不做动态领块/窃取。
+const PARFOR_GRAIN = 4096
+
 /// 匹配 `let mut acc = <整数字面量>` 紧跟
 /// `for i in <整数字面量>..<整数字面量> { acc = acc + <纯 i 表达式> }`。
 ///
@@ -12887,22 +12901,41 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             let av0 = _var_id(fc, nd.slot)
             let lo = _lower_expr(fc, nd.b)
             let hi = _lower_expr(fc, nd.c)
-            // **块数 = 运行期 `cores()`**（v4.99）。
+            // **块数按 span 收敛**（统一核心候选 B 的最小半步）。
             //
-            // 原来是编译期写死 4 —— 换到 8 核 / 16 核机器只用到 4 个核。
-            // 现在块数从 `cores()` 拿（ELF 下是 sched_getaffinity 的实际
-            // 置位数，会反映 cgroup / taskset 的限制）。
+            // v4.99 起块数 = 运行期 `cores()`，1:1 分块。问题在
+            // docs/09-unified-core.md §1.1 #7：`span < 核数` 时
+            // `per = span/nch` 取整成 0，除最后一块外全是空区间，却照样
+            // 白开 N−1 个线程（24 核机器上 `parfor i in 0..1000` 开 23 个）。
             //
-            // 做法：不再展开成 N 次 spawn，而是**运行期循环** spawn
-            // （`spawn` 在循环里是合法的，实测可用）。最后一块仍由父线程
-            // 自己算，省一次 spawn/join。
+            // 现在改成 `nch = clamp(ceil(span/grain), 1, min(cores,64))`：
+            //   · span <= grain → nch = 1 → **一次 spawn 都不发**，父线程
+            //     算完整个区间（与串行逐位相同）；
+            //   · span > grain → 每块至少 ~grain/2 次迭代，最多
+            //     min(cores,64) 块（与旧的 1:1 行为同上限）。
+            // **只改块数**：动态领块 / 窃取是候选 B 的后半步，本次不做。
             //
-            // 块数与核数的关系：`ncores` 块分给 `ncores` 个核，每核一块，
-            // 额外的 spawn 开销最小；再细的切块（如 2*ncores）能改善
-            // 慢核拖尾，但 spawn 成本（每次 mmap 1MB 栈 + clone）在
-            // 中小负载上不划算，所以按 1:1。
+            // 先算 span = hi - lo（旧代码把它放在块数之后；块数现在依赖它）。
+            let span = _vnew(fc)
+            fc.vty.set(span, TY_INT)
+            _ir_emit(fc, OP_SUB, span, hi, lo, 0)
+            // nch = (span + grain - 1) / grain（向上取整；span<=0 时结果非正，
+            // 会被下面既有的 max(1, …) 守卫兜成 1，与"空循环不并行"一致）。
             let nch = _vnew(fc)
             fc.vty.set(nch, TY_INT)
+            let gm1 = _vnew(fc)
+            fc.vty.set(gm1, TY_INT)
+            _ir_emit(fc, OP_CONST, gm1, 0, 0, PARFOR_GRAIN - 1)
+            let spg = _vnew(fc)
+            fc.vty.set(spg, TY_INT)
+            _ir_emit(fc, OP_ADD, spg, span, gm1, 0)
+            let grain = _vnew(fc)
+            fc.vty.set(grain, TY_INT)
+            _ir_emit(fc, OP_CONST, grain, 0, 0, PARFOR_GRAIN)
+            _ir_emit(fc, OP_DIV, nch, spg, grain, 0)
+            // nch = min(nch, cores())：块数不再恒等于核数，但仍不许超过它。
+            let ncl = _vnew(fc)
+            fc.vty.set(ncl, TY_INT)
             // v4.255 修：**必须按 target 分叉**（与 `cores()` 内建同口径）。
             //
             // `_gen_ncores_elf` 只在 ELF 分支里生成（见 `_gen_runtime` 的
@@ -12924,8 +12957,14 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             // v4.264：PE 侧补上 `_gen_ncores_pe` 之后**两边统一** `RT_NCORES`，
             // 分叉删掉 —— 否则 PE 的 parfor 固定 4 块、`print(cores())` 却
             // 报运行期真值，同一份程序里两个"核数"互相矛盾。
-            _ir_emit(fc, OP_CALLRT, nch, 0, 0, RT_NCORES)
-            // nch = max(1, min(nch, 64)) —— 防止异常环境给出过大值
+            _ir_emit(fc, OP_CALLRT, ncl, 0, 0, RT_NCORES)
+            let lmin = _newlab(fc.labs)
+            let lminok = _newlab(fc.labs)
+            _ir_emit(fc, OP_JCMP, 0x8E, nch, ncl, lminok)   // nch <= cores 就跳过
+            _ir_emit(fc, OP_LAB, 0, 0, 0, lmin)
+            _ir_emit(fc, OP_MOV, nch, ncl, 0, 0)
+            _ir_emit(fc, OP_LAB, 0, 0, 0, lminok)
+            // nch = max(1, min(nch, 64)) —— 防止异常环境给出过大/过小值
             let one_c = _vnew(fc)
             fc.vty.set(one_c, TY_INT)
             _ir_emit(fc, OP_CONST, one_c, 0, 0, 1)
@@ -12942,10 +12981,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             _ir_emit(fc, OP_JCMP, 0x8E, nch, c64, lok2)     // nch <= 64 就跳过
             _ir_emit(fc, OP_MOV, nch, c64, 0, 0)
             _ir_emit(fc, OP_LAB, 0, 0, 0, lok2)
-            // span = hi - lo; per = span / nch
-            let span = _vnew(fc)
-            fc.vty.set(span, TY_INT)
-            _ir_emit(fc, OP_SUB, span, hi, lo, 0)
+            // per = span / nch
             let per = _vnew(fc)
             fc.vty.set(per, TY_INT)
             _ir_emit(fc, OP_DIV, per, span, nch, 0)
