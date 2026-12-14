@@ -139,6 +139,9 @@ def invalid_cases():
          ("Quelmara.toml:2", "threads", "0..4096")),
         ("threads 浮点", "[core]\nthreads = 1.0\n",
          ("Quelmara.toml:2", "threads", "0..4096")),
+        # 2^64+1：若整数解析回绕会变成 1（= 单核），必须按越界报错而不是接受。
+        ("threads 超长数字", "[core]\nthreads = 18446744073709551617\n",
+         ("Quelmara.toml:2", "threads", "0..4096")),
         ("threads 空值", "[core]\nthreads =\n",
          ("Quelmara.toml:2", "threads", "0..4096")),
         ("multicore 重复", "[core]\nmulticore = false\nmulticore = true\n",
