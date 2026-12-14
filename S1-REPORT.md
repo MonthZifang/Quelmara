@@ -61,7 +61,15 @@ $ WINEDEBUG=-all wine build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win 
 [qlmc] ... -> build/qlmc_s1v.exe  (1417216 字节, 子集 S12)  编译 4013892 us  后端 3113015 us  -j4
 $ md5sum build/qlmc_s1v.exe → 0179d1f808c9e8b9018021a09dd44631
 ```
-**不动点：未跑**（需要再用新产物编自己一次，约 4 分钟；建议合并第 2 步后一并跑，见 §4）。
+**不动点：通过**（Lead 独立复跑）：
+
+```bash
+$ cp build/qlmc_s1v.exe /tmp/fp/q1.exe
+$ wine /tmp/fp/q1.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/fp/q2.exe
+[qlmc] ... -> /tmp/fp/q2.exe  (1417216 字节)  编译 3356331 us  后端 2230854 us  -j4
+$ cmp /tmp/fp/q1.exe /tmp/fp/q2.exe && echo FIXPOINT OK
+FIXPOINT OK (byte-identical)
+```
 
 ## 4. 第 2 步（默认自动提升）：**未交付**
 
@@ -77,7 +85,7 @@ $ md5sum build/qlmc_s1v.exe → 0179d1f808c9e8b9018021a09dd44631
 ## 5. 未做的事
 
 1. 第 2 步自动提升（见 §4）。
-2. 冷编不动点（§3）。
+2. ~~冷编不动点~~ —— 已通过（§3）。
 3. `--target arm64` 下的"不提升"判据 —— A64 发射器仍是 toy 子集，`--serial` 与自动提升都触及不到；
    等 `wt-a64e`/`wt-a64b` 的块 3 落地后再测。
 4. 全量 `tests/qlmc_test.py` / `tests/elf_diff.py` 未在本改动上重跑（S2 那边的 `wt-uc` 跑过 607 PASS，
