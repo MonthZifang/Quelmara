@@ -22455,6 +22455,10 @@ fn _emit_ir_a64_callrt(fc: FnCtx, ins: Ir) {
     if rt == RT_STR2INT {
         ok = 1
     }
+    // 块 8-a：原子加 / 原子 CAS（`ldaxr` + `stlxr` 重试循环）。
+    if rt == RT_AADD || rt == RT_ACAS {
+        ok = 1
+    }
     // 块 3 **不生成** 的例程（线程/原子/f64/网络…）一律编译期点名 ——
     // 免得产物里出现"bl 到 -1"这种运行期才暴露的东西。
     if ok == 0 {
@@ -22763,10 +22767,11 @@ fn _a64_unsupported_rt(rt: int) {
     // 块 3 起：**这张清单必须与 `_a64_rt_supported` 逐项一致**。
     eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
            + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
-           + "I64FMT(13)/STR2INT(14)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
+           + "I64FMT(13)/STR2INT(14)/AADD(27)/ACAS(28)/NCORES(33)/MEMMOVE(35)/"
+           + "STRCMP(36)/FREE(37)"
            + "（除 PINT/PSTR 外均按需发射）。")
     eprint("      其余（f64 系(15-23)/线程(9,10)/"
-           + "memchr(24)/原子(27,28)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
+           + "memchr(24)/memxchg(26)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
     _die(2)
 }
 
@@ -35330,6 +35335,93 @@ fn _a64_gen_str_to_int_a64(ctx: Ctx) {
     _a64_put(code, _a64_ret(A64_LR))                    // 不可达，保持与 x86 同形
 }
 
+// ---------------------------------------------------------------------------
+// A64 块 8-a：原子加 / 原子 CAS（RT_AADD = 27 / RT_ACAS = 28）
+//
+// AArch64 **没有 x86 的 `lock` 前缀**：读改写必须靠独占监视器（LL/SC）——
+// `ldaxr` 读并建立监视器、`stlxr` 只在监视器仍有效时写入，状态寄存器非 0
+// 表示"这次没写成"，**必须回到循环头重读重算**（不能在旧值上补加）。
+// 语义与 x86 的 `lock xadd` / `lock cmpxchg` 逐条对齐
+// （`tests/t97_a64atomic.qma`、`docs/02-language.md` 的「原子」表）：
+//
+//   * `atomic_add(addr, v)` -> **旧值**；`[addr] += v`（64 位回绕）
+//   * `atomic_cas(addr, expect, new)` -> **旧值**；相等才写 new，
+//     不相等一个字节都不写。x86 的 `cmpxchg` 把"被观察到的旧值"留在 rax，
+//     所以**无论成败返回值都是旧值，不是 1/0 成功位** —— A64 同口径。
+//
+// 实参约定（与其它 A64 RT 一致）：`atomic_add` 用 x0 = addr、x1 = delta；
+// `atomic_cas` 用 x0 = addr、x1 = new、x2 = expect（lowering 的 OP_ARG 顺序
+// 是 地址/新值/期望值，与 x86 的 rcx/rdx/r8 一一对应）。返回值一律 x0。
+//
+// 寄存器纪律：只用 **x0-x4**（AAPCS64 全是 caller-saved）。**不碰** x9-x12
+// 临时池、x19-x23 变量池、x28 帧基址、x29、x30 —— 所以没有序言、不
+// `sub sp`，直接 `ret`。
+//
+// 内存序：`ldaxr`（acquire）+ `stlxr`（release）是 ARMv8 上 seq_cst
+// 读改写（C++ `__atomic_fetch_add(..., seq_cst)`）的标准 lowering，
+// 因此**不再额外插 DMB**：x86 `lock` 的"全屏障 + 原子"由这对指令承担。
+// CAS 失败路径必须 `clrex` 放弃监视器，否则后续普通访存可能落在一个
+// 仍然开着的独占窗口里。
+// ---------------------------------------------------------------------------
+
+/// `atomic_add`：`x0 = addr、x1 = delta` -> `x0 = 旧值`。
+///
+/// ```
+/// .try:
+///     ldaxr x2, [x0]        ; x2 = 旧值（独占读，建立监视器）
+///     add   x3, x2, x1      ; x3 = 旧值 + delta（64 位回绕，与 xadd 同）
+///     stlxr w4, x3, [x0]    ; 尝试写回；w4 = 0 成功 / 1 失败
+///     cbnz  w4, .try        ; 失败：回循环头重读（不是拿旧 x2 再试一次）
+///     mov   x0, x2          ; 返回旧值
+///     ret
+/// ```
+fn _a64_gen_aadd_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_AADD, len(code))
+    let ltop = len(code)
+    _a64_put(code, _a64_ldaxr(2, 0))                    // x2 = [x0]（独占读）
+    _a64_put(code, _a64_add_reg(3, 2, 1, 0))            // x3 = x2 + delta
+    _a64_put(code, _a64_stlxr(4, 3, 0))                 // [x0] = x3；w4 = 状态
+    let pst = len(code)
+    _a64_put(code, _a64_cbnz(4))                        // 失败 -> .try
+    _a64_cbnz_to(code, pst, ltop)
+    _a64_put(code, _a64_mov(0, 2))                      // 返回旧值
+    _a64_put(code, _a64_ret(A64_LR))
+}
+
+/// `atomic_cas`：`x0 = addr、x1 = new、x2 = expect` -> `x0 = 旧值`。
+///
+/// ```
+/// .try:
+///     ldaxr x3, [x0]        ; x3 = 旧值（独占读，建立监视器）
+///     cmp   x3, x2          ; 旧值 == expect ?
+///     b.ne  .out            ; 不等：**不写**，返回旧值
+///     stlxr w4, x1, [x0]    ; 相等：尝试写 new
+///     cbnz  w4, .try        ; 失败：回循环头重读重比
+/// .out:
+///     clrex                 ; 释放监视器（成功路径上 STLXR 已清，幂等）
+///     mov   x0, x3          ; 无论成败都返回旧值
+///     ret
+/// ```
+fn _a64_gen_acas_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_ACAS, len(code))
+    let ltop = len(code)
+    _a64_put(code, _a64_ldaxr(3, 0))                    // x3 = [x0]（独占读）
+    _a64_put(code, _a64_cmp(3, 2, 0))                   // cmp 旧值, expect
+    let pne = len(code)
+    _a64_put(code, _a64_bcond_ph(1))                    // b.ne .out（NE = 1）
+    _a64_put(code, _a64_stlxr(4, 1, 0))                 // [x0] = new；w4 = 状态
+    let pst = len(code)
+    _a64_put(code, _a64_cbnz(4))                        // 失败 -> .try
+    _a64_cbnz_to(code, pst, ltop)
+    let lout = len(code)
+    _a64_bcond_to(code, pne, lout, 1)
+    _a64_put(code, _a64_clrex())                        // 两条出口都放弃监视器
+    _a64_put(code, _a64_mov(0, 3))                      // 返回旧值
+    _a64_put(code, _a64_ret(A64_LR))
+}
+
 /// `__ncores() -> x0` —— 可用 CPU 数 **恒为 1**。
 ///
 /// x86 走 `sched_getaffinity` + 逐位计数（`_gen_ncores_elf`）。A64 上块 3
@@ -35525,6 +35617,10 @@ fn _a64_rt_supported(rt: int) -> int {
     if rt == RT_STR2INT {
         return 1
     }
+    // 块 8-a：原子加 / 原子 CAS（`ldaxr`/`stlxr` 重试循环）。
+    if rt == RT_AADD || rt == RT_ACAS {
+        return 1
+    }
     return 0
 }
 
@@ -35604,6 +35700,8 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     let need_i64fmt = _a64_rt_used(arb, nfunc, RT_I64FMT)
     let need_free = _a64_rt_used(arb, nfunc, RT_FREE)
     let need_str2int = _a64_rt_used(arb, nfunc, RT_STR2INT)
+    let need_aadd = _a64_rt_used(arb, nfunc, RT_AADD)
+    let need_acas = _a64_rt_used(arb, nfunc, RT_ACAS)
     if need_cat == 1 {
         need_memcpy = 1
     }
@@ -35673,6 +35771,15 @@ fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
     if need_str2int == 1 {
         _a64_rt_pad(code)
         _a64_gen_str_to_int_a64(ctx)
+    }
+    // ---- 块 8-a 追加：原子加 / 原子 CAS ----
+    if need_aadd == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_aadd_a64(ctx)
+    }
+    if need_acas == 1 {
+        _a64_rt_pad(code)
+        _a64_gen_acas_a64(ctx)
     }
 }
 
