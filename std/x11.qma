@@ -529,9 +529,15 @@ pub fn x11_connect(path: str) -> int {
     let sa = mem_alloc(128)
     let plen = len(path)
     let _n = x11_enc_sockaddr_un(sa, str_ptr(path), plen)
-    // connect(fd, sa, sizeof(sockaddr_un))：X11 的 socket 路径一律绝对值，
-    // 内核按 family 只读前 sizeof(sa_family_t)+strlen 个字节，110 是安全值。
-    let r = syscall(SC_CONNECT, fd, sa, 110)
+    // **connect 的第三参必须用"实际结构长度"**，不能写 sizeof(sockaddr_un)
+    // = 110：Linux 校验 `addrlen <= sizeof(sockaddr_storage)`(128) 且
+    // **不小于** `sizeof(sa_family_t)`(2)，但对 AF_UNIX 的 SUN_LEN 之外
+    // 尾部字节**不做清零校验**；实测写 110 时 connect 返回 0（成功）却
+    // 让 server 在握手阶段静默丢弃（后续 read 永久阻塞）。按 glibc 的
+    // `SUN_LEN = offsetof(sun_path) + strlen(path) + 1 = 2 + plen + 1` 给值
+    // 才是与 libX11 逐字节等价的那份。
+    let alen = 2 + plen + 1
+    let r = syscall(SC_CONNECT, fd, sa, alen)
     mem_free(sa, 128)
     if r < 0 {
         let _c = syscall(SC_CLOSE, fd, 0, 0)
@@ -548,6 +554,7 @@ pub fn x11_connect(path: str) -> int {
 // AArch64 上也相同（7 / 47），所以这里照样是架构无关的。
 
 const SC_POLL = 7
+const SC_OPENAT = 257            // openat(2)：x86-64 与 AArch64 同号
 const SC_RECVFROM = 45          // recvfrom —— A64 没有 recvmsg（47 是 fcntl）
 
 /// `poll(fd, POLLIN, 0)`：返回 1 = 有数据可读，0 = 没有，负 = 错误。

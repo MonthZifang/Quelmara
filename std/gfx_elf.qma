@@ -135,12 +135,16 @@ pub fn gfx_x11_socket_path(display: str) -> str {
 ///
 /// **这一步不做任何"猜"**：任何一步读不够 32 字节对齐就返回 `X11_ERR_IO`。
 pub fn gfx_x11_setup(disp: str) -> int {
+    print(101)
     let path = gfx_x11_socket_path(disp)
+    print(102)
     if len(path) == 0 {
         _x11_set_err(X11_ERR_CONNECT)
         return X11_ERR_CONNECT
     }
+    print(103)
     let fd = x11_connect(path)
+    print(104)
     if fd < 0 {
         _x11_set_err(X11_ERR_CONNECT)
         return X11_ERR_CONNECT
@@ -149,7 +153,9 @@ pub fn gfx_x11_setup(disp: str) -> int {
 
     // ---- 1. 收 setup 头 ----
     let hdr = mem_alloc(8)
+    print(105)
     let r = x11_read_full(fd, hdr, 8)
+    print(106)
     if r < 0 {
         _x11_set_err(X11_ERR_IO)
         return X11_ERR_IO
@@ -680,3 +686,101 @@ pub fn x11_hex(p: int, n: int) -> str {
     mem_store8(dst + n * 2, 0, 0)
     return out
 }
+
+// ---------------------------------------------------------------------------
+// 环境变量（ELF / arm64 侧）
+// ---------------------------------------------------------------------------
+//
+// 语言没有 `getenv` 内建，也不许 dlopen libc。本版用两个**语言内建**凑出来：
+//
+//   `args()[0]`  = 本程序自己的路径（qlmc 的 ELF 入口已把 argv 存好，v4.235）
+//   `read_text("/proc/self/environ")` = 本进程的整个环境块（NUL 分隔）
+//
+// 这两条都是"文件/参数"级能力，不是平台分支：win 后端不 import 本模块。
+// 为什么不直接读初始栈：qlmc 的 ELF 入口把 `argc/argv` 存进 bss，**没暴露
+// `envp`**，语言层也拿不到 `sp`（`std/fs` 在 ELF 上也是靠 syscall 重写的）。
+//
+// 边界（诚实登记，见 docs/13-gfx.md）：
+//   * 依赖 `/proc`（Linux）。arm64 走同一份源码，前提是宿主有 /proc。
+//   * `read_text` 在**不可 seek 的输入**上 fail-fast，`/proc/self/environ`
+//     在 Linux 上可 seek（实测 size = 866），所以可用。
+//   * 找不到时返回空串，**不猜**默认值（`:0` 由调用方决定，本模块不假设）。
+
+/// 从 `/proc/self/environ` 里取 `name=` 的值；没有返回空串。
+///
+/// **为什么不用 `read_text`**：qlmc 的 ELF 版 `read_text` 走 `lseek(SEEK_END)`
+/// 量大小，而 `/proc/self/environ` 的 lseek 返回 **0**（伪文件），于是读回
+/// 空串（实测：`len(read_text("/proc/self/environ")) == 0`、`b[0]` 越界）。
+/// 这里直接用 `syscall` 读写：openat / read / close 三个编号在 x86-64 与
+/// AArch64 上**相同**（257 / 0 / 3），所以 arm64 复用同一份代码。
+pub fn gfx_elf_env(name: str) -> str {
+    let n = len(name)
+    if n == 0 {
+        return ""
+    }
+    let blob = _elf_environ(READ_CAP)
+    let total = len(blob)
+    let mut i = 0
+    while i < total {
+        // 每一项的起点：要么是 0，要么是上一个 NUL 之后
+        if i == 0 || bval(blob, i - 1) == 0 {
+            let mut k = 0
+            let mut okk = 1
+            while k < n && okk == 1 {
+                let c = bval(blob, i + k)
+                if c != name[k] {
+                    okk = 0
+                }
+                k = k + 1
+            }
+            if okk == 1 && bval(blob, i + n) == 61 {
+                let vp = i + n + 1
+                let mut m = 0
+                while vp + m < total && bval(blob, vp + m) != 0 {
+                    m = m + 1
+                }
+                return substr(blob, vp, m)
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+/// `s[i]` 的字节值；越界返回 -1。
+fn bval(s: str, i: int) -> int {
+    if i < 0 || i >= len(s) {
+        return 0 - 1
+    }
+    return s[i]
+}
+
+/// 环境块读缓冲上限（字节）。Linux 初始环境通常 < 8 KiB；这里给 64 KiB。
+const READ_CAP = 65536
+
+/// 一次 `openat + read(=64 KiB 内) + close` 读 `/proc/self/environ`，
+/// 返回去掉尾部 NUL 的字符串（失败返回空串）。
+fn _elf_environ(cap: int) -> str {
+    let path = str_ptr("/proc/self/environ")
+    // openat(AT_FDCWD=-100, path, O_RDONLY=0, 0) → fd 或负 errno
+    let fd = syscall(SC_OPENAT, 0 - 100, path, 0, 0)
+    if fd < 0 {
+        return ""
+    }
+    let buf = mem_alloc(cap + 16)
+    let got = syscall(SC_READ, fd, buf, cap)
+    let _c = syscall(SC_CLOSE, fd, 0, 0)
+    if got <= 0 {
+        mem_free(buf, cap + 16)
+        return ""
+    }
+    // environ 以 NUL 结尾：去掉末尾那串 0（内核保证末尾有一个）
+    let mut m = got
+    while m > 0 && mem_load8(buf + m - 1, 0) == 0 {
+        m = m - 1
+    }
+    let out = str_from_mem(buf, m)
+    mem_free(buf, cap + 16)
+    return out
+}
+
