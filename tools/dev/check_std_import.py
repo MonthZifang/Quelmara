@@ -4,7 +4,7 @@
 
 ## 为什么需要它
 
-标准库有 70 个模块，但"文件在那儿"不等于"能用"：
+标准库有 78 个模块，但"文件在那儿"不等于"能用"：
 
 * 模块里用了**关键字**当标识符（`let rc = ...`，`rc` 是 `rc[T]` 的关键字）
   —— 整个模块连**解析**都过不去；
@@ -59,6 +59,9 @@ def check(verbose=False):
     import qlm_pe
 
     probe = os.path.join(ROOT, "build", "_std_import_probe.qma")
+    # 干净 checkout 没有 build/（.gitignore 忽略），写 probe 前必须先建目录：
+    # 否则门禁自己先崩 FileNotFoundError，而不是报"哪些模块不可用"（v5.57）。
+    os.makedirs(os.path.dirname(probe), exist_ok=True)
     fails, ok_n = [], 0
 
     for mod, rel, path in std_modules():

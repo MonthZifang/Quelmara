@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""std ELF lib 覆盖门禁：62 个标准库模块的 `--target elf -lib` 回归保护。
+"""std ELF lib 覆盖门禁：65 个标准库模块的 `--target elf -lib` 回归保护。
 
 ## 为什么需要这个（v5.24 实测，本轮落地）
 
@@ -10,14 +10,19 @@ http / httpc_net / kv / logfile / net/reactor / park / rand_cs / sse /
 tls_net / ws），另外 3 个是 f64 / math（ELF 无运行时 strtod）与 net/udp6
 （无 ELF 后端）。**ELF-strtod 分支起 f64 / math 已能编**（手写 `__fparse`，
 `docs/07-gaps.md` §4.6b）→ 必过档升到 62、已知不支持降到 12。
+**v5.57（std-red）起 65 / 13**：4 个 gfx 模块此前既不在必过也不在已知
+不支持（未分类 = 红），实测 `std/gfx`、`std/gfx_elf`、`std/x11` 都能编
+（11918 / 42638 / 18986 B），只有 `std/gfx_win` 是 rc=2（ELF 目标 IAT
+槽 48，win32/GDI 后端只在 PE 可用）→ 前三个进取必过、`std/gfx_win`
+进已知不支持，见 `STD-RED-REPORT.md`。
 
 **逐条在 BACKLOG 里标 ✅ 是不够的**：那只证明"文档提交那一刻是绿的"，
 60 个模块此后没有任何回归保护，SHA 也只能指向文档提交的绿格。本门禁把
-62 个模块变成**一条可执行、可棘轮的判据**：
+65 个模块变成**一条可执行、可棘轮的判据**：
 
-* 必过档（62）：`rc=0` **且** 有产物（非空 + ELF 魔数）。任何回归直接红，
+* 必过档（65）：`rc=0` **且** 有产物（非空 + ELF 魔数）。任何回归直接红，
   `--max-gap` **不放行**必过回归 —— 棘轮下限不许用"已知缺口"预算掩盖。
-* 已知不支持档（12）：必须仍在本文件显式声明，并写清原因；名单过期
+* 已知不支持档（13）：必须仍在本文件显式声明，并写清原因；名单过期
   （实际编过了）也是红 —— 否则该模块的回归会藏在"已声明失败"里。
 * 其他（未分类）：红。新加 std 模块必须显式归入两档之一。
 
@@ -26,14 +31,14 @@ tls_net / ws），另外 3 个是 f64 / math（ELF 无运行时 strtod）与 net
 ```bash
 python3 tools/dev/check_std_elf_lib.py --self-test      # 伪造回归，验证判定逻辑
 python3 tools/dev/check_std_elf_lib.py                  # 默认：必过回归/分档完整性
-python3 tools/dev/check_std_elf_lib.py --strict --max-gap 12   # CI：只拦新增缺口
+python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13   # CI：只拦新增缺口
 python3 tools/dev/check_std_elf_lib.py --report         # 只报不红（人工/日志）
 python3 tools/dev/check_std_elf_lib.py -v               # 逐模块列 rc/产物
 ```
 
-* 默认口径：必过回归 + 分档完整性判红；已声明的 12 个已知不支持不红。
-* `--strict`：已知不支持也算缺口；`--max-gap 12` 放行现有 12 个（棘轮），
-  新增到 13 个就红。**必过回归不受 `--max-gap` 保护，永远红。**
+* 默认口径：必过回归 + 分档完整性判红；已声明的 13 个已知不支持不红。
+* `--strict`：已知不支持也算缺口；`--max-gap 13` 放行现有 13 个（棘轮），
+  新增到 14 个就红。**必过回归不受 `--max-gap` 保护，永远红。**
 * `--report`：退出码 0，只报；工具自身无法开工（缺 qlmc/wine/std）仍是 2。
 
 ## 编译器（不冷编）
@@ -58,18 +63,20 @@ DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 ELF_MAGIC = b"\x7fELF"
 COMPILE_TIMEOUT = 60.0
 
-# 棘轮下限：v5.24 实测 60 个可编；ELF-strtod 分支起 62（+ std/f64、std/math）。
+# 棘轮下限：v5.24 实测 60 个可编；ELF-strtod 分支起 62（+ std/f64、std/math）；
+# v5.57（std-red）起 65（+ std/gfx、std/gfx_elf、std/x11 —— 三个 gfx 模块
+# 原本"未分档"而是实际能编，实测 rc=0 + ELF 魔数，见 STD-RED-REPORT.md）。
 # **只许升不许降**；降了就是分档完整性错误。
-REQUIRED_FLOOR = 62
+REQUIRED_FLOOR = 65
 
 # --------------------------------------------------------------------------
-# 分档名单（v5.24 逐条实测：60 可编 / 14 失败）
+# 分档名单（v5.57 逐条实测：78 个模块 = 65 可编 / 13 失败）
 #
 # 改这张表 = 改棘轮基线：CI 的 `--max-gap` 必须同步改，并在提交信息里写
 # 为什么。已知不支持档升级成必过时，两边一起移（否则 stale-known 会红）。
 # --------------------------------------------------------------------------
 
-# 必过（60）：rc=0 + 产物非空 + ELF 魔数。任何一项不满足 = 回归。
+# 必过（65）：rc=0 + 产物非空 + ELF 魔数。任何一项不满足 = 回归。
 REQUIRED = (
     "std/aes.qma",
     "std/b64.qma",
@@ -83,6 +90,8 @@ REQUIRED = (
     "std/ds.qma",
     "std/f64.qma",
     "std/gen.qma",
+    "std/gfx.qma",
+    "std/gfx_elf.qma",
     "std/gzip.qma",
     "std/hash.qma",
     "std/hex.qma",
@@ -130,6 +139,7 @@ REQUIRED = (
     "std/url.qma",
     "std/utf8.qma",
     "std/uuid.qma",
+    "std/x11.qma",
     "std/x25519.qma",
     "std/x509.qma",
     "std/x509roots.qma",
@@ -137,13 +147,18 @@ REQUIRED = (
 
 GROUP_PRE_A = "PRE-A"
 GROUP_UDP6 = "UDP6"
+GROUP_WIN32 = "WIN32"
 
-# 已知不支持（12）：必须仍在显式名单里 + 写原因；实际编过 = 名单过期（红）。
+# 已知不支持（13）：必须仍在显式名单里 + 写原因；实际编过 = 名单过期（红）。
 # PRE-A 的 11 个是 `@ffi` 闭包：ELF 后端在编译期就报 IAT 槽 38/48，
 # UNIX 上必须先解 PRE-A（见 docs/BACKLOG.md §2）。
 KNOWN_UNSUPPORTED = OrderedDict([
     ("std/fs.qma", (GROUP_PRE_A,
                     "依赖 @ffi 闭包（ELF IAT 槽 38）；UNIX 需先解 PRE-A")),
+    ("std/gfx_win.qma", (GROUP_WIN32,
+                         "win32/GDI 图形后端（@ffi user32+gdi32），ELF 目标"
+                         " IAT 槽 48；只有 --target pe 可用（elf/arm64 走"
+                         " std/gfx_elf）")),
     ("std/http.qma", (GROUP_PRE_A,
                       "依赖 @ffi 闭包（ELF IAT 槽 48）；UNIX 需先解 PRE-A")),
     ("std/httpc_net.qma", (GROUP_PRE_A,
@@ -171,6 +186,7 @@ KNOWN_UNSUPPORTED = OrderedDict([
 GROUP_LABEL = {
     GROUP_PRE_A: "PRE-A：@ffi 闭包（11 个；UNIX 需先解 PRE-A）",
     GROUP_UDP6: "udp6（1 个；无 ELF 后端）",
+    GROUP_WIN32: "win32（1 个；只有 PE 后端）",
 }
 
 TIER_LABEL = {
@@ -559,16 +575,18 @@ def self_test():
             bad += 1
             print("  [FAIL] %s：%r" % (tag, detail))
 
-    # 1. 真实名单自洽：62 / 12 / 11-0-1。f64 组已随 ELF-strtod 清零删除。
+    # 1. 真实名单自洽：65 / 13 / 11-1-1。f64 组已随 ELF-strtod 清零删除。
     plain = [r for r in REQUIRED]
-    expect("真实名单：必过 62 个", len(plain) == 62, len(plain))
-    expect("真实名单：已知不支持 12 个", len(KNOWN_UNSUPPORTED) == 12,
+    expect("真实名单：必过 65 个", len(plain) == 65, len(plain))
+    expect("真实名单：已知不支持 13 个", len(KNOWN_UNSUPPORTED) == 13,
            len(KNOWN_UNSUPPORTED))
     groups = [g for g, _r in KNOWN_UNSUPPORTED.values()]
     expect("真实名单：PRE-A 11 个", groups.count(GROUP_PRE_A) == 11,
            groups.count(GROUP_PRE_A))
     expect("真实名单：udp6 1 个", groups.count(GROUP_UDP6) == 1,
            groups.count(GROUP_UDP6))
+    expect("真实名单：win32 1 个", groups.count(GROUP_WIN32) == 1,
+           groups.count(GROUP_WIN32))
     expect("真实名单：自洽（无重叠/无空原因）",
            validate_tables(REQUIRED, KNOWN_UNSUPPORTED) == [],
            validate_tables(REQUIRED, KNOWN_UNSUPPORTED))
@@ -680,7 +698,7 @@ def self_test():
 # --------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="std ELF lib 覆盖门禁（74 个模块：60 必过 / 14 已知不支持）")
+        description="std ELF lib 覆盖门禁（78 个模块：65 必过 / 13 已知不支持）")
     ap.add_argument("--strict", action="store_true",
                     help="已声明的已知不支持也算缺口；配合 --max-gap 作棘轮")
     ap.add_argument("--report", action="store_true",

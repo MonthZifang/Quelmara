@@ -78,7 +78,20 @@ const X11_ATOM_ATOM = 4
 const X11_WM_PROTOCOLS = "WM_PROTOCOLS"
 const X11_WM_DELETE_WINDOW = "WM_DELETE_WINDOW"
 
-const X11_PROPERTY_CHANGE_MASK = 0x400000     // PropertyChangeMask（InternAtom 建窗口时订阅）
+// 事件掩码（X11 1.0 §9，X.h）：建窗后 SelectInput 要订阅的三位。
+// 名字沿用 Xlib 的 ExposureMask / StructureNotifyMask / PropertyChangeMask。
+//
+// **不要给这三个加 `pub`，也不要在别的模块里抄成模块级 const 初值**：
+//   * stage-0 的 `pub` 只支持 fn/struct/enum/interface，`pub const` 连
+//     解析都过不去（check_std_import.py 的 "pub 只支持 …" 就是这条）；
+//   * stage-0 的 const 初值按声明序求值、只认**本文件已声明**的 const；
+//     跨模块 const 只在**函数体内**可用（load_program 的两遍解析把全集
+//     灌进第二遍的 const 表，见 docs/07-gaps.md §7.39 / §3.102）。
+//     写成 `const EVC_EXPOSURE = X11_EXPOSURE_MASK` 会报"未声明的
+//     X11_EXPOSURE_MASK"。
+// 所以对外口径 = 本文件的私有 const + 使用方在函数体内引用
+// （`std/gfx_elf.qma` 的 `gfx_elf_bk_open` 就是这么用的）。
+const X11_PROPERTY_CHANGE_MASK = 0x400000     // PropertyChangeMask
 const X11_STRUCTURE_NOTIFY_MASK = 0x20000     // StructureNotifyMask
 const X11_EXPOSURE_MASK = 0x8000              // ExposureMask
 
@@ -296,7 +309,12 @@ pub fn x11_len_put_image(w: int, h: int) -> int {
 // 65535 - 6 = **65529** 像素（24bpp 下每像素 1 字）。
 // 窗口大于这个数时一次 PutImage 放不下（320x240 = 76800 → 必须分块）。
 // 分块方案见 `x11_put_image_rows` 与 `std/gfx_elf.qma` 的 `_bk_present`。
-pub const X11_PUT_IMAGE_MAX_PIX = 65529
+//
+// 私有 const（**不要加 `pub`**）：stage-0 的 `pub` 只支持
+// fn/struct/enum/interface，`pub const` 是语法错误；而 qlmc 的跨模块 const
+// 在解析期内联、不看 `pub`，所以去掉 `pub` 不改变 qlmc 侧的可达性
+// （`tests/gfx/gfx_x11_enc.qma` 仍在函数体内直接引用这个名字）。
+const X11_PUT_IMAGE_MAX_PIX = 65529
 
 /// 宽度 `w` 时单次 PutImage **每块最多几行**（≤ 65529 / w）。
 ///
