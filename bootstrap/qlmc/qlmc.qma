@@ -21565,7 +21565,16 @@ fn _a64_apply_fix(code: vec[int], at: int, kind: int, pc: int, target: int) {
 /// 为什么是两条指令：x86 的地址常量是"1 条 `lea rip+disp32`"，A64 的
 /// PC 相对地址只能 `ADRP`（页）+ `ADD`（页内偏移）。ET_DYN 下天然正确
 /// （load_bias 同时作用于两条），**不需要**启动期 bias 修正。
+///
+/// **第 4 个参数是裸 `FK_*`（0..5）**：`_a64_fixkind(2, tk)` 在函数内部
+/// **只包一次**。调用方再包一层就是二次编码 —— `6 + 16 + 26 = 48`，
+/// form 变成 5、`tk=(kind-6)%8` 解成 FK_STR，拿 bss 偏移去查字符串表，
+/// 直接 `vec index out of bounds`（A64 P0 的根因）。入口断言把这种调用
+/// 变成编译期点名，不再靠"产物布局碰巧对"。
 fn _a64_adrp_add_ph(fc: FnCtx, rd: int, id: int, tk: int) {
+    if tk >= FK_A64_BASE {
+        _a64_fail("ADRP+ADD: tk 必须是裸 FK_*（0..5）；调用方不要再套 _a64_fixkind")
+    }
     let code = fc.code
     let at = len(code)
     _a64_put(code, 0x90000000 | rd)
@@ -21575,6 +21584,9 @@ fn _a64_adrp_add_ph(fc: FnCtx, rd: int, id: int, tk: int) {
 
 /// 同上，但用于顺序段（入口 / 运行库 `ctx`）。
 fn _a64_adrp_add_seq(ctx: Ctx, rd: int, id: int, tk: int) {
+    if tk >= FK_A64_BASE {
+        _a64_fail("ADRP+ADD: tk 必须是裸 FK_*（0..5）；调用方不要再套 _a64_fixkind")
+    }
     let at = len(ctx.code)
     _a64_put(ctx.code, 0x90000000 | rd)
     _a64_put(ctx.code, 0x91000000 | (rd << 5) | rd)
@@ -21765,14 +21777,14 @@ fn _a64_str_off(code: vec[int], rs: int, rn: int, off: int) {
 /// `OP_COPY` / `OP_ZERO` 的字节数是 `imm` 常量，而 `memcpy/zero` 要寄存器实参。
 ///
 /// **不能让 lowering 多发一条 `OP_CONST`**：`_lower_*` 是共享层，多一条 IR
-/// 就改 x86 产物（红线）。这里在发射期直接 `movz/movk` 造进 **x9**
-/// （临时池第 0 个；本 opcode 内不持有任何 vreg，`_a64_to_reg` 也不会
-/// 被要求把它当"位置"写），然后把 x9 摆进 x2。
+/// 就改 x86 产物（红线）。这里在发射期直接 `movz/movk` 造进 **x13**
+/// （发射器 scratch，不进 `vloc`；x9-x12 是临时池、可能正住着活值，
+/// 拿它们当中转会把还在用的 vreg 踩掉），然后把 x13 摆进 x2。
 fn _emit_ir_a64_memcopy_const(fc: FnCtx, dst_v: int, src_v: int, n: int, rt: int) {
-    _a64_to_reg(fc, 9, dst_v)
-    _a64_to_reg(fc, 10, src_v)
-    _a64_put(fc.code, _a64_mov(0, 9))
-    _a64_put(fc.code, _a64_mov(1, 10))
+    _a64_to_reg(fc, 13, dst_v)
+    _a64_to_reg(fc, 14, src_v)
+    _a64_put(fc.code, _a64_mov(0, 13))
+    _a64_put(fc.code, _a64_mov(1, 14))
     _a64_mov_imm(fc.code, 2, n)
     let at = len(fc.code)
     _a64_put(fc.code, 0x94000000)
@@ -21783,23 +21795,19 @@ fn _emit_ir_a64_memcopy_const(fc: FnCtx, dst_v: int, src_v: int, n: int, rt: int
 /// 全部搬进"不会被后续搬运踩掉"的寄存器，再 bl**。
 ///
 /// 三个坑：
-///  1. `_a64_to_reg` 的落点与源若重合（`a` 就在 x9、`b` 也不在 x9），
-///     直接逐个搬到 x0/x1/x2 会互相踩（x0 == a 时把 a 覆盖掉再读 → 死循环）。
-///     所以先搬进 **x9/x10/x11**（临时池；本 opcode 内不持有跨指令 vreg），
-///     再一次性摆进 x0/x1/x2。**注意 x9 必须搬第一个、且第一个源不能在 x9**
-///     —— 三个源互不相同的槽/寄存器由 `_alloc` 保证（a/b/dst 是不同 vreg）。
-///  2. **`x12` 不能用**：`_a64_reg_of` 把 x86 的临时 3 号（R11）映射到 x12，
-///     `a/b/dst` 里任何一个都可能正住在 x12 上。x9/x10/x11 同理，但它们
-///     只在"搬完之后"才被覆盖，而每个 `_a64_to_reg` 的目标是本 opcode 自己
-///     选的、不可能同时是两个源 —— 见块 3 的 `_a64_to_reg` 使用纪律。
+///  1. `a/b/dst` 可能正住在 x9-x12（临时池）上；**中转一律用 x13/x14/x15**
+///     （发射器 scratch，不进 `vloc`，恒空闲）。早期的版本用 x9/x10/x11 做
+///     中转，只要某个源正好住在 x9 就会被前一条中转踩掉 —— `v.get(i)` 的
+///     `LOADX` 实测撞过（读到 NULL 的 data 指针 → SIGSEGV）。
+///  2. 中转完再一次性摆进 x0/x1/x2（调用约定的实参寄存器）。
 ///  3. `bl` 不会改 x29/x28，用户函数尾部的 `RET` 不受影响。
 fn _emit_ir_a64_memcopy(fc: FnCtx, dst_v: int, src_v: int, n_v: int, rt: int) {
-    _a64_to_reg(fc, 9, dst_v)
-    _a64_to_reg(fc, 10, src_v)
-    _a64_to_reg(fc, 11, n_v)
-    _a64_put(fc.code, _a64_mov(0, 9))
-    _a64_put(fc.code, _a64_mov(1, 10))
-    _a64_put(fc.code, _a64_mov(2, 11))
+    _a64_to_reg(fc, 13, dst_v)
+    _a64_to_reg(fc, 14, src_v)
+    _a64_to_reg(fc, 15, n_v)
+    _a64_put(fc.code, _a64_mov(0, 13))
+    _a64_put(fc.code, _a64_mov(1, 14))
+    _a64_put(fc.code, _a64_mov(2, 15))
     let at = len(fc.code)
     _a64_put(fc.code, 0x94000000)
     _addfix(fc.fixes, at, rt, _a64_fixkind(0, FK_RT))
@@ -21812,8 +21820,8 @@ fn _emit_ir_a64_copy(fc: FnCtx, ins: Ir) {
 
 /// `ZERO x0, imm`：`zero(a, imm)`。
 fn _emit_ir_a64_zero(fc: FnCtx, ins: Ir) {
-    _a64_to_reg(fc, 9, ins.a)
-    _a64_put(fc.code, _a64_mov(0, 9))
+    _a64_to_reg(fc, 13, ins.a)
+    _a64_put(fc.code, _a64_mov(0, 13))
     _a64_mov_imm(fc.code, 1, ins.imm)
     let at = len(fc.code)
     _a64_put(fc.code, 0x94000000)
@@ -21932,19 +21940,19 @@ fn _emit_ir_a64_load8d(fc: FnCtx, ins: Ir) {
 /// `STORE8D [a + imm] = dst` 的低字节。
 fn _emit_ir_a64_store8d(fc: FnCtx, ins: Ir) {
     let code = fc.code
-    _a64_to_reg(fc, 9, ins.dst)                         // x9 = 值
+    _a64_to_reg(fc, 13, ins.dst)                        // x13 = 值（scratch）
     _a64_to_reg(fc, A64_SCR, ins.a)
     _a64_addr_reg(code, A64_SCR, ins.imm)               // x16 = a + imm
-    _a64_put(code, _a64_strb_reg(9, A64_SCR2, 31))
+    _a64_put(code, _a64_strb_reg(13, A64_SCR2, 31))
 }
 
 /// `LOAD8X dst = 零扩展 [a + b*8]`。
 fn _emit_ir_a64_load8x(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    _a64_to_reg(fc, 9, ins.b)                           // x9 = 索引
+    _a64_to_reg(fc, 13, ins.b)                          // x13 = 索引（scratch）
     _a64_to_reg(fc, A64_SCR, ins.a)
-    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 9, 3))
+    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 13, 3))
     _a64_put(code, _a64_ldrb_reg(A64_SCR2, A64_SCR2, 31))
     if dloc > 0 {
         _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
@@ -21956,23 +21964,24 @@ fn _emit_ir_a64_load8x(fc: FnCtx, ins: Ir) {
 /// `STORE8X [a + b*8] = dst` 的低字节。
 fn _emit_ir_a64_store8x(fc: FnCtx, ins: Ir) {
     let code = fc.code
-    _a64_to_reg(fc, 9, ins.b)                           // x9 = 索引
-    _a64_to_reg(fc, 10, ins.dst)                        // x10 = 值
+    _a64_to_reg(fc, 13, ins.b)                          // x13 = 索引（scratch）
+    _a64_to_reg(fc, 14, ins.dst)                        // x14 = 值
     _a64_to_reg(fc, A64_SCR, ins.a)
-    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 9, 3))
-    _a64_put(code, _a64_strb_reg(10, A64_SCR2, 31))
+    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 13, 3))
+    _a64_put(code, _a64_strb_reg(14, A64_SCR2, 31))
 }
 
-/// `LOADX dst = [a + b*8]`：一条 `ldr x16, [x17, x?, lsl #3]`。
+/// `LOADX dst = [a + b*8]`：一条 `ldr x16, [x17, x13, lsl #3]`。
 ///
-/// 索引 `b` 必须先落 x9 —— 基址用 x17、目标用 x16，`b` 若也落 x16/x17 就会
-/// 与它们撞车（`_a64_to_reg` 不看 dst 与已有活值的关系）。
+/// 索引落 **x13**（发射器 scratch，不进 `vloc`）—— 早期版本落 x9，而基址
+/// 可能正好住在 x9（临时池），`ldr x9, [x28,#slot]` 会先把它踩掉，随后
+/// 再去读基址就变成"索引 + 索引*8"（实测 `v.get(0)` 读到地址 0 → SIGSEGV）。
 fn _emit_ir_a64_loadx(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    _a64_to_reg(fc, 9, ins.b)                   // x9 = 索引
+    _a64_to_reg(fc, 13, ins.b)                  // x13 = 索引（scratch）
     _a64_to_reg(fc, A64_SCR, ins.a)             // x17 = 基址
-    _a64_put(code, _a64_ldr_reg(A64_SCR2, A64_SCR, 9))
+    _a64_put(code, _a64_ldr_reg(A64_SCR2, A64_SCR, 13))
     if dloc > 0 {
         _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
         return
@@ -21983,19 +21992,19 @@ fn _emit_ir_a64_loadx(fc: FnCtx, ins: Ir) {
 /// `STOREX [a + b*8] = dst`：值在 `dst` 槽（与 STORED 同口径）。
 fn _emit_ir_a64_storex(fc: FnCtx, ins: Ir) {
     let code = fc.code
-    _a64_to_reg(fc, 9, ins.b)                   // x9 = 索引
+    _a64_to_reg(fc, 13, ins.b)                  // x13 = 索引（scratch）
     _a64_to_reg(fc, A64_SCR2, ins.dst)          // x16 = 值
     _a64_to_reg(fc, A64_SCR, ins.a)             // x17 = 基址
-    _a64_put(code, _a64_str_reg(A64_SCR2, A64_SCR, 9))
+    _a64_put(code, _a64_str_reg(A64_SCR2, A64_SCR, 13))
 }
 
-/// `ADDRX dst = a + b*8`：`add x16, x17, x9, lsl #3`（比 x86 的 shl+add 少一条）。
+/// `ADDRX dst = a + b*8`：`add x16, x17, x13, lsl #3`（比 x86 的 shl+add 少一条）。
 fn _emit_ir_a64_addrx(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    _a64_to_reg(fc, 9, ins.b)
+    _a64_to_reg(fc, 13, ins.b)
     _a64_to_reg(fc, A64_SCR, ins.a)
-    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 9, 3))
+    _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 13, 3))
     if dloc > 0 {
         _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
         return
@@ -22005,20 +22014,20 @@ fn _emit_ir_a64_addrx(fc: FnCtx, ins: Ir) {
 
 /// `ADDRXN dst = a + b*imm`：`madd x16, x9, x17(imm), x10`。
 ///
-/// 没有 `_a64_madd` 编码器时用 `mov_imm(x9,imm)` + `mul` + `add` 三条；
+/// 没有 `_a64_madd` 编码器时用 `mov_imm(x15,imm)` + `mul` + `add` 三条；
 /// 这里**不新写编码器**（编码器族已经 101 个、经 180 例自检），三条足够，
-/// 且语义一目了然。x9 = imm、x10 = b、x17 = a。
+/// 且语义一目了然。x15 = imm、x14 = b、x17 = a（全部是发射器 scratch）。
 fn _emit_ir_a64_addrx_n(fc: FnCtx, ins: Ir) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
-    _a64_to_reg(fc, 10, ins.b)
+    _a64_to_reg(fc, 14, ins.b)
     _a64_to_reg(fc, A64_SCR, ins.a)
     if ins.imm == 8 {
-        _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 10, 3))   // lsl #3：一条
+        _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 14, 3))   // lsl #3：一条
     } else {
-        _a64_mov_imm(code, 9, ins.imm)
-        _a64_put(code, _a64_mul(9, 10, 9))
-        _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 9, 0))
+        _a64_mov_imm(code, 15, ins.imm)
+        _a64_put(code, _a64_mul(15, 14, 15))
+        _a64_put(code, _a64_add_reg(A64_SCR2, A64_SCR, 15, 0))
     }
     if dloc > 0 {
         _a64_put(code, _a64_mov(_a64_reg_of(dloc - 1), A64_SCR2))
@@ -33652,6 +33661,17 @@ fn _a64_bcond_to(code: vec[int], at: int, target: int, cond: int) {
     _a64_patch_word(code, at, _a64_b_cond(at, target, cond))
 }
 
+/// `CBNZ` 的占位 → 目标：**只换 imm19**（保留 `0xB5` 的 opcode 与 Rt）。
+///
+/// **不能**用 `_a64_bcond_to`：那个函数把整字换成 `b.cond`（`0x54...`），
+/// 条件就变成看 NZCV 标志、而不是寄存器本身。实测 `__alloc` 的自旋锁
+/// 因此死循环 —— `ldaxr x2, [x1]` 之后跟的是 `b.ne`，看的是调用方残留的标志。
+fn _a64_cbnz_to(code: vec[int], at: int, target: int) {
+    let w = _a64_get_word(code, at)
+    let imm = _a64_pc_rel(at, target, 19, "CBZ/CBNZ")
+    _a64_patch_word(code, at, (w & ~0x00FFFFE0) | ((imm & 0x7FFFF) << 5))
+}
+
 /// `b` 的同款收口。
 fn _a64_b_to(code: vec[int], at: int, target: int) {
     _a64_patch_word(code, at, _a64_b(at, target))
@@ -33960,7 +33980,7 @@ fn _a64_gen_alloc_a64(ctx: Ctx) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_ALLOC, len(code))
     let lspin = len(code)
-    _a64_adrp_add_seq(ctx, 1, 8, _a64_fixkind(2, FK_BSS))     // x1 = &bss.lock
+    _a64_adrp_add_seq(ctx, 1, 8, FK_BSS)     // x1 = &bss.lock
     _a64_put(code, _a64_ldaxr(2, 1))                    // ldaxr x2, [x1]
     let pc1 = len(code)
     _a64_put(code, _a64_cbnz(2))                        // cbnz x2, .spin
@@ -33968,10 +33988,10 @@ fn _a64_gen_alloc_a64(ctx: Ctx) {
     _a64_put(code, _a64_stlxr(3, 2, 1))                 // stlxr w3, x2, [x1]
     let pc2 = len(code)
     _a64_put(code, _a64_cbnz(3))                        // cbnz w3, .spin
-    _a64_bcond_to(code, pc1, lspin, 1)                  // cbnz → b.ne .spin
-    _a64_bcond_to(code, pc2, lspin, 1)
+    _a64_cbnz_to(code, pc1, lspin)                      // cbnz x2, .spin
+    _a64_cbnz_to(code, pc2, lspin)                      // cbnz w3, .spin
     // ---- 游标 == 0 → 首次分配 ----
-    _a64_adrp_add_seq(ctx, 17, 0, _a64_fixkind(2, FK_BSS))   // x17 = &bss.cursor
+    _a64_adrp_add_seq(ctx, 17, 0, FK_BSS)   // x17 = &bss.cursor
     _a64_put(code, _a64_ldr(2, 17, 0))                  // x2 = cursor
     _a64_put(code, _a64_cmp_imm(2, 0, 0))
     let pinit = len(code)
@@ -33982,13 +34002,13 @@ fn _a64_gen_alloc_a64(ctx: Ctx) {
     _a64_put(code, _a64_add_imm(3, 3, 31, 0))
     _a64_mov_imm(code, 4, -32)
     _a64_put(code, _a64_and_rr(3, 3, 4))                // x3 = new
-    _a64_adrp_add_seq(ctx, 16, 24, _a64_fixkind(2, FK_BSS))  // x16 = &bss.limit
+    _a64_adrp_add_seq(ctx, 16, 24, FK_BSS)  // x16 = &bss.limit
     _a64_put(code, _a64_ldr(4, 16, 0))                  // x4 = limit
     _a64_put(code, _a64_cmp(3, 4, 0))
     let pok = len(code)
     _a64_put(code, _a64_bcond_ph(9))                    // b.ls .ok（LS = 9）
     // ---- OOM：释锁 → exit_group(3) ----
-    _a64_adrp_add_seq(ctx, 1, 8, _a64_fixkind(2, FK_BSS))
+    _a64_adrp_add_seq(ctx, 1, 8, FK_BSS)
     _a64_put(code, _a64_movz(2, 0, 0))
     _a64_put(code, _a64_stlr(2, 1))                     // stlr x2, [x1]
     _a64_mov_imm(code, 0, 3)
@@ -33997,10 +34017,13 @@ fn _a64_gen_alloc_a64(ctx: Ctx) {
     let lok = len(code)
     _a64_bcond_to(code, pok, lok, 9)
     _a64_put(code, _a64_str(3, 17, 0))                  // [cursor] = new
-    _a64_adrp_add_seq(ctx, 1, 8, _a64_fixkind(2, FK_BSS))
+    // 旧游标在 x2；释锁要把它清零，所以先挪到 x5（caller-saved，例程可自由用）。
+    // 修前 `mov x0, x2` 在清零之后执行 ⇒ 永远返回 0（t_mem 实测往地址 0 写）。
+    _a64_put(code, _a64_mov(5, 2))
+    _a64_adrp_add_seq(ctx, 1, 8, FK_BSS)
     _a64_put(code, _a64_movz(2, 0, 0))
     _a64_put(code, _a64_stlr(2, 1))                     // 释锁
-    _a64_put(code, _a64_mov(0, 2))                      // x0 = 旧游标 = 块首
+    _a64_put(code, _a64_mov(0, 5))                      // x0 = 旧游标 = 块首
     let lret = len(code)
     _a64_put(code, 0x14000000)                          // b .ret
     // ---- 冷路径：mmap 拿堆 ----
@@ -34015,13 +34038,16 @@ fn _a64_gen_alloc_a64(ctx: Ctx) {
     _a64_put(code, _a64_movz(5, 0, 0))                  // offset = 0
     _a64_mov_imm(code, 8, 222)                          // x8 = mmap
     _a64_put(code, _a64_svc(0))
-    _a64_adrp_add_seq(ctx, 1, 16, _a64_fixkind(2, FK_BSS))    // x1 = &bss.base
+    _a64_adrp_add_seq(ctx, 1, 16, FK_BSS)    // x1 = &bss.base
     _a64_put(code, _a64_str(0, 1, 0))                   // [base] = 堆基址
-    _a64_adrp_add_seq(ctx, 2, 0, _a64_fixkind(2, FK_BSS))     // x2 = &bss.cursor
+    _a64_adrp_add_seq(ctx, 2, 0, FK_BSS)     // x2 = &bss.cursor
     _a64_put(code, _a64_str(0, 2, 0))                   // [cursor] = 堆基址
+    // `.have` 里 `x3 = x2 + n` 用的是**游标的值**；这一步之前 x2 是
+    // `&bss.cursor`（地址），漏了这句读取就会把"地址 + n"当成新游标。
+    _a64_put(code, _a64_ldr(2, 2, 0))                   // x2 = [cursor] = 堆基址
     _a64_mov_imm(code, 3, _heap_bytes())
     _a64_put(code, _a64_add_reg(3, 0, 3, 0))            // x3 = base + 堆字节数
-    _a64_adrp_add_seq(ctx, 4, 24, _a64_fixkind(2, FK_BSS))    // x4 = &bss.limit
+    _a64_adrp_add_seq(ctx, 4, 24, FK_BSS)    // x4 = &bss.limit
     _a64_put(code, _a64_str(3, 4, 0))                   // [limit] = base + size
     _a64_put(code, _a64_mov(0, 9))                      // x0 = n（还原请求字节数）
     let pj = len(code)
@@ -34062,12 +34088,12 @@ fn _a64_gen_pbool_a64(ctx: Ctx) {
     _a64_put(code, _a64_cmp_imm(0, 0, 0))               // cmp x0, #0
     let pfalse = len(code)
     _a64_put(code, _a64_bcond_ph(0))                    // b.eq .false（EQ = 0）
-    _a64_adrp_add_seq(ctx, 0, ctx.str_true, _a64_fixkind(2, FK_STR))
+    _a64_adrp_add_seq(ctx, 0, ctx.str_true, FK_STR)
     let jdone = len(code)
     _a64_put(code, 0x14000000)                          // b .call
     let lfalse = len(code)
     _a64_bcond_to(code, pfalse, lfalse, 0)
-    _a64_adrp_add_seq(ctx, 0, ctx.str_false, _a64_fixkind(2, FK_STR))
+    _a64_adrp_add_seq(ctx, 0, ctx.str_false, FK_STR)
     _a64_b_to(code, jdone, len(code))
     let call = len(code)
     _a64_put(code, 0x94000000)                          // bl RT_PSTR
@@ -34087,7 +34113,7 @@ fn _a64_gen_eprint_a64(ctx: Ctx) {
     _a64_mov_imm(code, 0, 2)                            // x0 = 2（stderr）
     _a64_mov_imm(code, 8, 64)                           // x8 = write
     _a64_put(code, _a64_svc(0))
-    _a64_adrp_add_seq(ctx, 1, -3, _a64_fixkind(2, FK_STR))               // 换行字节（串表 id -3）
+    _a64_adrp_add_seq(ctx, 1, -3, FK_STR)               // 换行字节（串表 id -3）
     _a64_mov_imm(code, 0, 2)
     _a64_mov_imm(code, 2, 1)
     _a64_mov_imm(code, 8, 64)
@@ -34106,7 +34132,7 @@ fn _a64_gen_die_a64(ctx: Ctx) {
     _a64_mov_imm(code, 0, 2)
     _a64_mov_imm(code, 8, 64)
     _a64_put(code, _a64_svc(0))
-    _a64_adrp_add_seq(ctx, 1, -3, _a64_fixkind(2, FK_STR))
+    _a64_adrp_add_seq(ctx, 1, -3, FK_STR)
     _a64_mov_imm(code, 0, 2)
     _a64_mov_imm(code, 2, 1)
     _a64_mov_imm(code, 8, 64)
@@ -34124,6 +34150,99 @@ fn _a64_gen_runtime(ctx: Ctx) {
     // 用户函数整体平移（与 v4.224 的 RT_NOWN 同一个坑），放尾部能把
     // 块 1 已经验证过的 hello 布局影响降到"pstr 不变"。
     _a64_gen_pint_a64(ctx)
+}
+
+// ---------------------------------------------------------------------------
+// A64 块 3：`RT_MEMCPY` / `RT_ALLOC` / `RT_NCORES` 的**按需发射**
+//
+// 为什么不在这里直接无条件挂进 `_a64_gen_runtime`（"挂 3 个例程"的直觉写法）：
+//
+//   1. **布局红线**：运行库在用户函数之前发射，多 3 个例程 = 所有用户函数
+//      整体平移，`t15`/`fib` 的 A64 产物就不再与基线逐字节相同。
+//      只有"程序真的用到该例程"时才发，纯 print 程序的产物才保持零变化。
+//   2. **rt_pos 覆盖**：`_gen_memcpy` / `_gen_alloc` 这两个 **x86 共享例程**在
+//      A64 目标上也会跑（它们的字节在 A64 产物里是死数据），并且会分别把
+//      `rt_pos[RT_MEMCPY]` / `rt_pos[RT_ALLOC]` 改写成 x86 位置。早发等于白做：
+//      实测 `bl __alloc` 会落进 x86 指令流，qemu 报 SIGILL。
+//   3. 所以放在**用户函数拼接之后**发射：此时 per-function fix 表已经齐了，
+//      可以精确按引用计数决定发不发；`rt_pos` 的最后写入者就是 A64 例程。
+//
+// `RT_NCORES` 没有 x86 覆盖问题（`_gen_ncores_elf` 只在 ELF/x86 分支），
+// 但同样按需发射，保持"没用 `cores()` 的程序产物零变化"。
+// ---------------------------------------------------------------------------
+
+/// 一个 Fix 是否引用了运行库例程 `rt`（x86 的 `kind == FK_RT` 与 A64 的
+/// `FK_A64_BASE + form*8 + FK_RT` 两种编码都要认）。
+fn _a64_fix_is_rt(id: int, kind: int, rt: int) -> int {
+    let mut tk = kind
+    if kind >= FK_A64_BASE {
+        tk = (kind - FK_A64_BASE) % 8
+    }
+    if tk == FK_RT && id == rt {
+        return 1
+    }
+    return 0
+}
+
+/// **用户函数**里有没有 FK_RT 引用 `rt`：扫每个函数在 arb 里的 fix 表
+/// （口径与 `resolve_fn` 完全一致）。
+///
+/// 只扫 arb，不扫 `ctx.fixes`：顺序段里的 x86 共享例程（`_gen_str_cat` 等）
+/// 无条件引用 `RT_ALLOC`/`RT_MEMCPY`，在 A64 产物里它们本来就是死数据，
+/// 拿它们当"程序用到了"会把三个例程给每个程序都塞上（t15 产物 +288 B，
+/// 直接破坏"纯 print 产物逐字节不变"）。
+fn _a64_rt_used(arb: int, nfunc: int, rt: int) -> int {
+    let mut fi = 0
+    while fi < nfunc {
+        let h = HDR_BASE + fi * FN_HDR
+        let rbase = mem_load64(arb, h + 6)
+        let foff = mem_load64(arb, h + 4)
+        let fcnt = mem_load64(arb, h + 5)
+        let mut k = 0
+        while k < fcnt {
+            let id = mem_load64(rbase, foff / 8 + k * 3 + 1)
+            let kind = mem_load64(rbase, foff / 8 + k * 3 + 2)
+            if _a64_fix_is_rt(id, kind, rt) == 1 {
+                return 1
+            }
+            k = k + 1
+        }
+        fi = fi + 1
+    }
+    return 0
+}
+
+/// 按需发射 A64 块 3 的三个运行库例程（顺序固定：memcpy → alloc → ncores）。
+///
+/// `RT_EPRINT` 也走同一机制：vec 下标的 fail-fast 冷路径要 `bl __eprint_str`
+/// （`_vec_check` 发的那条），不发它 `vec[...]` 一律卡在 BL 回填上。
+/// 它不在"3 个例程"的清单里，但同样是 gated —— 纯 print 程序产物不受影响。
+fn _a64_emit_late_runtime(ctx: Ctx, arb: int, nfunc: int) {
+    let code: vec[int] = ctx.code
+    if _a64_rt_used(arb, nfunc, RT_MEMCPY) == 1 {
+        while (len(code) % 4) != 0 {
+            code.push(0)
+        }
+        _a64_gen_memcpy_a64(ctx)
+    }
+    if _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
+        while (len(code) % 4) != 0 {
+            code.push(0)
+        }
+        _a64_gen_alloc_a64(ctx)
+    }
+    if _a64_rt_used(arb, nfunc, RT_NCORES) == 1 {
+        while (len(code) % 4) != 0 {
+            code.push(0)
+        }
+        _a64_gen_ncores_a64(ctx)
+    }
+    if _a64_rt_used(arb, nfunc, RT_EPRINT) == 1 {
+        while (len(code) % 4) != 0 {
+            code.push(0)
+        }
+        _a64_gen_eprint_a64(ctx)
+    }
 }
 
 /// `_start`：Linux 启动栈是 `sp → argc | argv[] | NULL | envp[]`（与 x86 相同）。
@@ -38977,6 +39096,17 @@ _gen_memcmp(ctx)
         fi = fi + 1
     }
 
+    // A64 块 3：按需发射 `RT_MEMCPY` / `RT_ALLOC` / `RT_NCORES`。
+    //
+    // **必须在用户函数拼接之后**：per-function fix 表此时才齐全，能精确
+    // 判断"用没用到"；而且 `_gen_memcpy` / `_gen_alloc` 这两个 x86 共享
+    // 例程已经把 `rt_pos` 写成 x86 位置了，这里后发才能覆盖回 A64 例程
+    // （早发实测会让 `bl __alloc` 落进 x86 字节 → qemu SIGILL）。
+    // 详见 `_a64_emit_late_runtime` 上的注释。
+    if tgt == 1 && _cur_arch() == ARCH_A64 {
+        _a64_emit_late_runtime(ctx, arb, nfunc)
+    }
+
     // v4.224：`RT_NOWN`（rdtsc 快速时钟）**追加在用户函数之后**。
     //
     // 为什么放这里：运行库例程通常在函数之前发射，新增一个例程会让
@@ -39013,6 +39143,13 @@ _gen_memcmp(ctx)
     let mut real_bss = 0
     if tgt == 1 {
         real_bss = rdata_rva + len(rdata)
+        // A64 的 `__alloc` 用 `LDAXR`/`STLXR` 操作 bss.lock/cursor，这两条
+        // **要求自然对齐**（x86 的 ELF bss 历来非对齐、x86 也容忍）。
+        // 只在真的发射了 `__alloc` 时补到 8 字节：纯 print/算术程序的
+        // bss 偏移不变，A64 产物继续与基线逐字节相同。
+        if _cur_arch() == ARCH_A64 && _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
+            real_bss = _align_up(rdata_rva + len(rdata), 8)
+        }
     } else {
         real_bss = rdata_rva + _align_up(len(rdata), SECT_ALIGN)
     }
@@ -39048,7 +39185,13 @@ _gen_memcmp(ctx)
 
     let blob = vec[int].new(8192)
     if tgt == 1 {
-        let _t = build_elf(code, rdata, bss_sz, blob, _cur_e_machine())
+        // `bss_sz` 是"从 bss 起点算"的长度；`real_bss` 可能因为 A64 的 8 字节
+        // 对齐比文件尾（rdata 尾）多出 1..7 字节 —— 那几字节由内核对
+        // `memsz > filesz` 的部分补零，所以 memsz 要把这段 pad 算进去。
+        // x86 / A64 无 pad 时表达式恒等于 bss_sz，产物逐字节不变。
+        let _t = build_elf(code, rdata,
+                           bss_sz + real_bss - rdata_rva - len(rdata),
+                           blob, _cur_e_machine())
     } else if tgt == 2 {
         let _t2 = build_macho(code, rdata, bss_sz, blob)
     } else {
