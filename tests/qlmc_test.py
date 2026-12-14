@@ -908,6 +908,7 @@ CASES = [
     ("t65_x25519", "tests/t65_x25519.qma"),          # X25519 标量乘
     ("t67_ecdsa", "tests/t67_ecdsa.qma"),            # P-256 ECDSA 验签
     ("t71_rsa", "tests/t71_rsa.qma"),                # RSA PKCS#1 验签
+    ("t72_rsa2048", "tests/t72_rsa2048.qma"),        # RSA-2048 验签
 ]
 
 
