@@ -950,6 +950,8 @@ CASES = [
 
     ("t112_httpdate", "tests/t112_httpdate.qma"),
 
+    ("t113_csv", "tests/t113_csv.qma"),
+
 ]
 
 
