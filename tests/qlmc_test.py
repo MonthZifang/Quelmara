@@ -983,6 +983,16 @@ CASES = [
     # 本行原文判 ❌ 的理由（"qlmc ELF 缺该内建分支"）随之失效，按棘轮
     # 改成登记差分 —— 判据见 `docs/BACKLOG.md` B097 的现状证据。
     ("t176_slot0_share", "tests/t176_slot0_share.qma"),
+    # ---- BACKLOG B098/B099/B100（原 ❌，同一根因被 v5.53 解锁）----
+    #
+    # 三条的 ❌ 理由都是「qlmc ELF 后端在 IAT 槽 38/48 上能力分叉」：
+    # `std/tls_net` / `std/ws` / `std/sse` 传递导入的 net/reactor 里不可达
+    # 的 `@ffi` 函数体被 ELF 后端发射。v5.53 的 `_elf_skip_mask` 修好后
+    # 三条四格全部 PE OK / ELF OK / 横向 same；用 v5.53 的 HEAD 产物
+    # （`91d70e3` 冷编）复核仍全 OK、elf_diff 逐字节一致。
+    ("t176_tls_policy", "tests/t176_tls_policy.qma"),
+    ("t177_tls_cv_gate", "tests/t177_tls_cv_gate.qma"),
+    ("t177_ws_sse", "tests/t177_ws_sse.qma"),
 
     # ---- B055（v5.50）：pub 检查过严的第三个实例 ----
     #
