@@ -1032,6 +1032,15 @@ NEGATIVE_BOTH_SIDES = [
     ("own_slice_escape", "tests/bad/own_slice_escape.qma", 1, 2,
      "tail: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
      " → 悬垂"),
+    # ---- v5.49：§7.75 复核 —— `return slice_of(局部数组)` 悬垂 ----
+    # v5.39 登记时 qlmc 还接受（那时 `_own_*` pass 尚未实现）。v5.44 的
+    # `_own_view_of` 把 `slice_of(x)` 解析成 `_own_place(x)`，局部定长数组
+    # → OV_STACK，`S_RETURN` 处报同文诊断，**这条早已覆盖**；但 v5.44 只补了
+    # match 臂与值语义形参两条夹具，没有回归「局部数组直返」，§7.75 便一直
+    # 挂在文档里。本版补夹具钉住：两侧 rc 各自符合惯例、正文两行逐字相同。
+    ("return_sliceof_local_array", "tests/bad/return_sliceof_local_array.qma", 1, 2,
+     "make: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
+     " → 悬垂"),
 ]
 
 

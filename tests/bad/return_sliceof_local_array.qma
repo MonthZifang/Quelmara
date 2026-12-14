@@ -1,0 +1,16 @@
+// 负向用例（`tools/dev/check_bad.py` 自动扫描本目录，必须**编不过**）。
+// §7.75（v5.39 登记）：`return slice_of(局部数组)` 是逃逸语义 —— 视图指向本帧
+// 的数组存储，函数返回后即悬垂。stage-0 的所有权检查一直拒绝（两行诊断）；
+// qlmc 在 v5.44 的 `_own_*` pass 落地后也拒绝，**正文与 stage-0 逐字相同**。
+//
+// 这条夹具之前缺失：v5.44 只补了 match 臂（own_nested_match）与值语义数组
+// 形参（own_slice_escape）两条，没回归「局部数组直返」这条路径，于是 §7.75
+// 一直误记为"qlmc 未修"。本夹具把这条路径钉住。
+fn make() -> []int {
+    let a = [1, 2, 3]
+    return slice_of(a)
+}
+fn main() {
+    let s = make()
+    print(len(s))
+}
