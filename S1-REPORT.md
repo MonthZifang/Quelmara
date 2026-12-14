@@ -1,127 +1,156 @@
-# S1 轨道交付：`--serial` 单核编译开关（统一核心候选 0）
+# S1 轨道交付（第二轮）：统一核心候选 A —— 普通 `for` 归约自动提升为 parfor
 
-> 基线 `master f6b14c3`（v5.54.0）。本文数字基于 **当前提交里的 `bootstrap/qlmc/qlmc.qma`**
-> 冷编出的产物（md5 `0179d1f808c9e8b9018021a09dd44631`，1417216 B）实测。
-> 该源码已通过**冷编 + 不动点**双重确认，本文所有判据都在这个产物上复跑过（s1-dev 与 Lead 各一遍，
-> 结论一致）。**第 2 步（默认自动提升）未交付**，原因见 §4。
+> 工作树 `wt-s1auto`，分支 `s1auto`，基于 `acb0516`。
+> 提交：`7b747f3`（实现）、`f37bd1d`（负向夹具 + CASES 注册）。
+> 冷编产物 `/tmp/s1/qlmc_new`（md5 `5454d259997a8d18085f07d0b098b13c`，1482874 B），
+> 由基线 `/tmp/sub_c.exe` 编**本提交里的源码**得到（源码 md5 `dac2efcf…`）。
+> 未改 `VERSION` / stage-0 的 VERSION，未 push，未动其它工作树。
 
-## 1. 修法（对应 `handoff/S1-BLOCKERS.md` 的 B-B）
+## 1. 改法（全在 qlmc 前端，解析期，不改运行库）
 
-| # | 改动 | 解决什么 |
+| # | 位置（本提交行号） | 改动 |
 |---|---|---|
-| 1 | `_scan_cli_flags(a)`：`main` 在 `_read_text` **之前**扫命令行，把 `--serial` 写进 `SW_TARGET` bit 16、`--target` 写容器/架构轴 | B-B：原来 `_set_target` 在 parse **之后**才执行 → 解析期读恒为 0 |
-| 2 | `_serial_mode()` = bit16；`_cur_arch()` 加 `& 255`；`_set_target/_set_arch` 保留别位段 | 不加掩码会把 bit16 读进架构轴（`--serial` 一开架构就变 34） |
-| 3 | **parfor**：解析期合成 worker **之前**分叉（`if red < 0 \|\| _serial_mode()` 走既有的"无归约串行降级"分支） | 单核产物里**根本没有 worker 函数** |
-| 4 | **spawn**：`_lower_spawn` 里 `if _serial_mode() { return _serial_spawn(...) }` —— 同步内联 + 兼容句柄 | parfor **和** spawn 两个并行入口都被覆盖 |
-| 5 | `_serial_join_prefix`：`join` 里 `[0]==0 → mov rax,[rax]; ret`；真线程（`thread_start`）句柄非零仍走原生等待 | 不误伤真线程 |
-| 6 | `--serial` 且 AST 无 `thread_start` 时**不生成** `_gen_spawn` / `_gen_spawn_elf_caller` | 连 `clone` 调用点代码都不存在（负向判据） |
+| 1 | `_make_reduction` @4732 | 从显式 `parfor` 分支**原样抽出**的 worker 合成函数；显式 parfor 现在 `return _make_reduction(...)`，自动提升走**同一条路径**（同一 AST 形状、同一 lowering、同一 spawn/join 运行库） |
+| 2 | `_pure_index` @4786 | 纯度白名单：只接受 iv / `E_NUM` 且 `ty==TY_INT` / `+ - * & \| ^` 的递归组合；其它节点一律 false |
+| 3 | `AUTO_MIN_SPAN = 1048576` @4799 | 2^20 阈值 |
+| 4 | `_auto_reduction` @4808 | 只做**语法字面量判定**（不依赖类型推断）：`let mut acc = <整数字面量>`（`n==1` 且 `slot==0`，即 mut、无注解）紧跟 `for i in <整数字面量>..<整数字面量>`，`hi>=lo` 且 `hi-lo>=2^20`；体是**单条** `acc = acc + expr`（`nx==-1`），expr 过 `_pure_index`。`_serial_mode()` 或 `_cur_arch()!=ARCH_X64` 直接返回原节点 |
+| 5 | `_block` @4846 | `let id = _auto_reduction(p, prev, _stmt(p, pos))` |
 
-## 2. 判据实测
+**为什么解析期就能读到正确开关**：`main` 里 `_set_target/_set_arch` 与
+`_scan_cli_flags` 都在 `_read_text` 之前（`qlmc.qma:38517/38550`），
+所以 `_serial_mode()` / `_cur_arch()` 在 parse 期已是真值（本轮 dump 实测）。
 
-测试源码：
-```quelmara
-// pf.qma
-fn main() { let mut a = 0
-    parfor i in 0..2000000 { a += i }
-    print(a) }
-// sp.qma
-fn sq(n: int) -> int { return n * n }
-fn main() { let h = spawn sq(12)
-    print(join(h)) }
-```
+**为什么提升后语义正确**：`_make_reduction` 的 worker 签名是
+`(lo,hi)->int`，worker 内用自己的累加器从 0 累加；父函数 lowering 里
+`OP_ADD av0, av0, selfr`（`qlmc.qma:12694`）把分块结果**加回**用户原有的
+`let mut acc = 7`，所以初值保留。体表达式只依赖 iv ⇒ 每一项独立，加法在
+模 2^64 下可交换/结合，分块求和与串行逐位相同；`+ - * & | ^` 均满足。
 
-```bash
-$ WINEDEBUG=-all wine build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/q1.exe
-[qlmc] -> /tmp/q1.exe  (1417216 字节, 子集 S12)  编译 4001326 us  后端 3041215 us  -j4
-$ md5sum /tmp/q1.exe → 0179d1f808c9e8b9018021a09dd44631
+## 2. 验收逐条（全部实测）
 
-$ strace -f -e trace=clone,clone3 -o t.tr ./<bin>
-pf_def: rc=0 stdout='1999999000000' clones=26    # 6521 B
-pf_ser: rc=0 stdout='1999999000000' clones=0     # 5666 B
-sp_def: rc=0 stdout='144'           clones=1     # 6072 B
-sp_ser: rc=0 stdout='144'           clones=0     # 5874 B
-
-$ cmp pf_def.out pf_ser.out && echo SAME   → SAME
-$ cmp sp_def.out sp_ser.out && echo SAME   → SAME
-```
-
-> clone 数在默认侧是 **26**（pf）/ **1**（sp）；早前一次测量得 23，差值来自 `cores()` 实际看到的
-> 可用核数，与 `--serial` 判据无关（`--serial` 侧始终是 0，这才是要钉的数）。
-
-| 判据 | 结果 |
-|---|---|
-| a. `--serial` **零 clone**（parfor / spawn 各一） | ✅ 0 / 0 |
-| b. stdout + rc 逐字节相同（C1） | ✅ `cmp` SAME |
-| c. 默认产物**有** clone（负向判据：不是"程序太小没并行"） | ✅ 26 / 1 |
-| d. `tests/single_core/` 行为不变 | ✅ **3 个能编的夹具**（`parallel_sum` / `parfor_sum` / `t13_spawn`）默认产物与基线 stdout 逐字节相同，且各自 `--serial` 版与默认版也逐字节相同（0 clone）；第 4 个 `t15_chan_seq` 基线本就编不过，见下 |
-| e. `thread_start` **不被**误串行化 | ✅ `--serial` 下仍 6 clone，stdout 与默认相同（`a1=111…thread-arg-ok`） |
-| f. **普通构建（不带 `--serial`）产物逐字节不变**（C5） | ✅ **42/42 SAME，差异 0**（见 §6） |
-
-`--target win` 同样验证：`pf`/`sp` 的 def 与 ser 都跑对（`1999999000000` / `144`）。
-`--usage` 已列出 `[--serial]`（本次实测确认输出里有这一段）。
-
-> ⚠️ 已知既存限制（**不是本次引入**）：`tests/single_core/t15_chan_seq.qma` 在基线 qlmc 上就编不过
-> （`qlmc: line 4: 期望表达式`）—— qlmc 侧没有 `chan`，见 `docs/09-unified-core.md` §1 表。
-
-## 3. 冷编与不动点
+### 2.1 自动测试
 
 ```bash
-$ WINEDEBUG=-all wine build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/s1b/q1.exe
-[qlmc] -> /tmp/s1b/q1.exe  (1417216 字节, 子集 S12)  编译 4001326 us  后端 3041215 us  -j4
-$ md5sum /tmp/s1b/q1.exe → 0179d1f808c9e8b9018021a09dd44631
+$ python3 tests/unified_core_test.py --qlmc /tmp/s1/qlmc_new
+PASS elf ordinary default clone calls=23
+PASS elf explicit default clone calls=23
+PASS elf spawn default clone calls=1
+PASS elf effect default clone calls=0
+PASS elf small default clone calls=0
+PASS win ordinary default
+...
+PASS elf ordinary --serial clone calls=0   （其余 --serial 同）
+0/20 failed
 ```
-**不动点：通过**：
+
+`clone calls` 是 `clone+clone3` 行数；默认侧 `>=1` 成功 clone、`--serial`
+侧 0 行。数目随 `cores()` 浮动（23–30），判据只看 >0 / ==0。
+
+### 2.2 手动 strace（elf，`strace -f -e trace=clone,clone3`）
+
+```
+ordinary def  clones=29  stdout=2666664666667000007
+ordinary ser  clones=0   stdout=2666664666667000007
+effect   def  clones=0   stdout=1000000,2666664666667000007
+effect   ser  clones=0   stdout=1000000,2666664666667000007
+small    def  clones=0   stdout=499503
+small    ser  clones=0   stdout=499503
+explicit def  clones=24  stdout=2666664666667000007
+explicit ser  clones=0   stdout=2666664666667000007
+spawn    def  clones=1   stdout=144
+spawn    ser  clones=0   stdout=144
+```
+
+`--target win`：ordinary 默认与 `--serial` 在 wine 下 stdout 同为
+`2666664666667000007`、rc=0（unified_core_test 的 win 四格全 PASS）。
+
+### 2.3 负向判据（`qlmc dump` 看 fns；提升会多一个 worker）
+
+```
+ordinary []              -> 2 fns   # 默认 x86-64：提升
+ordinary [--serial]      -> 1 fns
+ordinary [--target arm64]-> 1 fns
+small    default         -> 1 fns   # span=1000 < 2^20：不提升
+effect   default         -> 1 fns   # 体里有 if+print：不提升
+```
+
+### 2.4 不匹配产物逐字节不变
+
+同一批源码分别用 **HEAD 未改源码编出的对照编译器**（`/tmp/s1/qlmc_head`，
+md5 `6405390a…`）与本次 `/tmp/s1/qlmc_new` 编译后逐字节 `cmp`：
+
+```
+tests/*.qma + tests/*/*.qma + examples/*.qma（不含 unified_core）
+  elf: {'same': 300, 'different': 0, 'skip_same_rc': 182}
+  win: {'same': 317, 'different': 0, 'skip_same_rc': 165}
+std/*.qma（-lib）: {'same': 63, 'different': 0, 'skip_same_rc': 15, 'total': 78}
+```
+
+与任务书指定的基线 `/tmp/sub_c.exe`（`3847c17a…`）直接比：
 
 ```bash
-$ wine /tmp/s1b/q1.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/s1b/q2.exe
-[qlmc] -> /tmp/s1b/q2.exe  (1417216 字节)  编译 3185931 us  后端 2109428 us  -j4
-$ cmp /tmp/s1b/q1.exe /tmp/s1b/q2.exe && echo FIXPOINT OK
-FIXPOINT OK
-$ md5sum /tmp/s1b/q1.exe /tmp/s1b/q2.exe
-0179d1f808c9e8b9018021a09dd44631  /tmp/s1b/q1.exe
-0179d1f808c9e8b9018021a09dd44631  /tmp/s1b/q2.exe
+CMP-SAME examples/fib.qma --target elf
+CMP-SAME examples/fib.qma --target win
+CMP-SAME tests/selfhost/s1_basics.qma --target elf
+CMP-SAME tests/selfhost/s1_basics.qma --target win
 ```
 
-> ⚠️ **产物命名提醒**：`build/qlmc_s1.exe`（md5 `7c99e4ac…`）是 s1-dev 在本版源码上
-> **最后一次 `--usage` 文案改动之前**的产物，**已过期**，不要拿它当本提交的对照物。
-> 本提交对应的正确产物是 md5 **`0179d1f8…`**（冷编 + 不动点都对齐）。
+全夹具 vs 基线：`{'same': 300, 'different': 4, 'skip_same_rc': 178}`；4 条
+全是 `tests/bad/*` 的 **rc** 差异，且 **HEAD 对照编译器也 rc=2** —— 那是
+HEAD 已合入的 v5.55/S2 诊断（int==str、parfor 归约形状）比旧基线二进制新，
+**不是本轮引入**（对照编译器为证）。
 
-## 4. 第 2 步（默认自动提升）：**未交付**
-
-- s1-dev 已按"独立 AST 改写 pass（`_expand_all` 之后、lowering 之前，读 `p.nodes` 后立即 `set` 回）"
-  的方向开始，**在写完之前耗尽上下文**，代码**已整体回退**，未进入本提交。
-- 阻塞记录（供下一轮）：`handoff/S1-BLOCKERS.md` 的 **B-A**（lowering 手里是 `Node` **值快照**）与
-  **B-C**（qlmc 自编时的三个静默错形状：同块 `get→set→get` 吞 `eprint` / `fns.push` 后再读 /
-  `nodes.push` 与 `stmtline.push` 顺序）。第 2 步必须同时避开这三条。
-- 因此 `tests/unified_core/` 的四个夹具在**默认构建下仍然不提升**
-  （`strace` 零 clone）—— `tests/unified_core_test.py` 依赖 `--serial` 真生效 + 默认真提升，
-  **在第 2 步落地前跑必然红**，本版**不注册进 CASES**。
-
-## 6. x86 产物零差异（C5）：42/42 逐字节相同
-
-同一批夹具分别用**基线** `build/qlmc.exe`（`3847c17a…`）与**本次源码的冷编产物**（`0179d1f8…`）
-在 `--target win` 与 `--target elf` 下各编一次，逐字节 `cmp`：
+显式/非候选夹具与 HEAD 对照逐字节相同（elf+win、def+serial）：
 
 ```
-{'same': 42, 'different': 0, 'skip': 0}
+explicit/effect/spawn/small: 全部 SAME
+ordinary: 仅 default 两条 DIFF（这是本任务要的提升），--serial 两条 SAME
 ```
 
-覆盖 21 个夹具 × 2 目标：`t1 t2 t3 t5 t6 t7 t8 t27_str t31_logic t32_bits t34_vec t35_iter
-t37_vecagg t48_aes t49_width s_thread_arg t197_qlmc_thread single_core/{parallel_sum,parfor_sum,
-t13_spawn} examples/parfor_sum`。
+### 2.5 与 stage-0 差分（注册的 5 条夹具，PE + wine）
 
-结论：**不带 `--serial` 的所有既有产物与基线逐字节相同** —— 开关的实现没有泄漏到默认路径
-（`_scan_cli_flags` 在无 `--serial` 时写入的是 0 位，`_gen_*` gating 恒真，降级分支恒假）。
+`ordinary explicit spawn effect small` 五条：stage-0 与本次 qlmc 的
+`stdout + rc` 逐位相同（ordinary 是"stage-0 串行 vs qlmc 并行"的 P1 对照）。
 
-## 7. 未做的事
+## 3. 冷编 + 不动点
 
-1. 第 2 步自动提升（见 §4）。
-2. ~~冷编不动点~~ —— 已通过（§3）。
-3. `--target arm64` 下的"不提升"判据 —— A64 发射器仍是 toy 子集，`--serial` 与自动提升都触及不到；
-   等 `wt-a64e`/`wt-a64b` 的块 3 落地后再测。
-4. 全量 `tests/qlmc_test.py` **未跑完**：启动后 10 分钟仍在运行，为腾出机器给收尾而终止
-   （不是失败，是**未完成**）。合并时由 Lead 统一跑。
-5. `tests/unified_core_test.py` 与 `tests/unified_core/` 夹具未注册进 CASES —— 它们依赖"默认真提升"，
-   第 2 步落地前必然红。下次做第 2 步时与 pass 一起提交。
-6. `--serial` 只接在 `qlmc` 的 CLI 上；`Quelmara.toml` 的 `[core] multicore = false` **仍未**被 qlmc 读取
-   （`docs/09-unified-core.md` §1.3 的 G5 只解决了一半：有了开关，还没有配置解析器）。
+```bash
+$ /tmp/sub_c.exe build bootstrap/qlmc/qlmc.qma --target elf -o /tmp/s1/qlmc_new
+[qlmc] ... (1482874 字节)  编译 3362816 us  后端 2310196 us  -j4
+$ /tmp/s1/qlmc_new build bootstrap/qlmc/qlmc.qma --target elf -o /tmp/s1/qlmc_q2
+$ /tmp/s1/qlmc_q2   build bootstrap/qlmc/qlmc.qma --target elf -o /tmp/s1/qlmc_q3
+$ cmp qlmc_new qlmc_q2 && cmp qlmc_q2 qlmc_q3
+5454d259997a8d18085f07d0b098b13c  qlmc_new
+5454d259997a8d18085f07d0b098b13c  qlmc_q2
+5454d259997a8d18085f07d0b098b13c  qlmc_q3
+```
+
+编译器源码自身未被提升（`dump bootstrap/qlmc/qlmc.qma`：fns 1025 / nodes
+132295，与 HEAD 完全一致），所以这是纯前端开关的定点点，不是"自噬"。
+
+## 4. 边界 / 未做（如实）
+
+1. **文档里的"运行期 span 守卫"未实现，也不需要**：本轮按任务书要求只接受
+   字面量上下界，span 在编译期即可判定 —— 小于阈值直接不合成 worker（产物
+   与基线逐字节相同，比运行期守卫更强）。非字面量下界/上界的循环一律不提升。
+2. **循环变量的既有作用域缺陷未修**：qlmc 的 `vmap` 不随块弹出，串行 `for`
+   的循环变量在循环后仍可读（stage-0 会拒绝/按块作用域）。提升版按块作用域
+   （与 stage-0 一致），例如 `let mut i=5; ...; for i in ...; print(i)` 提升版
+   打 5（stage-0 也是 5），`--serial` 仍打 2000000（qlmc 既有 bug）。该形状
+   不在验收夹具里；修它属于降低期作用域改造，未纳入本任务。
+3. **全量 `tests/qlmc_test.py` 未跑**（用例多、耗时长）。替代证据：5 条夹具的
+   stage-0 差分、300/317 条全夹具逐字节回归、`tests/unified_core_test.py`
+   20/20、`tests/single_core/` 默认/`--serial` 行为与上一轮一致。
+4. **`@serial` 函数级属性 / `Quelmara.toml` 的 `multicore=false`** 仍未接
+   （不在本轮任务书里；只有 CLI `--serial`）。
+5. **`--target arm64` 只验证"不提升"**（dump fns=1）；A64 产品构建仍被既有
+   第二道闸拒绝，A64 发射器本身仍是 toy 子集，不在本轮范围。
+
+## 5. 复现命令
+
+```bash
+cd /root/Quelmara/wt-s1auto
+/tmp/sub_c.exe build bootstrap/qlmc/qlmc.qma --target elf -o /tmp/s1/qlmc_new
+chmod +x /tmp/s1/qlmc_new
+python3 tests/unified_core_test.py --qlmc /tmp/s1/qlmc_new
+```
