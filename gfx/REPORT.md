@@ -1,5 +1,9 @@
 # AGFX 实测报告 —— 三端图形接口（win / elf / arm64，v5.56）
 
+> **更新（v5.56 块 4，追加在 §7）**：arm64 判据已接入并通过 ——
+> `[5]` 与 x86-64 逐字节相同、`[5b]` 像素证据、`[5c]` 负向、`[5d]` 协议编码。
+> 下面 §1 表里的 `1b = SKIP` 是**当时那次运行**的记录，不要当成当前能力。
+
 > **本文件全部是真实命令与真实输出**，由 `python3 tests/gfx_test.py`
 > 一次运行生成（2026-12-14T15:20Z 左右，分支 `gfx2`；**没有设置 `DISPLAY`、
 > 机器上也没有任何常驻 X server** 的初始状态下直接跑，elf 判据用脚本自己
@@ -244,3 +248,74 @@ chmod +x /tmp/gfx2/hello_elf
 DISPLAY=:99 /tmp/gfx2/hello_elf               # rc=0，cpu_cs==dc_cs==3375135557
 DISPLAY=:199 /tmp/gfx2/hello_elf              # rc=1，gfx: x11 connect failed
 ```
+
+---
+
+## 7. v5.56 块 4 复跑：arm64 判据接入（2026-12-14T16:4xZ）
+
+> 本节是**追加记录**，上面 §1–§6 是 v5.56 块 3 时代那次运行的原样输出
+> （当时 arm64 被判据记 SKIP）。块 4 把 A64 发射层的栈形参/窄化/动态清零/
+> 运行库接线补齐之后，同一脚本新增了 `[5]/[5b]/[5c]/[5d]` 四条 arm64 判据。
+
+```bash
+$ GFX_QLMC=/tmp/b4/qlmc_new python3 tests/gfx_test.py
+# /tmp/b4/qlmc_new = 本树源码冷编出的原生 ELF qlmc（冷编 3.3 s）
+```
+
+编译器来源（可复现）：`/tmp/sub_c.exe build bootstrap/qlmc/qlmc.qma --target elf
+-o /tmp/b4/qlmc_new`，md5 `dabe8e21f24b85ba7943e8b01d9e82d3`；自举不动点成立
+（`qlmc_new == self1 == self2`）。
+
+### 7.1 arm64 判据原始输出（节选）
+
+```text
+    $ qlmc build tests/gfx/gfx_hello.qma --target arm64 -o .../arm64_hello
+    [qlmc] tests/gfx/gfx_hello.qma -> .../arm64_hello  (49997 字节, 子集 S12)  编译 48336 us（进程内）  后端 18382 us  -j2
+[PASS] [1b] arm64 可编 —— 49997 字节
+    $ DISPLAY=:90 /tmp/agfx_xxx/hello_elf_arm
+    $ DISPLAY=:90 qemu-aarch64 /tmp/agfx_xxx/hello_a64
+    rc: elf=0 arm64=0
+    -- x86-64 --
+    client=64x48
+    cpu_cs=3375135557
+    present=0
+    dc_cs=3375135557
+    pix=16711935
+    mismatch=false
+    close=0
+    -- arm64 --
+    client=64x48
+    cpu_cs=3375135557
+    present=0
+    dc_cs=3375135557
+    pix=16711935
+    mismatch=false
+    close=0
+[PASS] [5] arm64 可跑（与 x86-64 逐字节相同） —— 7 行 stdout 相同（DISPLAY=:90）
+[PASS] [5b] arm64 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+    stderr: gfx: x11 connect failed (code=-1 err=-1)
+[PASS] [5c] arm64 无 socket → 明确失败 —— rc=1 用时 0.01s
+[PASS] [5d] arm64 X11 协议编码逐字节相同 —— 8 行 request 字节相同
+
+== 汇总：11 PASS / 0 FAIL / 1 SKIP ==
+  PASS   [1] 三端可编 —— 7 个 (夹具, 后端) 组合全部 rc=0 且有产物
+  PASS   [1b] arm64 可编 —— 49997 字节
+  PASS   [2] win 可跑 —— rc=0 client=64x48
+  SKIP   [2b] win 无显示设备 → 明确失败 —— 本机 wine 无 DISPLAY 时仍 rc=0（环境限制，见 §5.3）
+  PASS   [3] elf 可跑 —— rc=0 client=64x48（DISPLAY=:90）
+  PASS   [4] 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+  PASS   [4b] 独立 Python X11 客户端对拍 —— match=True cpu_cs=3375135557
+  PASS   [3b] elf 无 socket → 明确失败 —— rc=1 用时 0.00s
+  PASS   [5] arm64 可跑（与 x86-64 逐字节相同） —— 7 行 stdout 相同（DISPLAY=:90）
+  PASS   [5b] arm64 像素证据（PutImage→GetImage） —— cpu_cs == dc_cs == 3375135557
+  PASS   [5c] arm64 无 socket → 明确失败 —— rc=1 用时 0.01s
+  PASS   [5d] arm64 X11 协议编码逐字节相同 —— 8 行 request 字节相同
+```
+
+### 7.2 这一节推翻的旧断言
+
+* §1 表里的 `1b. arm64 可编 = SKIP` 已过期：现在是 **PASS（49997 字节）**；
+* `docs/13-gfx.md` §3 的 "arm64 被 qlmc 发射层拒绝" 已过期：现为 ✅；
+* `std/x11.qma` 的 "syscall 编号在 x86-64 与 AArch64 上相同" 是**错的**：
+  read/write/close/socket/connect/openat 在 AArch64 上是 63/64/57/198/203/56。
+  块 4 用 `target_arch()` 编译期分支修正（细节见 `A64-BLOCK4-REPORT.md` §2.2）。

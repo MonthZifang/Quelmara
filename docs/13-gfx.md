@@ -1,8 +1,9 @@
 # 13. 三端图形接口（AGFX）—— `std/gfx` / `std/gfx_win` / `std/x11` + `std/gfx_elf`
 
-> 状态：v5.56。**win 端已实测出像素；elf 端 v5.56 起在 Xvfb 下实测跑通
-> （建窗 + PutImage → GetImage 像素证据）；arm64 端被 qlmc 的 A64 发射层拒绝
-> （不在本任务范围，SKIP 并写原因）。** 逐条原始输出见
+> 状态：v5.56 块 4。**win 端已实测出像素；elf 端自 v5.56 在 Xvfb 下实测跑通
+> （建窗 + PutImage → GetImage 像素证据）；arm64 端自 v5.56 块 4 起**也能编也能跑**
+> —— `--target arm64` 产物经 qemu-aarch64 + Xvfb，stdout 与 x86-64 **逐字节相同**
+> （`tests/gfx_test.py` 的 [5]/[5b]/[5c]/[5d]）。** 逐条原始输出见
 > [`../gfx/REPORT.md`](../gfx/REPORT.md)，本文只写**接口、支持矩阵、诚实边界**。
 
 ## 1. 分层
@@ -99,20 +100,21 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 
 ## 3. 三端支持矩阵（**以实测为准**）
 
-| 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64） |
+| 项 | win（wine 10.0） | elf（Xvfb 320x200x24） | arm64（qemu-aarch64 + Xvfb） |
 |---|---|---|---|
-| 能编译 | ✅ rc=0 | ✅ rc=0 | ⏭ SKIP：`qlmc: --target arm64 尚未实现 opcode 53`（不在本任务范围） |
-| 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | — |
-| 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | — |
-| 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | — |
-| present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | — |
-| 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ✅ X server 的 `GetImage`：`dc_cs == cpu_cs == 3375135557`，`pix=16711935`(0x00FF00FF) | — |
-| 屏幕可见像素 | ⚠️ `GetPixel(screenDC)` 返回 `CLR_INVALID`（wine 无窗口管理器） | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | — |
-| 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | — |
+| 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
+| 能开窗 | ⚠️ 无 HWND，画到屏幕 DC（wine 拒绝建窗，见 §5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
+| 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
+| 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
+| present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp） | ✅ `PutImage` |
+| 设备侧像素证据 | ✅ 内存 DC 的 `GetDIBits`：`dc_cs == cpu_cs == 3375135557` | ✅ X server 的 `GetImage`：`dc_cs == cpu_cs == 3375135557`，`pix=16711935`(0x00FF00FF) | ✅ **同一组数字**：`cpu_cs == dc_cs == 3375135557`、`pix=16711935`、`mismatch=false` |
+| 屏幕可见像素 | ⚠️ `GetPixel(screenDC)` 返回 `CLR_INVALID`（wine 无窗口管理器） | 🟡 未单独验证（窗口已 Map；`pump` 实测收到 MapNotify/Expose）；判据是 server `GetImage` | 🟡 同 elf（判据是 server `GetImage`，不做截图级验证） |
+| 无显示/socket → 明确失败 | ⚠️ SKIP：本机 wine 无 `DISPLAY` 时仍 `rc=0`，无法复现无显示 | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
-判据脚本一次真实运行：**6 PASS / 0 FAIL / 2 SKIP**（SKIP = arm64 不在范围 +
-win 无显示不可复现，均写原因）；其中 `[4b]` 是与 qlmc/std 无关的**纯 Python
-X11 客户端对拍**（`tests/gfx/x11_probe.py`）。原始输出见 `gfx/REPORT.md`。
+判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
+**11 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+`[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
+`[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）。
 
 ## 4. X11 协议层实测口径（v5.56 修正，别再踩）
 
@@ -158,9 +160,11 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
 7. **elf 端关闭语义只测到 pump 非阻塞**：`pump` 已实测收到事件且不阻塞；
    但 `WM_DELETE_WINDOW` 协商未接（本环境无窗口管理器），"用户点关闭 →
    `gfx_pump` 返回 1"的端到端语义**未验证**。
-8. **arm64 不在本任务范围**：qlmc 的 A64 发射层对
-   `mem_load8/mem_store8/OP_CALLRT` 等仍点名拒绝（原文见 REPORT），
-   `--target arm64` 记 SKIP 而不是 PASS。
+8. **arm64 端已接入判据**（v5.56 块 4）：`--target arm64` 的 gfx_hello 在
+   qemu-aarch64 + Xvfb 下与 x86-64 输出逐字节相同。**仍未实现**的部分在 qlmc
+   的 A64 后端本身：f64（块 7）、线程 spawn/join（块 8）、SIMD（块 9）、
+   字符串转数/网络相关运行库 —— 用到它们的程序仍是**编译期点名拒绝**
+   （不是静默错编）。
 9. **elf 端单次 present 有请求长度上限**：本服务端 `max-request-length`
    = 65535 字，且本版**没启用 BIG-REQUESTS**；PutImage 头 6 字 + 每像素 1 字，
    所以单次 present 最多 65529 像素（255×256 可以，256×256 会返回 `-4`）。
@@ -177,5 +181,5 @@ python3 tests/gfx/x11_probe.py --display :99   # 独立裁判（纯协议，不�
 
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
-arm64 那一条：qlmc 明确报"尚未实现 opcode"时记 **SKIP + 原因**（不是假绿：
-编译器自己声明了该目标未实现），补齐后会自动变成真判据。
+arm64 那一条（v5.56 块 4 起）：不再是 SKIP —— `[1b]` 判"能编"，`[5]/[5b]/
+[5c]/[5d]` 判"能跑 + 与 x86-64 逐字节相同 + 负向明确失败 + 协议编码相同"。
