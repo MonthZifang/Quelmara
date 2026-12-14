@@ -904,6 +904,7 @@ CASES = [
     # 故不注册，见 BACKLOG 的 ❌ 记录。
     ("t43_sha256", "tests/t43_sha256.qma"),          # SHA-256 标准向量
     ("t45_url", "tests/t45_url.qma"),                # URL 解析/编码
+    ("t63_inflate", "tests/t63_inflate.qma"),        # gzip/deflate 解压
 ]
 
 
