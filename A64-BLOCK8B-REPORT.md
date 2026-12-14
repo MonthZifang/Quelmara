@@ -115,7 +115,7 @@ A64 既有 10 个夹具产物**逐个 `cmp` 相同**。
 
 块 8-a 的判据 4 原本断言"`mem_xchg` 在 A64 上 rc=2 + `RT_26`"。块 8-b 放行
 后这条**必然过期**，故改成**正向棘轮**（同一源在 A64 上 rc=0 且产物存在），
-`spawn` 负控保持不变；断言条目数仍是 29（`PASS=29 FAIL=0 SKIP=0`）。这是
+`spawn` 负控保持不变；断言条目数仍是 29（`通过 29 项 失败 0 项 SKIP=0`）。这是
 本块唯一"修改别人测试"的地方，原因与改动都写进了脚本 docstring。
 
 ## 3. 语义对拍表（实测）
@@ -187,7 +187,7 @@ A64 实现的 `ldaxr→x2` 与 x86 的 `xchg→rax` 一一对应。
 ```
 $ python3 tests/a64_xchg_test.py --qlmc /tmp/a8x/qlmc_new --baseline /tmp/a8x/qlmc_base
 ...
-PASS=33 FAIL=0 SKIP=0
+通过 33 项 失败 0 项 SKIP=0
 ```
 
 33 项 = 编译/容器 2 + legal 6 + fail 6 + plain 4 + alloc-only 5（含按需
