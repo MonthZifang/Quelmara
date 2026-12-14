@@ -63,7 +63,8 @@ PASS win small default                        PASS win small --serial
 
 - `ordinary`（自动提升）默认仍 **23 次 clone** —— 改动没有把小 span 的自动并行关掉；
   它的 span=2,000,000，`ceil(2e6/4096)=489 > 24`，块数仍取满 24。
-- 同一脚本在基线编译器（主树 PE `f8e81148…`）上也是 `0/20 failed`。
+- 同一脚本在基线编译器（主树 PE `f8e81148…`）上也是 `0/20 failed`；
+  用 §3.5 的自举产物 `q1.exe`（PE，走 wine）再跑一遍同样是 `0/20 failed`。
 
 ### 3.2 clone 计数表（ELF，`strace -e trace=clone,clone3`）
 
