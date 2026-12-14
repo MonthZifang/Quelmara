@@ -946,6 +946,8 @@ CASES = [
 
     ("t110_session", "tests/t110_session.qma"),
 
+    ("t111_multipart", "tests/t111_multipart.qma"),
+
 ]
 
 
