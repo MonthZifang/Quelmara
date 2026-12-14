@@ -300,13 +300,17 @@ jobs:
   # v5.56（CI 接线）：A64 / 三端图形 / 统一核心对拍门禁。
   #
   # 为什么单独一个 job（与 elfdiff 同理）：
-  #   * 五条门禁都要 **同一份 build/qlmc.exe + wine**；`linux` job 不构建
+  #   * 七条门禁都要 **同一份 build/qlmc.exe + wine**；`linux` job 不构建
   #     qlmc，`elfdiff` 的 qlmc 产物也不跨 job 传递；
   #   * 它们还要 qemu-aarch64 / Xvfb / strace / 交叉 binutils，安装走与
   #     `linux`/`elfdiff` 相同的 apt 回退链，但失败归因要独立（这里红 =
   #     门禁或工具链，不是别的回归）；
-  #   * 预算：qlmc 冷编（本地 ~5 min，2 核 runner 约 8–12 min）+ 五条门禁
-  #     （本地 13 s；runner 上偏慢）→ 给 40 分钟，宁可宽一点。
+  #   * 预算：qlmc 冷编（本地 ~5 min，2 核 runner 约 8–12 min）+ 七条门禁
+  #     （空载时本地十几秒；共用机器有负载时可到分钟级，实测见
+  #     GATES-SYNC-REPORT.md §3.5；runner 上偏慢）→ 给 40 分钟，宁可宽一点。
+  #   v5.56 之后又接了两级：块 5 的 `a64_str2int`（str.to_int 三通道对拍）与
+  #   G5 的 `toml_serial`（Quelmara.toml [core] 单核 = --serial）。两者都只用
+  #   本 job 已装的工具（wine / qemu / strace），不新增安装项。
   a64gates:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -355,15 +359,17 @@ jobs:
           timeout 120 wine wineboot --init || true
           wine --version
 
-      - name: 构建 qlmc（stage-0 → PE，五条门禁共用这一份）
+      - name: 构建 qlmc（stage-0 → PE，七条门禁共用这一份）
         run: |
           python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
             --target win -o build/qlmc.exe
 
-      # 一条命令跑 5 项（判据/口径见脚本头与 CI-A64-REPORT.md）：
+      # 一条命令跑 7 项（判据/口径见脚本头与 CI-A64-REPORT.md）：
       #   tests/a64_mem_test.py、tests/a64_arch_test.py、
       #   tests/a64_fn_prologue_test.py、tests/gfx_test.py、
-      #   tools/dev/check_ucore_parity.py
+      #   tools/dev/check_ucore_parity.py、
+      #   tests/a64_str2int_test.py（v5.56 块 5）、
+      #   tests/toml_serial_test.py（v5.56 统一核心 G5）
       # 脚本自己起 Xvfb（90–119 号显示，避开 runner 上可能存在的 :0/:99）；
       # SKIP 单独计数、不算 PASS；摘要同时写进 job summary。
       - name: A64 / 三端图形 / 统一核心门禁（tools/dev/run_a64_gates.sh）
