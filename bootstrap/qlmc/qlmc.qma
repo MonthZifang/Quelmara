@@ -7774,6 +7774,20 @@ const FK_IAT = 3
 const FK_BSS = 4
 const FK_RT = 5
 
+// A64-1 块 1：**AArch64 的整字回填**（x86 的 `_patch32` 是 disp32，语义完全不同）。
+//
+// `Fix` 结构（`pos/id/kind`）**不扩字段**：把「回填形式」编进 `kind` 的高位，
+// 即 `kind = FK_A64_BASE + form*8 + tk`，其中 `tk` 仍是原来的 `FK_*`（0..5），
+// 所以 x86 的 `resolve_seq` / `resolve_fn` 只需要一个 `if kind >= 6` 的前置分支。
+//
+//   form 0 = B / BL           （imm26，整字回填）
+//   form 1 = B.cond / CBZ / CBNZ（imm19，只换 23:5，其余位保留）
+//   form 2 = ADRP + ADD       （**两字窗口**；x86 是一条 `lea rip`，A64 必须两条）
+//
+// 为什么不用「读占位字的 opcode 位判断形式」：那样把语义藏进字节里，
+// 调试时看不出 `Fix` 是哪一类（施工图 §1.5 的备选方案，明确不推荐）。
+const FK_A64_BASE = 6
+
 // 顺序段（入口 + 运行库 + 字符串表）用的上下文。
 // 函数体不走这里——它由工作线程各自的 `FnCtx` 承担。
 struct Ctx {
@@ -20854,10 +20868,10 @@ fn _emit_fn(fc: FnCtx) {
     //  ① A64 要换掉的是整个序言/尾声（x29/x30、x19-x28、16B 对齐），不是
     //     逐条 IR 的替换，接缝就应该在"整个函数"这一层；
     //  ② A64 的接缝在"整个函数"这一层，而不是逐条 IR 的替换。
-    // A64-1 后半第一块（本版）已把 `_emit_fn_a64` 从 rc=2 的 stub 换成
-    // **真正的序言+尾声**（x19-x28/x29/x30、96B、16B 对齐）；函数体仍为空，
-    // 因为 `_emit_ir_a64` 属于下一步。产品路径继续由 `_cmd_build` 的第二道
-    // 闸拒绝，不会有人拿到"只有骨架"的文件。x86 侧一行不动。
+    // A64-1 块 1（本版）已把 `_emit_fn_a64` 补成**序言 + 帧槽区 +
+    // `_emit_ir_a64`（H 档）+ 尾声**；未实现的 opcode 在发射期由
+    // `_a64_unsupported` 编译期点名拒绝（不是"闸门放行但产物跑不动"）。
+    // x86 侧一行不动：A64 的分派在**序言之前**，`_emit_ir` 与 `_alloc` 不碰。
     if _cur_arch() == ARCH_A64 {
         _emit_fn_a64(fc)
         return
@@ -20962,7 +20976,11 @@ fn _emit_fn(fc: FnCtx) {
 }
 
 // ---------------------------------------------------------------------------
-// A64-1 后半第一块：AArch64 序言/尾声（**只发序言+尾声，不做 IR→A64**）
+// A64-1 块 1：AArch64 序言/尾声 + 帧槽区
+//
+// 序言保存 x19..x28/x29/x30（96B），随后为帧槽另调 `sub sp, sp, #F` 并把
+// **x28** 设成帧基址。IR→A64 的发射在 `_emit_ir_a64`（本文件稍后），
+// 运行库在 `_a64_gen_runtime`。
 // ---------------------------------------------------------------------------
 
 /// AAPCS64 的 SP / FP(x29) / LR(x30) 编号。
@@ -20976,9 +20994,9 @@ const A64_LR = 30
 /// 96 % 16 == 0，所以 `sub sp, sp, #96` 之后 SP 仍满足 AAPCS64 的 16 字节对齐。
 const A64_SAVE_BYTES = 96
 
-/// AArch64 序言：建立 96B 保存区并保存**全部** callee-saved 寄存器。
+/// AArch64 序言：保存区（96B）+ **帧槽区（F 字节）**。
 ///
-/// ## 指令序列（8 条；与 GNU as 逐字节一致）
+/// ## 指令序列（10 条；与 GNU as 逐字节一致）
 ///
 ///     sub  sp, sp, #96
 ///     stp  x29, x30, [sp, #0]
@@ -20988,8 +21006,24 @@ const A64_SAVE_BYTES = 96
 ///     stp  x23, x24, [sp, #48]
 ///     stp  x25, x26, [sp, #64]
 ///     stp  x27, x28, [sp, #80]
+///     sub  sp, sp, #F           ; 帧槽区在保存区**下面**（F 16 对齐）
+///     mov  x28, sp              ; 帧基址，同样必须走 add x28, sp, #0
 ///
-/// ## 为什么 `mov x29, sp` 不能走 `_a64_mov`
+/// 于是（施工图 §3.1 的布局）：
+///
+///     入口 sp ──► [x29+96 ..)   调用方的栈实参（第 5 个起）
+///                 [x29+88] … [x29+0]  保存区 96B（x28 在第 88..89 这一对里）
+///      x29 ─────►
+///                 [x28+0 .. x28+F)  函数帧槽（槽 i 在 F-8*(i+1)）
+///
+/// ## 为什么帧基址用 x28 而不是"负的 x29 偏移"
+///
+/// A64 的 `LDR/STR` 无符号偏移是 `imm12×8`（0..32760），**负偏移只有 LDUR
+/// 的 imm9（−256..255，只够 32 个槽）**；而 `parse` 要 335 槽、`_emit_ir`
+/// 244 槽。把 x28 指到帧区底部之后，所有槽偏移都是**非负且 ≤ 4096**，
+/// 一条 `ldr/str` 直达，不需要每次重算地址，也不需要新编码器。
+///
+/// ## 为什么 `mov x29, sp` / `mov x28, sp` 不能走 `_a64_mov`
 ///
 /// `_a64_mov(rd, rm)` 编的是 `ORR Xd, XZR, Xm`，而移位寄存器形态里的
 /// `Rm=31` 表示 **XZR 而不是 SP**：`_a64_mov(29, 31)` 实际是
@@ -21000,12 +21034,10 @@ const A64_SAVE_BYTES = 96
 /// ## 为什么保存"全集"
 ///
 /// x86 的 `_emit_fn` 只保存**变量真正用到**的 callee-saved（查 `fc.vloc`）。
-/// A64 还没有分配器 —— `_alloc` 仍按 x86 寄存器池填 `vloc`，那些编号对
-/// AArch64 没有意义。本步函数体为空，所以按最保守的 AAPCS64 全集保存：
-/// 既不漏（将来填 body 也不会踩坏调用方寄存器），也不猜。A64-1 后半接
-/// `_emit_ir_a64` 时再按实际用到的寄存器收紧，并把保存区与帧槽统一进
-/// 一个 `sub sp, sp, #N`。
-fn _a64_emit_prologue(code: vec[int]) {
+/// A64 没有自己的分配器 —— `_alloc` 仍按 x86 寄存器池填 `vloc`，映射表
+/// （`_a64_reg_of`）把 3/12-15 映射到 x19-x23。按最保守的 AAPCS64 全集保存
+/// （x19..x28 + x29/x30）既不漏也不猜，代价是每函数 8 条 `stp`。
+fn _a64_emit_prologue(code: vec[int], frame: int) {
     _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, A64_SAVE_BYTES, 0))
     _a64_put(code, _a64_stp(A64_FP, A64_LR, A64_SP, 0))
     _a64_put(code, _a64_add_imm(A64_FP, A64_SP, 0, 0))
@@ -21016,10 +21048,15 @@ fn _a64_emit_prologue(code: vec[int]) {
         r = r + 2
         off = off + 16
     }
+    if frame > 0 {
+        _a64_frame_adjust(code, 1, frame)
+        _a64_put(code, _a64_add_imm(A64_FBASE, A64_SP, 0, 0))
+    }
 }
 
-/// AArch64 尾声：按与序言**相反**的顺序恢复，然后 `ret`（8 条）。
+/// AArch64 尾声：先撤帧槽区，再按与序言**相反**的顺序恢复，然后 `ret`（9 条）。
 ///
+///     add  sp, sp, #F           ; 撤掉帧槽区（sp 回到保存区底）
 ///     ldp  x27, x28, [sp, #80]
 ///     ldp  x25, x26, [sp, #64]
 ///     ldp  x23, x24, [sp, #48]
@@ -21032,7 +21069,10 @@ fn _a64_emit_prologue(code: vec[int]) {
 /// 恢复 SP 用 `add sp, sp, #96` 而不是 `mov sp, x29`：x86 侧 `mov rsp, rbp`
 /// 那套在 A64 里同样可行（ADD 立即数允许 SP 作 Rd），但 `add` 不依赖
 /// x29 是否被函数体改过，恢复顺序也更直观。
-fn _a64_emit_epilogue(code: vec[int]) {
+fn _a64_emit_epilogue(code: vec[int], frame: int) {
+    if frame > 0 {
+        _a64_frame_adjust(code, 0, frame)
+    }
     let mut r = 27
     let mut off = 80
     while r >= 19 {
@@ -21045,21 +21085,368 @@ fn _a64_emit_epilogue(code: vec[int]) {
     _a64_put(code, _a64_ret(A64_LR))
 }
 
-/// 一个 AArch64 函数：序言 + （本步为空的）函数体 + 尾声。
+/// `sub sp, sp, #n` / `add sp, sp, #n`：n ≤ 4095 走 imm12，4096 走 `imm12<<12`。
 ///
-/// **本步只做序言/尾声**：没有 `_emit_ir_a64`，所以函数体一条指令都不发。
-/// 产出的函数会保存/恢复全部 callee-saved 后立即返回 —— 对调用方是安全的
-/// 空函数，但没有"源程序语义"。产品路径（`build --target arm64`）仍在
-/// `_cmd_build` 的第二道闸明确拒绝，绝不把这种"只有骨架"的代码写成产物。
+/// `_frame_bytes` 自己有 4KB fail-fast（没有栈探测，超了会跨 guard page），
+/// 所以 4096 是唯一越界值 —— 但它**确实会出现**（帧正好 4096 时），
+/// 手写 `imm12` 截断就会静默减错，所以单独一条分支。
+fn _a64_frame_adjust(code: vec[int], is_sub: int, n: int) {
+    if n <= 0 {
+        return
+    }
+    if n <= 4095 {
+        if is_sub == 1 {
+            _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, n, 0))
+        } else {
+            _a64_put(code, _a64_add_imm(A64_SP, A64_SP, n, 0))
+        }
+        return
+    }
+    if n == 4096 {
+        if is_sub == 1 {
+            _a64_put(code, _a64_sub_imm(A64_SP, A64_SP, 1, 1))
+        } else {
+            _a64_put(code, _a64_add_imm(A64_SP, A64_SP, 1, 1))
+        }
+        return
+    }
+    _a64_fail("SP 调整 " + n.to_str() + " 超出 12 位立即数（帧应 ≤ 4096）")
+}
+
+// ---------------------------------------------------------------------------
+// A64-1 块 1：IR → AArch64 发射层（H 档）
+//
+// 覆盖 `LEA / PRINT(TY_STR) / CONST / RET / LAB / NOP / EXIT` + 运行库
+// `_start` / `print_str`。判据：`fn main(){print("hi")}` 在 qemu-aarch64 上
+// 打出 `hi`（施工图 §4 块 1）。其余 opcode 一律**编译期 fail-fast**
+// （`_a64_unsupported`），绝不发占位指令。
+//
+// 四个设计决定（施工图 §3.1，照抄，不重新设计）：
+//   1. 位置模型**只能映射**（`_a64_reg_of`），不改 `_alloc` 的决策；
+//   2. 帧基址占 **x28**，槽偏移 `F - 8*(i+1)`（非负 → 一条 ldr/str 直达）；
+//   3. `mov x28, sp` 必须写 `add x28, sp, #0`（31 在移位寄存器形态里是 XZR）；
+//   4. syscall：x8 = 号、x0-x5 = 参、`svc #0`；**不需要 push/pop 临时池**
+//      （Linux arm64 的系统调用只改 x0）。
+//
+// 为什么独立成函数族而不塞进 `_emit_ir`：`_emit_ir` 是 x86 发射器本体、帧贴线
+// （244/416），往里加任何东西都会改 x86 产物；A64 侧每个 case 各自吃自己的
+// 416 槽，和 `_emit_f64` / `_emit_syscall` 同型。
+// ---------------------------------------------------------------------------
+
+/// A64 帧基址寄存器（callee-saved；序言已随 x19..x28 一起保存）。
+const A64_FBASE = 28
+/// 编址/立即数中转寄存器（IP1 = x17）。IP0(x16)/IP1(x17) 都不进 `vloc`。
+const A64_SCR = 17
+/// 本函数的帧字节数（`fc.cells` 的这个下标由 `_emit_fn_a64` 写入）。
+/// 放 210：`cells` 是普通 vec，`_cell_set` 会按需扩容（C_FMOD = 200 同理）。
+const C_FRAME = 210
+
+/// F = align16(`_frame_bytes(fc))`，且 `_frame_bytes` 已保证 ≤ 4096。
+fn _a64_frame_bytes(fc: FnCtx) -> int {
+    let mut f = _frame_bytes(fc)
+    let rem = f % 16
+    if rem != 0 {
+        f = f + (16 - rem)
+    }
+    return f
+}
+
+/// x86 位置编号 → A64 寄存器号。**只映射，不重排**（vreg 分配顺序是隐式契约）。
 ///
-/// 接缝：A64-1 后半在注释处插入 `_emit_ir_a64(fc, i)` 的循环；帧槽布局与
-/// 保存区一起在那一步设计（当前 `sub sp, sp, #96` 只覆盖 12 个寄存器的
-/// 保存区）。
+///   3 (RBX)      → x19        变量 0
+///   12/13/14/15  → x20..x23   变量 1..4   （callee-saved）
+///   8/9/10/11    → x9..x12    临时 0..3   （caller-saved；跨调用的值不进临时池）
+///   0/1/2        → x13/x14/x15 发射器 scratch（不进 `vloc`，可自由用）
+///
+/// 不扩到 9-10 个变量寄存器：`N_VARREG`/`_cs_reg` 是共享的，改池会改 `_alloc`
+/// 的决策 → 改 x86 产物（施工图 §1.3，属独立性能块）。
+fn _a64_reg_of(x: int) -> int {
+    if x == 3 {
+        return 19
+    }
+    if x >= 12 && x <= 15 {
+        return x + 8
+    }
+    if x >= 8 && x <= 11 {
+        return x + 1
+    }
+    if x >= 0 && x <= 2 {
+        return x + 13
+    }
+    _a64_fail("x86 寄存器编号 " + x.to_str() + " 不在 A64 映射表里")
+    return 0
+}
+
+/// 帧槽 `slot` 的字节偏移（从 x28 起算）：**`F - 8*(slot+1)`**。
+///
+/// 槽 0 在最高处、槽号递增向下 —— 与 x86 的 `rbp - 8*(slot+1)` 同向，
+/// 只是基准换成了"帧区底部"的 x28，于是偏移恒非负（LDUR 只有 ±256B）。
+fn _a64_slot_off(fc: FnCtx, slot: int) -> int {
+    let f = fc.cells.get(C_FRAME)
+    let off = f - 8 * (slot + 1)
+    if slot < 0 || off < 0 || off > f - 8 {
+        _a64_fail("帧槽 " + slot.to_str() + " 越界（F=" + f.to_str() + "）")
+    }
+    return off
+}
+
+/// `v` 的值搬进 A64 寄存器 `rd`（x86 `_to_reg` 的 A64 版）。
+fn _a64_to_reg(fc: FnCtx, rd: int, v: int) {
+    let loc = fc.vloc.get(v)
+    if loc >= XLOC {
+        _a64_fail("A64 上 f64 值尚未实现（vreg " + v.to_str() + "，属块 7）")
+    }
+    if loc > 0 {
+        let rs = _a64_reg_of(loc - 1)
+        if rs != rd {
+            _a64_put(fc.code, _a64_mov(rd, rs))
+        }
+        return
+    }
+    if loc < 0 {
+        _a64_put(fc.code, _a64_ldr(rd, A64_FBASE, _a64_slot_off(fc, -loc - 1)))
+        return
+    }
+    _a64_fail("值 " + v.to_str() + " 未分配位置（内部错误）")
+}
+
+/// 把 A64 寄存器 `rs` 的值写进位置 `dloc`（x86 `_from_reg` 的 A64 版）。
+fn _a64_from_reg(fc: FnCtx, dloc: int, rs: int) {
+    if dloc >= XLOC {
+        _a64_fail("A64 上 f64 落点尚未实现（属块 7）")
+    }
+    if dloc > 0 {
+        _a64_put(fc.code, _a64_mov(_a64_reg_of(dloc - 1), rs))
+        return
+    }
+    if dloc < 0 {
+        _a64_put(fc.code, _a64_str(rs, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+        return
+    }
+    _a64_fail("落点未分配（内部错误）")
+}
+
+/// A64 fix 的 `kind` 编码：`FK_A64_BASE + form*8 + tk`（`Fix` 结构不扩字段）。
+/// form：0 = B/BL（imm26）、1 = B.cond/CBZ/CBNZ（imm19）、2 = ADRP+ADD 两字窗口。
+fn _a64_fixkind(form: int, tk: int) -> int {
+    return FK_A64_BASE + form * 8 + tk
+}
+
+/// 读回 `code` 里字节偏移 `at` 处的 4 字节小端字（回填 form 1 时要保留其它位）。
+fn _a64_get_word(code: vec[int], at: int) -> int {
+    return code.get(at) | (code.get(at + 1) << 8) | (code.get(at + 2) << 16) |
+           (code.get(at + 3) << 24)
+}
+
+/// A64 的**整字回填**。`pc` / `target` 都是**绝对虚拟地址**（`_a64_pc_rel` 口径）。
+///
+///   form 0：B / BL —— 整字重编，但**必须保留 opcode 首位**（0x94 = BL 带链接，
+///           0x14 = B）。第一版这里无条件用 `_a64_b`，于是 `bl print_str` 变成
+///           `b print_str`、`bl main` 变成 `b main`：`print_str` 的 `ret` 跳到
+///           x30 = 0 → qemu 报 `SIGSEGV si_addr=NULL`，而 `hi` 已经打出来了
+///           （症状极具误导性）。判据是占位字 bit31:26；
+///   form 1：B.cond/CBZ/CBNZ —— 只换 imm19（23:5），opcode/cond/Rt 保留；
+///   form 2：ADRP+ADD —— 两字窗口，Rd 从占位字读回（发射期写死的是同一个）。
+fn _a64_apply_fix(code: vec[int], at: int, kind: int, pc: int, target: int) {
+    let form = (kind - FK_A64_BASE) / 8
+    if form == 0 {
+        let w = _a64_get_word(code, at)
+        if (w & 0xFC000000) == 0x94000000 {
+            _a64_patch_word(code, at, _a64_bl(pc, target))
+        } else {
+            _a64_patch_word(code, at, _a64_b(pc, target))
+        }
+        return
+    }
+    if form == 1 {
+        let w = _a64_get_word(code, at)
+        let imm19 = _a64_pc_rel(pc, target, 19, "B.cond/CBZ")
+        _a64_patch_word(code, at, (w & ~0x00FFFFE0) | ((imm19 & 0x7FFFF) << 5))
+        return
+    }
+    if form == 2 {
+        let w = _a64_get_word(code, at)
+        _a64_fix_adrp_add(code, at, w & 0x1F, pc, target)
+        return
+    }
+    _a64_fail("未知的 A64 fix 形式 " + form.to_str())
+}
+
+/// `ADRP+ADD rd, <id/tk>` 的**占位**（两字）并登记整窗回填（函数体内用）。
+///
+/// 为什么是两条指令：x86 的地址常量是"1 条 `lea rip+disp32`"，A64 的
+/// PC 相对地址只能 `ADRP`（页）+ `ADD`（页内偏移）。ET_DYN 下天然正确
+/// （load_bias 同时作用于两条），**不需要**启动期 bias 修正。
+fn _a64_adrp_add_ph(fc: FnCtx, rd: int, id: int, tk: int) {
+    let code = fc.code
+    let at = len(code)
+    _a64_put(code, 0x90000000 | rd)
+    _a64_put(code, 0x91000000 | (rd << 5) | rd)
+    _addfix(fc.fixes, at, id, _a64_fixkind(2, tk))
+}
+
+/// 同上，但用于顺序段（入口 / 运行库 `ctx`）。
+fn _a64_adrp_add_seq(ctx: Ctx, rd: int, id: int, tk: int) {
+    let at = len(ctx.code)
+    _a64_put(ctx.code, 0x90000000 | rd)
+    _a64_put(ctx.code, 0x91000000 | (rd << 5) | rd)
+    _addfix(ctx.fixes, at, id, _a64_fixkind(2, tk))
+}
+
+/// 未实现的 opcode：**编译期点名 + rc=2**，绝不发占位指令糊过去（施工图 §6.10）。
+fn _a64_unsupported(op: int) {
+    eprint("qlmc: --target arm64 尚未实现 opcode " + op.to_str()
+           + "（A64-1 块 1 只覆盖 H 档：LEA/PRINT(str)/CONST/RET/LAB/NOP/EXIT）")
+    eprint("       H 档之外按块推进：F 档属块 2、S 档块 3、A 档块 4、f64 块 7。")
+    eprint("       详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4。")
+    _die(2)
+}
+
+/// **A64 的 IR 发射**（对应 x86 的 `_emit_ir`，但只覆盖 H 档）。
+///
+/// 与 x86 一样按 opcode 分成小函数：本函数只做分派，不进帧槽预算的敏感区。
+fn _emit_ir_a64(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let op = ins.op
+    if op == OP_NOP {
+        return
+    }
+    if op == OP_LAB {
+        // LAB 不发字节，只登记标签。隐含约束：所有指令 4 字节 → 标签 4 对齐
+        // （拼装阶段在每个函数前补的是 **NOP 字**，不是 x86 的 0x90）。
+        _setlab(fc.labs, fc.code, ins.imm)
+        return
+    }
+    if op == OP_CONST {
+        return _emit_ir_a64_const(fc, ins)
+    }
+    if op == OP_LEA {
+        return _emit_ir_a64_lea(fc, ins)
+    }
+    if op == OP_PRINT {
+        return _emit_ir_a64_print(fc, ins)
+    }
+    if op == OP_RET {
+        return _emit_ir_a64_ret(fc, i, ins)
+    }
+    if op == OP_EXIT {
+        return _emit_ir_a64_exit(fc, ins)
+    }
+    _a64_unsupported(op)
+}
+
+/// `CONST dst = imm`：寄存器落点 → `movz/movk` 1..4 条；帧槽 → 中转后 `str`。
+/// `imm` 是有符号 64 位，负值经 `movz/movk` 的 16 位分段天然正确。
+fn _emit_ir_a64_const(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc >= XLOC {
+        _a64_fail("A64 上 f64 常量尚未实现（属块 7）")
+    }
+    if dloc > 0 {
+        _a64_mov_imm(code, _a64_reg_of(dloc - 1), ins.imm)
+        return
+    }
+    if dloc < 0 {
+        _a64_mov_imm(code, A64_SCR, ins.imm)
+        _a64_put(code, _a64_str(A64_SCR, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+        return
+    }
+    _a64_fail("CONST 的值 " + ins.dst.to_str() + " 未分配位置（内部错误）")
+}
+
+/// `LEA dst = &str[imm]`：`ADRP+ADD` 两字 + 整窗回填（`FK_STR`）。
+fn _emit_ir_a64_lea(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc >= XLOC {
+        _a64_fail("A64 上 f64 地址落点尚未实现")
+    }
+    let mut rd = A64_SCR
+    if dloc > 0 {
+        rd = _a64_reg_of(dloc - 1)
+    }
+    _a64_adrp_add_ph(fc, rd, ins.imm, FK_STR)
+    if dloc < 0 {
+        _a64_put(code, _a64_str(rd, A64_FBASE, _a64_slot_off(fc, -dloc - 1)))
+    }
+}
+
+/// `PRINT(TY_STR)`：x0 = 串指针，`bl` 运行库 `RT_PSTR`。
+///
+/// TY_BOOL / TY_INT 属块 2（`print_i64` / `print_bool`），这里**明确拒绝**，
+/// 不做"打到 stdout 上看着像对"的降级。
+fn _emit_ir_a64_print(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    if ins.imm != TY_STR {
+        eprint("qlmc: --target arm64 的 print 只实现了 TY_STR（当前 TY="
+               + ins.imm.to_str() + "）")
+        eprint("       print_i64 / print_bool 属 A64-1 块 2。")
+        _die(2)
+    }
+    _a64_to_reg(fc, 0, ins.a)
+    let at = len(code)
+    _a64_put(code, 0x94000000)                  // bl 占位（imm26=0）
+    _addfix(fc.fixes, at, RT_PSTR, _a64_fixkind(0, FK_RT))
+}
+
+/// `RET [a]`：x0 = 返回值，`b C_EP`；若下一条就是尾声标签（只隔着 NOP/LAB）
+/// 则**不发这条 b**（与 x86 `_emit_ir_case_ret` 的同一条优化，省一条分支）。
+fn _emit_ir_a64_ret(fc: FnCtx, i: int, ins: Ir) {
+    let code = fc.code
+    if ins.a > 0 {
+        _a64_to_reg(fc, 0, ins.a)
+    } else {
+        _a64_put(code, _a64_movz(0, 0, 0))
+    }
+    let mut k = i + 1
+    let mut falls = 0
+    let ep = fc.cells.get(C_EP)
+    while k < len(fc.ir) {
+        let w = fc.ir.get(k)
+        if w.op == OP_LAB {
+            if w.imm == ep {
+                falls = 1
+            }
+        } else if w.op != OP_NOP {
+            break
+        }
+        k = k + 1
+    }
+    if falls == 1 {
+        return
+    }
+    let at = len(code)
+    _a64_put(code, 0x14000000)                  // b 占位（imm26=0）
+    _addfix(fc.fixes, at, ep, _a64_fixkind(0, FK_LAB))
+}
+
+/// `EXIT a`：`exit_group(a)` —— x8 = 94（A64 号）、x0 = 退出码、`svc #0`。
+fn _emit_ir_a64_exit(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    _a64_to_reg(fc, 0, ins.a)
+    _a64_mov_imm(code, 8, 94)
+    _a64_put(code, _a64_svc(0))
+}
+
+/// 一个 AArch64 函数：序言 + `_emit_ir_a64` 发射的函数体 + 尾声。
+///
+/// F = align16(`_frame_bytes(fc)`)：x86 的 `_frame_bytes` 是
+/// `units*8+32`（32 是 Win64 的影子空间，A64 不需要，但**不改它** ——
+/// 改了会改 `_alloc` 能看到的东西，x86 产物随之处处平移；多出来的 32B
+/// 只是每帧多占两格）。F 存进 `fc.cells[C_FRAME]`，槽偏移全靠它算
+/// （`_a64_slot_off`）。
 fn _emit_fn_a64(fc: FnCtx) {
     let code = fc.code
-    _a64_emit_prologue(code)
-    // ---- A64-1 后半：IR→A64 发射循环接这里（`_emit_ir_a64(fc, i)`）----
-    _a64_emit_epilogue(code)
+    let frame = _a64_frame_bytes(fc)
+    _cell_set(fc, C_FRAME, frame)
+    _a64_emit_prologue(code, frame)
+    let mut i = 0
+    while i < len(fc.ir) {
+        _emit_ir_a64(fc, i)
+        i = i + 1
+    }
+    _a64_emit_epilogue(code, frame)
 }
 
 /// __zero(r8 = 地址, rcx = 字节数)：逐字节清零
@@ -31575,6 +31962,67 @@ fn _mov_bss_store(ctx: Ctx, off: int, src: int) {
     _addfix(ctx.fixes, f, off, FK_BSS)
 }
 
+// ---------------------------------------------------------------------------
+// A64-1 块 1 的最小运行库：`_start`（入口）+ `print_str`（RT_PSTR）
+//
+// 接法按施工图 §5.1：在 `main` 的 `tgt == 1` 分叉里用**一个总入口**
+// `_a64_gen_runtime(ctx)`，不逐例程加 arch 判断（那样会把 `main` 的帧推高，
+// 也让"哪些例程 A64 有"不可枚举）。
+//
+// 约定（施工图 §5.1）：入参 x0-x3、返回 x0；可用 x0-x17；不必保存
+// x19-x28（这两个例程一条都不碰）。syscall：x8 = 号、x0-x5 = 参、`svc #0`；
+// **Linux arm64 只改 x0**，所以 x9-x12（临时池）天然安全，不需要 push/pop。
+// `RT_*` 编号表不增不减：A64 复用同一组编号。
+// ---------------------------------------------------------------------------
+
+fn _a64_gen_runtime(ctx: Ctx) {
+    _a64_gen_entry_a64(ctx)
+    _a64_gen_pstr_a64(ctx)
+}
+
+/// `_start`：Linux 启动栈是 `sp → argc | argv[] | NULL | envp[]`（与 x86 相同）。
+///
+/// argc/argv 存进 bss（`ARGC_BSS_OFF` / `ARGV_BSS_OFF`，供 `args()`），然后
+/// `bl main` + `exit_group`。**argv 是 `sp+8` 这个地址本身，不是 `[sp+8]`**
+/// —— 与 `_gen_entry_elf` 同一口径（x86 侧 v4.235 踩过这个坑）。
+fn _a64_gen_entry_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    if ctx.is_lib == 1 {
+        _a64_put(code, _a64_ret(A64_LR))
+        return
+    }
+    _a64_adrp_add_seq(ctx, 16, ARGC_BSS_OFF, FK_BSS)   // x16 = &bss.argc
+    _a64_put(code, _a64_ldr(17, A64_SP, 0))            // x17 = [sp] = argc
+    _a64_put(code, _a64_str(17, 16, 0))                // [x16] = argc
+    _a64_put(code, _a64_add_imm(17, A64_SP, 8, 0))     // x17 = sp + 8 = argv
+    _a64_put(code, _a64_str(17, 16, 8))                // [x16+8] = argv
+    let at = len(code)
+    _a64_put(code, 0x94000000)                         // bl main（id -1）
+    _addfix(ctx.fixes, at, -1, _a64_fixkind(0, FK_FN))
+    _a64_mov_imm(code, 8, 94)                          // x8 = exit_group
+    _a64_put(code, _a64_svc(0))
+}
+
+/// `__print_str(x0 = str)`：写 `[p-8]` 字节 + 换行，两次 `write(1, ...)`。
+///
+/// 逐条对应 x86 的 `_gen_print_str_elf`（长度在指针前 8 字节、先正文后换行、
+/// 换行字节取字符串表 id -3），所以 stdout 逐字节同形。
+fn _a64_gen_pstr_a64(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_PSTR, len(code))
+    _a64_put(code, _a64_ldur(2, 0, -8))        // x2 = [p-8] = 长度
+    _a64_put(code, _a64_mov(1, 0))             // x1 = p
+    _a64_mov_imm(code, 0, 1)                   // x0 = 1 (stdout)
+    _a64_mov_imm(code, 8, 64)                  // x8 = write
+    _a64_put(code, _a64_svc(0))
+    _a64_adrp_add_seq(ctx, 1, -3, FK_STR)      // x1 = &'\n'（串表 id -3）
+    _a64_mov_imm(code, 0, 1)                   // x0 = 1
+    _a64_mov_imm(code, 2, 1)                   // x2 = 1
+    _a64_mov_imm(code, 8, 64)                  // x8 = write
+    _a64_put(code, _a64_svc(0))
+    _a64_put(code, _a64_ret(A64_LR))
+}
+
 fn _gen_entry_elf(ctx: Ctx) {
     let code: vec[int] = ctx.code
     if ctx.is_lib == 1 {
@@ -33826,13 +34274,29 @@ fn _target_of(ctx: Ctx, id: int, kind: int, rdata_rva: int, bss_rva: int,
     return rtp
 }
 
+/// 顺序段（入口 + 运行库）的回填。
+///
+/// **两种口径并存**：x86 的 fix 是 4 字节 `disp32`（`target - (pos+4)`），
+/// A64 的是**整字**（B/BL、B.cond 的 imm19、ADRP+ADD 的两字窗口）。
+/// 分派只判 `kind >= FK_A64_BASE`，x86 路径一个字节都不动。
 fn resolve_seq(ctx: Ctx, rdata_rva: int, bss_rva: int, iat: vec[int],
                text_base: int) {
     let mut i = 0
     while i < len(ctx.fixes) {
         let fx = ctx.fixes.get(i)
-        let target = _target_of(ctx, fx.id, fx.kind, rdata_rva, bss_rva, iat, text_base)
-        _patch32(ctx.code, fx.pos, target - (fx.pos + 4))
+        if fx.kind >= FK_A64_BASE {
+            // `tk`（= 原 FK_*）在低位，`_target_of` 只认它。
+            let tk = (fx.kind - FK_A64_BASE) % 8
+            let t = _target_of(ctx, fx.id, tk, rdata_rva, bss_rva, iat, text_base)
+            // A64 的编码函数要**绝对字节地址**：两边都加 text_base
+            // （`_target_of` 返回的是相对 text_base 的偏移）。
+            _a64_apply_fix(ctx.code, fx.pos, fx.kind, text_base + fx.pos,
+                           text_base + t)
+        } else {
+            let target = _target_of(ctx, fx.id, fx.kind, rdata_rva, bss_rva,
+                                    iat, text_base)
+            _patch32(ctx.code, fx.pos, target - (fx.pos + 4))
+        }
         i = i + 1
     }
 }
@@ -33850,18 +34314,38 @@ fn resolve_fn(ctx: Ctx, arb: int, fi: int, base: int, rdata_rva: int,
         let p = mem_load64(rbase, foff / 8 + k * 3)
         let id = mem_load64(rbase, foff / 8 + k * 3 + 1)
         let kind = mem_load64(rbase, foff / 8 + k * 3 + 2)
-        let mut target = 0
-        if kind == FK_LAB {
-            if id < 0 || id >= lcnt {
-                eprint("qlmc: 内部错误：标签越界 " + id.to_str())
-                _die(2)
-            }
-            target = base + mem_load64(rbase, loff / 8 + id)
-        } else {
-            target = _target_of(ctx, id, kind, rdata_rva, bss_rva, iat, text_base)
-        }
         let pos = base + p
-        _patch32(ctx.code, pos, target - (pos + 4))
+        // A64 的整字回填（块 1 起）：函数体内的标签是"相对函数起点"的，
+        // 其余 `tk` 与 x86 同口径（`_target_of` 给相对 text_base 的偏移）。
+        if kind >= FK_A64_BASE {
+            let tk = (kind - FK_A64_BASE) % 8
+            let mut ta64 = 0
+            if tk == FK_LAB {
+                if id < 0 || id >= lcnt {
+                    eprint("qlmc: 内部错误：标签越界 " + id.to_str())
+                    _die(2)
+                }
+                ta64 = base + mem_load64(rbase, loff / 8 + id)
+            } else {
+                ta64 = _target_of(ctx, id, tk, rdata_rva, bss_rva, iat, text_base)
+            }
+            _a64_apply_fix(ctx.code, pos, kind, text_base + pos,
+                           text_base + ta64)
+        } else {
+            // x86-64：4 字节 disp32，与改动前逐字节同口径。
+            let mut target = 0
+            if kind == FK_LAB {
+                if id < 0 || id >= lcnt {
+                    eprint("qlmc: 内部错误：标签越界 " + id.to_str())
+                    _die(2)
+                }
+                target = base + mem_load64(rbase, loff / 8 + id)
+            } else {
+                target = _target_of(ctx, id, kind, rdata_rva, bss_rva, iat,
+                                    text_base)
+            }
+            _patch32(ctx.code, pos, target - (pos + 4))
+        }
         k = k + 1
     }
 }
@@ -35681,15 +36165,27 @@ fn main() {
     // Windows API（GetStdHandle / WriteFile / wsprintfA / ExitProcess），
     // 要么走 Linux `syscall`，没有中间地带。其余运行库（memcpy / alloc /
     // str_cat / f64 / 原子操作…）全是纯机器码，两条后端**完全共用**。
+    //
+    // v5.42（A64-1 块 1）：**arch 也是分叉点，但只分一次**。
+    //
+    // 施工图 §5.1：A64 的运行库走 `_a64_gen_runtime(ctx)` 一个总入口，而不是
+    // 在这 8 个 `_gen_*_elf` 里逐个加 `if arch`。理由：逐例程加分支会把
+    // `main` 的帧推高（它已 256 槽），也让"哪些例程 A64 有"不可枚举。
+    // 块 1 只有 entry + print_str —— 其余 `RT_*` 在 A64 上是 -1，真的被
+    // 引用到会在 `_target_of` 里编译期点名失败（不是静默 `bl 0`）。
     if tgt == 1 {
-        _gen_entry_elf(ctx)
-        _gen_print_i64_elf(ctx)
-        _gen_print_str_elf(ctx)
-        _gen_print_bool_elf(ctx)
-        _gen_i64_fmt_elf(ctx)
-        _gen_cgt_elf(ctx)
-        _gen_syscall_elf(ctx)
-        _gen_ncores_elf(ctx)                 // v4.99：可用 CPU 数
+        if _cur_arch() == ARCH_A64 {
+            _a64_gen_runtime(ctx)
+        } else {
+            _gen_entry_elf(ctx)
+            _gen_print_i64_elf(ctx)
+            _gen_print_str_elf(ctx)
+            _gen_print_bool_elf(ctx)
+            _gen_i64_fmt_elf(ctx)
+            _gen_cgt_elf(ctx)
+            _gen_syscall_elf(ctx)
+            _gen_ncores_elf(ctx)             // v4.99：可用 CPU 数
+        }
     } else {
         _gen_entry(ctx)
         _gen_print_i64(ctx)
@@ -35806,11 +36302,34 @@ _gen_memcmp(ctx)
     let mut fi = 0
     while fi < nfunc {
         let mut pa = (concat_base + off) % 16
-        while pa != 0 {
-            code.push(0x90)
-            off = off + 1
-            pa = pa + 1
-            if pa >= 16 { pa = 0 }
+        // v5.42（A64-1 块 1）：**A64 必须补 NOP 字，不能补 0x90**。
+        //
+        // x86 的 0x90 是单字节 NOP；AArch64 的指令流是定长 4 字节，插进去
+        // 1 个字节会把**后面所有指令整体错位**，第一条就非法（qemu 报 SIGILL）。
+        // 施工图难点 #3 / §6.9 的负控就盯这一处。
+        //
+        // 第一步先补到 **4 字节边界**：A64 的运行库（entry/print_str）是 4 字节
+        // 字，但它后面还接着一堆**共用的 x86 例程**（memcpy/alloc/str_cat…，
+        // 长度不保证 4 对齐）—— 那些字节永远不执行，只是让 `off` 偏离对齐。
+        // 补 0x00 到 4 对齐只影响它们之后的起点，不会被执行到。
+        if _cur_arch() == ARCH_A64 {
+            while ((concat_base + off) % 4) != 0 {
+                code.push(0x00)
+                off = off + 1
+            }
+            let mut pa4 = (concat_base + off) % 16
+            while pa4 != 0 {
+                _a64_put(code, _a64_nop())
+                off = off + 4
+                pa4 = (pa4 + 4) % 16
+            }
+        } else {
+            while pa != 0 {
+                code.push(0x90)
+                off = off + 1
+                pa = pa + 1
+                if pa >= 16 { pa = 0 }
+            }
         }
         fnpos.set(fi, off)
         let h = HDR_BASE + fi * FN_HDR
@@ -35872,27 +36391,27 @@ _gen_memcmp(ctx)
         fi = fi + 1
     }
 
-    // v5.22（A64-C）：**第二道闸**。容器层已经能写 AArch64 头，A64-1 后半
-    // 第一块也已落地**序言/尾声**，但还没有 `_emit_ir_a64` —— 函数体是空的，
-    // 产品不可执行。所以 `--target arm64` 继续在**写出任何文件之前**拒绝。
+    // v5.42（A64-1 块 1）：**第二道闸按块拆开**（施工图 §1.5 第 3 条 / §6.10）。
     //
-    // 现状（A64-1 实测）：有函数的源会在 `_emit_fn_a64` 里发出序言+尾声，
-    // 走完布局/回填后到这里退出；"一个函数都没有"的源在更早的
-    // `len(fns) < 1` 就被拒。
+    // A64-0 时这里无条件拒绝 `--target arm64`（那时连序言/尾声都没有）。
+    // 现在 H 档已真正可执行：`_emit_ir_a64` 会发 LEA/PRINT(str)/CONST/RET/
+    // LAB/NOP/EXIT，运行库有 `_start` + `print_str`，`print("hi")` 在
+    // qemu-aarch64 上能打出 `hi`。
     //
-    // 保留它是**最后兜底**：将来若新增不经过 `_emit_fn` 的发射路径，
-    // 也绝不能让 --target arm64 漏出一个既没有 IR→A64 发射、也没有运行库的
-    // 半成品。
+    // **未实现的档不靠这道闸兜，而是在发射期 fail-fast**：`_emit_ir_a64`
+    // 的兜底分支调 `_a64_unsupported(op)` —— 编译期点名 opcode + `_die(2)`，
+    // 一个字节都不写文件（与 `_fail_iat_on_elf` 同型）。这样"放行"与"能跑"
+    // 是同一件事，而不是"闸门放开了但产物跑不动"。
     //
-    // AArch64 容器 + 序言/尾声的独立自检：`qlmc a64-fn-selftest`；
-    // 空 AArch64 容器：`qlmc a64-elf-selftest`。两者都不经过这里的 arch 轴。
+    // 保留一条**正面**兜底：A64 走 ELF 容器时运行库入口必须已经生成。
+    // `rt_pos` 初值是 -1，漏调 `_a64_gen_runtime` 会在这里点名，
+    // 而不是等到 `_target_of` 在回填时才发现。
     if _cur_arch() == ARCH_A64 {
-        eprint("qlmc: --target arm64 的 IR→A64 发射尚未实现（A64-1 只完成序言/尾声）")
-        eprint("       容器头可以写（e_machine=183 / ET_DYN / p_align=0x4000），")
-        eprint("       A64-0 的第二道闸继续拒绝写出文件：机器码只有 x86-64 一套，")
-        eprint("       序言/尾声之外的指令发射与运行库属于 A64-1 后半..A64-4。")
-        eprint("       自检：qlmc a64-fn-selftest [-o out.bin] [--elf out.elf]")
-        _die(2)
+        if rt_pos.get(RT_PSTR) < 0 {
+            eprint("qlmc: 内部错误：A64 运行库未生成（RT_PSTR = -1），")
+            eprint("       检查 main 里 `tgt == 1` 的 `_a64_gen_runtime(ctx)` 分叉。")
+            _die(2)
+        }
     }
 
     let blob = vec[int].new(8192)
