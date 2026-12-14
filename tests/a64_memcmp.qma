@@ -1,0 +1,35 @@
+// a64_memcmp.qma —— A64 块 3：mem_cmp（RT_MEMCMP）最小夹具
+//
+// 语义（与 `_gen_memcmp` 同口径）：返回**首个不同字节**的 `a[i] - b[i]`，
+// 全同返回 0；n == 0 也返回 0。
+//
+// 判据：`--target elf` 与 `--target arm64`（qemu-aarch64）stdout / rc
+// 逐字节相同。
+fn main() {
+    let a = mem_alloc(16)
+    let b = mem_alloc(16)
+    let c = mem_alloc(16)
+
+    mem_store8(a, 0, 65)
+    mem_store8(a, 1, 66)
+    mem_store8(a, 2, 67)
+    mem_store8(b, 0, 65)
+    mem_store8(b, 1, 67)
+    mem_store8(b, 2, 67)
+    mem_store8(c, 0, 65)
+    mem_store8(c, 1, 66)
+    mem_store8(c, 2, 67)
+
+    print(mem_cmp(a, b, 3))   // 66 - 67 = -1
+    print(mem_cmp(b, a, 3))   // 67 - 66 = 1
+    print(mem_cmp(a, c, 3))   // 0
+    print(mem_cmp(a, c, 0))   // n = 0 -> 0
+    print(mem_cmp(a, b, 1))   // 第一个字节相同 -> 0
+
+    // 符号：a[0]=65 比 b[0]=65 先相同，差值按 64 位有符号打印
+    let d = mem_alloc(16)
+    let e = mem_alloc(16)
+    mem_store8(d, 0, 250)
+    mem_store8(e, 0, 3)
+    print(mem_cmp(d, e, 1))   // 250 - 3 = 247（无符号字节扩展后相减）
+}
