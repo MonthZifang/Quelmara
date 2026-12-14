@@ -65,6 +65,10 @@ wine build/qlmc.exe build x.qma --target elf -o /tmp/x && chmod +x /tmp/x && /tm
 python3 tools/stage0/qlm_cli.py build x.qma --target native -o /tmp/x0 && /tmp/x0
 ```
 
+> 下表是 **v5.54 及以前**的复核记录（#4 的"静默错值"与 #5 的"编译器崩"在
+> v5.54/v5.55 已被两侧响亮拒绝取代，见 `docs/versions/v5.55/CHANGELOG.md`
+> §二与 `tests/bad/parfor_f64_*.qma`；#9 的 AArch64 在 v5.55/v5.56 已能跑）。
+
 | # | 形状 | stage-0 | qlmc | 说明 |
 |---|---|---|---|---|
 | 1 | `parfor i in 0..n { s += f(i) }`，`f` 是纯 int 函数 | ✅ 并行 | ✅ 并行 | **唯一**真正并行的形状；结果与串行逐位相同 |
