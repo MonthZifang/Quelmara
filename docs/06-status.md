@@ -10578,12 +10578,12 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 |---|---|---|
 | `qlmc_test` | **488/0** | v5.44 实测。**PASS 数随 worktree 的 CASES 表变化**（同区间见过 387/399/425/449/452/455/456/476/487/488/509），**`FAIL=0` 才是硬判据**。 |
 | `bootstrap --strict` | **[2] 110/110 逐字节**（+2 组平台跳过）、[3] 不动点、[3.5] `-j auto` == `-j1` 全 PASS | v5.40/v5.43/v5.44。`[0]` 冷编约 416–418 s。 |
-| `check_cases` 棘轮 | **150** | CI 两处 `--strict --max-gap 150`（v5.42 收紧，149 已 rc=1）。**v5.44 报的 `162≤175` 是分支旧上限，master/CI 是 150。** |
+| `check_cases` 棘轮 | **150** | CI 两处 `--strict --max-gap 150`（v5.42 收紧，149 已 rc=1）。v5.44 CHANGELOG 报的 `162≤175` 是它当时的基线；**本轮在 HEAD 实测 `--strict --max-gap 150` 为 RATCHET PASS**。 |
 | 真实差分 | **194/344 = 56.4%** | v5.42。v5.15 时 39.5%，v5.32 时 48.5%。零引用夹具 6。 |
 | `check_bad` | **exit 0** | v5.44：91 个负向夹具全部两侧编不过，26 条两侧同文，`SINGLE_SIDE_KNOWN` = 0。 |
 | `std ELF lib` 门禁 | **60/60 必过 + 14/14 按预期失败**（`--max-gap 14`） | v5.28；14 = 11 个 PRE-A `@ffi` 闭包 + f64/math（ELF 无 `strtod`）+ net/udp6（无 ELF 后端）。 |
 | `elf_diff` | **169 PASS / 4 SKIP / 1 KNOWN-RED / 0 FAIL**（174/174） | v5.41。**已知缺陷：裸字节比较没接时间戳归一化**，带 wall clock 的夹具会随机红（07-gaps §7.71）。 |
-| 文本门禁 | 全 PASS（`check_cases --strict --max-gap 150` 为棘轮） | 各版本验收行；`check_docs` 的机器生成区块只校验结构，不重跑套件。 |
+| 静态文本门禁（本轮复核） | **全 PASS**：`check_names` / `check_origin` / `check_docs`（自测 5/5）/ `check_status_doc`（自测 2/2）/ `check_builtin_arity` / `check_op_names` / `check_static_words` / `check_std_import` / `check_type_annot`（会红 0 处）/ `backlog_status`（自测 8/8）/ `check_cases`（自测 51/51；`--strict --max-gap 150` RATCHET PASS） | 依赖编译器的 `check_frame_slots` / `check_bad` / `check_std_elf_lib` 在本纯文档 worktree 里没有 `build/qlmc.exe`，未跑（它们不是文本门禁）。 |
 
 **数字口径的两个坑（这 32 版反复踩到）**：
 
@@ -10599,7 +10599,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | **arch 轴**（`tgt=1 + arch=2`，`--target arm64` 接受但 rc=2 + 无产物 + 诊断） | ✅ v5.22 |
 | **编码器**（97 个 `_a64_*`，三方对拍 Quelmara / Python / GNU as **180/180**） | ✅ v5.25 |
 | **容器**（`e_machine=183`、`ET_DYN` PIE、`p_align 0x4000`、单 PT_LOAD） | ✅ v5.30 |
-| **序言/尾声**（AAPCS64，16 条 / 64 B，保存 x19–x28 + x29/x30；`mov x29,sp` 必须编成 `add x29,sp,#0`） | ✅ v5.33 |
+| **序言/尾声**（AAPCS64；v5.33 16 条 / 64 B，v5.45 扩到 19 条 / 76 B 含帧槽区；保存 x19–x28 + x29/x30，`mov x29,sp` 必须编成 `add x29,sp,#0`） | ✅ v5.33 |
 | **测试上 CI**（`binutils-aarch64-linux-gnu`，5 个 A64 测试进 linux/elfdiff job） | ✅ v5.36 |
 | **施工图** `_emit_ir_a64`（983 行；91 opcode 分 H/F/S/A/I/Y/D/T/V/L 档） | ✅ v5.38 |
 | **块 1 = `print("hi")` 跑通**（7 个 opcode + 最小 runtime；qemu-aarch64 rc=0） | ✅ **v5.45** |

@@ -5198,7 +5198,10 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 
 | 缺口 | qlmc | stage-0 | 代表的夹具 |
 |---|---|---|---|
-| struct **聚合字段**（嵌套 struct / enum / slice / `[N]T` / chan） | ❌（"本版 struct 字段不支持聚合类型"） | ✅ | t9 / t11 / `examples/game_loop.qma` |
+| struct **聚合字段**（嵌套 struct / enum） | ❌（"本版 struct 字段不支持聚合类型"） | ✅ | t9 / t11 / `examples/game_loop.qma` |
+| `[]T` 字段 | ❌（落聚合闸门） | ✅ | — |
+| `[N]T` 字段 | ❌ | ⚠️ **假支持**（布局只算 1 字，被前端挡住、不可观测） | — |
+| `chan[T]` 字段 | ❌（`_type()` 没有 `chan` 分支） | 未实测 | — |
 | `interface` 动态分发 | ❌（parse 期拒） | ✅ | t101 / t116 |
 | 闭包 / `closure` 类型 | ❌（"未知类型 closure"） | ✅ | t126 / t157 |
 | `float` 别名（= f64） | ❌（"未知类型 float"） | ✅ | t23 / t148 |
@@ -5209,12 +5212,12 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 | `arena { }` 块 | ❌ | ✅ | t22 |
 | `map` 字段访问 | ❌ | ✅ | t86 |
 | `@derive` / `macro` / `const fn` / 泛型 struct | ❌ | ✅ | t115 / t124 / t98 / t99 |
-| `chan[T]` 字段 / `[]T` 字段 | ❌ | `[]T` ✅；chan 亦缺 | — |
 
 **两处口径修正（v5.31 实测，旧文档写过 ✅）**：
 
 - `[]T` 字段：qlmc **❌**（落聚合闸门），不是"视图 2 槽"；
-- `chan[T]` 字段：qlmc **❌**，`_type()` 根本没有 `chan` 分支。
+- `chan[T]` 字段：qlmc **❌**，`_type()` 根本没有 `chan` 分支（比聚合闸门更早报
+  "期望类型"）；stage-0 侧本区间未单独实测，**不替它标 ✅**。
 
 **已收口的两个能力缺口**（不在上表）：顶层 `test "名字" {}` 块与 `slice_of`
 零拷贝内建都由 v5.29 落地。
