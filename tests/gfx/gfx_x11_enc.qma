@@ -36,6 +36,19 @@ fn main() {
     let n3 = x11_enc_create_gc(p, 0x2000002, 0x2000001)
     print("gc=" + hexbytes(p, n3))
 
+    // 3b. CreateWindow（opcode 1）：**没有 window-name 字段**，length = 8+n_vals
+    //     （8 字固定头 + 1 个 background-pixel）。v5.55 曾把 title 也写进
+    //     请求体（40 字节）并把 length 算成 10，server 回 BadLength。
+    let n0 = x11_enc_create_window(p, 0x200001, 0x21f, 24, 0, 0, 64, 48, 0,
+                                   1, 0x21, 0x2, 0, 0, 0)
+    print("cw=" + hexbytes(p, n0))
+
+    // 3c. XSelectInput 的真实发法：ChangeWindowAttributes（opcode 2）
+    //     + value-mask=CWEventMask(0x800)。旧实现用 opcode 43（GetInputFocus）
+    //     冒充 SelectInput，server 回 BadLength(16)。
+    let n5 = x11_enc_change_attrs(p, 0x200001, 0x800, 0x428000)
+    print("cwa=" + hexbytes(p, n5))
+
     // 4. PutImage（opcode 72）：2x2 像素，每像素 4 字节 BGRX
     let px = mem_alloc(64)
     mem_zero(px, 64)
@@ -46,8 +59,9 @@ fn main() {
     let n4 = x11_enc_put_image_depth(p, 0x2000001, 0x2000002, 2, 2, px, 24)
     print("put=" + hexbytes(p, n4))
 
-    // 5. 长度字段口径：CreateWindow 的 length **不含** 4 字节头（实测依据
-    //    见 docs/13-gfx.md「协议口径」），这里钉住公式本身。
+    // 5. 长度字段口径：所有请求的 length **都含** 4 字节头；CreateWindow
+    //    没有名字字段，所以 = 8 字固定 + n_vals（v5.56 用纯 Python X11
+    //    客户端 + xev 请求流逐字节对照确认）。这里钉住公式本身。
     print("len_cw=" + x11_len_create_window(4, 1).to_str() + "," + x11_len_create_window(8, 0).to_str())
     print("len_put=" + x11_len_put_image(2, 2).to_str())
 }

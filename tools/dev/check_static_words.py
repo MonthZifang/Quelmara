@@ -202,6 +202,7 @@ REGISTRY = {
     50: (["std/gfx_elf"], "X11 root window"),
     51: (["std/gfx_elf"], "X11 screen depth"),
     52: (["std/gfx_elf"], "X11 screen visual"),
+    53: (["std/gfx_elf"], "X11 resource-id-base（server 分配）"),
     54: (["std/gfx_elf"], "X11 请求缓冲块指针"),
     55: (["std/gfx_elf"], "X11 读缓冲块指针"),
     56: (["std/gfx_elf"], "X11 最近错误码"),
@@ -215,6 +216,7 @@ REGISTRY = {
     66: (["std/gfx_win"], "视口 y 偏移"),
     67: (["std/gfx_win"], "内存 DC（回读用）"),
     68: (["std/gfx_win"], "内存位图"),
+    69: (["std/gfx_elf"], "X11 resource-id-mask（server 分配）"),
 }
 
 

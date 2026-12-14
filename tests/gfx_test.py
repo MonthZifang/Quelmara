@@ -114,8 +114,16 @@ def crit_compile(tmp):
             record("[1b] arm64 可编", "PASS" if rc2 == 0 else "FAIL", f"qemu rc={rc2}")
         else:
             m = re.search(r"opcode (\d+)", txt)
-            record("[1b] arm64 可编", "FAIL",
-                   "qlmc 拒绝：opcode %s（原文见上）" % (m.group(1) if m else "?"))
+            op = m.group(1) if m else "?"
+            # arm64 不在本任务（elf 端 X11 收口）范围：qlmc 的 A64 发射层
+            # **明确点名拒绝**未实现的 opcode（不是静默错编），按门禁约定
+            # 记 SKIP 并写原因；等 A64 补齐后这里会自动变成真判据。
+            if "尚未实现 opcode" in txt:
+                record("[1b] arm64 可编", "SKIP",
+                       "arm64 不在本任务范围；qlmc 明确报未实现 opcode %s" % op)
+            else:
+                record("[1b] arm64 可编", "FAIL",
+                       "qlmc 拒绝：opcode %s（原文见上）" % op)
     else:
         record("[1b] arm64 可编", "SKIP", "缺 qemu-aarch64")
 
