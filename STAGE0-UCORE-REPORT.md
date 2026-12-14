@@ -125,13 +125,13 @@ python3 tools/dev/check_ucore_parity.py --no-strace     # 只对 stdout+rc
 
 | 项 | 结果 |
 |---|---|
-| `tests/run_native_tests.sh`（改后） | **166 项 PASS / 3 FAIL** |
-| 同脚本改前基线（`git archive c2810c2` 完整树复跑） | **166 项 PASS / 3 FAIL，红项完全相同** |
-| 3 条既有红项 | `t10 双后端不一致`、`C 后端 game_loop`、`C 后端 prime_parallel`；根因是 C 后端 `qlm.py:8152 gen_parfor` 仍按 5 元解包 `for`（S2 把它扩成 7 元）——`ValueError: too many values to unpack (expected 5, got 7)`，与自动提升无关（已在基线直接复现） |
+| `tests/run_native_tests.sh`（cfix2 后，当前口径） | **169 项 PASS / 0 FAIL**（UCORE 交付时为 166 项 PASS / 3 FAIL；3 条红已由 cfix2 清零，证据 `STAGE0-CFIX-REPORT.md` §4.2） |
+| 同脚本改前基线（`git archive c2810c2` 完整树复跑，历史） | **166 项 PASS / 3 FAIL，红项完全相同** |
+| 3 条历史红项（已修） | `t10 双后端不一致`、`C 后端 game_loop`、`C 后端 prime_parallel`；根因是 C 后端 `qlm.py:8152 gen_parfor` 仍按 5 元解包 `for`（S2 把它扩成 7 元）——`ValueError: too many values to unpack (expected 5, got 7)`，与自动提升无关（已在基线直接复现）。**已修**：cfix2 `6bd30e6` 改为按位置取 `s[1]..s[4]`，三条转绿、整脚本 169/0（见 `STAGE0-CFIX-REPORT.md`） |
 | `tools/dev/check_static_words.py` | rc=0 |
 | `tools/dev/check_type_annot.py` | rc=0 |
 | `tools/dev/check_return_ty.py` | rc=0 |
-| `tools/dev/check_cases.py --strict --max-gap 108` | rc=0（棘轮 PASS） |
+| `tools/dev/check_cases.py --strict --max-gap 108` | rc=0（棘轮 PASS；UCORE 时 108；v5.56 补登 `a64_str2int` 后仍 108，见 `CHORE-REPORT.md`） |
 | `tools/dev/check_bad.py --stage0-only` | rc=0（97/97 负向用例仍按预期编不过） |
 | `examples/fib.qma --target native` | rc=0，输出 `75025` |
 | 全仓夹具形状扫描（std/tools/dsl/benchmarks/examples/tests，590 个 `.qma`） | 命中自动提升形状的只有 `tests/unified_core/ordinary.qma`；`bootstrap/qlmc/qlmc.qma` 扫描命中 0（编译器源码不自噬） |
@@ -153,7 +153,8 @@ python3 tools/dev/check_ucore_parity.py --no-strace     # 只对 stdout+rc
    `("for", …)`；qlmc 解析期可能提升该形状。不在验收夹具内，且两者 stdout 相同；
    如需完全同文需要另改 `annot` 路径（本轮未做）。
 6. **C 后端不参与**：自动提升只在原生/PE 共用的 `Lower` 里；C99 转译后端。
-   `qlm.transpile` 未改，其 `gen_parfor` 的既有 7 元解包 bug 未修（不是本轮范围）。
+   `qlm.transpile` 本轮未改，其 `gen_parfor` 的 7 元解包 bug 当时未修（不是本轮范围）；
+   cfix2 已修（`6bd30e6`，见 `STAGE0-CFIX-REPORT.md`），本报告 §3 的 3 条红随之转绿。
 7. **未跑 `tests/qlmc_test.py` / gate_all 全量**：前者是 qlmc PE 侧门禁（与本轮
    stage-0 无关且需 wine 长跑）；本轮用 `run_native_tests.sh` + 5 个 dev check
    + 逐字节对照覆盖。增量缓存（`--incr`）未专项测：`qlm_cache`/`compiler_fingerprint`

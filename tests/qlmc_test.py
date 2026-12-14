@@ -1046,6 +1046,15 @@ CASES = [
     ("a64_strcat", "tests/a64_strcat.qma"),
     ("a64_strcmp", "tests/a64_strcmp.qma"),
     ("a64_zero", "tests/a64_zero.qma"),
+    # ---- v5.56（A64 块 5）：`RT_STR2INT` 差分夹具 ----
+    # 夹具用 `args()[0]` 选阶段：非法输入是 fail-fast（进程直接 exit 1），
+    # 不能和合法值顺序堆在同一个 main 里。CASES 跑的是**无参**的合法阶段
+    # （11 行精确 stdout、rc=0）；7 个阶段的完整矩阵（stderr/rc 一起比）由
+    # `tests/a64_str2int_test.py` 在 qlmc 的 x86-64 ELF 与 qemu AArch64 上对拍。
+    # 登记前实测（master 4fb49d7 + 本工作树）：stage-0 native / PE 与 qlmc
+    # ELF / PE 四份产物，无参 stdout 逐字节相同、rc=0；再逐阶段用 argv 跑，
+    # 7/7 的 stdout+stderr+rc 全等。所以它是**真差分**（2 元组），不是 qlmc-only。
+    ("a64_str2int", "tests/a64_str2int.qma"),
 ]
 
 
