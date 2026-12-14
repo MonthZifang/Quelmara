@@ -30,6 +30,8 @@
   - `python3 tools/dev/check_ucore_parity.py`（统一核心两侧对拍）
   - `python3 tests/a64_mem_test.py`（A64 块 3）
   - `python3 tests/gfx_test.py`（三端图形，16 通过 / 0 失败 / 1 跳过；缺 Xvfb/qemu 时 SKIP）
+  - `python3 bench/speed/ab_compare.py --base <v5.54> --new <v5.56>`（统一核心基准门禁：
+    76/76 基准四趟产物逐字节相同、无一 ≥+5% 慢项）
 
 ## 三、诚实边界（未做到 / 未实测）
 
