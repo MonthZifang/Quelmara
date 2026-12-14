@@ -1180,6 +1180,16 @@ const SW_MOD_ID = 64      // 当前 parse 的模块号（0 = 主文件，1.. = �
 // **重新 parse**，把 `T` 绑成实参类型 —— 不复制节点（qlmc 的节点表是平坦
 // 数组，复制要按 E_* 逐类判断哪些字段是 node id，判错一处就静默错编）。
 //
+// **v5.37（P0）：tok_lo/tok_hi 是「全局模板 token 流」(gtok) 的下标，不是
+// 任何模块自己 token 流的下标**。原因在 import：每个被 import 的模块各自
+// 一份 token 流（main 里逐个 lex），`_fn` 登记模板时手里是**该模块**的
+// token 流；展开却发生在所有模块 parse 完之后，那时只剩主文件的 `toks`。
+// 早先直接存模块内下标，导入模块的模板区间就被拿去索引主文件 token ——
+// 主文件短时 `_chk_all_bound_bodies` 直接越界崩（std/gen 的模板 `fn`
+// 下标是 1..315，而 3 行用户程序只有 13 个 token），主文件长时切出错误
+// 模板体（假诊断/错编）。gtok 在 main 里分配一次、登记时把模板 token 拷
+// 进去，区间就永远指向模板自己的 token。
+//
 // 存哪：`static_word`。parse 期单线程，安全；`P` 已 16 字段不能加（v3.62 教训）。
 // 布局：SW_GT_N 存条数，每模板 4 个槽（nid, tok_lo, tok_hi, tname_nid）
 // 从 SW_GT_BASE 起（74..121）。第 4 槽是**登记时**存下的泛型参数名 id ——
@@ -1284,6 +1294,9 @@ fn _gt_n() -> int {
     return mem_load64(static_word(SW_GT_N), 0)
 }
 
+/// 登记一个泛型模板。`lo`/`hi` 是**全局模板 token 流 gtok** 的区间
+/// （由 `_fn` 把模板 token 拷进去后算出来），**不是**当前模块 token 流的
+/// 下标 —— 见模板表说明与 `_fn` 里的拷贝块（v5.37 P0）。
 fn _gt_add(nid: int, lo: int, hi: int, tname: int) {
     let n = _gt_n()
     if n >= GT_MAX {
@@ -1341,13 +1354,13 @@ fn _name_id_ro2(names: vec[str], s: str) -> int {
     return 0 - 1
 }
 
-fn _gt_tname_nid(gi: int, toks: vec[Tok], names: vec[str]) -> int {
+fn _gt_tname_nid(gi: int, gtok: vec[Tok], names: vec[str]) -> int {
     let lo = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 1), 0)
     let hi = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 2), 0)
     let mut i = lo
     let mut seen_lb = 0
-    while i < hi && i < len(toks) {
-        let t = toks.get(i)
+    while i < hi && i < len(gtok) {
+        let t = gtok.get(i)
         if t.k == T_PUNCT && t.n == P_LBRACK {
             seen_lb = 1
             i = i + 1
@@ -1662,7 +1675,8 @@ fn _chk_bound_body(p: P, sig_lo: int, hi: int, fname: str, tnid: int,
 }
 
 /// 实例化期：类型实参必须满足模板声明的约束。
-fn _chk_bounds_call(toks: vec[Tok], names: vec[str], stt: vec[int],
+/// `gtok` = 全局模板 token 流（v5.37 P0：不是主文件 toks）。
+fn _chk_bounds_call(gtok: vec[Tok], names: vec[str], stt: vec[int],
                     gi: int, bt: int, line: int) {
     let lo = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 1), 0)
     let hi = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 2), 0)
@@ -1670,8 +1684,8 @@ fn _chk_bounds_call(toks: vec[Tok], names: vec[str], stt: vec[int],
     let tn = _gt_tname_of(gi)
     let mut i = lo
     let mut inb = 0
-    while i < hi && i < len(toks) {
-        let t = toks.get(i)
+    while i < hi && i < len(gtok) {
+        let t = gtok.get(i)
         if t.k == T_PUNCT && t.n == P_LBRACK && inb == 0 {
             inb = 1
         } else if t.k == T_PUNCT && t.n == P_RBRACK && inb == 1 {
@@ -4623,7 +4637,10 @@ fn _block(p: P, pos: vec[int]) -> int {
     return head
 }
 
-fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int) {
+/// `gtok` = **全局模板 token 流**（main 分配，见模板表说明）。泛型模板登记时
+/// 把本模块的模板 token 拷进它，`_gt_add` 只存 gtok 内的偏移。
+fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int,
+       gtok: vec[Tok]) {
     let mut ispub = pubb
     if mem_load64(static_word(SW_GT_EXPANDING), 0) == 1 {
         ispub = 1          // 泛型特化副本沿用模板的跨模块可见性
@@ -4702,8 +4719,22 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int) {
         // **展开期不重复登记**：`_expand_generic` 里的 `parse(sub)` 会再次
         // 走到这里（切片里就含 `fn 名[T]`）。不拦的话模板表会无限增长
         // （实测 std/gen 的 9 个模板会涨到超过 12 上限）。
+        //
+        // **v5.37（P0）：模板 token 拷贝进全局 gtok，存 gtok 内偏移**。
+        // `tok_lo`/`tok_hi` 现在是**本模块** token 流的下标（每个 import
+        // 模块各自一份流），而展开期只有主文件的 `toks`；直接存本模块
+        // 下标会让导入模块的模板区间被拿去索引主文件 token —— 主文件短
+        // 时越界崩，长时切错模板体。拷贝之后区间永远指向模板自己的 token。
         if mem_load64(static_word(SW_GT_EXPANDING), 0) == 0 {
-            _gt_add(nid, tok_lo, tok_hi, _tnid)
+            let glo = len(gtok)
+            let mut gk = tok_lo
+            // 越界保护只为"token 流不短于解析器走过的位置"这一不变量；
+            // 正常 parse 下 tok_hi <= len(p.toks) 恒成立。
+            while gk < tok_hi && gk < len(p.toks) {
+                gtok.push(p.toks.get(gk))
+                gk = gk + 1
+            }
+            _gt_add(nid, glo, len(gtok), _tnid)
         }
         return
     }
@@ -5143,12 +5174,15 @@ fn _prescan_consts(toks: vec[Tok], nodes: vec[Node], names: vec[str],
 ///   * 只支持**单个**类型参数；
 ///   * 同一模板被多种类型调用时会展开多份（正确的单态化语义）；
 ///   * 推不出类型就**报错**，不静默跳过。
-fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
+fn _expand_all(gtok: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                names: vec[str],
                strs: vec[str], fns: vec[Fn], cname: vec[int],
                cval: vec[int], stt: vec[int], imports: vec[str],
                fdll: vec[str], fsym: vec[str], cisk: vec[int],
                cstr: vec[int]) -> int {
+    // v5.37（P0）：`gtok` 是**全局模板 token 流**（不是主文件 toks）。
+    // 模板 token 在 `_fn` 登记时已从各自模块拷进 gtok，所以导入模块的
+    // 模板区间在这里也永远有效。
     if _gt_n() < 1 {
         return 0
     }
@@ -5181,7 +5215,7 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                         _die(2)
                     }
                     // v5.9：实例化期的能力约束核对（stage-0 check_declared）。
-                    _chk_bounds_call(toks, names, stt, gi, bt, _node_line(fc, i))
+                    _chk_bounds_call(gtok, names, stt, gi, bt, _node_line(fc, i))
                     // 这个 (模板, 类型) 组合展开过没有？
                     // `done` 是三元组 (gi, bt, 特化名 id)：展开过的组合要
                     // **复用**已产出的特化名，把调用点改写成它。
@@ -5194,7 +5228,7 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                         k = k + 3
                     }
                     if have < 0 {
-                        have = _expand_generic(toks, nodes, stmtline, names,
+                        have = _expand_generic(gtok, nodes, stmtline, names,
                                                strs, fns,
                                                cname, cval, stt, imports, fdll,
                                                fsym, cisk, cstr, gi, bt,
@@ -5234,8 +5268,8 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
         while gi2 < _gt_n() {
             let tname = _gt_tname_of(gi2)
             if tname >= 0 {
-                _chk_bounds_call(toks, names, stt, gi2, TY_INT, 0)
-                _expand_generic(toks, nodes, stmtline, names, strs, fns,
+                _chk_bounds_call(gtok, names, stt, gi2, TY_INT, 0)
+                _expand_generic(gtok, nodes, stmtline, names, strs, fns,
                                 cname, cval,
                                 stt, imports, fdll, fsym, cisk, cstr,
                                 gi2, TY_INT, tname)
@@ -5254,14 +5288,19 @@ fn _expand_all(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
 /// node id —— 判错一处就是静默错编。重新 parse 复用的是 parse 本身，
 /// 语义天然正确（等价于源码里手写了一个特化版本）。
 ///
-/// 做法：临时把 `toks` 换成模板区间的**切片**，`T` 绑定设好，然后调
-/// `parse` —— 它会把区间里的 `fn` 正常解析成一个具体函数加进 `fns`。
-fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
+/// 做法：把 `gtok` 里模板区间的 token **切片**拷成一条独立 token 流，
+/// `T` 绑定设好，然后调 `parse` —— 它会把区间里的 `fn` 正常解析成一个
+/// 具体函数加进 `fns`。（`gtok` = 全局模板 token 流，见 `_fn` 的拷贝块；
+/// v5.37 P0 前这里读的是主文件 `toks`，导入模块的模板会切错/越界。）
+fn _expand_generic(gtok: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                    names: vec[str],
                    strs: vec[str], fns: vec[Fn], cname: vec[int],
                    cval: vec[int], stt: vec[int], imports: vec[str],
                    fdll: vec[str], fsym: vec[str], cisk: vec[int],
                    cstr: vec[int], gi: int, bind_ty: int, tname_nid: int) -> int {
+    // v5.37（P0）：`gtok` 是**全局模板 token 流**，不是主文件 toks。
+    // 模板 token 在 `_fn` 登记时已从各自模块拷进 gtok，所以 lo/hi 永远
+    // 指向模板自己的 token —— 导入模块的泛型才能被正确展开。
     let lo = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 1), 0)
     let hi = mem_load64(static_word(SW_GT_BASE + gi * GT_STRIDE + 2), 0)
     // 切片 [lo, hi) 拷成一个新 token 流（末位补 T_EOF）。
@@ -5281,8 +5320,8 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     let mut i = lo
     let mut seen_lp = 0        // 已经过了形参表的 `(` 没有
     let mut seen_fn = 0        // 已经过了 `fn` 关键字没有（下一个名字要换）
-    while i < hi && i < len(toks) {
-        let tk = toks.get(i)
+    while i < hi && i < len(gtok) {
+        let tk = gtok.get(i)
         // `fn` 之后那个名字换成特化名
         if seen_fn == 1 && tk.k == T_NAME {
             sub.push(Tok { k: tk.k, n: tk.n, s: newname, line: tk.line })
@@ -5302,8 +5341,8 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
         }
         if seen_lp == 0 && tk.k == T_PUNCT && tk.n == P_LBRACK {
             i = i + 1
-            while i < hi && i < len(toks) &&
-                  !(toks.get(i).k == T_PUNCT && toks.get(i).n == P_RBRACK) {
+            while i < hi && i < len(gtok) &&
+                  !(gtok.get(i).k == T_PUNCT && gtok.get(i).n == P_RBRACK) {
                 i = i + 1
             }
             if i < hi {
@@ -5319,12 +5358,12 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
     // 哨兵兜底：名字 id 一定在 [0, 100000) 内。不在这个范围说明模板表
     // 那一槽被踩了（实测读到过 0x77e0… 这种堆指针），退回扫 token 区间。
     if tname_nid < 0 || tname_nid > 100000 {
-        tname_nid = _gt_tname_nid(gi, toks, names)
+        tname_nid = _gt_tname_nid(gi, gtok, names)
     }
     _gt_set_bind(bind_ty, tname_nid)
     mem_store64(static_word(SW_GT_EXPANDING), 0, 1)
     parse(sub, nodes, stmtline, names, strs, fns, cname, cval, stt, imports,
-          fdll, fsym, cisk, cstr)
+          fdll, fsym, cisk, cstr, gtok)
     mem_store64(static_word(SW_GT_EXPANDING), 0, 0)
     // 复位绑定（避免影响后续正常 parse）
     _gt_reset()
@@ -5341,11 +5380,15 @@ fn _expand_generic(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
 }
 
 /// 顶层：`module x` 忽略；`import` 本版不支持；`fn` 逐个解析。
+///
+/// `gtok` = **全局模板 token 流**（v5.37 P0）：`_fn` 遇到泛型模板时把本模块
+/// 的模板 token 拷进去，`_gt_add` 只存 gtok 内偏移。这样展开期（所有模块
+/// parse 完之后）不必再依赖"当前是哪个模块的 token 流"。
 fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
          names: vec[str], strs: vec[str],
          fns: vec[Fn], cname: vec[int], cval: vec[int], stt: vec[int],
          imports: vec[str], fdll: vec[str], fsym: vec[str],
-         cisk: vec[int], cstr: vec[int]) -> int {
+         cisk: vec[int], cstr: vec[int], gtok: vec[Tok]) -> int {
     // v4.239：`"true"` / `"false"` **必须在这里**（parse 的最开头）占掉
     // 串表下标 0 / 1，因为 `bool.to_str()` 的 lowering 在 `_lower_expr` 里
     // 只拿得到 `FnCtx`（没有 `P`），无法现查 `p.strs`。
@@ -5551,7 +5594,7 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
             continue
         }
         if t.k == T_KW && t.n == K_FN {
-            _fn(p, pos, -1, t.line, pending_pub)
+            _fn(p, pos, -1, t.line, pending_pub, gtok)
             pending_pub = 0
             continue
         }
@@ -5581,7 +5624,7 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
             let idx = len(p.fdll)
             p.fdll.push(ds.s)
             p.fsym.push(ss.s)
-            _fn(p, pos, idx, t.line, pending_pub)
+            _fn(p, pos, idx, t.line, pending_pub, gtok)
             pending_pub = 0
             continue
         }
@@ -34511,8 +34554,13 @@ fn _chk_pub(src: str, toks: vec[Tok], loaded: vec[str], msrc: vec[str],
 /// v5.9：声明期模板体检查的**driver**。放在 main（parse 完成后）而不是
 /// `_fn` 里：模板表登记的是完整 token 区间，driver 只按表扫一遍；
 /// 从 `_fn` 里做这件事会在深层 parse 帧上触发 416 槽的边界。
-fn _chk_all_bound_bodies(toks: vec[Tok], names: vec[str]) {
-    let p = P { toks: toks, nodes: vec[Node].new(1),
+fn _chk_all_bound_bodies(gtok: vec[Tok], names: vec[str]) {
+    // v5.37（P0）：扫的是**全局模板 token 流 gtok**，不是主文件 toks。
+    // 模板表里的 lo/hi 是 gtok 下标（见 `_fn` 的拷贝）；早先这里拿主文件
+    // `toks` 去索引它们，只要 import 的模块里有泛型模板就必然错：
+    // 主文件 token 比模块短时 `toks.get(lo)` 直接越界（报
+    // "vec index out of bounds"），更长时扫到的是主文件的无关 token。
+    let p = P { toks: gtok, nodes: vec[Node].new(1),
                 stmtline: vec[int].new(1), names: names,
                 strs: vec[str].new(1), fns: vec[Fn].new(1),
                 cname: vec[int].new(1), cval: vec[int].new(1),
@@ -34527,21 +34575,21 @@ fn _chk_all_bound_bodies(toks: vec[Tok], names: vec[str]) {
         let mut i = lo
         let mut fname = ""
         let mut fnline = 0
-        if i < hi && toks.get(i).k == T_KW && toks.get(i).n == K_FN {
-            fnline = toks.get(i).line
+        if i < hi && gtok.get(i).k == T_KW && gtok.get(i).n == K_FN {
+            fnline = gtok.get(i).line
             i = i + 1
-            if i < hi && toks.get(i).k == T_NAME {
-                fname = toks.get(i).s
+            if i < hi && gtok.get(i).k == T_NAME {
+                fname = gtok.get(i).s
                 i = i + 1
             }
         }
         let mut mask = 0
         let mut bstr = ""
-        if i < hi && toks.get(i).k == T_PUNCT && toks.get(i).n == P_LBRACK {
+        if i < hi && gtok.get(i).k == T_PUNCT && gtok.get(i).n == P_LBRACK {
             i = i + 1
-            while i < hi && !(toks.get(i).k == T_PUNCT &&
-                              toks.get(i).n == P_RBRACK) {
-                let ct = toks.get(i)
+            while i < hi && !(gtok.get(i).k == T_PUNCT &&
+                              gtok.get(i).n == P_RBRACK) {
+                let ct = gtok.get(i)
                 if ct.k == T_NAME && _is_bound_cap(ct.s) {
                     mask = mask | _bound_cap_bit(ct.s)
                     if len(bstr) > 0 {
@@ -34786,6 +34834,14 @@ fn main() {
     // `static_word` 初值是 0，而 0 是合法类型码（TY_INT），不复位会把
     // 任何未知类型都当成泛型 T。
     _gt_reset()
+    // v5.37（P0）：**全局模板 token 流**。每个 import 模块有自己的 token
+    // 流（main 里逐个 lex），而泛型展开发生在所有模块 parse 完之后 ——
+    // 那时手上只剩主文件 `toks`。所以 `_fn` 登记模板时把模板 token 从
+    // **它所在模块**的流拷进 gtok（`_gt_add` 只存 gtok 内偏移），展开、
+    // 约束检查、模板体检查一律读 gtok。早先直接存模块内下标，导致
+    // `import std.gen` 的 3 行程序在 `_chk_all_bound_bodies` 读
+    // `toks.get(32)`（主文件只有 13 个 token）→ 编译器自身越界崩。
+    let gtok = vec[Tok].new(256)
 
     let stt = vec[int].new(TBL_SIZE)
     let mut ti = 0
@@ -34895,21 +34951,21 @@ fn main() {
         // 输出位置，`ord.get(mi)` 才是模块下标；两者不同。
         _set_mod(ord.get(mi) + 1)
         parse(mtk2, nodes, stmtline, names, strs, fns, cname, cval, stt,
-              imports, fdll, fsym, cisk, cstr)
+              imports, fdll, fsym, cisk, cstr, gtok)
         mi = mi + 1
     }
     // 主文件最后 parse：它能看见全部模块的 struct/enum/函数
     _set_mod(0)
     parse(toks, nodes, stmtline, names, strs, fns, cname, cval, stt, imports,
-          fdll, fsym, cisk, cstr)
+          fdll, fsym, cisk, cstr, gtok)
     // v5.9：模板体能力检查（stage-0 的声明期检查）。
-    _chk_all_bound_bodies(toks, names)
+    _chk_all_bound_bodies(gtok, names)
     // 复位：lowering 期 `_cur_mod` 不该再被 parse 语义使用
     _set_mod(0)
 
     // v3.73：**泛型展开**（收 §7.44）——必须在所有 parse 之后、任何
     // lowering 之前。lowering 走到调用点时函数必须已经存在。
-    _expand_all(toks, nodes, stmtline, names, strs, fns, cname, cval, stt,
+    _expand_all(gtok, nodes, stmtline, names, strs, fns, cname, cval, stt,
                 imports, fdll, fsym, cisk, cstr)
 
     // v3.65：**lowering 前的最后一次补登记**（此时单线程，写 stt 安全）。
