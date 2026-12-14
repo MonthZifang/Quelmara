@@ -87,6 +87,12 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 `gfx_win_readback_dib(win)`（`GetDIBits` 行数）、`gfx_win_get_pixel(x,y)`、
 `gfx_win_screen_w/h()`、`gfx_win_hwnd()`（真窗口句柄；0 = 回退屏幕 DC）。
 
+v5.58 新增（标题 + 关闭语义的读回口）：`gfx_win_title_hex()`（`GetWindowTextW`
+读回后按 UTF-16LE 字节打十六进制）、`gfx_win_title_len()`、
+`gfx_win_title_set_rc()`（`SetWindowTextW` 的返回值）、`gfx_win_is_window()`
+（`IsWindow`）、`gfx_win_destroy_count()`（`WM_DESTROY` 累计次数 = 真正
+`DestroyWindow` 的次数）、`gfx_win_close_requested()` / `gfx_win_destroyed()`。
+
 失败码：`-1` 无显示设备、`-4` `GetDC` 失败、`-8` 请求尺寸超过屏幕。
 
 **形状说明（v5.57）**：**优先建真窗口** —— `RegisterClassExW`（自研类
@@ -99,6 +105,16 @@ let win = gfx_elf_open(64, 48, "gfx", gfx_elf_env("DISPLAY"))
 `GetLastError()=1400`，此时退回 v5.55 的屏幕 DC 路径（`GetDC(NULL)` +
 左上角 (8,8) 客户区），`gfx_win_hwnd()` 返回 0。两条路径的像素语义相同。
 实测矩阵与原始错误码见 §4。
+
+**标题与关闭语义（v5.58）**：真窗口建出来后调 `SetWindowTextW(hwnd, title16)`；
+`title` 来自 `gfx_open(w,h,title)` 的 `str`，`_utf16_at` 做**完整 UTF-8 →
+UTF-16 解码**（BMP 外按代理对拆、非法字节写 U+FFFD），所以中文/`é` 都逐码元
+对得上。`gfx_pump` 是标准非阻塞消息循环：`PeekMessageW(PM_REMOVE)` →
+`TranslateMessage` → `DispatchMessageW`，直到队列空；自研 `WNDPROC` 把
+`WM_CLOSE` 记成**粘滞**关闭请求（返回 0，**不**让 `DefWindowProcW` 顺手销毁
+窗口）、把 `WM_DESTROY` 记成销毁次数。于是关闭请求之后 `gfx_pump` 返回 1；
+`gfx_close` 幂等 —— 后端 close 连调多次只真正 `DestroyWindow` 一次
+（判据 [2d] 用 `gfx_win_destroy_count()` 证明：close 三连之后仍是 1）。
 
 ### 2.3 elf / arm64 后端（`std/x11` + `std/gfx_elf`）
 
@@ -138,8 +154,8 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 |---|---|---|---|
 | 能编译 | ✅ rc=0 | ✅ rc=0 | ✅ rc=0（v5.56 块 4；此前报未实现 opcode 47/35） |
 | 能开窗 | ✅ **有 X 会话时真窗口**（`CreateWindowExW` → hwnd≠0 → `GetDC(hwnd)`）；无 X 会话回退屏幕 DC（hwnd=0，见 §4/§5） | ✅ `CreateWindow` + `MapWindow`，`GetGeometry` 回 64×48 | ✅ 同 elf（X11 协议与架构无关；`gfx_elf_open` 实连 Xvfb） |
-| 窗口标题 WM_NAME | ⚠️ 未接：win 后端有 HWND 后尚未调用 `SetWindowTextW`，`title` 参数不生效 | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
-| 关闭语义 WM_DELETE_WINDOW | ⚠️ 未接：`gfx_pump` 恒返回 0（无消息循环，见 §5 第 1 条） | ✅ `GetProperty(WM_PROTOCOLS)` 读回 `ATOM[]` 含 `WM_DELETE_WINDOW`；独立客户端发 ClientMessage 后 `gfx_pump` 返回 1 | ✅ 同 elf：`pump_close=1`/`close_requested=1`，stdout 与 x86-64 逐字节相同 |
+| 窗口标题 | ✅ **生效（v5.56 起）**：真窗口路径 `SetWindowTextW(hwnd,title)` 后 `GetWindowTextW` 读回按 UTF-16LE 逐字节等于传入 title（判据 [2d]：ASCII 与非 ASCII「gfx 窗口标题 57」都测；C 探针 [2e] 同口径含 `é`/中文）。⚠️ 窗口是 `WS_POPUP`（无标题栏），"标题栏看得见"仍无证据（§5.1） | ✅ `GetProperty` 读回 `wm_name_hex=67667820776d6e616d65203536`（= `gfx wmname 56`，STRING） | ✅ 同 elf：同一组十六进制字节（qemu-aarch64 实跑） |
+| 关闭语义 WM_DELETE_WINDOW | ✅ **已接**：`PeekMessageW/TranslateMessage/DispatchMessageW` 最小消息循环；`WM_CLOSE` → 关闭位 → `pump` 返回 1 且**粘滞**（`pump_after_close=1`、`pump_again=1`），此时窗口**仍活着**（`is_window_after_close=1`、`destroy_count=0`）；`gfx_close` 幂等（close 三连后 `destroy_count` 仍 1）。判据 [2d] 用 `PostMessageW(hwnd,WM_CLOSE)` 注入（本环境无 WM，没有真实"点关闭"输入，见 §5.1） | ✅ `GetProperty(WM_PROTOCOLS)` 读回 `ATOM[]` 含 `WM_DELETE_WINDOW`；独立客户端发 ClientMessage 后 `gfx_pump` 返回 1（判据 [8b]） | ✅ 同 elf：`pump_close=1`/`close_requested=1`，stdout 与 x86-64 逐字节相同 |
 | 客户区尺寸 | ✅ `client=64x48` | ✅ `client=64x48` | ✅ `client=64x48`（与 x86-64 逐字节相同） |
 | 清屏/画点/线/圆 | ✅（CPU 缓冲） | ✅（CPU 缓冲） | ✅（CPU 缓冲；`mem_zero` 走 A64 内联 8B 循环） |
 | present 到设备 | ✅ `StretchDIBits` | ✅ `PutImage`（ZPixmap 24bpp；大窗口按行分块） | ✅ 同 elf（X11 协议与架构无关） |
@@ -149,9 +165,13 @@ InternAtom `2+pad4(name)/4`，ChangeProperty `6+pad4(nbytes)/4`）。
 | 无显示/socket → 明确失败 | ⚠️ `gfx_win_open` 回退屏幕 DC 仍 `rc=0`（判据 [2b] 记 SKIP）；但 `CreateWindowExW` 本身返回 `0` + `GetLastError()=1400`（§4 原始输出） | ✅ `rc=1` + `gfx: x11 connect failed (code=-1 err=-1)`，用时 0.00s，不死等 | ✅ 同 elf（`DISPLAY=:199` → rc=1 + 同一诊断） |
 
 判据脚本一次真实运行（`GFX_QLMC=<native qlmc> python3 tests/gfx_test.py`）：
-**21 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
+**22 PASS / 0 FAIL / 1 SKIP**（SKIP = win 无显示不可复现，写原因）；其中
 `[2]` 是回退屏幕 DC 路径（无 DISPLAY，`hwnd=0`）、`[2c]` 是 Xvfb + 独立
-轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；`[8]` 是
+轻量前缀下的**真窗口判据**（`hwnd≠0`、`screen_pix=16711935`）；`[2d]` 是
+**标题 + 关闭消息循环**（`title_hex` 与 Python 侧 `encode("utf-16-le").hex()`
+逐字节相同；`PostMessageW(WM_CLOSE)` → `pump 1/1` 粘滞；close 三连后
+`destroy_count` 仍 1）、`[2e]` 是**同一环境的 C 探针**校准
+（`tests/gfx/win_title_probe.c`，不经过 qlmc/std）；`[8]` 是
 窗口标题 WM_NAME（elf/arm64 各一次，独立 Python 客户端 GetProperty 读回）；
 另有
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
@@ -266,8 +286,11 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    DC 路径（`gfx_win_hwnd()=0`）。有 X 时真窗口是 `WS_POPUP`（无边框）：
    本环境无 WM，`WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 实测请求
    64×48 得到客户区 111×14），所以标题栏/边框**没做**；真桌面上要标题栏
-   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。`gfx_pump` 仍
-   恒返回 0（没有消息循环，关闭语义未接）。
+   应换 overlapped + `AdjustWindowRectEx` + `SetWindowPos`。**v5.58 起
+   `gfx_pump` 有最小消息循环**（`WM_CLOSE` → 返回 1，粘滞；`gfx_close` 幂等），
+   但本环境**没有窗口管理器**，也就没有"用户点右上角关闭"的真实输入 —— 关闭
+   判据用 `PostMessageW(hwnd, WM_CLOSE)` 注入（与 WM 发给窗口的是同一条消息，
+   C 探针 `tests/gfx/win_title_probe.c` 与 qma 夹具都这么注入）。
 2. **win 端屏幕可见性只到"窗口 DC 像素"级**：真窗口路径 `GetPixel(hwndDC,
    4, 4)=0x00FF00FF` 是实测的（窗口已 Map/Show），但**没有做截图级验证**
    （无 WM/合成器）；"用户肉眼能看见"仍无证据。回退屏幕 DC 路径的
@@ -290,8 +313,10 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    `_NET_WM_NAME`（UTF8_STRING）；本环境没有窗口管理器，所以"标题栏真的显示
    出来"**没有视觉证据**，判据止于 X server 的属性值。标题长度 > 65500 字节
    时显式返回 `X11_ERR_TOO_BIG(-4)`（不写穿 I/O 缓冲），没有做超长标题的
-   截断/分段（未实测该负向）；win 后端的 `title` 同样不生效（尚未调用
-   `SetWindowTextW`，见第 1 条）。
+   截断/分段（未实测该负向）。**win 后端的 `title` v5.58 起生效**（真窗口路径
+   `SetWindowTextW`，`GetWindowTextW` 读回逐字节相同，判据 [2d]/[2e]）；边界是
+   窗口无 `WS_CAPTION`（`WS_POPUP`），所以"标题栏真的显示出来"仍无视觉证据，
+   判据止于窗口文本；超长标题（UTF-16 > 32k 码元）未测。
 5. **elf 端只支持默认 visual/depth**：直接采用 setup 里 root 的
    visual/depth（本环境 24bpp TrueColor）。8/16/32bpp 或非默认 visual 的
    选择、colormap 协商**没做**。
@@ -357,12 +382,22 @@ DISPLAY=:99 /tmp/gfx_close & python3 tests/gfx/x11_close.py --display :99
 x86_64-w64-mingw32-gcc -O1 -o /tmp/win_probe.exe tests/gfx/win_probe.c -lgdi32 -luser32
 env -u DISPLAY wine /tmp/win_probe.exe             # 期望 hwnd=0 err=1400
 Xvfb :90 -screen 0 320x200x24 & DISPLAY=:90 wine /tmp/win_probe.exe  # 期望 hwnd≠0
+# win 标题 + 关闭消息循环对照探针（v5.58；[2e] 就是它）
+x86_64-w64-mingw32-gcc -O1 -o /tmp/win_title_probe.exe \
+    tests/gfx/win_title_probe.c -lgdi32 -luser32
+DISPLAY=:90 wine /tmp/win_title_probe.exe   # 期望 title1/title2 match=1、
+                                            # pump_after_close=1、destroy_twice=0
+# win 标题 + 关闭消息循环的 qlmc 夹具（[2d]；需要真窗口环境，见下面的注意事项）
+wine build/qlmc.exe build tests/gfx/gfx_title_win.qma --target win -o /tmp/title_win.exe
+DISPLAY=:90 wine /tmp/title_win.exe         # 期望 title_hex == title 的 UTF-16LE hex
 ```
 
 脚本把每条命令（编译、运行、负向、独立对拍）的 rc / stdout / stderr 原样打印，并汇总
 `PASS/FAIL/SKIP`。`gfx/REPORT.md` 是同一脚本的一次真实运行记录。
 win 端（v5.57 起）：`[2]` 判回退屏幕 DC 路径，`[2c]` 判 Xvfb + 独立轻量
-前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）。**注意**：wine 的图形
+前缀下的真窗口（`hwnd≠0`、`screen_pix=16711935`）；v5.58 追加 `[2d]`（标题
+逐字节读回 + `WM_CLOSE` → pump=1 + close 幂等，用 `gfx_win_destroy_count()`
+取证）与 `[2e]`（同一环境的 mingw C 探针校准；缺 mingw 时 SKIP）。**注意**：wine 的图形
 驱动绑定在 wineserver 会话上；手工复跑真窗口时若机器上已有"无显示会话"，
 先 `WINEPREFIX=<你的前缀> wineserver -k`（或用脚本的独立前缀），否则
 `CreateWindowExW` 仍会 1400（§4.2）。

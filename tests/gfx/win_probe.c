@@ -17,6 +17,10 @@
 // 注意：wine 的图形驱动在 **wineserver 会话创建时**绑定桌面。如果机器上已有
 // 别的 wine 进程在无显示环境下建了会话，新进程会沿用 nodrv；排除方法见
 // GFX-WIN-REPORT.md §2（独立 WINEPREFIX / wineserver -k）。
+//
+// 标题/关闭语义的对照探针是同目录的 `win_title_probe.c`（v5.58）：这个文件只
+// 校准"能不能建窗 + 像素进没进窗口 DC"，那个文件校准 `SetWindowTextW` 之后
+// `GetWindowTextW` 的逐字节读回与 `WM_CLOSE` 的消息循环/销毁幂等。
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>

@@ -8,7 +8,7 @@
 
 ## 1. 模块总览
 
-78 个模块，**824 个公开函数**（另有 606 个内部函数）
+78 个模块，**831 个公开函数**（另有 613 个内部函数）
 
 <!-- overview:begin -->
 | 模块 | 一句话 | 公开 / 全部 |
@@ -28,7 +28,7 @@
 | `std/gen` | 泛型算法库（min/max/clamp/dist/contains/index_of/reverse，调用点推导单态化） | 9 / 9 |
 | `std/gfx` | 平台无关图形核心（窗口/画布语义、清屏/画点/画线/填充矩形/画圆、颜色、帧循环、校验和；后端通过 gfx_set_backend 注入，零 @ffi / 零 syscall） | 31 / 31 |
 | `std/gfx_elf` | elf / arm64 图形后端（把 std/x11 接进 std/gfx 的注入点） | 26 / 42 |
-| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 25 / 63 |
+| `std/gfx_win` | win 图形后端（user32 + gdi32 via @ffi；屏幕 DC + StretchDIBits + 内存 DC 的 GetDIBits 像素回读） | 32 / 77 |
 | `std/gzip` | DEFLATE 编码 + gzip 包装 + CRC-32；v1.19 起含 inflate 解码 | 6 / 33 |
 | `std/hash` | FNV-1a 32/64 非密码学哈希（缓存键 / 分片） | 4 / 4 |
 | `std/hex` | 十六进制编解码 | 4 / 5 |
@@ -644,6 +644,30 @@ fn gfx_win_view_x() -> int
 fn gfx_win_view_y() -> int
 /// 本进程最近建出的真窗口句柄；0 = 走的回退屏幕 DC 路径（无显示会话）。
 fn gfx_win_hwnd() -> int
+/// 当前窗口是否还是**活的 Win32 窗口**（`IsWindow`）：1 = 在，0 = 已销毁/没建。
+fn gfx_win_is_window() -> int
+/// `WM_DESTROY` 到达过几次（= `DestroyWindow` 真正发生过的次数）。
+/// 判据用它证明"`gfx_close` 不重复销毁"：后端 close 被调 1 次时它是 1，
+/// 被调 3 次（含核心层 `gfx_close` 那次）时它**仍然是 1**。
+fn gfx_win_destroy_count() -> int
+/// 是否收到过关闭请求（`WM_CLOSE` / `WM_QUIT` 的粘滞标志；1 = 收到过）。
+fn gfx_win_close_requested() -> int
+/// 本窗口是否已被销毁（WNDPROC 收到过 `WM_DESTROY`）：1 = 已销毁。
+fn gfx_win_destroyed() -> int
+/// 最近一次 `SetWindowTextW` 的返回值（1 = 成功，0 = 失败）。
+/// 真窗口没建出来（回退屏幕 DC 路径）时它是 0 —— 因为根本没调用过。
+fn gfx_win_title_set_rc() -> int
+/// `GetWindowTextLengthW` 的返回值：窗口文本的 UTF-16 码元数（字符数）。
+/// 没有真窗口时返回 -1（**不**假装 0 长度）。
+fn gfx_win_title_len() -> int
+/// 把窗口标题**从 user32 读回来**（`GetWindowTextW`）并按 UTF-16LE 逐字节
+/// 打成十六进制串（判据脚本按同一口径比对，见 `tests/gfx_test.py` 的 [2d]）。
+/// 为什么是"UTF-16LE 字节"而不是直接回 `str`：`str` 是 UTF-8，而标题的真相
+/// 是 UTF-16 码元。打十六进制让"逐字节相同"可判定，且不受转码库影响；
+/// ASCII 标题的期望值就是 `title.encode("utf-16-le").hex()`（`é` 是 `e900`、
+/// `中` 是 `2d4e`）。
+/// 没有真窗口时返回空串（调用方看 `gfx_win_hwnd()` 区分"空标题"与"没窗口"）。
+fn gfx_win_title_hex() -> str
 /// **服务端/设备侧像素校验和**：用 `GetPixel` 逐点从 `GW_DC` 读回
 /// (0,0)..(w,h) 并算 FNV-1a（口径与 `gfx_checksum*` 相同，只覆 R/G/B）。
 /// 返回 -1 = 任一像素读不出来（`GetPixel` 返回 `0xFFFFFFFF` = `CLR_INVALID`）。
@@ -696,7 +720,7 @@ fn gfx_win_bk_open(w: int, h: int, title: int) -> int
 fn gfx_win_bk_clear(px: int, npix: int, color: int) -> int
 /// 注入用的 present 回调。
 fn gfx_win_bk_present(win: int) -> int
-/// 注入用的 pump 回调（本版恒返回 0）。
+/// 注入用的 pump 回调（最小消息循环；1 = 收到关闭请求）。
 fn gfx_win_bk_pump(win: int) -> int
 /// 注入用的 readback 回调（本版是回填对照）。
 fn gfx_win_bk_readback(win: int) -> int

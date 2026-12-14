@@ -220,6 +220,10 @@ REGISTRY = {
     70: (["std/gfx_elf"], "X11 WM_PROTOCOLS 原子 id"),
     71: (["std/gfx_elf"], "X11 WM_DELETE_WINDOW 原子 id"),
     72: (["std/gfx_elf"], "X11 关闭标志（收到 WM_DELETE_WINDOW / DestroyNotify）"),
+    # ---- v5.57 窗口标题 + 关闭消息循环（std/gfx_win）----
+    73: (["std/gfx_win"], "窗口状态位（bit0 关闭请求 / bit1 已销毁 / bit2 标题设成功）"),
+    74: (["std/gfx_win"], "WM_DESTROY 累计次数（close 幂等证据）"),
+    75: (["std/gfx_win"], "MSG 结构体缓冲指针（pump 复用）"),
 }
 
 

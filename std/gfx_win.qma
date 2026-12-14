@@ -13,10 +13,13 @@
 //
 // ## 用到的 Win32 面（最小可用集合）
 //
-//   user32: RegisterClassExW / CreateWindowExW / ShowWindow / UpdateWindow /
-//           DestroyWindow / GetDC / ReleaseDC / GetSystemMetrics / LoadCursorW
+//   user32: RegisterClassExW / CreateWindowExW / SetWindowTextW /
+//           GetWindowTextW / GetWindowTextLengthW / PeekMessageW /
+//           TranslateMessage / DispatchMessageW / IsWindow / ShowWindow /
+//           UpdateWindow / DestroyWindow / GetDC / ReleaseDC /
+//           GetSystemMetrics / LoadCursorW / DefWindowProcW
 //   gdi32 : StretchDIBits / SetPixel / GetPixel / CreateCompatibleDC /
-//           CreateCompatibleBitmap / SelectObject / GetDIBits
+//           CreateCompatibleBitmap / SelectObject / DeleteObject / GetDIBits
 //   kernel32: GetModuleHandleW / GetStdHandle / WriteFile / GetLastError
 //
 // ## 两条路径：真窗口（有显示会话）→ 失败才退回屏幕 DC（无显示会话）
@@ -42,13 +45,31 @@
 // 32bpp DIB 后用 `StretchDIBits` 贴到 `GW_DC`（窗口客户区或屏幕），同一块
 // 位图也贴到内存 DC 供 `GetDIBits` 做**设备侧像素证据**。
 //
+// ## 标题与关闭语义（v5.58 补上的两块，GFX-WINTITLE-REPORT.md 有原始输出）
+//
+//   * **标题**：建出真窗口后调 `SetWindowTextW(hwnd, title16)`（title16 由
+//     UTF-8 `str` 转成 UTF-16，见 `_utf16_at` —— 它会做**完整**的 UTF-8 解码，
+//     中文/é 这类非 ASCII 也能逐码元对上）；`CreateWindowExW` 的 lpWindowName
+//     只是初值，显式 Set 一次才是判据可判定的路径。读回用 `GetWindowTextW`
+//     （判据 `gfx_win_title_hex()` → UTF-16LE 十六进制）。
+//   * **消息循环**：`gfx_pump` 是标准非阻塞写法（`PeekMessageW(PM_REMOVE)` →
+//     `TranslateMessage` → `DispatchMessageW`，直到队列空）。自研 `WNDPROC`
+//     处理 `WM_CLOSE`（置**粘滞**关闭位、返回 0 = 不自动销毁）和 `WM_DESTROY`
+//     （销毁位 + 计数），所以收到关闭请求后 `gfx_pump` 返回 1；
+//     `gfx_close` 幂等：后端 close 重复调用只真正 `DestroyWindow` 一次。
+//
 // 诚实边界（docs/13-gfx.md 同步登记）：
 //   * 窗口是 `WS_POPUP`（无边框），因为本环境无窗口管理器时
 //     `WS_OVERLAPPEDWINDOW` 的装饰/客户区计算不正常（C 探针实测：请求
 //     64×48 得到客户区 111×14）；真桌面上若要标题栏应换成 overlapped +
-//     `AdjustWindowRectEx` + `SetWindowPos`，本版没做。
-//   * `gfx_pump` 仍恒返回 0（没有消息循环；关闭语义未接）。
-//   * 无显示会话下仍是屏幕 DC 路径（`gfx_win_hwnd()` 返回 0）。
+//     `AdjustWindowRectEx` + `SetWindowPos`，本版没做。**所以"标题生效"指的是
+//     窗口文本（GetWindowTextW 读得回来），不是"标题栏看得见"** —— 没有
+//     WS_CAPTION 就没有标题栏，本环境也没有截图级证据。
+//   * 没有窗口管理器 → 没有"用户点右上角关闭"的真实输入；关闭判据用
+//     `PostMessageW(hwnd, WM_CLOSE)` 注入（这正是 WM 给窗口发关闭的同一个
+//     消息，C 探针 `tests/gfx/win_title_probe.c` 与 qma 夹具都这么做）。
+//   * 无显示会话下仍是屏幕 DC 路径（`gfx_win_hwnd()` 返回 0，`gfx_pump` 恒
+//     返回 0 —— 没有窗口就没有消息队列，不伪造关闭语义）。
 //
 // ## 字符集真相（**实测结论，别再改回去**）
 //
@@ -62,7 +83,8 @@
 // 于是本模块的**选路**是：
 //   * 窗口**类名**：用 `WNDCLASSEXW` + UTF-16 字面量（`_utf16` 把 ASCII
 //     逐字符扩成 2 字节，纯 int 运算，不需要任何转码库）；
-//   * 窗口**标题**：同样走 UTF-16（`CreateWindowExW`）；
+//   * 窗口**标题**：同样走 UTF-16（`_utf16_at` 做 UTF-8→UTF-16 转换，
+//     v5.58 起是真解码，不再是"逐字节扩 2 字节"）；
 //   * 其余消息/DC 函数用 `*A` 或中性名（`GetClientRect` 等与字符集无关）。
 //
 // ## 结构体/内存原语的两个坑（**v5.57 实测，别再踩**）
@@ -128,6 +150,31 @@ fn _LoadCursorW(inst: int, name: int) -> int
 @ffi("user32.dll", "DefWindowProcW")
 fn _DefWindowProcW(hwnd: int, msg: int, wp: int, lp: int) -> int
 
+// ---- user32：标题（v5.58：真窗口建出来之后 SetWindowTextW 生效）----
+
+@ffi("user32.dll", "SetWindowTextW")
+fn _SetWindowTextW(hwnd: int, text: int) -> int
+
+@ffi("user32.dll", "GetWindowTextW")
+fn _GetWindowTextW(hwnd: int, buf: int, maxcch: int) -> int
+
+@ffi("user32.dll", "GetWindowTextLengthW")
+fn _GetWindowTextLengthW(hwnd: int) -> int
+
+// ---- user32：消息循环（v5.58：最小循环 + 自研 WNDPROC 的关闭语义）----
+
+@ffi("user32.dll", "PeekMessageW")
+fn _PeekMessageW(msg: int, hwnd: int, min: int, max: int, remove: int) -> int
+
+@ffi("user32.dll", "TranslateMessage")
+fn _TranslateMessage(msg: int) -> int
+
+@ffi("user32.dll", "DispatchMessageW")
+fn _DispatchMessageW(msg: int) -> int
+
+@ffi("user32.dll", "IsWindow")
+fn _IsWindow(hwnd: int) -> int
+
 // ---- gdi32 ----
 
 @ffi("gdi32.dll", "StretchDIBits")
@@ -179,6 +226,20 @@ const GW_VIEWX = 65
 const GW_VIEWY = 66
 const GW_MEMDC = 67
 const GW_MEMBMP = 68
+// v5.58（win 标题 + 关闭消息循环）：接在 68 之后、elf 的 69 之后。
+// 三个槽都登记在 tools/dev/check_static_words.py 的 REGISTRY：
+//   GW_STATE：一个窗口一份的位图（每次 open 重建窗口时清零）
+//     bit0 = 收到关闭请求（WM_CLOSE / WM_QUIT，粘滞）
+//     bit1 = 本窗口已销毁（WNDPROC 收到 WM_DESTROY）
+//     bit2 = 最近一次 SetWindowTextW 成功（0 = 失败/没调用）
+//   GW_DESTROY_CNT：进程内 WM_DESTROY 的**累计**次数（判"只销毁一次"的证据）
+//   GW_MSG：MSG 结构体缓冲（48 字节，惰性分配一次，pump 复用）
+const GW_STATE = 73
+const GW_DESTROY_CNT = 74
+const GW_MSG = 75
+const GW_ST_CLOSE = 1
+const GW_ST_DESTROYED = 2
+const GW_ST_TITLE_OK = 4
 
 /// 最近一次失败码（0 = 没失败）。
 pub fn gfx_win_error() -> int {
@@ -192,6 +253,11 @@ fn _set_err(code: int) {
 // ---- 常量 ----
 
 const MSG_SIZE = 48
+// WM_*/PM_* 常量（Win32 SDK：winuser.h）
+const WM_DESTROY = 2
+const WM_CLOSE = 16
+const WM_QUIT = 18
+const PM_REMOVE = 1
 // **必须是完整的 sizeof(BITMAPINFO)**（bmiColors 是一个 1 元素的 RGBQUAD
 // 数组，Win32 SDK 里写的是 `rgbBlue = 0` 的伪数组）：sizeof(BITMAPINFO) = 44。
 // 只给 40 会让 GDI 读到 `bmiColors[0]` 越界（本环境实测：行数正常、像素
@@ -229,29 +295,116 @@ fn _put64(p: int, off: int, v: int) {
     mem_store64(p + off, 0, v)
 }
 
-/// ASCII `str` → UTF-16（2 字节/字符，NUL 结尾）堆块，返回指针。
+/// `str`（UTF-8）→ UTF-16（NUL 结尾）堆块，返回指针。
 fn _utf16(s: str) -> int {
     let n = len(s)
     return _utf16_at(str_ptr(s), n)
 }
 
-/// `_utf16` 的指针版：`p` 是 `str` 数据指针，`n` 是字节长度。
+/// `_utf16` 的指针版：`p` 是 `str` 数据指针（**UTF-8 字节**），`n` 是字节长度。
+///
+/// v5.58：这里做的是**真 UTF-8 → UTF-16 转换**（RFC 3629 的严格解码，与被拒绝
+/// 的四种越界写法一致），不再"逐字节扩成 2 字节"。原因：`title` 是 `str`，
+/// 中文标题在 `str` 里是 3 字节/字；只取低字节会把标题写成乱码，而标题判据是
+/// "GetWindowTextW 读回**逐字节**相同" —— 换句话说，不做转换就没法诚实地说
+/// "win 端 title 生效"。
+///
+/// 规则：
+///   * 合法 UTF-8 → 解码成码点；BMP 内 1 个 UTF-16 码元，> U+FFFF 按代理对拆
+///     （`0xD800|hi` / `0xDC00|lo`）；
+///   * 非法字节（overlong / 代理区 / > U+10FFFF / 截断）→ 写 U+FFFD 替换符并
+///     前进 1 字节（容错，不崩、不静默丢字）；
+///   * 输出不管怎么算都不超过 `n * 2 + 4` 字节（ASCII 2n、3 字节码点 2n 的
+///     2/3、4 字节码点 4 字节/4 字节），所以一次分配足够。
 fn _utf16_at(p: int, n: int) -> int {
-    let q = mem_alloc(n * 2 + 2)
-    mem_zero(q, n * 2 + 2)
+    let nbytes = n * 2 + 4
+    let q = mem_alloc(nbytes)
+    mem_zero(q, nbytes)
     let mut i = 0
+    let mut o = 0
     while i < n {
-        mem_store8(q + i * 2, 0, mem_load8(p + i, 0))
-        i = i + 1
+        let b0 = mem_load8(p + i, 0)
+        let mut cp = 0 - 1
+        let mut adv = 1
+        if b0 < 0x80 {
+            cp = b0
+        } else if b0 >= 0xC2 && b0 <= 0xDF && i + 1 < n {
+            let b1 = mem_load8(p + i + 1, 0)
+            if b1 >= 0x80 && b1 <= 0xBF {
+                cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+                adv = 2
+            }
+        } else if b0 >= 0xE0 && b0 <= 0xEF && i + 2 < n {
+            let b1 = mem_load8(p + i + 1, 0)
+            let b2 = mem_load8(p + i + 2, 0)
+            let ok = b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF
+            let overlong = b0 == 0xE0 && b1 < 0xA0
+            let surrogate = b0 == 0xED && b1 > 0x9F
+            if ok && !overlong && !surrogate {
+                cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+                adv = 3
+            }
+        } else if b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < n {
+            let b1 = mem_load8(p + i + 1, 0)
+            let b2 = mem_load8(p + i + 2, 0)
+            let b3 = mem_load8(p + i + 3, 0)
+            let ok = b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF
+            let ok2 = b3 >= 0x80 && b3 <= 0xBF
+            let overlong = b0 == 0xF0 && b1 < 0x90
+            let toolarge = b0 == 0xF4 && b1 > 0x8F
+            if ok && ok2 && !overlong && !toolarge {
+                cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12)
+                     | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                adv = 4
+            }
+        }
+        if cp < 0 {
+            _w16(q, o, 0xFFFD)
+            o = o + 2
+        } else if cp <= 0xFFFF {
+            _w16(q, o, cp)
+            o = o + 2
+        } else {
+            let v = cp - 0x10000
+            _w16(q, o, 0xD800 | (v >> 10))
+            _w16(q, o + 2, 0xDC00 | (v & 0x3FF))
+            o = o + 4
+        }
+        i = i + adv
     }
+    mem_store8(q + o, 0, 0)
+    mem_store8(q + o + 1, 0, 0)
     return q
 }
 
 /// 自研窗口类的 `WNDPROC`（4 个整数形参，与 qlmc 的 Win64 整数 ABI 同构）。
 ///
-/// 只做默认处理：本版不跑消息循环，`CreateWindowExW` 期间的
-/// `WM_NCCREATE/WM_CREATE` 回调已实测不崩（GFX-WIN-REPORT.md §3）。
+/// v5.58 起它兼管**关闭语义**（`gfx_pump` 的消息循环会把消息派发到这里）：
+///
+///   * `WM_CLOSE`：置 `GW_STATE` 的关闭位并**返回 0** —— 故意不让
+///     `DefWindowProcW` 顺手 `DestroyWindow`。窗口的生命周期由 `gfx_close`
+///     决定：pump 只是"报告关闭请求"，不是"自己把窗口拆了"。C 探针实测
+///     （`tests/gfx/win_title_probe.c`）：返回 0 时 `IsWindow=1`、
+///     `WM_DESTROY` 迟到于 `DestroyWindow`。
+///   * `WM_DESTROY`：置销毁位、`GW_DESTROY_CNT` 加一（这是"到底销毁过几次"
+///     的唯一证据，
+///     `gfx_win_destroy_count()` 直接读它），返回 0。
+///   * 其余消息（含 `CreateWindowExW` 期间的 `WM_NCCREATE/WM_CREATE`）一律
+///     交给 `DefWindowProcW`（`WM_NCCREATE` 的返回值就是 FALSE/TRUE 的
+///     "要不要建窗"开关，不能吞）。
 fn _gfx_wndproc(hwnd: int, msg: int, wp: int, lp: int) -> int {
+    if msg == WM_CLOSE {
+        let s = mem_load64(static_word(GW_STATE), 0)
+        mem_store64(static_word(GW_STATE), 0, s | GW_ST_CLOSE)
+        return 0
+    }
+    if msg == WM_DESTROY {
+        let s = mem_load64(static_word(GW_STATE), 0)
+        mem_store64(static_word(GW_STATE), 0, s | GW_ST_DESTROYED)
+        let n = mem_load64(static_word(GW_DESTROY_CNT), 0)
+        mem_store64(static_word(GW_DESTROY_CNT), 0, n + 1)
+        return 0
+    }
     return _DefWindowProcW(hwnd, msg, wp, lp)
 }
 
@@ -279,11 +432,24 @@ fn _try_real_window(w: int, h: int, title: int) -> int {
     _put64(wc, 40, _LoadCursorW(0, IDC_ARROW))  // hCursor
     _put64(wc, 64, cls16)                  // lpszClassName
     let _atom = _RegisterClassExW(wc)      // 1410 = 已注册，忽略
+    // 新窗口 = 新的一份状态（关闭请求/销毁位/标题结果都只对本窗口有效）。
+    mem_store64(static_word(GW_STATE), 0, 0)
     let hwnd = _CreateWindowExW(0, cls16, title16,
                                 WS_POPUP | WS_VISIBLE,
                                 8, 8, w, h, 0, 0, inst, 0)
     if hwnd == 0 {
         return 0
+    }
+    // v5.58：建窗之后再显式 `SetWindowTextW` 一次。
+    //
+    // `CreateWindowExW` 的 `lpWindowName` 本来就会设窗口文本，但（a）判据要求
+    // "真窗口路径调用 SetWindowTextW"，（b）实测 wine 上建窗参数里带标题 **不**
+    // 保证窗口文本一定落库（`GetWindowTextW` 读回 0 的情形存在），显式设一次
+    // 才是可判定的；返回 0 = 失败，记进 `GW_STATE` 的 bit2，由
+    // `gfx_win_title_set_rc()` 读回。
+    let trc = _SetWindowTextW(hwnd, title16)
+    if trc != 0 {
+        mem_store64(static_word(GW_STATE), 0, GW_ST_TITLE_OK)
     }
     let _shown = _ShowWindow(hwnd, SW_SHOW)
     let _updated = _UpdateWindow(hwnd)
@@ -430,8 +596,150 @@ pub fn gfx_win_hwnd() -> int {
     return _hwnd()
 }
 
-/// `pump(win)`：本版没有消息循环 → 恒返回 0（真窗口的关闭语义未接）。
+/// 当前窗口是否还是**活的 Win32 窗口**（`IsWindow`）：1 = 在，0 = 已销毁/没建。
+pub fn gfx_win_is_window() -> int {
+    let hwnd = _hwnd()
+    if hwnd == 0 {
+        return 0
+    }
+    return _IsWindow(hwnd)
+}
+
+/// `WM_DESTROY` 到达过几次（= `DestroyWindow` 真正发生过的次数）。
+///
+/// 判据用它证明"`gfx_close` 不重复销毁"：后端 close 被调 1 次时它是 1，
+/// 被调 3 次（含核心层 `gfx_close` 那次）时它**仍然是 1**。
+pub fn gfx_win_destroy_count() -> int {
+    return mem_load64(static_word(GW_DESTROY_CNT), 0)
+}
+
+/// 是否收到过关闭请求（`WM_CLOSE` / `WM_QUIT` 的粘滞标志；1 = 收到过）。
+pub fn gfx_win_close_requested() -> int {
+    return mem_load64(static_word(GW_STATE), 0) & GW_ST_CLOSE
+}
+
+/// 本窗口是否已被销毁（WNDPROC 收到过 `WM_DESTROY`）：1 = 已销毁。
+pub fn gfx_win_destroyed() -> int {
+    return (mem_load64(static_word(GW_STATE), 0) & GW_ST_DESTROYED) >> 1
+}
+
+/// 最近一次 `SetWindowTextW` 的返回值（1 = 成功，0 = 失败）。
+///
+/// 真窗口没建出来（回退屏幕 DC 路径）时它是 0 —— 因为根本没调用过。
+pub fn gfx_win_title_set_rc() -> int {
+    return (mem_load64(static_word(GW_STATE), 0) & GW_ST_TITLE_OK) >> 2
+}
+
+/// `GetWindowTextLengthW` 的返回值：窗口文本的 UTF-16 码元数（字符数）。
+///
+/// 没有真窗口时返回 -1（**不**假装 0 长度）。
+pub fn gfx_win_title_len() -> int {
+    let hwnd = _hwnd()
+    if hwnd == 0 {
+        return 0 - 1
+    }
+    return _GetWindowTextLengthW(hwnd)
+}
+
+/// 把窗口标题**从 user32 读回来**（`GetWindowTextW`）并按 UTF-16LE 逐字节
+/// 打成十六进制串（判据脚本按同一口径比对，见 `tests/gfx_test.py` 的 [2d]）。
+///
+/// 为什么是"UTF-16LE 字节"而不是直接回 `str`：`str` 是 UTF-8，而标题的真相
+/// 是 UTF-16 码元。打十六进制让"逐字节相同"可判定，且不受转码库影响；
+/// ASCII 标题的期望值就是 `title.encode("utf-16-le").hex()`（`é` 是 `e900`、
+/// `中` 是 `2d4e`）。
+///
+/// 没有真窗口时返回空串（调用方看 `gfx_win_hwnd()` 区分"空标题"与"没窗口"）。
+pub fn gfx_win_title_hex() -> str {
+    let hwnd = _hwnd()
+    if hwnd == 0 {
+        return ""
+    }
+    let n = _GetWindowTextLengthW(hwnd)
+    let cap = n + 2
+    let nbytes = cap * 2
+    let buf = mem_alloc(nbytes)
+    mem_zero(buf, nbytes)
+    let got = _GetWindowTextW(hwnd, buf, cap)
+    if got <= 0 {
+        mem_free(buf, nbytes)
+        return ""
+    }
+    // 注意 `str_alloc(n)` 的长度前缀就是 n（`[n][bytes]`，NUL 不是长度的一部分）：
+    // 分配 `got*4` 而不是 `got*4+1`，否则打印时会多出一个字节（实测：多出的
+    // NUL 让 Python 侧 `title_hex` 比对差一个字符）。同 `std/x11` 的 `x11_hex`。
+    let digits = "0123456789abcdef"
+    let out = str_alloc(got * 4)
+    let d = str_ptr(out)
+    let mut i = 0
+    while i < got {
+        let lo = mem_load8(buf + i * 2, 0)
+        let hi = mem_load8(buf + i * 2 + 1, 0)
+        mem_store8(d + i * 4, 0, digits[lo >> 4])
+        mem_store8(d + i * 4 + 1, 0, digits[lo & 15])
+        mem_store8(d + i * 4 + 2, 0, digits[hi >> 4])
+        mem_store8(d + i * 4 + 3, 0, digits[hi & 15])
+        i = i + 1
+    }
+    mem_free(buf, nbytes)
+    return out
+}
+
+/// `pump(win)`：**最小消息循环**（v5.58）。
+///
+/// 语义（与 `std/gfx` 的接口约定一致）：
+///   * 1 = 收到关闭请求（`WM_CLOSE` 已派发到 WNDPROC，或队列里有 `WM_QUIT`，
+///     或窗口已经被销毁）—— **粘滞**：关闭请求一旦发生，后续 pump 仍返回 1；
+///   * 0 = 没有关闭请求（消息队列抽干后继续跑）；
+///   * 回退屏幕 DC 路径（`gfx_win_hwnd()=0`，无显示会话）返回 0：没有窗口就
+///     没有消息队列，**不伪造**关闭语义。
+///
+/// 循环形状就是 Win32 的标准非阻塞写法：`PeekMessageW(PM_REMOVE)` 抽干队列，
+/// 每条消息 `TranslateMessage` + `DispatchMessageW`（后者会调 `_gfx_wndproc`，
+/// `WM_CLOSE` 在那里置标志）。`WM_QUIT` 不派发（它没有窗口），直接当关闭。
+///
+/// `MSG` 缓冲存在静态槽 `GW_MSG` 里**惰性分配一次**、之后复用 —— 每帧 pump
+/// 不再 malloc，和 `std/gfx` 的"每帧零分配"取向一致。
 fn _bk_pump(win: int) -> int {
+    let hwnd = _hwnd()
+    if hwnd == 0 {
+        return 0
+    }
+    // 已经收到过关闭请求 / 窗口已经销毁：粘滞返回 1。
+    let st0 = mem_load64(static_word(GW_STATE), 0)
+    if (st0 & GW_ST_CLOSE) != 0 {
+        return 1
+    }
+    if (st0 & GW_ST_DESTROYED) != 0 {
+        return 1
+    }
+    let mut msg = mem_load64(static_word(GW_MSG), 0)
+    if msg == 0 {
+        msg = mem_alloc(MSG_SIZE)
+        mem_zero(msg, MSG_SIZE)
+        mem_store64(static_word(GW_MSG), 0, msg)
+    }
+    mem_zero(msg, MSG_SIZE)
+    while true {
+        let r = _PeekMessageW(msg, 0, 0, 0, PM_REMOVE)
+        if r == 0 {
+            break
+        }
+        let m = _w32r(msg, 8)
+        if m == WM_QUIT {
+            let s = mem_load64(static_word(GW_STATE), 0)
+            mem_store64(static_word(GW_STATE), 0, s | GW_ST_CLOSE)
+            break
+        }
+        let _t = _TranslateMessage(msg)
+        let _d = _DispatchMessageW(msg)
+        if (mem_load64(static_word(GW_STATE), 0) & GW_ST_CLOSE) != 0 {
+            break
+        }
+    }
+    if (mem_load64(static_word(GW_STATE), 0) & GW_ST_CLOSE) != 0 {
+        return 1
+    }
     return 0
 }
 
@@ -506,22 +814,51 @@ pub fn gfx_win_screen_checksum(w: int, h: int) -> int {
     return hv
 }
 
-/// `close(win)`：释放 DC；真窗口路径还要 `DestroyWindow`。
+/// `close(win)`：释放 DC；真窗口路径还要 `DestroyWindow`。**幂等**（v5.58）。
+///
+/// 幂等的口径是"**只真正销毁一次**"，不是"返回值都一样"：
+///   * 槽位里的 HWND/DC 放掉之后立刻清零，所以第二次进来 `hwnd=0`/`dc=0`，
+///     不会再 `DestroyWindow`（C 探针实测：对已销毁句柄再调 `DestroyWindow`
+///     返回 0 + `GetLastError=5`（ERROR_INVALID_HANDLE），无害但**不该发生**）；
+///   * 如果窗口是**外部销毁**的（`WM_DESTROY` 已到达、`GW_STATE` 的销毁位
+///     已置），这里跳过 `DestroyWindow`/`ReleaseDC`（窗口 DC 已随窗口失效），
+///     只清槽位；
+///   * 返回 0 表示"现在这个后端没有窗口资源了"（重复调用也返回 0）——
+///     核心层 `gfx_close` 只在第一次调用时走到这里，第二次它自己会按
+///     `GFX_ERR_NOT_OPEN` 拒绝。
 fn _bk_close(win: int) -> int {
     let hwnd = mem_load64(static_word(GW_HWND), 0)
     let dc = mem_load64(static_word(GW_DC), 0)
-    if dc != 0 {
-        if hwnd != 0 {
-            let _r = _ReleaseDC(hwnd, dc)
-        } else {
-            let _r = _ReleaseDC(0, dc)
+    let destroyed = mem_load64(static_word(GW_STATE), 0) & GW_ST_DESTROYED
+    if destroyed == 0 {
+        if dc != 0 {
+            if hwnd != 0 {
+                let _r = _ReleaseDC(hwnd, dc)
+            } else {
+                let _r = _ReleaseDC(0, dc)
+            }
         }
-    }
-    if hwnd != 0 {
-        let _d = _DestroyWindow(hwnd)
+        if hwnd != 0 && _IsWindow(hwnd) != 0 {
+            let _d = _DestroyWindow(hwnd)
+        }
     }
     mem_store64(static_word(GW_DC), 0, 0)
     mem_store64(static_word(GW_HWND), 0, 0)
+    mem_store64(static_word(GW_VIEWX), 0, 0)
+    mem_store64(static_word(GW_VIEWY), 0, 0)
+    // 内存 DC / 位图也一并放掉（否则下次 open 会覆盖槽位、旧 GDI 对象泄漏）。
+    let memdc = mem_load64(static_word(GW_MEMDC), 0)
+    let membmp = mem_load64(static_word(GW_MEMBMP), 0)
+    if membmp != 0 {
+        let _b = _DeleteObject(membmp)
+    }
+    if memdc != 0 {
+        let _m = _DeleteObject(memdc)
+    }
+    mem_store64(static_word(GW_MEMDC), 0, 0)
+    mem_store64(static_word(GW_MEMBMP), 0, 0)
+    // 关闭请求/销毁次数**不**清零：它们是"这个后端进程里发生过什么"的证据，
+    // 判据（以及 `gfx_win_destroy_count()`）要在 close 之后读它们。
     return 0
 }
 
@@ -766,7 +1103,7 @@ pub fn gfx_win_bk_clear(px: int, npix: int, color: int) -> int {
 pub fn gfx_win_bk_present(win: int) -> int {
     return _bk_present(win)
 }
-/// 注入用的 pump 回调（本版恒返回 0）。
+/// 注入用的 pump 回调（最小消息循环；1 = 收到关闭请求）。
 pub fn gfx_win_bk_pump(win: int) -> int {
     return _bk_pump(win)
 }

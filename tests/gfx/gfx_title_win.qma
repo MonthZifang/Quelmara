@@ -1,0 +1,107 @@
+// tests/gfx/gfx_title_win.qma —— win 端窗口标题 + 关闭消息循环判据夹具（v5.58）
+//
+// 判据链路（每一步的读回都来自 **user32**，不是夹具自己说自己对）：
+//
+//   gfx_win_open(64, 48, title)
+//     → RegisterClassExW / CreateWindowExW / **SetWindowTextW(hwnd, title)**
+//     → gfx_win_title_hex() = GetWindowTextW 读回 → UTF-16LE 十六进制
+//   PostMessageW(gfx_win_hwnd(), WM_CLOSE)      ← 外部注入"用户点关闭"
+//     → gfx_pump() = PeekMessageW → TranslateMessage → DispatchMessageW
+//       → 自研 WNDPROC 置关闭位 → pump 返回 1（粘滞）
+//   gfx_win_bk_close() 调两次 + gfx_close() 一次
+//     → gfx_win_destroy_count() 证明 DestroyWindow 只发生过一次（幂等）
+//
+// 输出（机器可读，`tests/gfx_test.py` 的 [2d] 逐项断言）：
+//
+//   opened / hwnd / hwnd_ok         真窗口（hwnd≠0）才算测到；hwnd=0 是回退屏幕
+//                                   DC 路径（无显示会话），脚本记 SKIP 并写原因
+//   title_set_rc                    SetWindowTextW 的返回值（1 = 成功）
+//   title_len / title_hex           GetWindowTextW 读回的码元数 / UTF-16LE 字节
+//   pump_idle                       WM_CLOSE 之前的 pump（0 = 没有关闭请求）
+//   close_posted                    PostMessageW(WM_CLOSE) 的返回值
+//   pump_after_close / pump_again   收到关闭请求后的 pump（期望 1 / 1，粘滞）
+//   destroy_count_after_pump        此时仍是 0（pump 报告请求，不销毁窗口）
+//   is_window_after_close           此时窗口还活着（1）
+//   close_bk1 / close_bk2           后端层 close 两次（都 0）
+//   destroy_count_after_bk          仍然是 1（第二次没有重复 DestroyWindow）
+//   is_window_after_bk              0（窗口真的没了）
+//   core_close                      核心层 gfx_close（0）
+//   destroy_count_after_core        仍然是 1（核心层那次也没重复销毁）
+//   wide_title_len / wide_title_hex 第二个窗口用**非 ASCII 标题**再验一遍
+//                                   （"gfx 窗口标题 57"：UTF-8 3 字节/字 →
+//                                   UTF-16 1 码元/字，证明 _utf16_at 真解码）
+//   core_close_wide / destroy_count_final
+//                                   第二个窗口关闭后累计销毁次数 = 2（每窗一次）
+import std.gfx
+import std.gfx_win
+
+// 外部注入关闭消息：与 C 探针（tests/gfx/win_title_probe.c）用的是同一个
+// Win32 调用 —— `WM_CLOSE` 是窗口管理器给窗口发关闭时用的那条消息。
+@ffi("user32.dll", "PostMessageW")
+fn _PostMessageW(hwnd: int, msg: int, wp: int, lp: int) -> int
+
+const WM_CLOSE = 16
+
+// ASCII 标题（15 码元）与非 ASCII 标题（11 码元、19 个 UTF-8 字节）。
+const TITLE = "gfx wintitle 57"
+const TITLE_WIDE = "gfx 窗口标题 57"
+
+fn main() {
+    let win = gfx_win_open(64, 48, TITLE)
+    if win < 0 {
+        eprint("gfx: win title open failed (code=" + win.to_str()
+               + " err=" + gfx_win_error().to_str() + ")")
+        exit(1)
+    }
+    let hwnd = gfx_win_hwnd()
+    print("opened=1")
+    print("hwnd=" + hwnd.to_str())
+    print("hwnd_ok=" + (hwnd > 0).to_str())
+    print("title_set_rc=" + gfx_win_title_set_rc().to_str())
+    print("title_len=" + gfx_win_title_len().to_str())
+    print("title_hex=" + gfx_win_title_hex())
+
+    // 没有关闭请求时 pump 必须返回 0（消息队列抽干后继续跑）。
+    let idle = gfx_pump(win)
+    print("pump_idle=" + idle.to_str())
+
+    // 模拟用户点关闭：PostMessageW(hwnd, WM_CLOSE)。
+    let posted = _PostMessageW(hwnd, WM_CLOSE, 0, 0)
+    print("close_posted=" + posted.to_str())
+
+    let mut after = 0
+    let mut guard = 0
+    while after == 0 && guard < 1000 {
+        after = gfx_pump(win)
+        guard = guard + 1
+    }
+    print("pump_after_close=" + after.to_str())
+    // 粘滞：关闭请求发生过之后，后续 pump 仍返回 1。
+    print("pump_again=" + gfx_pump(win).to_str())
+    print("destroy_count_after_pump=" + gfx_win_destroy_count().to_str())
+    print("is_window_after_close=" + gfx_win_is_window().to_str())
+
+    // 后端层 close 两次：只应真正销毁一次。
+    print("close_bk1=" + gfx_win_bk_close(win).to_str())
+    print("close_bk2=" + gfx_win_bk_close(win).to_str())
+    print("destroy_count_after_bk=" + gfx_win_destroy_count().to_str())
+    print("is_window_after_bk=" + gfx_win_is_window().to_str())
+
+    // 核心层 gfx_close（释放 CPU 缓冲；后端资源上面已经放掉，不应再销毁）。
+    print("core_close=" + gfx_close(win).to_str())
+    print("destroy_count_after_core=" + gfx_win_destroy_count().to_str())
+
+    // ---- 第二个窗口：非 ASCII 标题（UTF-8 → UTF-16 逐码元读回）----
+    let win2 = gfx_win_open(64, 48, TITLE_WIDE)
+    if win2 < 0 {
+        eprint("gfx: win wide title open failed (code=" + win2.to_str()
+               + " err=" + gfx_win_error().to_str() + ")")
+        exit(1)
+    }
+    print("wide_hwnd_ok=" + (gfx_win_hwnd() > 0).to_str())
+    print("wide_title_set_rc=" + gfx_win_title_set_rc().to_str())
+    print("wide_title_len=" + gfx_win_title_len().to_str())
+    print("wide_title_hex=" + gfx_win_title_hex())
+    print("core_close_wide=" + gfx_close(win2).to_str())
+    print("destroy_count_final=" + gfx_win_destroy_count().to_str())
+}
