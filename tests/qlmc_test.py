@@ -958,6 +958,8 @@ CASES = [
 
     ("t158_chunk", "tests/t158_chunk.qma"),
 
+    ("t42_crypto", "tests/t42_crypto.qma"),
+
 ]
 
 
