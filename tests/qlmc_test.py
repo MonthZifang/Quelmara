@@ -2668,6 +2668,147 @@ def main():
             except subprocess.TimeoutExpired:
                 bad("reactor_linux 端到端超时（net_serve 挂死？）")
 
+    # ---- v5.58（task-27）：f64 局部跨循环 → XMM 活跃区间跨回边 ----
+    #
+    # 缺陷（std-f64-elf 报告 §5 登记）：`let big = <f64 表达式>` 的 FBIN
+    # 临时值被 `_rebuild_temp_ends` 记成"活到循环里最后一次读"，而回边会
+    # 再回到那个读点 —— 分配器把它的 **XMM 临时寄存器**复用于循环体的除法
+    # 临时值（IR 里 `FBIN dst=6(r63)` 与 `FBIN dst=10(r63)` 同址 XMM0），
+    # 阈值每轮被改写 → 循环不终止（PE/ELF 同病，stage-0 正常）。
+    #
+    # 判据三层：
+    #   ① 局部版本 stdout/rc 与 stage-0 native **逐字节相同**（修前是 -1，
+    #      stage-0 是 934）；
+    #   ② 同值内联版本与局部版本、stage-0 相同（分配不同、结果必须一致）；
+    #   ③ 嵌套循环（`big` 只在**内层**条件里读）同上 —— 回边延长必须按
+    #      内层→外层不动点传播，否则内层延了、外层循环体的临时值仍会复用；
+    #   ④ IR 层：`big` 的乘法 FBIN 与循环体除法的 FBIN **不同址** —— 直接
+    #      钉住"跨循环的 f64 临时值不与循环体临时值同址"，任何把区间缩回
+    #      循环内的改动都会在这里翻红。
+    print("== f64 局部跨循环：XMM 活跃区间（v5.58 / task-27） ==")
+    xmm_local = os.path.join(BUILD, "xmm_loop_local.qma")
+    xmm_inline = os.path.join(BUILD, "xmm_loop_inline.qma")
+    xmm_nested = os.path.join(BUILD, "xmm_loop_nested.qma")
+    with open(xmm_local, "w", encoding="utf-8") as f:
+        f.write(
+            "fn count_div(x: f64) -> int {\n"
+            "    let mut v = x\n"
+            "    let mut e = 0\n"
+            "    let big = 4294967296.0 * 2147483648.0\n"
+            "    while v >= big {\n"
+            "        v = v / 2.0\n"
+            "        e = e + 1\n"
+            "        if e > 1100 { return -1 }\n"
+            "    }\n"
+            "    return e\n"
+            "}\n"
+            "\n"
+            "fn main() { print(count_div(1.0e300)) }\n")
+    with open(xmm_inline, "w", encoding="utf-8") as f:
+        f.write(
+            "fn count_div(x: f64) -> int {\n"
+            "    let mut v = x\n"
+            "    let mut e = 0\n"
+            "    while v >= 4294967296.0 * 2147483648.0 {\n"
+            "        v = v / 2.0\n"
+            "        e = e + 1\n"
+            "        if e > 1100 { return -1 }\n"
+            "    }\n"
+            "    return e\n"
+            "}\n"
+            "\n"
+            "fn main() { print(count_div(1.0e300)) }\n")
+    with open(xmm_nested, "w", encoding="utf-8") as f:
+        f.write(
+            "fn count(x: f64) -> int {\n"
+            "    let big = 4294967296.0 * 2147483648.0\n"
+            "    let mut v = x\n"
+            "    let mut n = 0\n"
+            "    while v >= big {\n"
+            "        let mut k = 0\n"
+            "        while k < 3 {\n"
+            "            v = v / 2.0\n"
+            "            k = k + 1\n"
+            "        }\n"
+            "        n = n + 1\n"
+            "        if n > 1100 { return -1 }\n"
+            "    }\n"
+            "    return n\n"
+            "}\n"
+            "\n"
+            "fn main() { print(count(1.0e300)) }\n")
+    want_xmm = b"934\n"
+    want_nest = b"312\n"
+    # stage-0 native（golden，当场编 —— 不写死期望值来源）
+    for tag, src, want in (("局部", xmm_local, want_xmm),
+                           ("嵌套", xmm_nested, want_nest)):
+        sx0 = os.path.join(BUILD, f"xmm_loop_stage0_{tag}.bin")
+        g0 = None
+        try:
+            build_with([PY, CLI, "build", src, "--target", "native",
+                        "-o", sx0], sx0)
+            os.chmod(sx0, 0o755)
+            g0 = subprocess.run([sx0], capture_output=True, timeout=60)
+        except (RuntimeError, subprocess.TimeoutExpired) as ex:
+            bad(f"f64 跨循环（{tag}）：stage-0 native 构建/运行失败：{ex}")
+        if g0 is not None:
+            if g0.returncode == 0 and g0.stdout == want:
+                ok(f"f64 跨循环（{tag}）：stage-0 native = {want!r}"
+                   f"（golden，当场编）")
+            else:
+                bad(f"f64 跨循环（{tag}）：stage-0 native 应为 {want!r}，实得 "
+                    f"rc={g0.returncode} stdout={g0.stdout[:80]!r}")
+    # qlmc 两目标（ELF / PE）× 三个版本（局部 / 内联 / 嵌套）
+    for tag, src, stem, want in (("局部", xmm_local, "local", want_xmm),
+                                 ("内联", xmm_inline, "inline", want_xmm),
+                                 ("嵌套", xmm_nested, "nested", want_nest)):
+        for tgt, ext in (("elf", "elf"), ("win", "exe")):
+            outx = os.path.join(BUILD, f"xmm_loop_{tgt}_{stem}.{ext}")
+            r = subprocess.run(_exe_runner(QLMC) + ["build", src,
+                                                    "--target", tgt,
+                                                    "-o", outx],
+                               cwd=ROOT, capture_output=True, text=True)
+            if r.returncode != 0 or not os.path.exists(outx):
+                bad(f"f64 跨循环（{tag}/{tgt}）构建失败：rc={r.returncode} "
+                    f"{(r.stdout + r.stderr)[-200:]!r}")
+                continue
+            try:
+                os.chmod(outx, 0o755)
+                # ELF 产物直接 execve；**不能走 `_exe_runner`**（那是给 PE 的：
+                # wine 跑 ELF 会把退出码吞成 1，stdout 却是对的）。
+                rr = subprocess.run([outx] if tgt == "elf" else _exe_runner(outx),
+                                    capture_output=True,
+                                    env=_RUN_ENV, timeout=60)
+            except subprocess.TimeoutExpired:
+                bad(f"f64 跨循环（{tag}/{tgt}）：运行超时（死循环 —— "
+                    f"XMM 临时值又被循环体复用？）")
+                continue
+            if rr.returncode == 0 and rr.stdout == want:
+                ok(f"f64 跨循环（{tag}/{tgt}）：stdout = {want!r}，"
+                   f"与 stage-0 逐字节相同")
+            else:
+                bad(f"f64 跨循环（{tag}/{tgt}）：期望 {want!r}，实得 "
+                    f"rc={rr.returncode} stdout={rr.stdout[:80]!r}")
+    # IR 层：乘法 FBIN（imm=2）与循环体除法 FBIN（imm=3）必须不同址
+    r = subprocess.run(_exe_runner(QLMC) + ["irdump", xmm_local, "count_div",
+                                            "--target", "elf"],
+                       cwd=ROOT, capture_output=True, text=True)
+    mul_loc = div_loc = None
+    for ln in (r.stdout or "").splitlines():
+        m = re.search(r"FBIN\s+dst=\d+\(r(\d+)\).*imm=(\d+)", ln)
+        if not m:
+            continue
+        if m.group(2) == "2":
+            mul_loc = m.group(1)
+        elif m.group(2) == "3":
+            div_loc = m.group(1)
+    if mul_loc is not None and div_loc is not None and mul_loc != div_loc:
+        ok(f"IR：big 的 FBIN 与循环体除法的 FBIN 不同址"
+           f"（r{mul_loc} vs r{div_loc}）")
+    else:
+        bad(f"IR：big 的 FBIN 与循环体除法的 FBIN 同址（mul=r{mul_loc} "
+            f"div=r{div_loc}）—— 跨循环 f64 临时值的 XMM 被循环体复用")
+
     for case in CASES:
         name, rel = case[0], case[1]
         # v4.325：三元组 = "stage-0 结构性不可执行"的 qlmc-only 夹具

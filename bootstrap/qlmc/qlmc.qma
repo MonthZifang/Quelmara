@@ -17646,10 +17646,71 @@ fn _rebuild_temp_ends(fc: FnCtx) {
         if local == 0 { bb = bb + 1 }
         i = i + 1
     }
+    // v5.58（task-27）：**跨循环回边的活跃区间**。
+    //
+    // 线性区间 `(st, en]` 假设执行流只往前走；循环体每轮都会重跑一遍，
+    // 所以"循环前定义、循环体内读"的值在最后一次读之后**还必须活着** ——
+    // 回边会再回到那个读点。只延到 `en` 的话，分配器会把这个值占的
+    // XMM 临时寄存器在循环体里复用于别的临时值：实测 `let big = <f64 表达式>`
+    // 的 FBIN 临时值与循环体里 `v / 2.0` 的 FBIN 临时值同址 XMM0，阈值
+    // 每轮被改写 → 循环不终止（静默错值，PE/ELF 同病，stage-0 正常）。
+    //
+    // 判据：对每条回边 `(h, e)`，若区间从循环**外**进入循环体、并在体内
+    // 结束（`def < h <= en <= e`），则 `en = e`；再对包住 `e` 的外层循环
+    // 重复到不动点（嵌套循环：内层延到 `e` 之后，外层条件也随之成立）。
+    // 定义在循环体**内部**的值不需要延长（它每轮都先于使用点重新定义）；
+    // 区间已经越过 `e` 的值本来就把整个循环包住了。
+    //
+    // 只对 f64 临时值做：这是 XMM 临时池（XMM0-XMM3）的复用判据。整数
+    // 临时值走另一套（`_opt_licm` / `_opt_load_hoist` 各自把 vend 钉回边），
+    // 不在本缺陷范围内；动它会平白改变 x86 产物（见 `_alloc` 的 `rend` /
+    // 常数除法借 R11 的 `_reg_busy_at`）。
+    let lhs = vec[int].new(8)
+    let les = vec[int].new(8)
+    i = 0
+    while i < len(fc.ir) {
+        let ins = fc.ir.get(i)
+        // 回边判定与 `_build_loop_mask` 同一张表：JCMPVLEN / JCMPSTR 也是
+        // 条件跳转（越界检查），漏掉它们会漏检某些循环形状。
+        if ins.op == OP_JMP || ins.op == OP_JZ || ins.op == OP_JNZ ||
+           ins.op == OP_JCMP || ins.op == OP_JCMPI ||
+           ins.op == OP_JCMPVLEN || ins.op == OP_JCMPSTR {
+            let hh = _lab_index(fc.ir, ins.imm)
+            if hh >= 0 && hh < i {
+                lhs.push(hh)
+                les.push(i)
+            }
+        }
+        i = i + 1
+    }
     v = 1
     while v < nv {
         let mut en = last.get(v)
         if pos.get(v) > en { en = pos.get(v) }
+        // v5.58：跨回边的 f64 临时值把区间延长到循环末尾（见上）。
+        // `d0` 取"最早的已知定义点"：单定义时就是定义点；多定义时取
+        // `vstart` 与最后定义点的较小者（保守，只会多延不会少延）。
+        if fc.vpin.get(v) == 0 && fc.vty.get(v) == TY_F64 && en >= 0 {
+            let mut d0 = pos.get(v)
+            let st0 = fc.vstart.get(v)
+            if st0 >= 0 && (d0 < 0 || st0 < d0) { d0 = st0 }
+            if d0 >= 0 {
+                let mut moved = 1
+                while moved == 1 {
+                    moved = 0
+                    let mut li = 0
+                    while li < len(lhs) {
+                        let hh = lhs.get(li)
+                        let ee = les.get(li)
+                        if d0 < hh && hh <= en && en <= ee && ee > en {
+                            en = ee
+                            moved = 1
+                        }
+                        li = li + 1
+                    }
+                }
+            }
+        }
         if en > fc.vend.get(v) { fc.vend.set(v, en) }
         // v4.296：**单定义标量临时值的区间必须从"真正的定义点"起算** ——
         // 以前这里要求 `pos >= vstart` 才收缩，于是"把定义**提前**"的优化
