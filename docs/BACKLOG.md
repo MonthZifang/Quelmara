@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=404
 A=74 B=200 C=106 D=7 E=16 P0=1
-direct=268 prereq=136 done=51
+direct=270 prereq=134 done=64
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -23,12 +23,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |
 |---|---|---:|---:|---:|---:|
 | A-ports | `std/**/*.qma`（74 个） | 74 | 63 | 11 | 0 |
-| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 32 |
+| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 200 个 | 200 | 147 | 53 | 44 |
 | C-builtin | qlmc 分派内建（106 个） | 106 | 43 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 7 | 6 | 1 | 5 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 13 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 10 | 6 | 14 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **404** | **268** | **136** | **51** |
+| **合计** | | **404** | **270** | **134** | **64** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -195,12 +195,12 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B017 | B-diff | `tests/str_bounds.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/str_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1293（stage-0 build） 等 4 处；四格 stdout+rc 全一致（越界 rc=1 + 两侧同文诊断），已进 CASES（47085b8）；✅ 47085b8 | — | S | ✅ |
 | B018 | B-diff | `tests/t1.qma`（4 行） | `python3 tools/dev/diff_sweep.py tests/t1.qma --qlmc build/qlmc.exe` | tests/run_native_tests.sh:L84（sh） 等 3 处；四格 stdout+rc 全一致（test/t1），已进 CASES（37684f9） | — | S | ✅ 37684f9 |
 | B019 | B-diff | `tests/t10.qma`（36 行） | `python3 tools/dev/diff_sweep.py tests/t10.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2240（case_selfcheck，仅 stage-0） 等 3 处；平台标记：线程/通道 | PRE-B | S | ⬜ |
-| B020 | B-diff | `tests/t100_interp.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t100_interp.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2017（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B021 | B-diff | `tests/t101_bounds.qma`（132 行） | `python3 tools/dev/diff_sweep.py tests/t101_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2019（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B020 | B-diff | `tests/t100_interp.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t100_interp.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2017（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（interp ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B021 | B-diff | `tests/t101_bounds.qma`（132 行） | `python3 tools/dev/diff_sweep.py tests/t101_bounds.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2019（case_selfcheck，仅 stage-0）；四格实测：qlmc `line 19: 顶层期望 fn / const / struct`（该行是 `interface Shape {`），stage-0 可编可跑| — | S | ❌ qlmc 前端无 `interface` 声明（stage-0 接受），四格能力分叉（一侧编不过），无法注册差分 |
 | B022 | B-diff | `tests/t102_generic_impl.qma`（127 行） | `python3 tools/dev/diff_sweep.py tests/t102_generic_impl.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2021（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B023 | B-diff | `tests/t103_generic_enum.qma`（134 行） | `python3 tools/dev/diff_sweep.py tests/t103_generic_enum.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2023（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B024 | B-diff | `tests/t104_generic_enum_impl.qma`（100 行） | `python3 tools/dev/diff_sweep.py tests/t104_generic_enum_impl.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2025（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
-| B025 | B-diff | `tests/t105_strorder.qma`（102 行） | `python3 tools/dev/diff_sweep.py tests/t105_strorder.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2027（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B025 | B-diff | `tests/t105_strorder.qma`（102 行） | `python3 tools/dev/diff_sweep.py tests/t105_strorder.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2027（case_selfcheck，仅 stage-0）；四格实测：qlmc `quelmara: vec index out of bounds (fail-fast)`（内部致命错，非诊断；空 `main` 的 3 行最小复现 `module t; import std.gen; fn main() { }` 同样崩），stage-0 可编可跑| — | S | ❌ qlmc 只要 `import std.gen` 就内部 fail-fast 崩溃（空 main 也崩，属编译器缺陷，不是夹具问题）；stage-0 可编可跑。需先修 `std/gen` 导入路径，本批不硬做 |
 | B026 | B-diff | `tests/t106_weblib.qma`（69 行） | `python3 tools/dev/diff_sweep.py tests/t106_weblib.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2029（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B027 | B-diff | `tests/t107_staticfile.qma`（75 行） | `python3 tools/dev/diff_sweep.py tests/t107_staticfile.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2031（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B028 | B-diff | `tests/t108_staticserve.qma`（75 行） | `python3 tools/dev/diff_sweep.py tests/t108_staticserve.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2033（case_selfcheck，仅 stage-0）；平台标记：文件 I/O | PRE-B | S | ⬜ |
@@ -211,9 +211,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B033 | B-diff | `tests/t112_httpdate.qma`（52 行） | `python3 tools/dev/diff_sweep.py tests/t112_httpdate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2053（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B034 | B-diff | `tests/t113_csv.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t113_csv.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2055（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B035 | B-diff | `tests/t114_path.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t114_path.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2057（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B036 | B-diff | `tests/t115_derive.qma`（143 行） | `python3 tools/dev/diff_sweep.py tests/t115_derive.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2037（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B036 | B-diff | `tests/t115_derive.qma`（143 行） | `python3 tools/dev/diff_sweep.py tests/t115_derive.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2037（case_selfcheck，仅 stage-0） 等 2 处；四格实测：qlmc `line 17: 只支持 @ffi("dll", "Sym")`（该行是 `@derive(Json, Eq, Show)`），stage-0 可编可跑| — | S | ❌ qlmc 不支持 `@derive(...)` 属性宏，四格能力分叉（一侧编不过），无法注册差分 |
 | B037 | B-diff | `tests/t115_uuid.qma`（66 行） | `python3 tools/dev/diff_sweep.py tests/t115_uuid.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2074（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B038 | B-diff | `tests/t116_iface_multi.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t116_iface_multi.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1816（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
+| B038 | B-diff | `tests/t116_iface_multi.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t116_iface_multi.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1816（case_selfcheck，仅 stage-0） 等 3 处；四格实测：qlmc `line 8: 顶层期望 fn / const / struct`（该行是 `interface Show {`），stage-0 可编可跑| — | S | ❌ qlmc 前端无 `interface` 声明，四格能力分叉（一侧编不过），无法注册差分 |
 | B039 | B-diff | `tests/t116_ownview.qma`（91 行） | `python3 tools/dev/diff_sweep.py tests/t116_ownview.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2076（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
 | B040 | B-diff | `tests/t117_simdintdot.qma`（149 行） | `python3 tools/dev/diff_sweep.py tests/t117_simdintdot.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2014（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B041 | B-diff | `tests/t118_iface_own.qma`（105 行） | `python3 tools/dev/diff_sweep.py tests/t118_iface_own.qma --qlmc build/qlmc.exe` | tests/a64_iface_test.py:L55（列表/循环引用） | — | S | ⬜ |
@@ -224,9 +224,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B046 | B-diff | `tests/t121_syncmpmc.qma`（132 行） | `python3 tools/dev/diff_sweep.py tests/t121_syncmpmc.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1820（case_selfcheck，仅 stage-0）；平台标记：线程/通道+时钟/定时器 | PRE-B | S | ⬜ |
 | B047 | B-diff | `tests/t122_syncport.qma`（51 行） | `python3 tools/dev/diff_sweep.py tests/t122_syncport.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1824（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
 | B048 | B-diff | `tests/t123_derive_enum.qma`（131 行） | `python3 tools/dev/diff_sweep.py tests/t123_derive_enum.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2043（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B049 | B-diff | `tests/t124_macro.qma`（99 行） | `python3 tools/dev/diff_sweep.py tests/t124_macro.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2045（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B049 | B-diff | `tests/t124_macro.qma`（99 行） | `python3 tools/dev/diff_sweep.py tests/t124_macro.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2045（case_selfcheck，仅 stage-0）；四格实测：qlmc `line 15: 顶层期望 fn / const / struct`（该行是 `macro require_range(...)`），stage-0 可编可跑| — | S | ❌ qlmc 无语句宏（`macro`）语法，四格能力分叉（一侧编不过），无法注册差分 |
 | B050 | B-diff | `tests/t125_refl_dyn.qma`（57 行） | `python3 tools/dev/diff_sweep.py tests/t125_refl_dyn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2047（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B051 | B-diff | `tests/t126_closure.qma`（118 行） | `python3 tools/dev/diff_sweep.py tests/t126_closure.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1871（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
+| B051 | B-diff | `tests/t126_closure.qma`（118 行） | `python3 tools/dev/diff_sweep.py tests/t126_closure.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1871（case_selfcheck，仅 stage-0） 等 2 处；四格实测：qlmc `line 7: 未知类型 closure`，stage-0 可编可跑| — | S | ❌ qlmc 前端无 `closure` 类型，四格能力分叉（一侧编不过），无法注册差分 |
 | B052 | B-diff | `tests/t127_kv.qma`（102 行） | `python3 tools/dev/diff_sweep.py tests/t127_kv.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2117（case_selfcheck，仅 stage-0） 等 2 处；平台标记：文件 I/O | PRE-B | S | ⬜ |
 | B053 | B-diff | `tests/t128_mainret.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t128_mainret.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2118（stage-0 case_output）；四格 stdout+rc 全一致（test/t128_mainret），已进 CASES（465fe5e） | — | S | ✅ 465fe5e |
 | B054 | B-diff | `tests/t13.qma`（114 行） | `python3 tools/dev/diff_sweep.py tests/t13.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
@@ -239,19 +239,19 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B061 | B-diff | `tests/t141_vecindex.qma`（73 行） | `python3 tools/dev/diff_sweep.py tests/t141_vecindex.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1859（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（test/t141_vecindex），已进 CASES（465fe5e） | — | S | ✅ 465fe5e |
 | B062 | B-diff | `tests/t142_exitcode.qma`（23 行） | `python3 tools/dev/diff_sweep.py tests/t142_exitcode.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1204（stage-0 build）；四格 stdout+rc 全一致（test/t142_exitcode，rc=42），已进 CASES（465fe5e） | — | S | ✅ 465fe5e |
 | B063 | B-diff | `tests/t143_parshard.qma`（116 行） | `python3 tools/dev/diff_sweep.py tests/t143_parshard.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1861（case_selfcheck，仅 stage-0）；平台标记：线程/通道 | PRE-B | S | ⬜ |
-| B064 | B-diff | `tests/t144_licm_bytes.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t144_licm_bytes.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2060（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B065 | B-diff | `tests/t145_licm_multiedge.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t145_licm_multiedge.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2062（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B066 | B-diff | `tests/t146_const_div.qma`（65 行） | `python3 tools/dev/diff_sweep.py tests/t146_const_div.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2064（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B067 | B-diff | `tests/t147_itoa_magic.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t147_itoa_magic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2066（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B068 | B-diff | `tests/t148_f64_xmm.qma`（95 行） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2068（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B069 | B-diff | `tests/t149_store_back.qma`（124 行） | `python3 tools/dev/diff_sweep.py tests/t149_store_back.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2070（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B070 | B-diff | `tests/t150_flag_loop.qma`（104 行） | `python3 tools/dev/diff_sweep.py tests/t150_flag_loop.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2072（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B064 | B-diff | `tests/t144_licm_bytes.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t144_licm_bytes.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2060（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（licm bytes ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B065 | B-diff | `tests/t145_licm_multiedge.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t145_licm_multiedge.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2062（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（licm multiedge ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B066 | B-diff | `tests/t146_const_div.qma`（65 行） | `python3 tools/dev/diff_sweep.py tests/t146_const_div.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2064（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（const div ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B067 | B-diff | `tests/t147_itoa_magic.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t147_itoa_magic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2066（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（t147 ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B068 | B-diff | `tests/t148_f64_xmm.qma`（95 行） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2068（case_selfcheck，仅 stage-0）；四格实测：qlmc `line 12: 未知类型 float`，stage-0 可编可跑| — | S | ❌ qlmc 不认 `float` 类型名（stage-0 接受；qlmc 侧要写 f64），四格能力分叉，无法注册差分 |
+| B069 | B-diff | `tests/t149_store_back.qma`（124 行） | `python3 tools/dev/diff_sweep.py tests/t149_store_back.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2070（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（t149 ok），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B070 | B-diff | `tests/t150_flag_loop.qma`（104 行） | `python3 tools/dev/diff_sweep.py tests/t150_flag_loop.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2072（case_selfcheck，仅 stage-0）；四格 stdout+rc 全一致（t150 ok），已进 CASES（337971c）| — | S | ✅ 337971c |
 | B071 | B-diff | `tests/t151_interp_arith.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t151_interp_arith.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（test/t151_interp_arith），已进 CASES（465fe5e） | — | S | ✅ 465fe5e |
-| B072 | B-diff | `tests/t152_interp_control.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t152_interp_control.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
-| B073 | B-diff | `tests/t153_interp_fn.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t153_interp_fn.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B072 | B-diff | `tests/t152_interp_control.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t152_interp_control.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（25 5），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B073 | B-diff | `tests/t153_interp_fn.qma`（48 行） | `python3 tools/dev/diff_sweep.py tests/t153_interp_fn.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（3628800 6），已进 CASES（337971c）| — | S | ✅ 337971c |
 | B074 | B-diff | `tests/t154_interp_vec.qma`（53 行） | `python3 tools/dev/diff_sweep.py tests/t154_interp_vec.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格实测：stage-0 侧硬失败 `下标赋值只能用于定长数组或切片`，qlmc 侧可编可跑 | — | S | ❌ stage-0 不支持 vec 下标赋值，四格能力分叉（一侧编不过），无法注册差分 |
-| B075 | B-diff | `tests/t155_interp_struct.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t155_interp_struct.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
-| B076 | B-diff | `tests/t156_interp_enum.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t156_interp_enum.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
+| B075 | B-diff | `tests/t155_interp_struct.qma`（60 行） | `python3 tools/dev/diff_sweep.py tests/t155_interp_struct.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（3 4），已进 CASES（337971c）| — | S | ✅ 337971c |
+| B076 | B-diff | `tests/t156_interp_enum.qma`（89 行） | `python3 tools/dev/diff_sweep.py tests/t156_interp_enum.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格 stdout+rc 全一致（1 2），已进 CASES（337971c）| — | S | ✅ 337971c |
 | B077 | B-diff | `tests/t157_interp_closure.qma`（47 行） | `python3 tools/dev/diff_sweep.py tests/t157_interp_closure.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report）；四格实测：qlmc 报 `line 9: 未知类型 closure`，stage-0 可编可跑 | — | S | ❌ qlmc 前端无 `closure` 类型，四格能力分叉（一侧编不过），无法注册差分 |
 | B078 | B-diff | `tests/t158_chunk.qma`（129 行） | `python3 tools/dev/diff_sweep.py tests/t158_chunk.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2079（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
 | B079 | B-diff | `tests/t159_roots.qma`（104 行） | `python3 tools/dev/diff_sweep.py tests/t159_roots.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2081（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
@@ -276,7 +276,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B098 | B-diff | `tests/t176_tls_policy.qma`（34 行） | `python3 tools/dev/diff_sweep.py tests/t176_tls_policy.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1844（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B099 | B-diff | `tests/t177_tls_cv_gate.qma`（131 行） | `python3 tools/dev/diff_sweep.py tests/t177_tls_cv_gate.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1845（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B100 | B-diff | `tests/t177_ws_sse.qma`（64 行） | `python3 tools/dev/diff_sweep.py tests/t177_ws_sse.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2159（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
-| B101 | B-diff | `tests/t178_phi_copy.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t178_phi_copy.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2164（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
+| B101 | B-diff | `tests/t178_phi_copy.qma`（70 行） | `python3 tools/dev/diff_sweep.py tests/t178_phi_copy.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2164（case_selfcheck_to，仅 stage-0）；四格 stdout+rc 全一致（PASS: 归纳变量化简后语义正确），已进 CASES（337971c）| — | S | ✅ 337971c |
 | B102 | B-diff | `tests/t179_arg_types.qma`（55 行） | `python3 tools/dev/diff_sweep.py tests/t179_arg_types.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2168（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
 | B103 | B-diff | `tests/t17_result.qma`（61 行） | `python3 tools/dev/diff_sweep.py tests/t17_result.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2258（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
 | B104 | B-diff | `tests/t180_qlmc_builtins.qma`（83 行） | `python3 tools/dev/diff_sweep.py tests/t180_qlmc_builtins.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2179（case_selfcheck_to，仅 stage-0） | — | S | ⬜ |
@@ -371,8 +371,8 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B193 | B-diff | `tests/t96_simddot.qma`（97 行） | `python3 tools/dev/diff_sweep.py tests/t96_simddot.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L2012（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B194 | B-diff | `tests/t97_a64atomic.qma`（50 行） | `python3 tools/dev/diff_sweep.py tests/t97_a64atomic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1822（case_selfcheck，仅 stage-0） 等 2 处 | — | S | ⬜ |
 | B195 | B-diff | `tests/t97_blake2b.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t97_blake2b.qma --qlmc build/qlmc.exe` | 无任何 tests/ 门禁精确路径引用（动态拼接/裸基名不算；见 check_cases --report） | — | S | ⬜ |
-| B196 | B-diff | `tests/t98_constfn.qma`（117 行） | `python3 tools/dev/diff_sweep.py tests/t98_constfn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2015（case_selfcheck，仅 stage-0） | — | S | ⬜ |
-| B197 | B-diff | `tests/t99_generic_struct.qma`（103 行） | `python3 tools/dev/diff_sweep.py tests/t99_generic_struct.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2016（case_selfcheck，仅 stage-0） | — | S | ⬜ |
+| B196 | B-diff | `tests/t98_constfn.qma`（117 行） | `python3 tools/dev/diff_sweep.py tests/t98_constfn.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2015（case_selfcheck，仅 stage-0）；四格实测：qlmc `line 17: const 后期望名字`（该行是 `const fn fact(n: int) -> int {`），stage-0 可编可跑| — | S | ❌ qlmc 无 `const fn` 语法，四格能力分叉（一侧编不过），无法注册差分 |
+| B197 | B-diff | `tests/t99_generic_struct.qma`（103 行） | `python3 tools/dev/diff_sweep.py tests/t99_generic_struct.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2016（case_selfcheck，仅 stage-0）；四格实测：qlmc `期望标点 #3`（该行是 `struct Box[T] {`），stage-0 可编可跑| — | S | ❌ qlmc 不支持泛型 `struct Box[T]`，四格能力分叉（一侧编不过），无法注册差分 |
 | B198 | B-diff | `tests/t99_regex.qma`（97 行） | `python3 tools/dev/diff_sweep.py tests/t99_regex.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L2077（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B199 | B-diff | `tests/win_assert.qma`（7 行） | `python3 tools/dev/diff_sweep.py tests/win_assert.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1220（stage-0 build） | — | S | ⬜ |
 | B200 | B-diff | `tests/win_utf8.qma`（11 行） | `python3 tools/dev/diff_sweep.py tests/win_utf8.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1714（stage-0 case_output） | — | S | ⬜ |
@@ -504,7 +504,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4608（ 新发现（v4.307）：vreg 编号位移可能触发既有 f64 潜伏缺陷…） | PRE-D | M | ❌ 不可执行：依赖 PRE-D（vreg 编号控制器）尚未实现；缺陷只在改变编译器内部 vreg 分配顺序时触发，无独立最小复现；本轮不动编译器核心且不冷编，无法验证或收口 |
 | D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L4927（✅ 已修 v5.13：空块补 S_NOP，IR 变 `CALL imm=0`；夹具 s104 进 CASES；IR 断言计数修正 191fab6）；✅ c43fdd3 | — | M | ✅ |
 
-## 7. E-gate（16 项：8 直接 + 8 前置；已完成 10）
+## 7. E-gate（16 项：10 直接 + 6 前置；已完成 14、不可执行 1、剩 1）
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -516,8 +516,8 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py` | tools/dev/check_static_words.py；`--self-test`（27 条伪造回归）；✅ 2ffd360 | — | S | ✅ |
 | E07 | E-gate | `tools/dev/check_status_doc.py` | `python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py` | tools/dev/check_status_doc.py；`--self-test`；✅ 574f425 | — | S | ✅ |
 | E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py` | tools/dev/check_type_annot.py；`--self-test`（真编坏样本）；✅ 5c9e9ee | — | S | ✅ |
-| E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 qlmc 产物 / wine） | tools/dev/qlmc_coverage.py；**bl6 实测 PASS**：`qlmc 覆盖 std/: 72 / 72`（`BASELINE=72`，排除 2 个平台专用模块 `std/net/reactor_linux.qma`、`std/park_linux.qma`），耗时 7m5s，退出码 0；用 v5.35 编译器产物（`fdd9119`，md5 `cf6ed5e5…`）跑，`build/_qlmc_cov.exe` 由门禁自己用 stage-0 现编（不是复用陈旧二进制）；CI 同一命令两步都跑 | — | M | ✅ fdd9119 |
+| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 stage-2 产物 / wine） | tests/parallel_j4_gate.py；**bl6 实测不可判定**：默认夹具 `examples/sse_demo.qma` 把非 `pub` 的 `on_sub` 当回调传给 std，**stage-0 rc=0，qlmc 血统的 stage2 rc=2**（`sse.qma: 引用了非 pub 声明（1 处）：'on_sub' <- sse_demo.qma`），连 `-j1` 参考产物都出不来（`--stage2 /root/Quelmara/wt-a64p/build/bootstrap/stage2.exe --runs 60 --target win` 首步即 rc=2）；仓里现有 stage2 产物都比该 pub 检查旧/新不一，重建 stage2 要整轮 bootstrap | — | M | ❌ 判据当前不成立：夹具 `sse_demo` 在 qlmc 血统编译器上编不过（stage-0 能编 → 又是能力分叉），`-j4` 确定性无从测；先对齐 `on_sub` 的 pub 口径或改夹具，本项不硬做 |
 | E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py --self-test && python3 tests/elf_diff.py --allow-known-red`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；`--self-test`（7 条伪造判定）+ 真红试跑（map 遍历序分叉判 FAIL）；真仓库基线全绿（数字见 06-status/CI）；✅ 005ce5c | PRE-C | M | ✅ |
 | E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py --self-test && python3 tests/lexdiff.py`（只需 stage-0，无需 qlmc/wine） | tests/lexdiff.py；`--self-test`（7 条伪造 token 差异：同 KIND 异文 / 行号 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ adcf3e3 | PRE-C | M | ✅ |
 | E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py --self-test && python3 tests/parsediff.py`（只需 stage-0，无需 qlmc/wine） | tests/parsediff.py；`--self-test`（8 条伪造声明差异：字段重排 / 声明换序 / 多行 / 少行 / 空 dump）；真仓库基线全绿；✅ 1522c3c | PRE-C | M | ✅ |
@@ -553,7 +553,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 5. 文档头表格同步改口径（现在写“差分：stage-0 与 qlmc 都跑”，与实现不符）。
 6. **覆盖范围**：修复前 `check_cases.py` 的 `FIXTURE_DIR` 只指向 `tests/selfhost/`，根 `tests/*.qma` 的 200 项它根本看不到。v5.13 已把根目录纳入扫描；`--report` 直接输出 §4.1 的分布。
 
-验收：`--self-test` 51/51 通过（v5.13 基线：可执行真差分 134/339、零引用 14、`--strict` 205 个真实缺口、CI `--max-gap 205`）；**bl5 注册 12 条后当前值：真差分 166/342、零引用 7、`--strict` 176 个缺口；CI 棘轮已收紧到 `--max-gap 176`；**slg 注册 t21_slice 后当前值：`--strict` 175 个缺口、CI 棘轮 175****。
+验收：`--self-test` 51/51 通过（v5.13 基线：可执行真差分 134/339、零引用 14、`--strict` 205 个真实缺口、CI `--max-gap 205`）；bl5 注册 12 条后 176 个缺口；slg 注册 t21_slice 后 175 个缺口；**bl6 注册 12 条后当前值：真差分 179/342、零引用 7、`--strict` 163 个缺口；CI 棘轮已收紧到 `--max-gap 163`**（175 → 163，净 −12，与注册数一致）。
 
 > **修复记录（check_cases v2 / v5.13，commit ce6129e）**：六步全部落地。
 > `DIFF_GATES` 只剩 `tests/qlmc_test.py`（`elf_diff.py` 派生）；
@@ -562,14 +562,15 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 > `case_selfcheck`-only 必须判红、精确路径 `t2` ≠ `t27_str`、注释/docstring
 > 不算引用）；扫描覆盖 selfhost 114 + 根 231；`--report` 只报不红，
 > `--strict` 在真实缺口上红，CI 用 `--strict --max-gap 205` 棘轮（v5.13 基线；
-> bl5 注册 12 条后收紧到 176，slg 注册 t21_slice 后收紧到 175，见本节验收行）。
+> bl5 注册 12 条后收紧到 176，slg 注册 t21_slice 后收紧到 175，
+> bl6 注册 12 条后收紧到 163，见本节验收行）。
 > 根目录新分布：已注册 31 / 已有夹具未注册 200（直接 147 + 需平台 53）/
 > 无夹具 0；可执行真差分 134/339。P0 行已按 `backlog_status.py` 的规则转 ✅
 > （META `done=6`），现状证据里带修复 commit。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
-| P0 | P0 | `tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；`tests/run_win_tests.py` 的 `case_selfcheck` | `python3 tools/dev/check_cases.py --self-test`（伪造档：仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py --report`（当前真差分 166/342、零引用 7）`&& python3 tools/dev/check_cases.py --strict`（当前 176 个真实缺口判红；v5.13 时为 205） | 修复前 `tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` 列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc。**v5.13 已修（`ce6129e`）**：`DIFF_GATES` 只余 `tests/qlmc_test.py` + `tests/elf_diff.py`（派生），扫描覆盖根 231 + selfhost 114 | — | S | ✅ |
+| P0 | P0 | `tools/dev/check_cases.py` 的 `DIFF_GATES` / `judge()`；`tests/run_win_tests.py` 的 `case_selfcheck` | `python3 tools/dev/check_cases.py --self-test`（伪造档：仅被 `run_win_tests.py` 的 `case_selfcheck` 引用的夹具必须判“仅 stage-0”，不得计入差分档）`&& python3 tools/dev/check_cases.py --report`（当前真差分 179/342、零引用 7）`&& python3 tools/dev/check_cases.py --strict`（当前 163 个真实缺口判红；v5.13 时为 205） | 修复前 `tools/dev/check_cases.py:L70` 把 `tests/run_win_tests.py` 列进 `DIFF_GATES`；但 `tests/run_win_tests.py:L200-210` 的 `case_selfcheck` 走 `build()` → `qlm_pe.transpile_win`（`tests/run_win_tests.py:L68`），只编 stage-0，从未调用 qlmc。**v5.13 已修（`ce6129e`）**：`DIFF_GATES` 只余 `tests/qlmc_test.py` + `tests/elf_diff.py`（派生），扫描覆盖根 231 + selfhost 114 | — | S | ✅ |
 
 ## 9. 已删除项及原因（489 项）
 
