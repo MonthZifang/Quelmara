@@ -30,9 +30,10 @@ fail-fast，会把进程带走，所以正向语义与负向必须分进程跑�
 3. **调用点不在 main 也要发射**：`_a64_rt_used` 扫的是**全部用户函数的
    fix 表**，不是只扫 main。helper 源里的 `atomic_add` / `atomic_cas`
    调用必须同样在 arm64 上编译并跑出与 x86 相同的值。
-4. **编译期点名不回退**：`mem_xchg`（RT_MEMXCHG=26）在 A64 上仍是 rc=2 +
-   `尚未实现运行库例程 RT_26`（同一个 x86 源必须能正常编 x86 产物，证明
-   拒绝是 A64 侧而非夹具语法错）；`spawn`（线程面）同样仍是 rc=2。
+4. **RT 放行面不回退**：`spawn`（线程面）在 A64 上仍是 rc=2 +
+   `尚未实现运行库例程 RT_*`；`mem_xchg`（RT_26）已由块 8-b 放行，这里留
+   一条**正向棘轮**（同一个 x86 源在 A64 上 rc=0 且产物存在），防止后续
+   改动把 8-b 的放行悄悄收回。
 5. **非法实参**：`atomic_add(p)`（少一个实参）在两目标上都是 rc=2 且
    stderr 逐字节相同（lowering 层的拒绝没有被本块的放行绕过），都不产出
    产物。
@@ -127,7 +128,7 @@ PLAIN_SRC = """fn main() {
 """
 PLAIN_OUT = b"plain\n42\n"
 
-# 额外判据 4：仍未被放行的 RT（mem_xchg / spawn）必须编译期点名。
+# 额外判据 4：RT 放行面的棘轮（mem_xchg 已放行 / spawn 仍点名）。
 XCHG_SRC = """fn main() {
     let p = mem_alloc(8)
     mem_store64(p, 0, 5)
@@ -405,22 +406,19 @@ def main():
                 led.record("helper: rc 一致", hp.returncode == hq.returncode,
                            f"x86={hp.returncode} a64={hq.returncode}")
 
-        # ---- 判据 4：未放行的 RT 继续编译期点名 ----
-        print("== 负控：未接线的 RT 必须编译期点名 ==")
+        # ---- 判据 4：RT 放行面的棘轮 / 负控 ----
+        print("== 棘轮/负控：mem_xchg 已放行、spawn 仍点名 ==")
         xchg = write_src("gate_xchg.qma", XCHG_SRC)
         xx = os.path.join(BUILD, "gate_xchg.x86_64.elf")
         xa = os.path.join(BUILD, "gate_xchg.aarch64.elf")
         xr1, _ = build_one(qcmd, xchg, "elf", xx)
         xr2, xc2 = build_one(qcmd, xchg, "arm64", xa)
         print("  $ " + " ".join(xc2))
-        led.record("负控: mem_xchg 的 x86 源可编", xr1.returncode == 0,
+        led.record("棘轮: mem_xchg 的 x86 源可编", xr1.returncode == 0,
                    f"rc={xr1.returncode}（拒绝必须是 A64 侧）")
-        txt = (xr2.stdout + xr2.stderr).decode("utf-8", "replace")
-        good = (xr2.returncode == 2 and "尚未实现运行库例程 RT_26" in txt
-                and not os.path.exists(xa))
-        led.record("负控: mem_xchg(RT_26) 在 A64 上编译期拒绝", good,
-                   f"rc={xr2.returncode} 产物存在={os.path.exists(xa)} "
-                   f"stderr={txt.strip().splitlines()[:1]}")
+        led.record("棘轮: mem_xchg(RT_26) 在 A64 上已放行（块 8-b）",
+                   xr2.returncode == 0 and os.path.exists(xa),
+                   f"rc={xr2.returncode} 产物存在={os.path.exists(xa)}")
 
         spawn = write_src("gate_spawn.qma", SPAWN_SRC)
         sa = os.path.join(BUILD, "gate_spawn.aarch64.elf")
