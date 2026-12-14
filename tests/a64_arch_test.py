@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A64-0：**arch 轴**的门禁 —— `--target arm64` 必须明确报未实现。
+"""A64 arch 轴 + **按块拆闸**的门禁。
 
 ## 这个门禁钉什么
 
@@ -8,28 +8,32 @@ P4 方案（`docs/handoff/P4-A64-EMISSION-PLAN.md` §3.0）要的是**正交的 
 不是 `target=3`：`--target arm64` = 「ELF 容器语义（`target=1`）」+「`arch=2`」，
 于是 33 处 `target == 1` 的 ELF 分支全部复用。
 
-A64-0 **只搭骨架，没有 A64 发射层**。所以这里判的是**边界**，不是产物：
+**v5.42（A64-1 块 1）起闸门按块拆开**（施工图 §6.10 的棘轮）：A64-0 时
+`--target arm64` 无条件 rc=2；现在 H 档（`LEA/PRINT(str)/CONST/RET/LAB/
+NOP/EXIT` + `_start`/`print_str`）能产出**可执行**的 AArch64 ELF，集合外的
+opcode 在发射期编译期点名拒绝。所以本门禁判的是两条边界：
 
-* **最坏的失败模式不是"编不过"，而是静默产出一个 x86-64 产物冒充 arm64。**
-  那样后续所有差分都会"绿"（两侧都是同一份 x86 码），而产品全是错码
-  —— 与「CI 绿 ≠ 产物对」「`a64_emu` 固定基址假绿」同一类事故。
+* **正边界**：H 档源在 `--target arm64` 下必须产出 `e_machine=183` / `ET_DYN`
+  / `e_entry=0x400078` 的 ELF —— **不能**是 x86 产物冒充（最坏的失败模式：
+  静默产出一个 x86-64 产物冒充 arm64，那样后续所有差分都会"绿"，产品全错）。
+* **负边界**：未实现的档（这里用 `print(int)`：PRINT 的非字符串形态属块 2）
+  必须 rc=2 + 诊断点名 + **目标文件不存在**。绝不允许"实现了一半就产出 ELF"
+  —— 那样拿到的是一个跑不动的产品，比编译期报错难查十倍。
 * 容器轴（elf / pe）不能被 arch 轴带坏。
-* arch 轴必须真的进了**降级期**语义：`target_arch()` 在 arm64 下是常量 2，
-  在 x86 下仍是 1。`irdump` 直接看 IR，不经发射层，所以它在 A64-0
-  就已经可观测 —— 这条同时证明"`--target arm64` 不是被 CLI 早早拒掉，
-  而是真的建了轴"。
+* arch 轴必须真的进了**降级期**语义：`target_arch()` 在 arm64 下是常量 2。
 
 ## 判据
 
 | # | 判据 | 为什么是它 |
 |---|---|---|
-| 1 | `--target arm64`：rc=2 + stderr 含「尚未实现」+ **目标文件不存在** | 明确拒绝，绝不半成品 |
+| 1 | `--target arm64`（H 档）：rc=0 + `e_machine=183`/`ET_DYN`/`0x400078` | 放行必须真的产出 A64 容器 |
 | 2 | `--target aarch64`（别名）同判据 | 别名不能只对一半生效 |
-| 3 | `-lib`（无 `main`）也 rc=2 | 拒绝点在**发射器**，不是入口桩 |
+| 3 | F 档（`print(int)`）：rc=2 + 诊断含「尚未实现」+ **无产物** | 棘轮：未实现的档编译期就拒 |
+| 3b | 一条函数都没有的 `-lib` 源也 rc=2 + 无产物 | 不留"没有发射路径"的冒充文件 |
 | 4 | `--target elf` 仍产出合法 ELF，`e_machine=62` | 容器轴未被污染 |
 | 5 | `--target pe` 仍产出合法 PE，`machine=0x8664` | 默认路径未被污染 |
 | 6 | irdump：`target_arch()` 在 arm64 下是常量 2、在 elf 下是常量 1 | arch 轴进了编译期语义 |
-| 7 | `--self-test`：伪造 4 个假编译器，1/2/3 必须**判红**（好的必须判绿） | 防"以为在验 X，实际只验了 Y" |
+| 7 | `--self-test`：伪造假编译器，1/2/3 的判据必须**分得开** | 防"以为在验 X，实际只验了 Y" |
 
 ## 用法
 
@@ -123,14 +127,50 @@ def pe_machine(path):
 # ---------------------------------------------------------------------------
 # 判据实现（返回 (ok, detail)；--self-test 走**同一条**代码路径）
 # ---------------------------------------------------------------------------
-# 诊断必须同时含这三段：说清"哪条目标""还没实现""是 A64-0 的边界"。
+# 正边界：H 档产物必须是 AArch64 / ET_DYN / 这个入口地址。
+A64_E_ENTRY = 0x400078
+# 负边界：未实现的档，诊断必须同时含这两段（"还没实现" + "哪条目标"）。
 # 只比"非零退出"是不够的 —— 一份真实的 x86 产物 + rc=0 也能骗过它。
-MSG_MUST = ("尚未实现", "arm64", "A64-0")
+MSG_MUST = ("尚未实现", "arm64")
 
 
-def probe_not_implemented(exe, src, tag, target="arm64", extra=()):
-    """判据 1/2/3：rc=2 + 明确"尚未实现" + **目标文件不存在**。"""
-    out = os.path.join(BUILD, "arm64_" + tag + ".bin")
+def probe_a64_product(exe, src, tag, target="arm64"):
+    """判据 1/2：**H 档必须真的产出一个 AArch64 ELF**（不是 x86 冒充）。
+
+    这是 A64-1 块 1 放行后的主边界。检查项刻意选"冒充抓不住"的三个：
+    `e_machine=183`（冒充一定是 62）、`e_type=3`（ET_DYN/PIE）、
+    `e_entry=0x400078`（容器布局）。
+    """
+    out = os.path.join(BUILD, "a64prod_" + tag + ".bin")
+    if os.path.exists(out):
+        os.remove(out)
+    r = run(tool_cmd(exe) + ["build", src, "--target", target, "-o", out,
+                             "-j", "1"])
+    text = ((r.stdout or "") + (r.stderr or "")).strip()
+    if r.returncode != 0:
+        return False, f"rc={r.returncode}：{text[-160:]}"
+    if not os.path.exists(out):
+        return False, "rc=0 但没有产物"
+    try:
+        data = open(out, "rb").read()
+    except OSError as e:
+        return False, f"读不到产物：{e}"
+    if len(data) < 0x78 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return False, "不是 ELF64/ELFDATA2LSB"
+    e_type, e_machine = struct.unpack_from("<HH", data, 0x10)
+    e_entry = struct.unpack_from("<Q", data, 0x18)[0]
+    if e_machine != 183:
+        return False, f"e_machine={e_machine}（期望 183）—— x86 产物冒充 arm64？"
+    if e_type != 3:
+        return False, f"e_type={e_type}（期望 3 = ET_DYN/PIE）"
+    if e_entry != A64_E_ENTRY:
+        return False, f"e_entry={e_entry:#x}（期望 {A64_E_ENTRY:#x}）"
+    return True, f"AArch64/ET_DYN/e_entry={e_entry:#x}（{len(data)} 字节）"
+
+
+def probe_tier_gate(exe, src, tag, target="arm64", extra=()):
+    """判据 3：**未实现的档**必须 rc=2 + 诊断点名 + **目标文件不存在**。"""
+    out = os.path.join(BUILD, "tier_" + tag + ".bin")
     if os.path.exists(out):
         os.remove(out)
     r = run(tool_cmd(exe) + ["build", src, "--target", target, "-o", out,
@@ -140,14 +180,14 @@ def probe_not_implemented(exe, src, tag, target="arm64", extra=()):
     produced = os.path.exists(out)
     reasons = []
     if r.returncode != 2:
-        reasons.append(f"rc={r.returncode}")
+        reasons.append(f"rc={r.returncode}（期望 2）")
     if produced:
         reasons.append(f"产出了 {os.path.getsize(out)} 字节（应无产物）")
     if missing:
         reasons.append("stderr 缺 " + "/".join(missing))
     if reasons:
         return False, "；".join(reasons)
-    return True, "rc=2、无产物、诊断齐全"
+    return True, "rc=2、无产物、诊断点名未实现的档"
 
 
 def probe_no_product(exe, src, tag, target="arm64", extra=()):
@@ -250,25 +290,37 @@ def probe_arch_lowering(exe, probe_src):
 # 探针源码（生成到 build/，不进 `tests/*.qma` 的夹具登记表）
 # ---------------------------------------------------------------------------
 PROBE_MAIN = "fn main() {\n    print(target_arch())\n}\n"
+# H 档：块 1 唯一能跑通的形态（LEA + PRINT(str) + CONST + RET）。
+PROBE_HI = "fn main() {\n    print(\"hi\")\n}\n"
+# F 档 opcode：`i = i + 2` 必然降级出 ADD/BINI（块 2 才有），必须**编译期**被拒。
+# 用"先赋值再打印"保证这条 ADD 不会被 DCE 掉（`i` 被 print 消费）。
+PROBE_FTIER = ("fn main() {\n"
+               "    let mut i = 1\n"
+               "    i = i + 2\n"
+               "    print(i)\n"
+               "}\n")
+# `print(int)` 自己：PRINT 的非字符串形态属块 2，也必须编译期被拒（措辞不同）。
+PROBE_PINT = "fn main() {\n    print(1)\n}\n"
 PROBE_LIB = "pub fn a640_lib() -> int {\n    return 1\n}\n"
-# 一条函数都没有的库：**`_emit_fn` 一次都不会被调用**，于是发射器 stub
-# 拦不住它。这条专门验第二道闸（容器层的 e_machine 拒绝）——
-# 少了这道闸，`--target arm64 -lib` 会写出一个 x86 容器冒充 arm64。
+# 一条函数都没有的库：`_emit_fn` 一次都不会被调用，所以拦它的不是发射器。
+# 这条钉的是"任何路径都不许留下一个冒充 arm64 的文件"。
 PROBE_NOFN = "pub const A640_X = 1\n"
 
 
 def make_probes():
     os.makedirs(BUILD, exist_ok=True)
     main_src = os.path.join(BUILD, "arch_probe.qma")
+    hi_src = os.path.join(BUILD, "arch_hi.qma")
+    ftier_src = os.path.join(BUILD, "arch_ftier.qma")
     lib_src = os.path.join(BUILD, "arch_lib.qma")
     nofn_src = os.path.join(BUILD, "arch_nofn.qma")
-    with open(main_src, "w", encoding="utf-8") as f:
-        f.write(PROBE_MAIN)
-    with open(lib_src, "w", encoding="utf-8") as f:
-        f.write(PROBE_LIB)
-    with open(nofn_src, "w", encoding="utf-8") as f:
-        f.write(PROBE_NOFN)
-    return main_src, lib_src, nofn_src
+    pint_src = os.path.join(BUILD, "arch_pint.qma")
+    for path, body in ((main_src, PROBE_MAIN), (hi_src, PROBE_HI),
+                       (ftier_src, PROBE_FTIER), (lib_src, PROBE_LIB),
+                       (nofn_src, PROBE_NOFN), (pint_src, PROBE_PINT)):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body)
+    return main_src, hi_src, ftier_src, lib_src, nofn_src, pint_src
 
 
 # ---------------------------------------------------------------------------
@@ -291,14 +343,16 @@ class Ledger:
 
 def run_checks(exe, name):
     led = Ledger()
-    main_src, lib_src, nofn_src = make_probes()
+    main_src, hi_src, ftier_src, _lib_src, nofn_src, pint_src = make_probes()
     print(f"== arch 轴门禁：{name} ==")
-    led.record("1  --target arm64 明确报未实现",
-               *probe_not_implemented(exe, main_src, "main"))
+    led.record("1  --target arm64（H 档）产出 AArch64 ELF",
+               *probe_a64_product(exe, hi_src, "main"))
     led.record("2  --target aarch64 别名同判据",
-               *probe_not_implemented(exe, main_src, "alias", target="aarch64"))
-    led.record("3  -lib（无 main）也拒绝在发射器",
-               *probe_not_implemented(exe, lib_src, "lib", extra=("-lib",)))
+               *probe_a64_product(exe, hi_src, "alias", target="aarch64"))
+    led.record("3  F 档 opcode（ADD）编译期点名拒绝、无产物",
+               *probe_tier_gate(exe, ftier_src, "ftier"))
+    led.record("3c print(int)（PRINT 非字符串形态）编译期拒绝、无产物",
+               *probe_no_product(exe, pint_src, "pint"))
     led.record("3b 无函数可发射的源也不留冒充文件",
                *probe_no_product(exe, nofn_src, "nofn", extra=("-lib",)))
     led.record("4  --target elf 容器未受影响", *probe_elf_machine(exe, 62))
@@ -309,7 +363,13 @@ def run_checks(exe, name):
 
 
 # ---------------------------------------------------------------------------
-# --self-test：伪造四种假编译器，判据必须分得开
+# --self-test：伪造假编译器，判据必须分得开
+#
+# 两组负控：
+#   · 正边界（`probe_a64_product`）：**静默产 x86 冒充**必须判红；
+#     合格的 AArch64 头必须判绿。
+#   · 负边界（`probe_tier_gate`）：报了未实现却留下产物 → 红；
+#     rc=2 但诊断不点名 → 红；rc=2 + 诊断 + 无产物 → 绿。
 # ---------------------------------------------------------------------------
 FAKE = '''\
 import sys
@@ -323,7 +383,19 @@ if mode == "silent_x86":
     # 最坏情况：rc=0 + 静默写出一个 x86-64 ELF 冒充 arm64
     if out:
         with open(out, "wb") as f:
-            f.write(b"\\x7fELF\\x02\\x01\\x01\\x00" + b"\\x00" * 56)
+            f.write(b"\\x7fELF\\x02\\x01\\x01\\x00" + b"\\x00" * 248)
+    sys.exit(0)
+if mode == "elf183":
+    # 合格的最小 AArch64 容器头：e_type=3 / e_machine=183 / e_entry=0x400078
+    import struct
+    if out:
+        head = bytearray(256)
+        head[:6] = b"\\x7fELF\\x02\\x01"
+        struct.pack_into("<H", head, 0x10, 3)
+        struct.pack_into("<H", head, 0x12, 183)
+        struct.pack_into("<Q", head, 0x18, 0x400078)
+        with open(out, "wb") as f:
+            f.write(head)
     sys.exit(0)
 if mode == "msg_and_file":
     if out:
@@ -376,23 +448,33 @@ def _write_pe_head(machine):
 
 def self_test():
     led = Ledger()
-    main_src, _lib, _nofn = make_probes()
+    main_src, hi_src, ftier_src, _lib, _nofn, _pint = make_probes()
     print("== --self-test：判据必须能抓住伪造的假编译器 ==")
-    cases = [
-        ("silent_x86",  False, "静默产 x86 产物 + rc=0"),
-        ("msg_and_file", False, "报了未实现却仍写出产物"),
-        ("msg_none",    False, "rc=2 但没有明确诊断"),
-        ("good",        True,  "rc=2 + 诊断齐全 + 无产物"),
-    ]
-    for mode, want_ok, why in cases:
-        ok, detail = probe_not_implemented(_fake(mode), main_src, "st_" + mode)
+    # 正边界（判据 1/2）：静默产 x86 冒充必须红，合格的 AArch64 头必须绿。
+    for mode, want_ok, why in [
+        ("silent_x86", False, "rc=0 + 静默产 x86-64 ELF 冒充 arm64"),
+        ("elf183",     True,  "rc=0 + 真正的 AArch64/ET_DYN 头"),
+    ]:
+        ok, detail = probe_a64_product(_fake(mode), hi_src, "st_" + mode)
         led.record(f"判据1 对 {mode}（{why}）→ 期望{'绿' if want_ok else '红'}",
+                   ok == want_ok, detail)
+    # 负边界（判据 3）：报了未实现却留产物 / 诊断不点名 → 红；干净 → 绿。
+    for mode, want_ok, why in [
+        ("msg_and_file", False, "报了未实现却仍写出产物"),
+        ("msg_none",     False, "rc=2 但没有明确诊断"),
+        ("good",         True,  "rc=2 + 诊断齐全 + 无产物"),
+    ]:
+        ok, detail = probe_tier_gate(_fake(mode), ftier_src, "st_" + mode)
+        led.record(f"判据3 对 {mode}（{why}）→ 期望{'绿' if want_ok else '红'}",
                    ok == want_ok, detail)
     # 别名判据：假编译器不看 --target，所以 arm64/aarch64 结论应一致；
     # 真正要验的是"这条判据用的是 aarch64 而不是恰好 arm64"。
-    ok_a, _ = probe_not_implemented(_fake("good"), main_src, "st_alias",
-                                    target="aarch64")
+    ok_a, _ = probe_a64_product(_fake("elf183"), hi_src, "st_alias",
+                                target="aarch64")
     led.record("判据2 别名路径可执行", ok_a)
+    # 假编译器不区分源：正边界判据必须看**产物**而不是"源是哪一类"。
+    ok_b, _ = probe_a64_product(_fake("elf183"), ftier_src, "st_src")
+    led.record("判据1 不靠源文件类型判绿（同一假产物换源仍绿）", ok_b)
     # 容器判据不能"永远绿"：喂 x86 头必须认 62、喂 arm64 头必须认 183。
     led.record("判据4 能读出 ELF e_machine（62/183 都认得出）",
                _write_elf_head(62) == 62 and _write_elf_head(183) == 183)

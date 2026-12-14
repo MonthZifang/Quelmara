@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A64-1 后半第一块：**AArch64 序言/尾声**的门禁（只验序言/尾声，不验 IR→A64）。
+"""A64-1 块 1：**AArch64 序言/尾声/帧槽区**的门禁（只验函数骨架，不验 IR 语义）。
 
 ## 这个门禁钉什么
 
-`_emit_fn_a64` 从 rc=2 的 stub 换成了"序言 + 尾声"。函数体仍是空的
-（`_emit_ir_a64` 属于下一步），产品路径（`build --target arm64`）继续
-rc=2 + 无产物 —— 本门禁不碰那条，它由 `tests/a64_arch_test.py` 负责。
+`_emit_fn_a64` 现在是"序言（含帧槽区）+ `_emit_ir_a64` 函数体 + 尾声"。
+本门禁走 `qlmc a64-fn-selftest`（**空 FnCtx**），所以函数体 0 条指令，
+产物是**纯函数骨架**；IR→A64 的语义由 `tests/a64_hello_test.py` 与
+`tests/a64_emu.py` 负责，产品路径的行为由 `tests/a64_arch_test.py` 负责。
+
+**A64-1 块 1 的变化**：帧槽区（`sub sp, sp, #F` + `mov x28, sp`）落进序言，
+尾声对应 `add sp, sp, #F`，所以条数从 16 变 **19**、字节从 64 变 **76**。
+空 FnCtx 的 `_frame_bytes` = `0*8+32` = 32 → F = 32（16 对齐），是定值。
 
 本门禁只问一件事：**产品发射器 `_emit_fn_a64` 发出的字节，是不是一套
-正确的 AAPCS64 序言/尾声**。判据分四层，任何一层都独立可失败：
+正确的 AAPCS64 序言/帧槽/尾声**。判据分四层，任何一层都独立可失败：
 
 | 层 | 判据 | 为什么是它 |
 |---|---|---|
-| 1 | `qlmc a64-fn-selftest` 产出 16 条指令 / 64 字节 | 序言 8 条 + 尾声 8 条；长度是定值 |
-| 2 | 逐字比对 16 个 32 位指令字 | 字不对，下面全都不用看 |
-| 3 | 按 A64 编码**逐字段**解码：`sub sp,sp,#96` / `stp` 的 imm7/Rt/Rt2/Rn / `add rd,rn,#imm12` / `ldp` / `ret` | 防止"碰巧对上一个字的数值，但字段拆错" |
+| 1 | `qlmc a64-fn-selftest` 产出 19 条指令 / 76 字节 | 序言 10 条 + 尾声 9 条；长度是定值 |
+| 2 | 逐字比对 19 个 32 位指令字 | 字不对，下面全都不用看 |
+| 3 | 按 A64 编码**逐字段**解码：`sub sp,sp,#96` / `stp` 的 imm7/Rt/Rt2/Rn / `add rd,rn,#imm12` / 帧槽区 / `ldp` / `ret` | 防止"碰巧对上一个字的数值，但字段拆错" |
 | 4 | `aarch64-linux-gnu-objdump -D -b binary -m aarch64` 反汇编，逐条比助记符 + 操作数 | 用第三方反汇编器，不信自写解码器 |
 
 额外判据：
 
 * **保存集**：序言保存的集合必须恰好是 `{x19..x28, x29, x30}`，尾声按
   **相反顺序**逐对恢复（漏一个 = 调用方寄存器被踩；多一个 = 帧算错）。
-* **栈对齐**：`sub sp, sp, #96` / `add sp, sp, #96` 的立即数必须是 16 的
-  倍数（AAPCS64 要求 SP 始终 16 字节对齐）。
-* **`mov x29, sp` 的编码**：必须是 `add x29, sp, #0`（0x910003FD），
-  **不能**是 `_a64_mov(29,31)` 的 `orr x29, xzr, xzr`（0xAA1F03FD）——
-  后者会把帧指针设成 0，是 A64 序言最典型的静默错误。
+* **栈对齐**：`sub sp, sp, #96` / `add sp, sp, #96` 与帧槽区 `#F` 的立即数
+  必须是 16 的倍数（AAPCS64 要求 SP 始终 16 字节对齐）。
+* **`mov x29, sp` / `mov x28, sp` 的编码**：必须是 `add x29, sp, #0`
+  （0x910003FD）/ `add x28, sp, #0`（0x910003FC），**不能**是 `_a64_mov`
+  的 `orr xD, xzr, xzr`（0xAA1F03FD/0xAA1F03FC）—— 后者会把帧基址设成 0，
+  是 A64 骨架最典型的静默错误（31 在移位寄存器形态里是 XZR，不是 SP）。
 * **容器**：`--elf` 产物必须是 `e_machine=183` / `ET_DYN` / `p_align=0x4000`
   的 AArch64 ELF，且代码正好从 `ELF_ENTRY_OFF=0x78` 开始、与裸字节相同。
 * **GNU as 交叉验证**（可选）：把同一串指令交给 `aarch64-linux-gnu-as`
@@ -54,12 +60,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build", "a64_fn_prologue")
 DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 
-# 与 bootstrap/qlmc/qlmc.qma 的 A64_SP / A64_FP / A64_LR / A64_SAVE_BYTES 一致。
+# 与 bootstrap/qlmc/qlmc.qma 的 A64_SP / A64_FP / A64_LR / A64_SAVE_BYTES /
+# A64_FBASE 一致。
 A64_SP = 31
 A64_FP = 29
 A64_LR = 30
+A64_FBASE = 28
 SAVE_BYTES = 96
-N_WORDS = 16
+# 空 FnCtx 的帧：`_frame_bytes` = 0*8+32 = 32，align16 之后仍是 32。
+FRAME_BYTES = 32
+N_WORDS = 19
 CODE_BYTES = N_WORDS * 4
 
 # ELF64 容器口径（与 bootstrap/qlmc/qlmc.qma 的常量一致）。
@@ -67,7 +77,7 @@ ELF_BASE = 0x400000
 ELF_ENTRY_OFF = 0x78
 EM_AARCH64 = 183
 
-# 期望的 16 条指令（GNU as 的逐字节口径，见测试输出）。
+# 期望的 19 条指令（GNU as 的逐字节口径，见测试输出）。
 GOLDEN_WORDS = [
     0xD10183FF,  # sub  sp, sp, #96
     0xA9007BFD,  # stp  x29, x30, [sp, #0]
@@ -77,6 +87,9 @@ GOLDEN_WORDS = [
     0xA90363F7,  # stp  x23, x24, [sp, #48]
     0xA9046BF9,  # stp  x25, x26, [sp, #64]
     0xA90573FB,  # stp  x27, x28, [sp, #80]
+    0xD10083FF,  # sub  sp, sp, #32     （帧槽区，F=32）
+    0x910003FC,  # add  x28, sp, #0     （= mov x28, sp，帧基址）
+    0x910083FF,  # add  sp, sp, #32     （撤帧槽区）
     0xA94573FB,  # ldp  x27, x28, [sp, #80]
     0xA9446BF9,  # ldp  x25, x26, [sp, #64]
     0xA94363F7,  # ldp  x23, x24, [sp, #48]
@@ -97,6 +110,9 @@ GOLDEN_ASM = [
     "stp x23, x24, [sp, #48]",
     "stp x25, x26, [sp, #64]",
     "stp x27, x28, [sp, #80]",
+    "sub sp, sp, #0x20",
+    "mov x28, sp",
+    "add sp, sp, #0x20",
     "ldp x27, x28, [sp, #80]",
     "ldp x25, x26, [sp, #64]",
     "ldp x23, x24, [sp, #48]",
@@ -188,7 +204,7 @@ def probe_product(exe, workdir):
                for i, (a, b) in enumerate(zip(words, GOLDEN_WORDS)) if a != b]
         return None, "指令字不同：" + ", ".join(
             f"#{i} {got}≠{want}" for i, got, want in bad)
-    return data, "64 字节 / 16 条指令逐字一致"
+    return data, f"{CODE_BYTES} 字节 / {N_WORDS} 条指令逐字一致"
 
 
 # ---------------------------------------------------------------------------
@@ -235,10 +251,35 @@ def decode_and_check(words):
     if w == 0xAA1F03FD:
         return False, "#2 是 orr x29, xzr, xzr（Rm=31 是 XZR 不是 SP）"
 
-    # 8..13: ldp，反序恢复
+    # 8: sub sp, sp, #F（帧槽区）；9: add x28, sp, #0（= mov x28, sp）
+    w = words[8]
+    if (w & 0xFF800000) != 0xD1000000:
+        return False, f"#8 不是 SUB 立即数：{w:08X}"
+    if f(w, 22, 22) != 0 or f(w, 21, 10) != FRAME_BYTES:
+        return False, (f"#8 帧槽区 sub 立即数 {f(w, 21, 10)}"
+                       f"（期望 {FRAME_BYTES}）")
+    if f(w, 9, 5) != A64_SP or f(w, 4, 0) != A64_SP:
+        return False, f"#8 sub 寄存器 Rn={f(w,9,5)} Rd={f(w,4,0)}（期望 SP/SP）"
+    w = words[9]
+    if (w & 0xFF800000) != 0x91000000:
+        return False, f"#9 不是 ADD 立即数：{w:08X}"
+    if (f(w, 4, 0), f(w, 9, 5), f(w, 21, 10), f(w, 22, 22)) != (A64_FBASE, A64_SP, 0, 0):
+        return False, (f"#9 不是 add x28, sp, #0（Rd={f(w,4,0)} Rn={f(w,9,5)} "
+                       f"imm={f(w,21,10)} sh={f(w,22,22)}）")
+    if w == 0xAA1F03FC:
+        return False, "#9 是 orr x28, xzr, xzr（帧基址会变成 0）"
+    if FRAME_BYTES % 16 != 0:
+        return False, f"帧槽区 {FRAME_BYTES}B 不是 16 的倍数"
+
+    # 10: add sp, sp, #F（撤帧槽区）；11..16: ldp，反序恢复
+    w = words[10]
+    if (w & 0xFF800000) != 0x91000000:
+        return False, f"#10 不是 ADD 立即数：{w:08X}"
+    if (f(w, 4, 0), f(w, 9, 5), f(w, 21, 10), f(w, 22, 22)) != (A64_SP, A64_SP, FRAME_BYTES, 0):
+        return False, f"#10 不是 add sp, sp, #{FRAME_BYTES}"
     for idx, off, rt, rt2 in [
-            (8 + k, 80 - 16 * k, 27 - 2 * k, 28 - 2 * k) for k in range(5)
-    ] + [(13, 0, A64_FP, A64_LR)]:
+            (11 + k, 80 - 16 * k, 27 - 2 * k, 28 - 2 * k) for k in range(5)
+    ] + [(16, 0, A64_FP, A64_LR)]:
         w = words[idx]
         if (w & 0xFFC00000) != 0xA9400000:
             return False, f"#{idx} 不是 LDP（64 位、offset 形态）：{w:08X}"
@@ -248,18 +289,18 @@ def decode_and_check(words):
         if f(w, 4, 0) != rt or f(w, 14, 10) != rt2 or f(w, 9, 5) != A64_SP:
             return False, (f"#{idx} ldp 寄存器 x{f(w,4,0)}/x{f(w,14,10)}"
                            f"（期望 x{rt}/x{rt2}）或基址不是 SP")
-    # 14: add sp, sp, #96
-    w = words[14]
+    # 17: add sp, sp, #96
+    w = words[17]
     if (w & 0xFF800000) != 0x91000000:
-        return False, f"#14 不是 ADD 立即数：{w:08X}"
+        return False, f"#17 不是 ADD 立即数：{w:08X}"
     if (f(w, 4, 0), f(w, 9, 5), f(w, 21, 10), f(w, 22, 22)) != (A64_SP, A64_SP, SAVE_BYTES, 0):
-        return False, f"#14 不是 add sp, sp, #{SAVE_BYTES}"
-    # 15: ret x30
-    w = words[15]
+        return False, f"#17 不是 add sp, sp, #{SAVE_BYTES}"
+    # 18: ret x30
+    w = words[18]
     if (w & 0xFFFFFC1F) != 0xD65F0000:
-        return False, f"#15 不是 RET：{w:08X}"
+        return False, f"#18 不是 RET：{w:08X}"
     if f(w, 9, 5) != A64_LR:
-        return False, f"#15 ret x{f(w,9,5)}（期望 x30）"
+        return False, f"#18 ret x{f(w,9,5)}（期望 x30）"
 
     # 保存集：序言恰好保存 {x19..x28, x29, x30}，尾声按**相反的成对顺序**恢复。
     # 每对内部仍是 (低号, 高号)——stp/ldp 的 Rt/Rt2 不能互换，而语义上两个
@@ -272,7 +313,8 @@ def decode_and_check(words):
         return False, f"序言保存集 {sorted(saved)} ≠ 19..30"
     if restored_pairs != list(reversed(saved_pairs)):
         return False, f"尾声成对顺序 {restored_pairs} 不是序言的反序"
-    return True, "sub/stp/add/ldp/ret 字段正确；保存集 = x19..x30；96B 16 对齐"
+    return True, ("sub/stp/add/ldp/ret 字段正确；保存集 = x19..x30；"
+                  f"保存区 96B + 帧槽区 {FRAME_BYTES}B 均 16 对齐")
 
 
 # ---------------------------------------------------------------------------
@@ -419,7 +461,7 @@ def main():
     print(f"== A64 序言/尾声门禁：{a.qlmc} ==")
     led = Ledger()
     raw, detail = probe_product(exe, a.workdir)
-    led.record("1  自检产物 64B / 16 条指令", raw is not None, detail)
+    led.record(f"1  自检产物 {CODE_BYTES}B / {N_WORDS} 条指令", raw is not None, detail)
     if raw is None:
         print(f"PASS={led.ok} FAIL={led.bad}")
         return 1
