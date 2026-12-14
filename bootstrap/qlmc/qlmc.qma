@@ -12884,6 +12884,596 @@ fn _tail_self(fc: FnCtx, fi: int) {
     fc.vend.set(acc, len(fc.ir) - 1)
 }
 
+// ---------------------------------------------------------------------------
+// v5.42（收 v5.39 §七）：视图生命周期 / 写别名检查（对齐 stage-0 v1.84）
+//
+// stage-0 在 `lower_fn` 开头跑所有权检查（`check_ownership` →
+// `_check_views`，tools/stage0/qlm_native.py:5280）。qlmc 一直没有这一族
+// 检查，于是 `tests/bad/own_alias_write` / `own_nested_match` /
+// `own_slice_escape` **stage-0 拒绝、qlmc 接受**（v5.39 登记的反向分叉）。
+//
+// 本版只移植语义已定义、且与 v5.39 的 `return slice_of(局部数组)` 判断
+// 同源的**两条**：
+//   1. 返回指向本帧栈存储的视图（含 match 臂内）→ 悬垂，拒绝；
+//   2. 同一底层存储上两个**独立创建**的视图范围可能重叠、且都被写入
+//      → 拒绝（切片拷贝算同一别名组，不报）。
+// 消息正文与 stage-0 **逐字相同**（那两条都不带行号；两个 CLI 前缀各留）。
+//
+// 判据口径照抄 stage-0 的 `_check_views`：
+//   * 视图 = (kind, base, lo, hi, group)；kind: stack/heap/static/param/ret；
+//   * 定长数组形参是**值拷贝**进本帧 → `slice_of(形参)` 是 stack 视图；
+//   * `slice_of(数组)` / `数组[lo..hi]` 继承基址 kind；函数返回切片视为
+//     ret（被调方自己的逃逸检查已拦住它返回本帧视图）；
+//   * 写别名只在**基址相同、别名组不同、区间可能重叠、对方在本语句之后
+//     仍被使用**时成立 —— 与 stage-0 的保守近似一致（宁可漏报，不误报）。
+//
+// 为什么不放在 `_lower_fn` 前做全局 pass：stage-0 就是逐函数在降级入口
+// 检查的；放在这里不需要新的编译阶段，也不需要类型推断结果（本检查只
+// 用语法 + 注解）。
+// ---------------------------------------------------------------------------
+
+const OV_NONE = 0 - 1       // 不是视图
+const OV_STACK = 0          // 本帧栈存储（返回值悬垂）
+const OV_HEAP = 1
+const OV_STATIC = 2
+const OV_PARAM = 3          // 调用方所有（切片/str 形参）
+const OV_RET = 4            // 未知外部所有者（被调方返回的切片）
+const OB_UNK = 0 - 2        // 未知区间端点
+const OB_VAR = 0 - 1000000  // 变量端点：base - 名字 id（相等即同一变量）
+
+/// 视图描述。`base` 是底层存储的名字 id（`-1` = 不可判定）；
+/// `group` 是写别名组：同一组 = 拷贝自同一视图（不报），0 = 未分配。
+struct OView {
+    kind: int
+    base: int
+    lo: int
+    hi: int
+    group: int
+}
+
+/// 每函数一次的所有权扫描状态。vec 句柄按值传，所以 helper 里的 push/set
+/// 都落在同一份存储上（与 `FnCtx` 的用法一致）。
+struct OSt {
+    nodes: vec[Node]
+    names: vec[str]
+    fns: vec[Fn]
+    fname: str
+    vn: vec[int]          // 视图变量名 id
+    vv: vec[OView]        // 与 vn 平行的视图描述
+    an: vec[int]          // 本帧定长数组名 id
+    al: vec[int]          // 与 an 平行的长度（OB_UNK = 未知）
+    ag: vec[int]          // 本帧 struct/enum 值名 id
+    errs: vec[str]
+    gid: vec[int]         // 别名组计数器（单元素）
+    ln: vec[int]          // 最后使用扫描：名字 id
+    li: vec[int]          // 最后使用扫描：语句下标
+}
+
+fn _own_none() -> OView {
+    return OView { kind: OV_NONE, base: 0, lo: OB_UNK, hi: OB_UNK, group: 0 }
+}
+
+fn _own_find(o: OSt, nid: int) -> int {
+    let mut i = 0
+    while i < len(o.vn) {
+        if o.vn.get(i) == nid { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn _own_view(o: OSt, nid: int) -> OView {
+    let i = _own_find(o, nid)
+    if i < 0 { return _own_none() }
+    return o.vv.get(i)
+}
+
+fn _own_set(o: OSt, nid: int, v: OView) {
+    let i = _own_find(o, nid)
+    if i >= 0 {
+        o.vv.set(i, v)
+    } else {
+        o.vn.push(nid)
+        o.vv.push(v)
+    }
+}
+
+fn _own_del(o: OSt, nid: int) {
+    let i = _own_find(o, nid)
+    if i < 0 { return }
+    let mut j = i + 1
+    while j < len(o.vn) {
+        o.vn.set(j - 1, o.vn.get(j))
+        o.vv.set(j - 1, o.vv.get(j))
+        j = j + 1
+    }
+    o.vn.pop()
+    o.vv.pop()
+}
+
+fn _own_arridx(o: OSt, nid: int) -> int {
+    let mut i = 0
+    while i < len(o.an) {
+        if o.an.get(i) == nid { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn _own_has_agg(o: OSt, nid: int) -> int {
+    let mut i = 0
+    while i < len(o.ag) {
+        if o.ag.get(i) == nid { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn _own_newg(o: OSt) -> int {
+    let g = o.gid.get(0) + 1
+    o.gid.set(0, g)
+    return g
+}
+
+/// 表达式 -> 报错文案里的短写法（与 stage-0 `_expr_text` 同款）。
+fn _own_expr_text(o: OSt, e: int) -> str {
+    if e < 0 { return "…" }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR { return o.names.get(nd.a) }
+    if nd.op == E_CALL { return o.names.get(nd.a) + "(…)" }
+    if nd.op == E_FIELD { return _own_expr_text(o, nd.a) + "." + o.names.get(nd.b) }
+    if nd.op == E_INDEX { return _own_expr_text(o, nd.a) + "[…]" }
+    if nd.op == E_SLICE { return _own_expr_text(o, nd.a) + "[..]" }
+    if nd.op == E_METHOD {
+        return _own_expr_text(o, nd.a) + "." + o.names.get(nd.b) + "(…)"
+    }
+    return "…"
+}
+
+fn _own_root(o: OSt, e: int) -> int {
+    if e < 0 { return 0 - 1 }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR { return nd.a }
+    if nd.op == E_FIELD || nd.op == E_INDEX || nd.op == E_SLICE {
+        return _own_root(o, nd.a)
+    }
+    return 0 - 1
+}
+
+/// 区间端点：>= 0 = 整数字面量；OB_VAR - id = 变量；OB_UNK = 未知。
+fn _own_bound(o: OSt, e: int) -> int {
+    if e < 0 { return OB_UNK }
+    let nd = o.nodes.get(e)
+    if nd.op == E_NUM { return nd.a }
+    if nd.op == E_VAR { return OB_VAR - nd.a }
+    return OB_UNK
+}
+
+fn _own_is_slice_ty(ty: int) -> bool {
+    let ak = _annot_kind(ty)
+    if ak == AK_SLICE { return true }
+    if ak == AK_STR { return true }
+    return false
+}
+
+fn _own_heap_fn(nm: str) -> int {
+    if nm == "mem_str" { return 1 }
+    if nm == "substr" { return 1 }
+    if nm == "str_from_mem" { return 1 }
+    if nm == "str_from_bytes" { return 1 }
+    if nm == "str_alloc" { return 1 }
+    if nm == "chr" { return 1 }
+    if nm == "read_text" { return 1 }
+    if nm == "read_asset" { return 1 }
+    return 0
+}
+
+/// 位置表达式 -> 它所指向存储的视图（group 未分配 = 0）；追不到返回 OV_NONE。
+fn _own_place(o: OSt, e: int) -> OView {
+    if e < 0 { return _own_none() }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR {
+        let v = _own_view(o, nd.a)
+        if v.kind != OV_NONE { return v }
+        let ai = _own_arridx(o, nd.a)
+        if ai >= 0 {
+            return OView { kind: OV_STACK, base: nd.a, lo: 0,
+                           hi: o.al.get(ai), group: 0 }
+        }
+        if _own_has_agg(o, nd.a) == 1 {
+            return OView { kind: OV_STACK, base: nd.a, lo: 0,
+                           hi: OB_UNK, group: 0 }
+        }
+    }
+    // 字段/下标位置：stage-0 以字段表达式为独立基址。这里保守地不认作
+    // 视图 —— 只会漏报字段逃逸，不会把正确程序判错。
+    return _own_none()
+}
+
+/// 表达式 -> 视图；不是视图返回 OV_NONE。
+fn _own_view_of(fc: FnCtx, o: OSt, e: int) -> OView {
+    if e < 0 { return _own_none() }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR { return _own_view(o, nd.a) }
+    if nd.op == E_STR {
+        return OView { kind: OV_STATIC, base: 0, lo: 0, hi: OB_UNK, group: 0 }
+    }
+    if nd.op == E_CALL {
+        let nm = o.names.get(nd.a)
+        if nm == "slice_of" && nd.b >= 0 && nd.c < 0 &&
+           nd.n < 0 && nd.nx < 0 {
+            return _own_place(o, nd.b)
+        }
+        if _own_heap_fn(nm) == 1 {
+            return OView { kind: OV_HEAP, base: 0, lo: 0, hi: OB_UNK, group: 0 }
+        }
+        let fi = _fn_index(fc, nd.a)
+        if fi >= 0 && _own_is_slice_ty(o.fns.get(fi).ret_t) {
+            return OView { kind: OV_RET, base: 0, lo: 0, hi: OB_UNK, group: 0 }
+        }
+        return _own_none()
+    }
+    if nd.op == E_SLICE {
+        let mut inner = _own_place(o, nd.a)
+        if inner.kind == OV_NONE {
+            inner = _own_view_of(fc, o, nd.a)
+        }
+        if inner.kind == OV_NONE { return _own_none() }
+        let mut lo = _own_bound(o, nd.b)
+        let mut hi = _own_bound(o, nd.c)
+        let blo = inner.lo
+        if blo >= 0 {
+            if lo >= 0 { lo = blo + lo } else { lo = OB_UNK }
+            if hi >= 0 { hi = blo + hi } else { hi = OB_UNK }
+        } else {
+            lo = OB_UNK
+            hi = OB_UNK
+        }
+        return OView { kind: inner.kind, base: inner.base, lo: lo,
+                       hi: hi, group: 0 }
+    }
+    return _own_none()
+}
+
+fn _own_err(o: OSt, msg: str) {
+    let mut i = 0
+    while i < len(o.errs) {
+        if o.errs.get(i) == msg { return }
+        i = i + 1
+    }
+    o.errs.push(msg)
+}
+
+fn _own_mark(o: OSt, nid: int, i: int) {
+    let mut j = 0
+    while j < len(o.ln) {
+        if o.ln.get(j) == nid {
+            o.li.set(j, i)
+            return
+        }
+        j = j + 1
+    }
+    o.ln.push(nid)
+    o.li.push(i)
+}
+
+fn _own_last(o: OSt, nid: int) -> int {
+    let mut j = 0
+    while j < len(o.ln) {
+        if o.ln.get(j) == nid { return o.li.get(j) }
+        j = j + 1
+    }
+    return 0 - 1
+}
+
+/// 按源码顺序摊平语句链（含嵌套块），与 stage-0 `_flat_stmts` 同序。
+fn _own_flat(o: OSt, head: int, out: vec[int]) {
+    let mut cur = head
+    while cur >= 0 {
+        out.push(cur)
+        let nd = o.nodes.get(cur)
+        if nd.op == S_IF {
+            _own_flat(o, nd.b, out)
+            _own_flat(o, nd.n, out)
+        } else if nd.op == S_WHILE {
+            _own_flat(o, nd.b, out)
+        } else if nd.op == S_FOR || nd.op == S_PARFOR || nd.op == S_FOREACH {
+            _own_flat(o, nd.n, out)
+        } else if nd.op == S_MATCH {
+            let mut arm = nd.b
+            while arm >= 0 {
+                let an = o.nodes.get(arm)
+                _own_flat(o, an.c, out)
+                arm = an.nx
+            }
+        } else if nd.op == S_DEFER {
+            _own_flat(o, nd.a, out)
+        }
+        cur = nd.nx
+    }
+}
+
+/// 表达式里出现的名字（只用于"最后使用"近似；认得的节点才下钻）。
+fn _own_names(o: OSt, e: int, out: vec[int]) {
+    if e < 0 { return }
+    if e >= len(o.nodes) { return }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR {
+        if _vec_has_i(out, nd.a) == 0 { out.push(nd.a) }
+        return
+    }
+    if nd.op == E_BIN {
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+        return
+    }
+    if nd.op == E_UN {
+        _own_names(o, nd.b, out)
+        return
+    }
+    if nd.op == E_CALL {
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+        _own_names(o, nd.n, out)
+        _own_names(o, nd.slot, out)
+        let mut x = nd.nx
+        while x >= 0 {
+            let an = o.nodes.get(x)
+            _own_names(o, an.a, out)
+            x = an.nx
+        }
+        return
+    }
+    if nd.op == E_FIELD {
+        _own_names(o, nd.a, out)
+        return
+    }
+    if nd.op == E_INDEX || nd.op == E_SLICE {
+        _own_names(o, nd.a, out)
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+        return
+    }
+    if nd.op == E_METHOD {
+        _own_names(o, nd.a, out)
+        _own_names(o, nd.c, out)
+        _own_names(o, nd.n, out)
+        return
+    }
+    if nd.op == E_VECNEW || nd.op == E_MAPNEW {
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+        return
+    }
+    if nd.op == E_ENUMCTOR {
+        _own_names(o, nd.c, out)
+        return
+    }
+    if nd.op == E_STRUCTLIT {
+        let mut f = nd.b
+        while f >= 0 {
+            let fin = o.nodes.get(f)
+            _own_names(o, fin.b, out)
+            f = fin.nx
+        }
+        return
+    }
+    if nd.op == E_ARRLIT {
+        let mut a = nd.a
+        while a >= 0 {
+            let an = o.nodes.get(a)
+            _own_names(o, an.a, out)
+            a = an.nx
+        }
+        return
+    }
+    if nd.op == E_MATCH {
+        _own_names(o, nd.a, out)
+        let mut arm = nd.b
+        while arm >= 0 {
+            let an = o.nodes.get(arm)
+            _own_names(o, an.c, out)
+            arm = an.nx
+        }
+        return
+    }
+    if nd.op == E_SPAWN {
+        _own_names(o, nd.a, out)
+        return
+    }
+}
+
+fn _own_stmt_names(o: OSt, sid: int, out: vec[int]) {
+    let nd = o.nodes.get(sid)
+    if nd.op == S_LET || nd.op == S_ASSIGN {
+        _own_names(o, nd.b, out)
+    } else if nd.op == S_EXPR || nd.op == S_RETURN ||
+              nd.op == S_PRINT || nd.op == S_EXIT {
+        _own_names(o, nd.a, out)
+    } else if nd.op == S_IF || nd.op == S_WHILE {
+        _own_names(o, nd.a, out)
+    } else if nd.op == S_FOR || nd.op == S_PARFOR {
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+    } else if nd.op == S_FOREACH {
+        _own_names(o, nd.b, out)
+    } else if nd.op == S_MATCH {
+        _own_names(o, nd.a, out)
+    } else if nd.op == S_ASG_FIELD {
+        _own_names(o, nd.a, out)
+        _own_names(o, nd.c, out)
+    } else if nd.op == S_ASG_INDEX {
+        _own_names(o, nd.a, out)
+        _own_names(o, nd.b, out)
+        _own_names(o, nd.c, out)
+    }
+}
+
+fn _own_may_overlap(a: OView, b: OView) -> bool {
+    let l1 = a.lo
+    let h1 = a.hi
+    let l2 = b.lo
+    let h2 = b.hi
+    if l1 >= 0 && h1 >= 0 && l2 >= 0 && h2 >= 0 {
+        return l1 < h2 && l2 < h1
+    }
+    // 同一界表达式：`a[0..mid]` 与 `a[mid..n]` 首尾相接，不重叠
+    if h1 != OB_UNK && l2 != OB_UNK && h1 == l2 { return false }
+    if h2 != OB_UNK && l1 != OB_UNK && h2 == l1 { return false }
+    return true
+}
+
+fn _own_is_self(o: OSt, e: int, other: int) -> int {
+    if e < 0 { return 0 }
+    let nd = o.nodes.get(e)
+    if nd.op == E_VAR && nd.a == other { return 1 }
+    return 0
+}
+
+/// 写别名：通过视图写元素时，同基址上还有**独立**视图活着且区间可能重叠。
+fn _own_alias(fc: FnCtx, o: OSt, sid: int, i: int) {
+    let nd = o.nodes.get(sid)
+    let v = _own_view_of(fc, o, nd.a)
+    if v.kind == OV_NONE { return }
+    if v.base < 0 { return }
+    let cname = _own_expr_text(o, nd.a)
+    let mut j = 0
+    while j < len(o.vn) {
+        let other = o.vn.get(j)
+        let ov = o.vv.get(j)
+        j = j + 1
+        if _own_is_self(o, nd.a, other) == 1 { continue }
+        if ov.group == v.group { continue }
+        if ov.base != v.base { continue }
+        if _own_last(o, other) <= i { continue }
+        if !_own_may_overlap(v, ov) { continue }
+        let onm = o.names.get(other)
+        let mut p0 = onm
+        let mut p1 = cname
+        if p1 < p0 {
+            p0 = cname
+            p1 = onm
+        }
+        _own_err(o, o.fname + ": 视图 `" + p0 + "` 与 `" + p1 + "` 指向同一底层"
+                 + "存储（" + o.names.get(v.base) + "），范围可能重叠且二者都被"
+                 + "写入（别名写）")
+        return
+    }
+}
+
+fn _own_stmt(fc: FnCtx, o: OSt, sid: int, i: int) {
+    let nd = o.nodes.get(sid)
+    if nd.op == S_LET {
+        if nd.slot == 1 {
+            if nd.ty >= TY_ARRAY {
+                o.an.push(nd.a)
+                o.al.push((nd.ty - TY_ARRAY) >> 8)
+            } else if _annot_kind(nd.ty) == AK_AGG {
+                o.ag.push(nd.a)
+            }
+        }
+        if nd.b >= 0 {
+            let bnd = o.nodes.get(nd.b)
+            if bnd.op == E_ARRLIT && _own_arridx(o, nd.a) < 0 {
+                o.an.push(nd.a)
+                o.al.push(bnd.b)
+            }
+        }
+        let mut v = _own_view_of(fc, o, nd.b)
+        if v.kind != OV_NONE {
+            if v.group == 0 { v = OView { kind: v.kind, base: v.base, lo: v.lo,
+                                          hi: v.hi, group: _own_newg(o) } }
+            _own_set(o, nd.a, v)
+        }
+    } else if nd.op == S_ASSIGN {
+        if _own_find(o, nd.a) >= 0 {
+            let mut v = _own_view_of(fc, o, nd.b)
+            if v.kind != OV_NONE {
+                if v.group == 0 { v = OView { kind: v.kind, base: v.base,
+                                              lo: v.lo, hi: v.hi,
+                                              group: _own_newg(o) } }
+                _own_set(o, nd.a, v)
+            } else {
+                _own_del(o, nd.a)
+            }
+        }
+    } else if nd.op == S_RETURN {
+        if nd.a >= 0 {
+            let v = _own_view_of(fc, o, nd.a)
+            if v.kind == OV_STACK && v.base >= 0 {
+                _own_err(o, o.fname + ": 返回的视图 `" + _own_expr_text(o, nd.a)
+                         + "` 指向本帧栈存储（" + o.names.get(v.base)
+                         + "）；函数返回后该存储失效 → 悬垂")
+            }
+        }
+    } else if nd.op == S_ASG_INDEX {
+        _own_alias(fc, o, sid, i)
+    }
+}
+
+/// 函数入口的所有权检查（stage-0 `check_ownership` 的视图部分）。
+fn _own_check_fn(fc: FnCtx, fi: int) {
+    let f = fc.fns.get(fi)
+    if f.body < 0 { return }
+    let o = OSt {
+        nodes: fc.nodes, names: fc.names, fns: fc.fns,
+        fname: fc.names.get(f.name),
+        vn: vec[int].new(4), vv: vec[OView].new(4),
+        an: vec[int].new(4), al: vec[int].new(4), ag: vec[int].new(2),
+        errs: vec[str].new(2), gid: vec[int].new(1),
+        ln: vec[int].new(8), li: vec[int].new(8)
+    }
+    o.gid.push(0)
+    // 形参：切片/str = 调用方所有；定长数组 = 值拷贝进本帧；struct/enum = 本帧
+    let mut k = 0
+    while k < f.np {
+        let pn = _param_name(fc, f, k)
+        let pt = _param_type(fc, f, k)
+        if pn >= 0 {
+            let ak = _annot_kind(pt)
+            if ak == AK_SLICE || ak == AK_STR {
+                _own_set(o, pn, OView { kind: OV_PARAM, base: 0, lo: OB_UNK,
+                                        hi: OB_UNK, group: 0 - 1 })
+            } else if pt >= TY_ARRAY {
+                o.an.push(pn)
+                o.al.push((pt - TY_ARRAY) >> 8)
+            } else if ak == AK_AGG {
+                o.ag.push(pn)
+            }
+        }
+        k = k + 1
+    }
+    let flat = vec[int].new(16)
+    _own_flat(o, f.body, flat)
+    // 名字最后出现的语句下标（近似活跃区间；写目标也算一次使用）
+    let mut i = 0
+    while i < len(flat) {
+        let names = vec[int].new(4)
+        _own_stmt_names(o, flat.get(i), names)
+        let mut j = 0
+        while j < len(names) {
+            _own_mark(o, names.get(j), i)
+            j = j + 1
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < len(flat) {
+        _own_stmt(fc, o, flat.get(i), i)
+        i = i + 1
+    }
+    if len(o.errs) > 0 {
+        let mut msg = "error: 所有权检查失败："
+        let mut e = 0
+        while e < len(o.errs) {
+            msg = msg + "\n  " + o.errs.get(e)
+            e = e + 1
+        }
+        eprint(msg)
+        _die(2)
+    }
+}
+
 fn _lower_fn(fc: FnCtx, fi: int) {
     let f = fc.fns.get(fi)
     fc.cells.set(C_CFI, fi)
@@ -12892,6 +13482,9 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     if f.body < 0 {
         return                  // @ffi 声明：没有函数体，只占一个 IAT 槽
     }
+    // v5.42：所有权检查（stage-0 v1.84 的视图生命周期/写别名；见本文件
+    // `_own_check_fn` 上方的说明）。进 lowering 之前跑，与 stage-0 同阶段。
+    _own_check_fn(fc, fi)
     let ep = _newlab(fc.labs)
     fc.cells.set(C_EP, ep)
     // 聚合返回走隐藏的 sret 指针（占第 0 个实参寄存器），其余实参顺延
