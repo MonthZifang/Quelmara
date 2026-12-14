@@ -203,8 +203,8 @@ $ python3 tools/dev/gen_stdlib_doc.py --check --require-doc
 PASS：78 个模块 / 824 个公开函数（内部 606），文档与源码一致
 
 $ python3 tools/dev/check_docs.py
-FAIL ELF-STRTOD-REPORT.md:17      命中：PASS=253
-FAIL STAGE0-CFIX-REPORT.md:13     命中：PASS=166
+FAIL ELF-STRTOD-REPORT.md:17      命中：通过 253 项
+FAIL STAGE0-CFIX-REPORT.md:13     命中：通过 166 项
 FAIL：2 处文档问题
 ```
 
