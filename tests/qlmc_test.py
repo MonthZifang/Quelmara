@@ -1065,6 +1065,9 @@ CASES = [
     # v5.57（A64 块 8a）：原子加/CAS 夹具；stage-0 native 与 qlmc ELF
     # 均 rc=0 且 stdout 逐字节相同（10/15/15/...）。
     ("a64_atomic", "tests/a64_atomic.qma"),
+    # v5.57（A64 块 8b）：mem_xchg 夹具；stage-0 native 与 qlmc ELF stdout
+    # 逐字节相同（md5 一致），故为真差分。
+    ("a64_xchg", "tests/a64_xchg.qma"),
     # v5.57（std/f64）：去 19 位字面量残差后的 ELF/PE 差分夹具。
     ("f64_elf", "tests/f64_elf.qma"),
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
