@@ -1,0 +1,37 @@
+// t205_strcmp_branch_only.qma：钉住"运行库 flag 的上下文依赖"
+//
+// 缺陷（v5.41，P1）：stage-0 的 branch() 条件路径发射 `call __str_cmp` 时
+// **没有**置 uses_str_cmp；只有表达式路径（lower_binop）置位。于是
+// "只在 if 条件里做 str 有序比较"的程序会在 gen_all/resolve 期崩
+// `KeyError: '__str_cmp'`（运行时 helper 从未发射）。
+//
+// 为什么必须**单独成文件**：t105_strorder 里 `return a < b` 是表达式路径，
+// 先把 flag 置上了，同一个分支路径在 t105 里就永远不单独受检——夹具的
+// 上下文掩盖了缺陷。所以本文件**禁止**出现：
+//   * 任何非泛型函数里的 str 比较；
+//   * 任何表达式路径（`let c = a < b` / `return a < b`）的 str 比较。
+// 只要出现一处，flag 就会被提前置位，本用例立刻失去意义。
+//
+// 形状就是最小复现：唯一的 str 比较在泛型模板体内，且全在条件路径上；
+// < <= > >= 四个运算符都覆盖。
+module t205
+
+fn cmp[T: Ord](a: T, b: T) -> int {
+    if a < b { return -1 }
+    if a <= b { return 0 }
+    if a > b { return 1 }
+    return 2
+}
+
+fn ge[T: Ord](a: T, b: T) -> bool {
+    if a >= b { return true }
+    return false
+}
+
+fn main() {
+    print(cmp("aa", "bb"))
+    print(cmp("bb", "bb"))
+    print(cmp("cc", "bb"))
+    print(ge("bb", "aa"))
+    print(ge("aa", "bb"))
+}
