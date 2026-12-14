@@ -6173,6 +6173,12 @@ class Lower:
             # 早就改了，分支路径曾漏掉（v1.19 浮点比较的同款双路径坑）
             if e[1] in ("<", "<=", ">", ">=") \
                     and (self._is_str(fn, a) or self._is_str(fn, b)):
+                # v5.42：**必须置 flag**。此前只有表达式路径置 uses_str_cmp，
+                # 分支路径光发射 `call __str_cmp` 不置位，于是"只在 if/while
+                # 条件里比较 str"的程序到 resolve() 期才崩 KeyError
+                # （运行库 helper 从未发射）。t105 因为同文件里有 `return a < b`
+                # 先把 flag 置上了，一直没抓到。
+                self.uses_str_cmp = True
                 c = fn.new_v()
                 fn.emit("call", c, "__str_cmp", [a, b])
                 cc2 = {"<": "l", "<=": "le", ">": "g", ">=": "ge"}[e[1]]
@@ -12343,6 +12349,25 @@ class Lower:
                         need_rt.add(ins[1])
             if getattr(self, "uses_args", False):
                 need_rt.add("__qlm_args_boot")
+        # v5.42：**发射运行库之前，按 IR 实扫一遍需求**——不只看 lowering
+        # 时顺手置的标志。
+        #
+        # 历史坑：branch() 发射了 `call __str_cmp` 却没置 uses_str_cmp，
+        # 于是"只在 if/while 条件里比较 str"的程序一路走到 Codegen.resolve()
+        # 才崩 KeyError: '__str_cmp'。这类"调用已发、flag 没置"的漏置不该由
+        # 每个发射点自觉维护；IR 里已有调用才是**事实**，这里以事实为准兜底。
+        # 命名约定 `__X` <-> `uses_X`（存在该标志才置位，其余不动）。
+        for fn in self.out:
+            for ins in fn.instrs:
+                tgt = None
+                if ins and ins[0] == "call" and isinstance(ins[2], str):
+                    tgt = ins[2]
+                elif ins and ins[0] == "fnaddr" and isinstance(ins[1], str):
+                    tgt = ins[1]
+                if tgt and tgt.startswith("__"):
+                    flag = "uses_" + tgt[2:]
+                    if hasattr(self, flag):
+                        setattr(self, flag, True)
         if not (reuse and newly == 0) and not (need_rt is not None
                                                and need_rt <= set(reuse)):
             self.lower_runtime()

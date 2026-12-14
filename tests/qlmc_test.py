@@ -846,6 +846,45 @@ CASES = [
     # 注册前两条都跑过 tools/dev/diff_sweep.py 四格（PE/ELF × stage-0/qlmc）。
     ("t204_gen_import", "tests/t204_gen_import.qma"),
     ("t105_strorder", "tests/t105_strorder.qma"),
+    # ---- BACKLOG B-diff（bl7）：12 条直接档根夹具 ----
+    #
+    # 这批全是 `依赖=—`、无平台标记的根夹具（B105-B108 / B114 / B141 /
+    # B151 / B155 / B173 / B174 / B176 / B179）。逐条先跑
+    # `tools/dev/diff_sweep.py` 四格（stage-0 PE / qlmc PE / stage-0 ELF /
+    # qlmc ELF），stdout + rc 全一致后才在这里登记；同批另外 17 条有真
+    # 分叉（t11/t12/t13/t16_arrays/t17_result/t19_option/t36_arrparam/
+    # t50_simd/t51_rc/t56_generic/t81/t82/t83/t86/t9/t90/t93），一侧编不过
+    # 或输出不同，故不注册，见 BACKLOG 的 ❌ 记录。
+    #
+    # t62_pool_log 也过了 diff_sweep 四格，但 elf_diff 是**裸字节**比较、
+    # 不做 B009 的 ISO 时间戳归一化，两侧 wall clock 必然差 1ms → 不能
+    # 冒充逐字节一致，故不登记（工具口径问题，不是夹具问题）。
+    #
+    # 编译器产物用 v5.41 全量构建（HEAD=a8ec02d；bootstrap/tools/stage0
+    # 与 wt-a641b 的 4b75da2 无差异，9,345,536 字节，md5 b83d6616…）。
+    # 主树 build/qlmc.exe 是 v4.260 陈旧二进制，不用；起初拿侧分支
+    # bd923c2 的旧产物（md5 6d4d49d0…）跑过一遍，发现它缺 v5.39/v5.40
+    # 的 return/pub 修复（qlmc_test 3 红），换成 v5.41 全量产物后 12 条
+    # 重跑四格 + elf_diff 仍全一致。本批不冷编，也不改编译器。
+    ("t181_qlmc_lib", "tests/t181_qlmc_lib.qma"),          # qlmc -lib + mem_chr
+    ("t182_qlmc_memdiff", "tests/t182_qlmc_memdiff.qma"),  # mem_diff / mem_xchg
+    ("t183_qlmc_vecpop", "tests/t183_qlmc_vecpop.qma"),    # vec.pop 语义
+    ("t184_qlmc_strptr", "tests/t184_qlmc_strptr.qma"),    # str_ptr / target_arch
+    ("t190_qlmc_intcall", "tests/t190_qlmc_intcall.qma"),  # 直接内建调用
+    ("t41_mem_lib", "tests/t41_mem_lib.qma"),              # mem 库基础
+    ("t53_regress", "tests/t53_regress.qma"),              # 回归汇总
+    ("t57_vecnest", "tests/t57_vecnest.qma"),              # vec<vec<...>>
+    ("t74_set_deque", "tests/t74_set_deque.qma"),          # set / deque 容器
+    ("t76_codec", "tests/t76_codec.qma"),                  # 编解码往返
+    ("t78_lru", "tests/t78_lru.qma"),                      # LRU 淘汰
+    ("t80_md5", "tests/t80_md5.qma"),                      # MD5 摘要
+    # v5.42（P1）：**只有泛型模板体内的 str 有序比较**，且全在 if 条件路径。
+    #
+    # t105 也覆盖 `if a < b`，但同文件里 `return a < b`（表达式路径）先把
+    # uses_str_cmp 置上了 —— 分支路径漏置 flag 的缺陷被夹具上下文掩盖。
+    # 本用例单独成文件、禁止任何非泛型/表达式路径 str 比较，所以旧 stage-0
+    # 在它上面必崩 `KeyError: '__str_cmp'`（这正是它存在的意义）。
+    ("t205_strcmp_branch_only", "tests/t205_strcmp_branch_only.qma"),
 ]
 
 
@@ -945,6 +984,19 @@ NEGATIVE_BOTH_SIDES = [
      "函数返回类型是切片，return 的表达式类型不匹配"),
     ("return_arrlit_to_slice", "tests/bad/return_arrlit_to_slice.qma", 1, 2,
      "函数返回类型是切片，return 的表达式类型不匹配"),
+    # ---- v5.42：v1.84 所有权检查（视图生命周期 / 写别名）在 qlmc 侧补齐 ----
+    # 三条都是 v5.39 §六登记的既有反向分叉（stage-0 拒绝、qlmc 接受）。
+    # stage-0 的这两条诊断**不带行号**，所以正文从 `fn:` 开始；两侧正文逐字
+    # 相同，只有 CLI 前缀各留。
+    ("own_alias_write", "tests/bad/own_alias_write.qma", 1, 2,
+     "main: 视图 `s` 与 `t` 指向同一底层存储（a），范围可能重叠且二者都被写入"
+     "（别名写）"),
+    ("own_nested_match", "tests/bad/own_nested_match.qma", 1, 2,
+     "pick: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
+     " → 悬垂"),
+    ("own_slice_escape", "tests/bad/own_slice_escape.qma", 1, 2,
+     "tail: 返回的视图 `slice_of(…)` 指向本帧栈存储（a）；函数返回后该存储失效"
+     " → 悬垂"),
 ]
 
 
