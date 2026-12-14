@@ -22732,8 +22732,7 @@ fn _a64_unsupported_rt(rt: int) {
     // 块 3 起：**这张清单必须与 `_a64_rt_supported` 逐项一致**。
     eprint("      A64 侧**已生成**：PINT(0)/PSTR(1)/MEMCPY(2)/ALLOC(3)/"
            + "CAT(4)/EQ(5)/DIE(6)/PBOOL(7)/ZERO(8)/EPRINT(11)/MEMCMP(12)/"
-           + "I64FMT(13)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
-           + "/STR2INT(14)"
+           + "I64FMT(13)/STR2INT(14)/NCORES(33)/MEMMOVE(35)/STRCMP(36)/FREE(37)"
            + "（除 PINT/PSTR 外均按需发射）。")
     eprint("      其余（f64 系(15-23)/线程(9,10)/"
            + "memchr(24)/原子(27,28)/网络…）属块 6/7/8 与 A64-3，尚未落地。")
