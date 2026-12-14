@@ -13350,7 +13350,13 @@ fn _own_alias(fc: FnCtx, o: OSt, sid: int, i: int) {
         let onm = o.names.get(other)
         let mut p0 = onm
         let mut p1 = cname
-        if p1 < p0 {
+        // stage-0 PE 后端的**既有缺陷**：str 有序比较走分支路径时只发
+        // `call __str_cmp`、不置 `uses_str_cmp`，条件位置直接写 `a < b`
+        // 会让 stage-0 编到 `enc.resolve()` 时 KeyError（已用最小复现确认，
+        // 与本次改动无关）。这里写成 let 表达式（表达式路径会置标志），
+        // 避免踩到该缺陷；语义不变。
+        let swap = p1 < p0
+        if swap {
             p0 = cname
             p1 = onm
         }
