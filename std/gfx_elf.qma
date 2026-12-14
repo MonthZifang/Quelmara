@@ -307,13 +307,40 @@ fn _next_req() -> int {
     return id
 }
 
+/// 读一个 32 字节包，直到拿到 Reply（跳过事件）；返回 0 或负错误码。
+///
+/// **为什么需要它**：CreateWindow / MapWindow 这类请求只有 Error 没有
+/// Reply，可以只写不读；`InternAtom` 会回一个 Reply，**必须读走**，否则
+/// 它留在 socket 里，下一次"读 Reply"（`gfx_elf_verify_size` 的
+/// GetGeometry）会先撞上它 —— 序列号对得上、语义全错。同一连接上的事件
+/// （MapNotify / Expose / PropertyNotify）交错到达，这里按核心协议
+/// "事件 32 字节定长"跳过；`type == 0` 是 Error，直接判协议错（不假装成功）。
+fn _read_reply(fd: int, buf: int) -> int {
+    let mut guard = 0
+    while guard < 256 {
+        let r = x11_read_full(fd, buf, 32)
+        if r < 0 {
+            return X11_ERR_IO
+        }
+        let t = x11_rd8(buf, 0)
+        if t == 0 {
+            return X11_ERR_PROTOCOL
+        }
+        if t == 1 {
+            return 0
+        }
+        guard = guard + 1
+    }
+    return X11_ERR_PROTOCOL
+}
+
 // ---------------------------------------------------------------------------
 // 后端回调（由 gfx_elf_install 注入 std/gfx）
 // ---------------------------------------------------------------------------
 
-/// open(w, h, title)：建窗口 + 建 GC + 订阅事件，并由 `gfx_x11_attach` 补齐
-/// 句柄。**参数里的 w/h 是请求值**；服务端实际给多少由 `gfx_x11_attach`
-/// 用 GetGeometry 回读校验。
+/// open(w, h, title)：建窗口 + 建 GC + 订阅事件 + 设置标题，并由
+/// `gfx_x11_attach` 补齐句柄。**参数里的 w/h 是请求值**；服务端实际给多少
+/// 由 `gfx_x11_attach` 用 GetGeometry 回读校验。
 ///
 /// 这个回调只拿得到 w/h/title（`std/gfx` 的注入形状），窗口句柄在注入成功后
 /// 由 `gfx_elf_open` 自己建 —— 见文件末尾的 `gfx_elf_open`。
@@ -375,6 +402,64 @@ fn _bk_open(w: int, h: int, title: int) -> int {
     let s4 = _send(n4)
     if s4 < 0 {
         return s4
+    }
+
+    // ---- 5. 窗口标题（WM_NAME）----
+    // X11 核心协议的 CreateWindow **没有**窗口名字段（v5.56 用纯 Python
+    // 客户端逐字节对照确认；把 title 塞进 CreateWindow 就是 v5.55 的
+    // BadLength 根因）。正确做法是建窗（并 Map）之后：
+    //   InternAtom("WM_NAME") → intern atom id
+    //   InternAtom("STRING")  → 属性类型 atom id
+    //   ChangeProperty(wid, WM_NAME, STRING, format=8, title 字节)
+    // 空标题按约定**跳过**（不写空 WM_NAME，窗口保持"没有标题"）。
+    // 注意 title 的 str 长度前缀在 p-8；这里用 `gfx_str_len_at` 取**不含
+    // NUL** 的字节数（Xlib 的 XStoreName 也是 strlen(name)，不带结尾 0）。
+    let tlen2 = gfx_str_len_at(title)
+    // 超长标题显式拒绝：本服务端 max-request-length 是 65535 字（262140
+    // 字节），`_iobuf()` 只有 262144 字节。留足余量后**不写穿缓冲**，
+    // 直接返回 X11_ERR_TOO_BIG（-4）而不是带着内存破坏继续。
+    if tlen2 > 65500 {
+        _x11_set_err(X11_ERR_TOO_BIG)
+        return X11_ERR_TOO_BIG
+    }
+    if tlen2 > 0 {
+        let rbuf = mem_alloc(64)
+        let n5 = x11_enc_intern_atom(p, str_ptr("WM_NAME"), 7)
+        let s5 = _send(n5)
+        if s5 < 0 {
+            mem_free(rbuf, 64)
+            return s5
+        }
+        let r5 = _read_reply(fd, rbuf)
+        if r5 < 0 {
+            mem_free(rbuf, 64)
+            _x11_set_err(r5)
+            return r5
+        }
+        let prop = x11_rep_atom(rbuf)
+        let n6 = x11_enc_intern_atom(p, str_ptr("STRING"), 6)
+        let s6 = _send(n6)
+        if s6 < 0 {
+            mem_free(rbuf, 64)
+            return s6
+        }
+        let r6 = _read_reply(fd, rbuf)
+        if r6 < 0 {
+            mem_free(rbuf, 64)
+            _x11_set_err(r6)
+            return r6
+        }
+        let typ = x11_rep_atom(rbuf)
+        mem_free(rbuf, 64)
+        if prop == 0 || typ == 0 {
+            _x11_set_err(X11_ERR_PROTOCOL)
+            return X11_ERR_PROTOCOL
+        }
+        let n7 = x11_enc_change_property(p, wid, prop, typ, 8, tlen2, title)
+        let s7 = _send(n7)
+        if s7 < 0 {
+            return s7
+        }
     }
     _x11_set_err(0)
     return 0
@@ -684,6 +769,11 @@ pub fn gfx_elf_bk_close(win: int) -> int {
 }
 
 /// 一步到位：连 X server + 开窗口。返回 `std/gfx` 句柄（> 0）或负错误码。
+///
+/// `title` 非空时由 `_bk_open` 在建窗 + Map 之后发
+/// `InternAtom(WM_NAME/STRING) + ChangeProperty`，X server 上可以直接用
+/// `GetProperty(WM_NAME)` 读回（判据见 `tests/gfx/x11_wmname.py`）；
+/// 空标题跳过（窗口没有 WM_NAME）。
 ///
 /// **失败时一定返回负值**（不会假装开了一个窗口）：DISPLAY 缺 socket →
 /// `-1`（`X11_ERR_CONNECT`）；setup 握手失败 → `-2`；建窗被 server 拒 →

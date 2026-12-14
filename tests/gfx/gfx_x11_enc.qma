@@ -82,4 +82,19 @@ fn main() {
           + x11_put_image_rows(64).to_str() + ","
           + x11_put_image_rows(65530).to_str())
     print("len_chunk=" + x11_len_put_image(320, x11_put_image_rows(320)).to_str())
+
+    // 6. InternAtom（opcode 16，length = 2 + pad4(name_len)/4）：窗口标题
+    //    的原子由它拿 id。名字数据补齐到 4 字节边界。
+    let n6 = x11_enc_intern_atom(p, str_ptr("WM_NAME"), 7)
+    print("ia=" + hexbytes(p, n6))
+
+    // 7. ChangeProperty（opcode 18，length = 6 + pad4(nbytes)/4）：固定头
+    //    24 字节（+20 是 **data_len**，不是 pad）。这里用 title 的同一组
+    //    字段（prop=0x27 WM_NAME / type=0x1f STRING / format=8 / 13 字节），
+    //    钉住"标题请求的字节流"本身；两端逐字符相同才说明与架构无关。
+    let n7 = x11_enc_change_property(p, 0x200001, 0x27, 0x1f, 8, 13,
+                                     str_ptr("gfx wmname 56"))
+    print("cp=" + hexbytes(p, n7))
+    print("len_ia=" + x11_len_intern_atom(7).to_str() + "," + x11_len_intern_atom(6).to_str())
+    print("len_cp=" + x11_len_change_property(13).to_str() + "," + x11_len_change_property(4).to_str())
 }

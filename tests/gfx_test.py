@@ -34,6 +34,11 @@
       65280 像素/块）、整窗 CPU 校验和与 X server `GetImage` 读回校验和
       相等（方块故意放在第 2 块和跨块缝上）、两端 stdout 逐字节相同；
       64x48 的既有单块路径由 [3]/[4]/[5]/[6] 继续守着。
+  [8] 窗口标题 WM_NAME（v5.56 图形收口）：`tests/gfx/gfx_title.qma` 在 elf 与
+      arm64 上各开一次窗，独立纯 Python X11 客户端（`tests/gfx/x11_wmname.py`）
+      用 `GetProperty(WM_NAME)` 从 X server 把标题**读回来**，要求与传入的
+      title 逐字节相同；另测空标题时窗口**没有** WM_NAME（跳过生效）。
+      缺 Xvfb / qemu-aarch64 时记 SKIP 并写原因。
 
 编译器默认 `build/qlmc.exe`（wine）；可用环境变量 `GFX_QLMC` 指向任意
 qlmc（ELF 直接执行、PE 走 wine），便于在 Linux 上用原生编译器复跑。
@@ -495,6 +500,122 @@ def crit_arm64(tmp):
 
 
 # ---------------------------------------------------------------------------
+# [8] 窗口标题 WM_NAME（elf + arm64，独立 Python 客户端 GetProperty 读回）
+# ---------------------------------------------------------------------------
+TITLE_TEXT = "gfx wmname 56"          # 13 字节（非 4 的倍数，顺带压 pad 路径）
+TITLE_PROBE = os.path.join(FIX, "x11_wmname.py")
+
+
+def _title_probe(disp, expect_absent):
+    """跑独立 Python X11 客户端；返回 (rc, stdout)。"""
+    cmd = [sys.executable, TITLE_PROBE, "--display", disp]
+    if expect_absent:
+        cmd.append("--absent")
+    else:
+        cmd += ["--expect", TITLE_TEXT]
+    print("    $ " + " ".join(cmd[1:]))
+    rc, out, err = run(cmd, timeout=30)
+    print("    " + (out or "").strip().replace("\n", "\n    "))
+    if err.strip():
+        print("    stderr: " + err.strip().replace("\n", "\n    "))
+    return rc, out
+
+
+def _title_end(cmd, disp, expect_absent):
+    """跑一个端：起标题夹具 → 探针读 WM_NAME → 终止夹具。
+
+    返回 (ok, detail, evidence)。`evidence` 是探针输出里的关键行
+    （`window=... match=True` 或 `... absent=True`），直接写进判据 detail。
+    """
+    env2 = dict(ENV, DISPLAY=disp)
+    if expect_absent:
+        env2["GFX_TITLE_EMPTY"] = "1"
+    print("    $ DISPLAY=%s %s" % (disp, " ".join(cmd)))
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env2)
+    try:
+        time.sleep(0.4)
+        if proc.poll() is not None:
+            _o, e = proc.communicate(timeout=5)
+            return (False, "夹具提前退出 rc=%d stderr=%r"
+                    % (proc.returncode, (e or "").strip()), "")
+        rc, out = _title_probe(disp, expect_absent)
+        evidence = ""
+        for ln in out.splitlines():
+            if ln.startswith("window=") or "absent=True" in ln:
+                evidence = ln
+        want = "absent=True" if expect_absent else "match=True"
+        return (rc == 0 and want in out), "探针 rc=%d" % rc, evidence
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+def crit_title(tmp):
+    """[8] 标题：elf 与 arm64 各一次 GetProperty(WM_NAME) 逐字节读回。
+
+    判据链路两端**各自独立**：qlmc 把它们编出来跑在 Xvfb 上；纯 Python
+    客户端（`tests/gfx/x11_wmname.py`，不 import qlmc/std）向 X server 发
+    `QueryTree` + `GetProperty(WM_NAME)`，读回字节必须与传入的 title
+    逐字节相同。**X server 是裁判**，不是夹具自己说自己对。
+
+    另测"空标题跳过"（`GFX_TITLE_EMPTY=1`）：窗口存在但**没有** WM_NAME。
+    缺 Xvfb / qemu-aarch64 / 探针脚本时 SKIP 并写原因。
+    """
+    name = "[8] 窗口标题 WM_NAME（elf + arm64，GetProperty 读回）"
+    if not have("Xvfb"):
+        record(name, "SKIP", "缺 Xvfb（apt-get install -y xvfb 后复跑）")
+        return
+    if not have("qemu-aarch64"):
+        record(name, "SKIP", "缺 qemu-aarch64（arm64 端必须实跑，不能只测 elf）")
+        return
+    if not os.path.exists(TITLE_PROBE):
+        record(name, "SKIP", "缺 tests/gfx/x11_wmname.py")
+        return
+    exe_x = os.path.join(tmp, "title_elf")
+    exe_a = os.path.join(tmp, "title_a64")
+    rc_x, txt_x = build("tests/gfx/gfx_title.qma", "elf", exe_x)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_title.qma --target elf -o {exe_x}")
+    print("    " + (txt_x or "").replace("\n", "\n    "))
+    rc_a, txt_a = build("tests/gfx/gfx_title.qma", "arm64", exe_a)
+    print(f"    $ wine build/qlmc.exe build tests/gfx/gfx_title.qma --target arm64 -o {exe_a}")
+    print("    " + (txt_a or "").replace("\n", "\n    "))
+    if rc_x != 0 or rc_a != 0:
+        record(name, "FAIL", "编译失败 elf=%d arm64=%d" % (rc_x, rc_a))
+        return
+    os.chmod(exe_x, 0o755)
+    os.chmod(exe_a, 0o755)
+    proc, disp = start_xvfb()
+    if proc is None:
+        record(name, "SKIP", "缺 Xvfb（启动失败）")
+        return
+    try:
+        ok_x, det_x, ev_x = _title_end([exe_x], disp, False)
+        print("    [elf]   %s；%s" % (det_x, ev_x))
+        ok_a, det_a, ev_a = _title_end(["qemu-aarch64", exe_a], disp, False)
+        print("    [arm64] %s；%s" % (det_a, ev_a))
+        ok_e, det_e, ev_e = _title_end([exe_x], disp, True)
+        print("    [空标题] %s；%s" % (det_e, ev_e))
+        want_hex = TITLE_TEXT.encode("utf-8").hex()
+        if ok_x and ok_a and ok_e and want_hex in ev_x and want_hex in ev_a:
+            record(name, "PASS",
+                   "elf/arm64 的 WM_NAME 读回均为 wm_name_hex=%s（STRING，"
+                   "逐字节等于 title）；空标题→无 WM_NAME" % want_hex)
+        else:
+            record(name, "FAIL", "elf(%s) arm64(%s) 空标题(%s)"
+                   % (det_x, det_a, det_e))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+# ---------------------------------------------------------------------------
 # [6] 绘图原语回归扩面（clear / fill_rect / line / circle）
 # ---------------------------------------------------------------------------
 PRIM_STEPS = ("clear", "fillrect", "line", "circle")
@@ -865,6 +986,7 @@ def main():
         crit_arm64(tmp)
         crit_prims(tmp)
         crit_present_chunks(tmp)
+        crit_title(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
