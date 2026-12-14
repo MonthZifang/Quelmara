@@ -241,15 +241,19 @@ jobs:
             --target win -o build/qlmc.exe
 
       # std 的可编模块由一条门禁统一保护（v5.24 实测 60/14；ELF-strtod 分支
-      # 起 62/12 —— std/f64 与 std/math 补上手写 `__fparse` 后能编；见
-      # docs/BACKLOG.md §3）。放在本 job：只有这里同时具备**新构建的**
+      # 起 62/12 —— std/f64 与 std/math 补上手写 `__fparse` 后能编；v5.57
+      # 起 65/13 —— 4 个 gfx 模块此前"未分档"（门禁直接红）：实测
+      # std/gfx、std/gfx_elf、std/x11 可编（进必过），std/gfx_win 是
+      # ELF IAT 槽 48（进已声明，只有 PE 后端）。见 docs/BACKLOG.md §3 与
+      # STD-RED-REPORT.md。放在本 job：只有这里同时具备**新构建的**
       # build/qlmc.exe 与 wine —— `linux`/`windows` job 都不构建 qlmc。
-      # 62 个必过项任何回归都红；`--max-gap 12` 只给 12 个已声明缺口
-      # （PRE-A 的 @ffi 闭包 / net/udp6）做棘轮基线，新增到 13 个就红。
-      - name: std ELF lib 覆盖门禁（62 必过 / 12 已声明，棘轮）
+      # 65 个必过项任何回归都红；`--max-gap 13` 只给 13 个已声明缺口
+      # （PRE-A 的 @ffi 闭包 / net/udp6 / std/gfx_win）做棘轮基线，
+      # 新增到 14 个就红。
+      - name: std ELF lib 覆盖门禁（65 必过 / 13 已声明，棘轮）
         run: |
           python tools/dev/check_std_elf_lib.py --self-test
-          python tools/dev/check_std_elf_lib.py --strict --max-gap 12
+          python tools/dev/check_std_elf_lib.py --strict --max-gap 13
 
       - name: ELF 运行时差分（stage-0 native vs qlmc ELF）
         run: python tests/elf_diff.py --allow-known-red

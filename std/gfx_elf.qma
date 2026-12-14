@@ -63,9 +63,16 @@ const CW_GLASS = 1              // WindowClass: InputOutput
 // server 不报错，但窗口背景并未被设置；v5.56 实测纠正。
 const CW_BACKGROUND_PIXEL = 0x2
 const CW_EVENT_MASK = 0x800
-const EVC_EXPOSURE = X11_EXPOSURE_MASK
-const EVC_STRUCTURE = X11_STRUCTURE_NOTIFY_MASK
-const EVC_PROPERTY = X11_PROPERTY_CHANGE_MASK
+
+// 事件掩码（ExposureMask / StructureNotifyMask / PropertyChangeMask）是
+// `std/x11` 的常量，**不要**在这里抄成模块级 `const EVC_* = X11_*_MASK`：
+//   * stage-0 的 `pub` 只支持 fn/struct/enum/interface，`pub const` 是语法错误；
+//   * 更关键的是 stage-0 的 const 初值按声明序求值、只认**本文件已声明**的
+//     const —— 跨模块 const 只在**函数体内**可见（load_program 两遍解析把
+//     全集灌进第二遍的函数体 const 表，docs/07-gaps.md §7.39）。写成
+//     `const EVC_EXPOSURE = X11_EXPOSURE_MASK` 会让 `check_std_import.py`
+//     报"未声明的 X11_EXPOSURE_MASK"（qlmc 能过，stage-0 过不去）。
+// 使用点见 `gfx_elf_bk_open` 的 SelectInput：在函数体内直接引用三个常量。
 
 const X11_IOBUF = 262144
 
@@ -390,8 +397,11 @@ fn _bk_open(w: int, h: int, title: int) -> int {
     mem_store64(static_word(X11_SW_GC), 0, gc)
 
     // ---- 2. SelectInput（要 Expose；Xlib 的发法是 ChangeWindowAttributes）----
-    let n2 = x11_enc_change_attrs(p, wid, CW_EVENT_MASK,
-                                  EVC_EXPOSURE | EVC_STRUCTURE | EVC_PROPERTY)
+    // 掩码必须在**函数体内**引用 `std/x11` 的常量（不能提到模块级 const
+    // 初值里，见上面"协议参数"一节的原因）。
+    let mut evmask = X11_EXPOSURE_MASK | X11_STRUCTURE_NOTIFY_MASK
+    evmask = evmask | X11_PROPERTY_CHANGE_MASK
+    let n2 = x11_enc_change_attrs(p, wid, CW_EVENT_MASK, evmask)
     let s2 = _send(n2)
     if s2 < 0 {
         return s2
