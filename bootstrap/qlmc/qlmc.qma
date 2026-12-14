@@ -38910,6 +38910,203 @@ fn _scan_cli_flags(a: []str) {
 }
 
 // ---------------------------------------------------------------------------
+// 统一核心 G5：qlmc 的配置读取器 —— 只认项目根 `Quelmara.toml` 的 `[core]`，
+// 不引 TOML 库。
+//
+// stage-0 早就读这份配置（`tools/stage0/qlm_mt.py:122`），qlmc 一直没有
+// （docs/09-unified-core.md §1.2 G5）。这里补的是**编译期**另一半：同一份
+// 源码，在带 `[core] multicore = false` 的目录里编出来的程序不许起线程 ——
+// 与 CLI `--serial` 完全等价（同一个 `_set_serial(1)`）。
+//
+// 三条约束（判据见 TOML-SERIAL-REPORT.md）：
+//   1) 只认 `[core]` + `multicore` / `threads` 两个键；其余段/键/不认识的
+//      语法一律忽略 —— 失败方向是"不降级"，产物与今天逐字节相同；
+//   2) 文件不存在 → 完全不变；存在但打不开 → 点名 + rc=2；
+//   3) 认得的键给了类型/范围非法的值（如 `multicore = "x"`）→ 点名 + rc=2。
+//      静默回退到多核是最坏的一种"假绿"：用户以为拿到了单核产物。
+//
+// 读配置是**编译期行为**：只有 `SW_TARGET` 的 bit 16 会变，配置字节不进产物。
+// ---------------------------------------------------------------------------
+const TOML_CFG_NAME = "Quelmara.toml"
+
+/// 在 `text[lo..hi)` 里找字节 `ch`；找不到返回 -1。
+fn _toml_find(text: str, lo: int, hi: int, ch: int) -> int {
+    let mut i = lo
+    while i < hi {
+        if text[i] == ch {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 配置诊断：`Quelmara.toml:<行>: <msg>` + rc=2（行号从 1 起）。
+fn _toml_bad(line: int, msg: str) {
+    eprint("qlmc: " + TOML_CFG_NAME + ":" + line.to_str() + ": " + msg)
+    _die(2)
+}
+
+/// 给诊断里的值加引号：空值也能看出是空，而不是"少打了一段"。
+///
+/// 值自带引号（`multicore = "x"`）就原样引用 —— 否则会报成 `""x""`。
+fn _toml_quote(v: str) -> str {
+    let n = len(v)
+    if n > 0 && (v[0] == 34 || v[0] == 39) {
+        return v
+    }
+    return "\"" + v + "\""
+}
+
+/// 严格十进制整数：可选 `+`/`-`，其余必须全是数字；失败返回 -2。
+///
+/// 为什么不用 `to_int`：它遇到非数字会静默截断（"1x" → 1），而配置里的
+/// 手误必须报出来。为什么失败是 -2 而不是 -1：-1 是**合法解析结果**但超出
+/// `threads` 的 0..4096，两种失败要分开报（一个是类型，一个是范围）。
+/// 超过 10 位有效数字直接返回越界值（防回绕，见函数体注释）。
+fn _toml_dec_int(v: str) -> int {
+    let n = len(v)
+    if n == 0 {
+        return 0 - 2
+    }
+    let mut p = 0
+    if v[0] == 43 || v[0] == 45 {
+        p = 1
+    }
+    if p >= n {
+        return 0 - 2
+    }
+    // 先吃掉前导 0，再限制有效位数：0..4096 最多 4 位，留到 10 位足够。
+    // 更长的数字直接当越界 —— 64 位整数乘 10 会**回绕**，把天文数字静默折回
+    // 一个小值（例如 2^64+1 → 1）恰好是"非法值必须报"的反面。
+    while p + 1 < n && v[p] == 48 {
+        p = p + 1
+    }
+    if n - p > 10 {
+        return 100000
+    }
+    let mut val = 0
+    while p < n {
+        let c = v[p]
+        if c < 48 || c > 57 {
+            return 0 - 2
+        }
+        val = val * 10 + (c - 48)
+        p = p + 1
+    }
+    if v[0] == 45 {
+        return 0 - val
+    }
+    return val
+}
+
+/// 扫描 `[core]` 段；返回 1 = 要单核（`multicore=false` 或 `threads=1`）。
+///
+/// 行式扫描（配置文件很小、只认一个段两个键，不值得上词法器）：
+///   * 空行 / `#` 行 / 未知段 / 未知键 / 没有 `=` 的行 → 跳过；
+///   * 段是"粘滞"的：遇到别的段就离开 `[core]`（`[core.x]` 也算离开）；
+///   * 认得的键重复出现 → 报错。TOML 本来就不允许重复键，静默取最后一个
+///     会把手误（先 false 后 true）变成"看起来生效了"。
+fn _toml_core_serial(text: str) -> int {
+    let n = len(text)
+    let mut i = 0
+    // UTF-8 BOM：Windows 编辑器常写，跳过它才能认出第一行的段头。
+    if n >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191 {
+        i = 3
+    }
+    let mut in_core = 0
+    let mut serial = 0
+    let mut mc_seen = 0
+    let mut th_seen = 0
+    let mut line = 1
+    while i < n {
+        let mut e = i
+        while e < n && text[e] != 10 {
+            e = e + 1
+        }
+        let mut hi = e
+        if hi > i && text[hi - 1] == 13 {
+            hi = hi - 1
+        }
+        let s = _trim(text, i, hi)
+        let ln = len(s)
+        if ln > 0 && s[0] != 35 {
+            if s[0] == 91 {
+                // `[core]`；`[ core ]` 也认（TOML 允许括号里的空白）。
+                let rb = _toml_find(s, 1, ln, 93)
+                if rb >= 0 && _trim(s, 1, rb) == "core" {
+                    in_core = 1
+                } else {
+                    in_core = 0
+                }
+            } else if in_core == 1 {
+                let eq = _toml_find(s, 0, ln, 61)
+                if eq >= 0 {
+                    let key = _trim(s, 0, eq)
+                    if key == "multicore" || key == "threads" {
+                        let mut v = _trim(s, eq + 1, ln)
+                        let vn = len(v)
+                        // 行尾注释：bool/int 里不可能出现 `#`；字符串值保留原样，
+                        // 交给类型校验报错（免得把 "a#b" 截成 "a）。
+                        if vn > 0 && v[0] != 34 && v[0] != 39 {
+                            let hc = _toml_find(v, 0, vn, 35)
+                            if hc >= 0 {
+                                v = _trim(v, 0, hc)
+                            }
+                        }
+                        if key == "multicore" {
+                            if mc_seen == 1 {
+                                _toml_bad(line, "[core] multicore 重复定义")
+                            }
+                            mc_seen = 1
+                            if v == "false" {
+                                serial = 1
+                            } else if v != "true" {
+                                _toml_bad(line, "[core] multicore 需要 true 或 false（得到 " + _toml_quote(v) + "）")
+                            }
+                        } else {
+                            if th_seen == 1 {
+                                _toml_bad(line, "[core] threads 重复定义")
+                            }
+                            th_seen = 1
+                            let tv = _toml_dec_int(v)
+                            if tv == 0 - 2 || tv < 0 || tv > 4096 {
+                                _toml_bad(line, "[core] threads 需要 0..4096 的十进制整数（得到 " + _toml_quote(v) + "）")
+                            }
+                            if tv == 1 {
+                                serial = 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = e + 1
+        line = line + 1
+    }
+    return serial
+}
+
+/// 项目根（当前工作目录）的 `Quelmara.toml` → `SW_TARGET` bit 16。
+///
+/// 只从 `build` 调用，且必须在 `parse` 之前（parfor worker 在解析期合成）。
+fn _apply_toml_serial() {
+    if !file_exists(TOML_CFG_NAME) {
+        return
+    }
+    // 存在但打不开（权限/IO）：`read_text` 只会 fail-fast 且不点名，这里先
+    // 用 `file_size` 探测（打不开返回 -1）给出**点名 + rc=2** 的诊断。
+    if file_size(TOML_CFG_NAME) < 0 {
+        eprint("qlmc: 打不开 " + TOML_CFG_NAME + "（文件存在但读取失败）")
+        _die(2)
+    }
+    let text = _read_text(TOML_CFG_NAME)
+    if _toml_core_serial(text) == 1 {
+        _set_serial(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // v5.9：模块系统检查（版本声明 / import 版本要求 / pub 可见性）
 //
 // qlmc 的 parse 把多文件**合并成一个平坦命名空间**，module 行与 import 的
@@ -39892,6 +40089,10 @@ fn main() {
     // 放在 `_read_text` 之前：它之前的代码只做了"文件存在吗"与诊断。
     if cmd == "build" {
         _scan_cli_flags(a)
+        // 统一核心 G5：项目根的 `Quelmara.toml [core]` 也要在这里落位 ——
+        // 与 `--serial` 同一条通路（bit 16），同样必须早于 `parse`。
+        // 文件不存在 → 空操作（产物逐字节不变）；非法值 → 点名 + rc=2。
+        _apply_toml_serial()
     }
     let text = _read_text(src)
 
