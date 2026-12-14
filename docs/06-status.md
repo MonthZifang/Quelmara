@@ -10663,7 +10663,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 候选 0：`--serial` 单核开关 | ✅ v5.55 | `ordinary`/`spawn`/`explicit` 的 `--serial` 产物 0 clone，stdout 与默认逐字节相同 |
 | 候选 A：普通归约 `for` 自动提升 | ✅ v5.55 | `unified_core_test.py` 20 个组合 0 失败；`ordinary` 默认 23–29 clone、`--serial` 0；`effect`/`small` 0；`--target arm64` `dump` fns=1（不提升） |
 | S2 归约形状响亮拒绝 | ✅ v5.54 首版 / v5.55 扩宽 | `check_bad` 102 个负向用例全绿，36 个两侧正文逐字相同；5 条新夹具含行号逐字相同 |
-| stage-0 对等 | ✅ v5.55 | `check_ucore_parity.py` 10/10；`run_native_tests.sh` 166 通过 / 3 失败（3 条在基线即存在） |
+| stage-0 对等 | ✅ v5.55（cfix2 收口） | `check_ucore_parity.py` 10/10；`run_native_tests.sh` **169 通过 / 0 失败**（UCORE 交付时为 166 通过 / 3 失败；3 条历史红已由 cfix2 修，证据 `STAGE0-CFIX-REPORT.md`） |
 | 候选 A 基准门禁 | ✅ v5.56 | 76/76 基准四趟产物 sha256 全同；无一 ≥+5% 慢项（终测最大 +2.6%，初测 4 条疑似均复测为噪声）；76 项中 0 项命中提升形状（都是 `while`），派生探针 span=2e8 为 11.7× |
 | 未做 | — | 运行期 span 守卫、`@serial` 函数级、`[core] multicore` 接进 qlmc；循环变量作用域既有缺陷 |
 
