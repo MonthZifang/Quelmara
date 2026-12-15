@@ -1,0 +1,448 @@
+// tests/addrfold.qma —— v5.60 内层寻址折叠夹具（task-71）
+//
+// 锁住 x86-64 发射器的四项标量指令选择（`PERF-RESIDUAL-AUDIT.md` §5：
+// b28_matrix/b59_mat_vec 的内层比 C 多 4–7 条指令，差距全在寻址/指令选择）：
+//
+//   A. **load → MUL 折叠**：`t = [ea]` 紧跟 `d = t * v` 且 t 只被这条 MUL
+//      使用 → `imul d, [ea]`（省一条 load）。
+//   B. **内存目的 ADD**：`t = [ea]; d = t + x; [ea] = d`（三条地址逐位相同、
+//      t 只被 ADD 用、d 在 store 之后立即死亡）→ `add [ea], x`。
+//   C. **store 源寄存器**：值已在 GPR 里就直接 `mov [mem], reg`，不再先
+//      搬进 RCX（省一条 mov）。
+//   D. **ADD 双寄存器 → LEA**：`d = a + b`（三者互不相同、a/b 都在 GPR）
+//      → `lea d,[a+b]`（省一条 mov；LEA 不写标志，条件码全部自带 cmp）。
+//
+// 判据：每段把"命中折叠路径的结果"与**独立重算的参照**逐位对比 —— 参照要么
+// 从初值重新推导（不走同一张 vec/指针），要么用运行期 helper 返回值，所以任何
+// 一侧算错都会当场累加 `bad`。末尾打印 `bad`；`tests/qlmc_test.py` 的 CASES
+// 再拿整份 stdout 与 stage-0 逐字节比。
+//
+// 覆盖清单：
+//   * B：b28 同形 `c[i] = c[i] + av`（300 轮）          -> sec_memadd
+//   * B：同址读两次 `c[i] = c[i] + c[i]`（仍然正确）     -> sec_memadd_twice
+//   * A：b28 同形 `acc += av * b[j]`                     -> sec_mul
+//   * A：负数被乘数（符号位路径）                        -> sec_mul_neg
+//   * C：普通寄存器值 store（含 R12/R13/R14 落点）        -> sec_store
+//   * D：`c = a + b` 与 INT64 回绕                       -> sec_lea / sec_lea_wrap
+//   * B：结构体字段 `p.f = p.f + x` / `p.f += x`（LOADD/STORED 形态）-> sec_field
+//   * B：INT64_MAX + 1 / INT64_MIN - 1 的回绕            -> sec_wrap
+//
+// 负向（判据 = 结构与数值都仍正确；`auto_vec`/unroll 不应改变语义）：
+//   * load 结果被用两次（不许折叠 MUL）                  -> sec_neg_twice
+//   * ADD 结果在 store 之后仍被读（不许做内存目的 ADD）  -> sec_neg_live
+//   * load 与 store 地址不同（不许合并）                 -> sec_neg_addr
+//   * 字节访存 mem_load8/mem_store8（不参与折叠）        -> sec_neg_byte
+//   * f64 数组元素（走 XMM，不参与折叠）                 -> sec_neg_f64
+
+// ---------------------------------------------------------------------------
+// helper：运行期常量（防止被编译期折叠掉，与 lea_peephole 同一手法）
+// ---------------------------------------------------------------------------
+fn one() -> int { return 1 }
+fn bigp() -> int { return 9223372036854775807 }
+fn bign() -> int { return 0 - 9223372036854775807 - 1 }
+
+fn vfill(n: int, mul: int, add: int, mod: int) -> vec[int] {
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push((i * mul + add) % mod)
+        i = i + 1
+    }
+    return v
+}
+
+// ---------------------------------------------------------------------------
+// B：内存目的 ADD（b28 内层 `c[ci] = c[ci] + av*b` 的形状）
+// ---------------------------------------------------------------------------
+// 内层单独成函数：基址/下标/累加器都在寄存器里，折叠判据（base/idx 已在
+// GPR）才稳定成立 —— 塞进大函数会被分配到帧槽，夹具就锁不住形态。
+fn memadd_run(cp: int, n: int) {
+    let mut i = 0
+    while i < n {
+        let av = i * 3 + 1
+        mem_store64(cp, i, mem_load64(cp, i) + av)
+        i = i + 1
+    }
+}
+
+fn sec_memadd(n: int) -> int {
+    let c = vfill(n, 7, 3, 89)
+    let cp = mem_load64(c, 0)
+    memadd_run(cp, n)
+    // 参照：从初值独立重算（不经 cp）
+    let mut ref = 0
+    let mut i2 = 0
+    while i2 < n {
+        let av = i2 * 3 + 1
+        ref = (ref + (i2 * 7 + 3) % 89 + av) % 1000000007
+        i2 = i2 + 1
+    }
+    let mut got = 0
+    let mut i3 = 0
+    while i3 < n {
+        got = (got + mem_load64(cp, i3)) % 1000000007
+        i3 = i3 + 1
+    }
+    if ref != got { return 1 }
+    return 0
+}
+
+// 同址读两次：`c[i] = c[i] + c[i]` → 等价于 `add [ea], t2`，结果仍须正确。
+fn memadd_twice_run(cp: int, n: int) {
+    let mut i = 0
+    while i < n {
+        mem_store64(cp, i, mem_load64(cp, i) + mem_load64(cp, i))
+        i = i + 1
+    }
+}
+
+fn sec_memadd_twice(n: int) -> int {
+    let c = vfill(n, 5, 9, 71)
+    let cp = mem_load64(c, 0)
+    memadd_twice_run(cp, n)
+    let mut ref = 0
+    let mut i2 = 0
+    while i2 < n {
+        ref = (ref + 2 * ((i2 * 5 + 9) % 71)) % 1000000007
+        i2 = i2 + 1
+    }
+    let mut got = 0
+    let mut i3 = 0
+    while i3 < n {
+        got = (got + mem_load64(cp, i3)) % 1000000007
+        i3 = i3 + 1
+    }
+    if ref != got { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// A：load → MUL（b28 内层 `av * b[ko+j]` 的形状）
+// ---------------------------------------------------------------------------
+// 形状要求 load 紧贴在 MUL 之前：先算好 `av`（b28 里它是外层不变量），
+// 再 `av * mem_load64(...)`，lowering 就是 LOADX → MUL 相邻。
+fn mul_run(bp: int, n: int) -> int {
+    let mut acc = 0
+    let mut j = 0
+    while j < n {
+        let av = j * 5 + 1
+        acc = acc + av * mem_load64(bp, j)
+        j = j + 1
+    }
+    return acc
+}
+
+fn sec_mul(n: int) -> int {
+    let b = vfill(n, 11, 5, 97)
+    let bp = mem_load64(b, 0)
+    let mut acc = mul_run(bp, n) % 1000000007
+    let mut ref = 0
+    let mut j2 = 0
+    while j2 < n {
+        let av = j2 * 5 + 1
+        ref = ref + av * ((j2 * 11 + 5) % 97)
+        j2 = j2 + 1
+    }
+    ref = ref % 1000000007
+    if acc != ref { return 1 }
+    return 0
+}
+
+// 负数被乘数（符号位路径；load → MUL 折叠后仍按二进制补码乘）
+fn mul_run_neg(bp: int, n: int) -> int {
+    let mut acc = 0
+    let mut j = 0
+    while j < n {
+        let av = 0 - (j * 3 + 1)
+        acc = acc + av * mem_load64(bp, j)
+        j = j + 1
+    }
+    return acc
+}
+
+fn sec_mul_neg(n: int) -> int {
+    let b = vfill(n, 13, 2, 83)
+    let bp = mem_load64(b, 0)
+    let acc = mul_run_neg(bp, n) % 1000000007
+    let mut ref = 0
+    let mut j2 = 0
+    while j2 < n {
+        let av = 0 - (j2 * 3 + 1)
+        ref = ref + av * ((j2 * 13 + 2) % 83)
+        j2 = j2 + 1
+    }
+    if acc != ref { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// C：store 源寄存器（值是普通变量/临时值，不再搬 RCX）
+// ---------------------------------------------------------------------------
+fn sec_store(n: int) -> int {
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push(0)
+        i = i + 1
+    }
+    let p = mem_load64(v, 0)
+    i = 0
+    while i < n {
+        let x = i * 9 + 4
+        mem_store64(p, i, x)
+        i = i + 1
+    }
+    let mut got = 0
+    let mut i2 = 0
+    while i2 < n {
+        got = (got + mem_load64(p, i2)) % 1000000007
+        i2 = i2 + 1
+    }
+    let mut ref = 0
+    let mut i3 = 0
+    while i3 < n {
+        ref = (ref + i3 * 9 + 4) % 1000000007
+        i3 = i3 + 1
+    }
+    if ref != got { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// D：ADD 双寄存器 → LEA（含符号/回绕）
+// ---------------------------------------------------------------------------
+fn sec_lea(n: int) -> int {
+    let mut bad = 0
+    let mut i = 0
+    while i < n {
+        let a = i * 3 + 1
+        let b = i * 5 + 2
+        let c = a + b
+        if c != i * 8 + 3 { bad = bad + 1 }
+        let d = b + a
+        if d != c { bad = bad + 1 }
+        i = i + 1
+    }
+    return bad
+}
+
+fn sec_lea_wrap() -> int {
+    let mut bad = 0
+    let a = bigp()
+    let b = one()
+    let c = a + b
+    if c != bign() { bad = bad + 1 }
+    let d = bign() + bign()
+    if d != 0 { bad = bad + 1 }
+    let e = bigp() + bigp()
+    if e != (0 - 2) { bad = bad + 1 }
+    return bad
+}
+
+// ---------------------------------------------------------------------------
+// B：结构体字段读—改—写（LOADD/STORED 的 disp 形态）
+// ---------------------------------------------------------------------------
+struct AfPair {
+    base: int
+    aux: int
+}
+
+fn sec_field() -> int {
+    let mut p = AfPair { base: 7, aux: 11 }
+    let mut i = 0
+    while i < 37 {
+        p.base = p.base + i
+        p.aux += i * 2
+        i = i + 1
+    }
+    let mut rb = 7
+    let mut ra = 11
+    let mut i2 = 0
+    while i2 < 37 {
+        rb = rb + i2
+        ra = ra + i2 * 2
+        i2 = i2 + 1
+    }
+    if p.base != rb { return 1 }
+    if p.aux != ra { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// B：INT64 回绕（内存目的 ADD 与标量同值）
+// ---------------------------------------------------------------------------
+fn sec_wrap() -> int {
+    let v = vec[int].new(8)
+    let mut i = 0
+    while i < 8 {
+        v.push(0)
+        i = i + 1
+    }
+    let p = mem_load64(v, 0)
+    mem_store64(p, 0, bigp())
+    mem_store64(p, 1, bign())
+    mem_store64(p, 2, bigp())
+    // INT64_MAX + 1 == INT64_MIN
+    mem_store64(p, 0, mem_load64(p, 0) + 1)
+    if mem_load64(p, 0) != bign() { return 1 }
+    // INT64_MIN - 1 == INT64_MAX
+    mem_store64(p, 1, mem_load64(p, 1) - 1)
+    if mem_load64(p, 1) != bigp() { return 1 }
+    // INT64_MAX + INT64_MAX == -2
+    mem_store64(p, 2, mem_load64(p, 2) + bigp())
+    if mem_load64(p, 2) != (0 - 2) { return 1 }
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// 负向：形状不匹配时**不走**折叠，但数值必须仍然正确
+// ---------------------------------------------------------------------------
+// load 结果被用两次 → 不许折叠 MUL（否则只剩一次乘法）
+fn sec_neg_twice(n: int) -> int {
+    let b = vfill(n, 17, 3, 101)
+    let bp = mem_load64(b, 0)
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        let t = mem_load64(bp, i)
+        acc = (acc + t * 3 + t) % 1000000007
+        i = i + 1
+    }
+    let mut ref = 0
+    let mut i2 = 0
+    while i2 < n {
+        let t = (i2 * 17 + 3) % 101
+        ref = (ref + t * 3 + t) % 1000000007
+        i2 = i2 + 1
+    }
+    if acc != ref { return 1 }
+    return 0
+}
+
+// ADD 结果在 store 之后仍被读 → 不许做内存目的 ADD（否则 nv 读到旧值）
+fn sec_neg_live(n: int) -> int {
+    let c = vfill(n, 13, 2, 83)
+    let cp = mem_load64(c, 0)
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        let nv = mem_load64(cp, i) + i * 3 + 1
+        mem_store64(cp, i, nv)
+        acc = (acc + nv) % 1000000007
+        i = i + 1
+    }
+    let mut ref = 0
+    let mut i2 = 0
+    while i2 < n {
+        ref = (ref + (i2 * 13 + 2) % 83 + i2 * 3 + 1) % 1000000007
+        i2 = i2 + 1
+    }
+    if acc != ref { return 1 }
+    return 0
+}
+
+// load 与 store 地址不同 → 不许合并（读 i+1、写 i）
+fn sec_neg_addr(n: int) -> int {
+    let c = vfill(n, 19, 4, 79)
+    let cp = mem_load64(c, 0)
+    let mut i = 0
+    while i + 1 < n {
+        mem_store64(cp, i, mem_load64(cp, i + 1) + 1)
+        i = i + 1
+    }
+    let mut got = 0
+    let mut i2 = 0
+    while i2 < n {
+        got = (got + mem_load64(cp, i2)) % 1000000007
+        i2 = i2 + 1
+    }
+    let mut ref = 0
+    let mut i3 = 0
+    while i3 < n {
+        let mut x = (i3 * 19 + 4) % 79
+        if i3 + 1 < n {
+            x = (i3 * 19 + 23) % 79 + 1
+        }
+        ref = (ref + x) % 1000000007
+        i3 = i3 + 1
+    }
+    if got != ref { return 1 }
+    return 0
+}
+
+// 字节访存：mem_load8/mem_store8 不参与寻址折叠
+fn sec_neg_byte(n: int) -> int {
+    let buf = mem_alloc(n)
+    let mut i = 0
+    while i < n {
+        mem_store8(buf, i, (i * 7 + 3) % 251)
+        i = i + 1
+    }
+    let mut got = 0
+    let mut i2 = 0
+    while i2 < n {
+        let b = mem_load8(buf, i2)
+        mem_store8(buf, i2, b + 1)
+        got = (got + b) % 1000000007
+        i2 = i2 + 1
+    }
+    let mut ref = 0
+    let mut i3 = 0
+    while i3 < n {
+        ref = (ref + (i3 * 7 + 3) % 251) % 1000000007
+        i3 = i3 + 1
+    }
+    let mut got2 = 0
+    let mut i4 = 0
+    while i4 < n {
+        got2 = (got2 + mem_load8(buf, i4)) % 1000000007
+        i4 = i4 + 1
+    }
+    let mut ref2 = 0
+    let mut i5 = 0
+    while i5 < n {
+        ref2 = (ref2 + (i5 * 7 + 3) % 251 + 1) % 1000000007
+        i5 = i5 + 1
+    }
+    if got != ref { return 1 }
+    if got2 != ref2 { return 1 }
+    return 0
+}
+
+// f64 数组元素：走 XMM，不参与整数寻址折叠
+fn sec_neg_f64() -> int {
+    let v = vec[f64].new(4)
+    v.push(1.5)
+    v.push(2.5)
+    v.push(3.5)
+    v.push(4.5)
+    let mut i = 0
+    let mut s = 0.0
+    while i < 4 {
+        s = s + v.get(i)
+        i = i + 1
+    }
+    if s != 12.0 { return 1 }
+    return 0
+}
+
+fn main() {
+    let mut bad = 0
+    bad = bad + sec_memadd(300)
+    bad = bad + sec_memadd_twice(300)
+    bad = bad + sec_mul(300)
+    bad = bad + sec_mul_neg(300)
+    bad = bad + sec_store(300)
+    bad = bad + sec_lea(2000)
+    bad = bad + sec_lea_wrap()
+    bad = bad + sec_field()
+    bad = bad + sec_wrap()
+    bad = bad + sec_neg_twice(300)
+    bad = bad + sec_neg_live(300)
+    bad = bad + sec_neg_addr(300)
+    bad = bad + sec_neg_byte(300)
+    bad = bad + sec_neg_f64()
+    print("bad")
+    print(bad)
+    print("ADDRFOLD")
+}

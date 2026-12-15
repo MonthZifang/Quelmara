@@ -1222,6 +1222,11 @@ CASES = [
     # 所以只能比行为；"非匹配形状产物逐字节不变"由 COPY-COALESCE-REPORT.md
     # 的 A/B 记数钉住。
     ("copy_coalesce", "tests/copy_coalesce.qma"),
+    # v5.60（task-71）：内层寻址折叠（load→MUL 内存操作数、内存目的 ADD、
+    # R12 作 SIB index）。夹具每段把折叠路径的结果与**独立重算的参照**
+    # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
+    # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
+    ("addrfold", "tests/addrfold.qma"),
 ]
 
 

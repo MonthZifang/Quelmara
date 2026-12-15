@@ -9390,6 +9390,50 @@ fn _imul_rm(code: vec[int], dst: int, base: int, disp: int) {
     _w32(code, disp)
 }
 
+// ---------------------------------------------------------------------------
+// v5.60（task-71）：寻址折叠用的编码补充
+//
+// 全部按 `[base + index*scale + disp32]` 的 SIB 形态发（disp32=0 也照发），
+// 理由是**失败方向安全**：mod=10 恒带 disp32，不必为 RBP/R13（mod=00 的
+// base=101 是"无基址"）和 RSP/R12（rm=100 要 SIB）分别特判。代价是每条
+// 多 4 字节，由调用方按实测决定用不用。
+// ---------------------------------------------------------------------------
+
+/// `add/sub/and/or/xor [base + index*scale], src`（内存目的形态）。
+/// `op`：01=add / 29=sub / 21=and / 09=or / 31=xor。
+fn _alu_memx(code: vec[int], op: int, src: int, base: int, idx: int, scale: int) {
+    _rex_full(code, 1, src, idx, base)
+    _b(code, op)
+    _modrm_sibidx(code, 2, src, base, idx, scale)
+    _w32(code, 0)
+}
+
+/// `imul d, [base + index*scale]`（0F AF /r）。
+fn _imul_rmx(code: vec[int], dst: int, base: int, idx: int, scale: int) {
+    _rex_full(code, 1, dst, idx, base)
+    _b(code, 0x0F)
+    _b(code, 0xAF)
+    _modrm_sibidx(code, 2, dst, base, idx, scale)
+    _w32(code, 0)
+}
+
+/// `imul d, [base + disp32]`（base 可能是 RSP/R12）。
+fn _imul_rmd(code: vec[int], dst: int, base: int, disp: int) {
+    _rex2(code, 1, dst, base)
+    _b(code, 0x0F)
+    _b(code, 0xAF)
+    _modrm_mem(code, 2, dst, base)
+    _w32(code, disp)
+}
+
+/// `add/sub/and/or/xor [base + disp32], src`（base 可能是 RSP/R12）。
+fn _alu_memd(code: vec[int], op: int, src: int, base: int, disp: int) {
+    _rex2(code, 1, src, base)
+    _b(code, op)
+    _modrm_mem(code, 2, src, base)
+    _w32(code, disp)
+}
+
 /// idiv [base+disp32]
 fn _idiv_rm(code: vec[int], base: int, disp: int) {
     _rex2(code, 1, 0, base)
@@ -21448,7 +21492,11 @@ fn _idx_reg(fc: FnCtx, v: int) -> int {
     let loc = fc.vloc.get(v)
     if loc > 0 {
         let r = loc - 1
-        if r != RAX && r != RCX && (r & 7) != 4 {
+        // v5.60（task-71）：**R12 可以当 SIB index**（低 3 位 4 + REX.X=1）。
+        // 旧判据 `(r & 7) != 4` 把 R12 和 RSP 混为一谈，于是变量池里的 R12
+        // 每次都要先 `mov rdx, r12` 再寻址 —— b59_mat_vec 内层每轮多一条。
+        // 只有 RSP 才真的不能当 index（RSP 永不持有 vreg，这里仍拦一道）。
+        if r != RAX && r != RCX && r != RSP {
             return r
         }
     }
@@ -23439,6 +23487,24 @@ fn _emit_binop(fc: FnCtx, i: int) {
         rm = 0
     }
     let dloc = fc.vloc.get(ins.dst)
+    // v5.60（task-71）：寻址折叠的 ALU 侧。
+    if op == OP_MUL {
+        // 上一条非 NOP 若是被本条吸收的 load → `imul d, [ea]`（省一条 load）。
+        let li = _af_prev_nz(fc, i - 1)
+        if li >= 0 && _af_load_kind(fc, li) == AF_KIND_MUL {
+            _emit_af_mul(fc, i, li)
+            return
+        }
+    }
+    if op == OP_ADD {
+        // load + ADD + STORE 链的中间那条：链头必须就是上一条非 NOP。
+        let li = _af_prev_nz(fc, i - 1)
+        if li >= 0 && _af_next_nz(fc, li + 1) == i &&
+           _af_load_kind(fc, li) == AF_KIND_MEMADD {
+            _emit_af_memadd(fc, li)
+            return
+        }
+    }
     if op == OP_MUL {
         if dloc > 0 {
             let d = dloc - 1
@@ -24705,6 +24771,249 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     return
 }
 
+// ---------------------------------------------------------------------------
+// v5.60（task-71）：内层寻址折叠（x86-64 发射器，窄口径）
+//
+// 目标形状（`PERF-RESIDUAL-AUDIT.md` §5：b28_matrix / b59_mat_vec 的内层比 C
+// 多 4–7 条指令，差距全在标量指令选择）：
+//
+//   1) `MUL d = t * v`，`t = [base + idx*8]` **紧跟在前**且只被这条 MUL 使用
+//      → `imul d, [base + idx*8]`（省掉一条 load）。
+//   2) `t = [ea]; d = t + x; [ea] = d`（`ea` 三条逐位相同、`t` 只被 ADD 用、
+//      `d` 在 store 之后立即死亡）→ `add [ea], x`（C 的"内存目的 ALU"）。
+//
+// **失败方向安全**：判据只看 vloc/vend 与相邻指令形状；任一条件不满足就
+// 原路径（一行字节都不变）。三个发射点（load / ALU / store）调**同一个**
+// 纯判据函数，保证"load 跳过了、后继却走老路径"这种错编不可能发生。
+// A64 走 `_emit_ir_a64`，根本不经过这里 → 产物逐字节不变。
+// ---------------------------------------------------------------------------
+
+/// 折叠形态：load 被紧随的 MUL 当内存操作数吸收。
+const AF_KIND_MUL = 1
+/// 折叠形态：load + ADD + STORE 合成一条内存目的 ADD。
+const AF_KIND_MEMADD = 2
+
+/// 从 `i` 起往后找第一条非 NOP 指令的下标；没有返回 -1。
+///
+/// NOP 是优化层留下的空位（不发射字节、不带操作数），折叠可以跨过它；
+/// 任何**真指令**（尤其 LAB）都会截断形状 —— 于是"跳转落进折叠区中间"的
+/// 情形自动被排除。
+fn _af_next_nz(fc: FnCtx, i: int) -> int {
+    if i < 0 {
+        return 0 - 1
+    }
+    let n = len(fc.ir)
+    let mut k = i
+    while k < n {
+        if fc.ir.get(k).op != OP_NOP {
+            return k
+        }
+        k = k + 1
+    }
+    return 0 - 1
+}
+
+/// 从 `i` 起往前找第一条非 NOP 指令的下标；没有返回 -1。
+fn _af_prev_nz(fc: FnCtx, i: int) -> int {
+    let mut k = i
+    if k >= len(fc.ir) {
+        k = len(fc.ir) - 1
+    }
+    while k >= 0 {
+        if fc.ir.get(k).op != OP_NOP {
+            return k
+        }
+        k = k - 1
+    }
+    return 0 - 1
+}
+
+/// load 指令（下标 `li`）能否折叠，返回形态（0 = 不折叠）。
+///
+/// **纯判据、零副作用**：不许在这里发字节；发射点据此决定跳不跳。
+fn _af_load_kind(fc: FnCtx, li: int) -> int {
+    if li < 0 || li >= len(fc.ir) {
+        return 0
+    }
+    let ld = fc.ir.get(li)
+    let mut isx = 0
+    if ld.op == OP_LOADX {
+        isx = 1
+    } else if ld.op != OP_LOADD {
+        return 0
+    }
+    let t = ld.dst
+    if t <= 0 {
+        return 0
+    }
+    if fc.vloc.get(t) >= XLOC {
+        return 0
+    }
+    // 基址/索引必须**已经在 GPR 里**：折叠不借暂存，否则无法在判据阶段
+    // 静态证明不踩 dst 的落点（借暂存还要看 dst 是哪个寄存器，判据就不再纯）。
+    if ld.a <= 0 {
+        return 0
+    }
+    if fc.vloc.get(ld.a) <= 0 || fc.vloc.get(ld.a) >= XLOC {
+        return 0
+    }
+    if isx == 1 {
+        if ld.b <= 0 {
+            return 0
+        }
+        if fc.vloc.get(ld.b) <= 0 || fc.vloc.get(ld.b) >= XLOC {
+            return 0
+        }
+    }
+    let j = _af_next_nz(fc, li + 1)
+    if j < 0 {
+        return 0
+    }
+    let nx = fc.ir.get(j)
+    // ---- 形态 1：MUL 吃内存操作数 ----
+    if nx.op == OP_MUL {
+        let mut hit = 0
+        if nx.a == t {
+            hit = hit + 1
+        }
+        if nx.b == t {
+            hit = hit + 1
+        }
+        if hit != 1 {
+            return 0
+        }
+        if fc.vend.get(t) != j {
+            return 0
+        }
+        let dloc = fc.vloc.get(nx.dst)
+        if dloc <= 0 || dloc >= XLOC {
+            return 0
+        }
+        let d = dloc - 1
+        // `imul d,[ea]` 之前还要 `mov d, other`；d 撞上 ea 的 base/idx 就会
+        // 先踩掉地址。撞上就退回原路径（那时 load 本来就要占一条）。
+        if d == fc.vloc.get(ld.a) - 1 {
+            return 0
+        }
+        if isx == 1 && d == fc.vloc.get(ld.b) - 1 {
+            return 0
+        }
+        // 只有**真的省一条**才折。逐情形推一遍（d = FOLD 后 dst 落点）：
+        //   · load 提供 `a`（nx.a == t）：基线 = load + (`_to_reg d,a`：t 落点
+        //     ≠ d 时一条) + imul。t 落点 ≠ d → 折后省 1~2 条；
+        //     t 落点 == d 时基线是 load + imul（2 条），折后 = `mov d,b` + imul
+        //     —— **唯一不省的情形**，且 b 不在 d 落点时还会多 1 μop。
+        //   · load 提供 `b`：基线 = load + (`_to_reg d,a`) + imul（t 落点==d 时
+        //     走 `_mul_alias` 3 条），折后一律少一条以上。
+        // 所以只排除"load 提供 a 且 t 已在 d 落点且 b 不在 d 落点"这一种。
+        if nx.a == t && fc.vloc.get(t) == dloc {
+            if fc.vloc.get(nx.b) != dloc {
+                return 0
+            }
+        }
+        return AF_KIND_MUL
+    }
+    // ---- 形态 2：`t = [ea]; d = t + x; [ea] = d` → `add [ea], x` ----
+    if nx.op != OP_ADD || nx.imm != 0 {
+        return 0
+    }
+    let mut hit2 = 0
+    if nx.a == t {
+        hit2 = hit2 + 1
+    }
+    if nx.b == t {
+        hit2 = hit2 + 1
+    }
+    if hit2 != 1 {
+        return 0
+    }
+    if fc.vend.get(t) != j {
+        return 0
+    }
+    let d2 = nx.dst
+    if d2 <= 0 || d2 == t {
+        return 0
+    }
+    let mut x = nx.a
+    if nx.a == t {
+        x = nx.b
+    }
+    if x <= 0 || x == d2 || x == t {
+        return 0
+    }
+    if fc.vloc.get(x) <= 0 || fc.vloc.get(x) >= XLOC {
+        return 0
+    }
+    let k = _af_next_nz(fc, j + 1)
+    if k < 0 {
+        return 0
+    }
+    let st = fc.ir.get(k)
+    if isx == 1 {
+        if st.op != OP_STOREX {
+            return 0
+        }
+        if st.a != ld.a || st.b != ld.b || st.imm != 0 {
+            return 0
+        }
+    } else {
+        if st.op != OP_STORED {
+            return 0
+        }
+        if st.a != ld.a || st.imm != ld.imm {
+            return 0
+        }
+    }
+    if st.dst != d2 {
+        return 0
+    }
+    // `d2` 必须在 store 之后**立即死亡**：我们根本不写它，任何后续读都会
+    // 读到旧值 → 静默错值。这是本形态唯一需要跨指令证明的条件。
+    if fc.vend.get(d2) != k {
+        return 0
+    }
+    return AF_KIND_MEMADD
+}
+
+/// `MUL d = t * v`，`t = [ea]` 是被吸收的 load：直接 `imul d, [ea]`。
+/// 判据（含"ea 的 base/idx 都在寄存器且不等于 d"）已由 `_af_load_kind` 保证。
+fn _emit_af_mul(fc: FnCtx, i: int, li: int) {
+    let ins = fc.ir.get(i)
+    let ld = fc.ir.get(li)
+    let code = fc.code
+    let dloc = fc.vloc.get(ins.dst)
+    let d = dloc - 1
+    let mut other = ins.a
+    if ins.a == ld.dst {
+        other = ins.b
+    }
+    _to_reg(fc, d, other)
+    if ld.op == OP_LOADX {
+        _imul_rmx(code, d, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+    } else {
+        _imul_rmd(code, d, fc.vloc.get(ld.a) - 1, ld.imm)
+    }
+    return
+}
+
+/// `[ea] += x`：`t = [ea]; d = t + x; [ea] = d` 三条合成一条内存目的 ADD。
+fn _emit_af_memadd(fc: FnCtx, li: int) {
+    let ld = fc.ir.get(li)
+    let code = fc.code
+    let add = fc.ir.get(_af_next_nz(fc, li + 1))
+    let mut x = add.a
+    if add.a == ld.dst {
+        x = add.b
+    }
+    let xr = fc.vloc.get(x) - 1
+    if ld.op == OP_LOADX {
+        _alu_memx(code, 0x01, xr, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+    } else {
+        _alu_memd(code, 0x01, xr, fc.vloc.get(ld.a) - 1, ld.imm)
+    }
+    return
+}
+
 fn _emit_ir_case_ret(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     // v5.59（task-48）：与 `_emit_binop` 的省 store 成对。上一条 IR 是
     // ADD/SUB/MUL、dst 就是本 RET 的返回值、且落在帧槽 → `_emit_binop`
@@ -25475,6 +25784,10 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_LOADD || op == OP_LOADX || op == OP_LOAD8D || op == OP_LOAD8X {
+        // v5.60（task-71）：被后继 MUL / 内存目的 ADD 吸收的 load 不发字节。
+        if (op == OP_LOADD || op == OP_LOADX) && _af_load_kind(fc, i) > 0 {
+            return
+        }
         return _emit_ir_case_loadd(fc, ins, code, op)
     }
     if op == OP_LOAD8I {
@@ -25520,6 +25833,14 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
+        // v5.60（task-71）：内存目的 ADD 链的收尾 store 已由中间那条 ADD 发过。
+        if op == OP_STORED || op == OP_STOREX {
+            let j = _af_prev_nz(fc, i - 1)
+            let li = _af_prev_nz(fc, j - 1)
+            if li >= 0 && _af_load_kind(fc, li) == AF_KIND_MEMADD {
+                return
+            }
+        }
         return _emit_ir_case_stored(fc, ins, code, op)
     }
     if op == OP_DIVC {
