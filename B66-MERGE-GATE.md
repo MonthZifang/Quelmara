@@ -184,7 +184,7 @@ bad：107 个负向用例全部在两侧按预期编不过（其中 41 个两侧
   [PASS] cse_call_barrier: qlmc 产物是 PE32+ AMD64（8192 字节，3 节）
   [PASS] cse_call_barrier: 与 stage-0 输出逐字节相同（54 字节, rc=0）
 …
-PASS=760 FAIL=0
+（汇总）760 通过 / 0 失败
 ```
 
 与上一轮 `THREE-END-GATE`（编译器 `3d4f1fba`）的 754/0 相比 +6 条断言，来自合入的
@@ -244,7 +244,7 @@ SKIP [2b] win 无显示设备 → 明确失败 —— rc=0：DISPLAY 为空时 w
 [FAIL] s32_thread: 输出不同 rc 0 vs 0
       stage0=b'handles=ok\nbits=15\ncnt=4\ncnt2=3\ndone\n'
       qlmc  =b'handles=ok\nbits=13\ncnt=4\ncnt2=3\ndone\n'
-PASS=300 SKIP=4 KNOWN-RED=0 FAIL=1（用例 305/305）
+PASS 300 / SKIP 4 / KNOWN-RED 0 / FAIL 1（用例 305/305）
 ```
 
 同一编译器、同一夹具，三次运行给出**三种不同的错误值**（`cnt2=2` / `bits=7 cnt=3` /
@@ -310,10 +310,10 @@ md5(s2) == md5(s3) == md5(build/qlmc.exe) → 0cadf0b8…
 
 | 套件 | 结果 | 真实输出节选 |
 |---|---|---|
-| `tests/irdump_test.py` | **PASS**（8 通过 / 0 失败） | `[PASS] IAT 名字表与槽位常量逐项对齐（38 项）`；`IRDUMP: PASS=8 FAIL=0` |
+| `tests/irdump_test.py` | **PASS**（8 通过 / 0 失败） | `[PASS] IAT 名字表与槽位常量逐项对齐（38 项）`；`IRDUMP: 8 通过 / 0 失败` |
 | `tests/test_qlmc_tail.py --compiler build/qlmc.exe` | **PASS**（6 PASS / 1 SKIP） | `PASS: b58 rec_sum IR: no self CALL; backedges [(16, 2)]`；`SKIP: stage0 RET0 (known incompatible bare-return semantics)` |
 | `tests/unified_core_test.py` | **PASS**（0/20 failed） | `PASS win small --serial`；`0/20 failed` |
-| `tests/auto_vec_test.py` | **PASS**（82 通过 / 0 失败 / 5 跳过） | `auto_vec_test: PASS=82 FAIL=0 SKIP=5`；`--check-opt` 三条 `OP_AVXV/AVXD/AVXW` 自检通过 |
+| `tests/auto_vec_test.py` | **PASS**（82 通过 / 0 失败 / 5 跳过） | `auto_vec_test: 82 通过 / 0 失败 / 5 跳过`；`--check-opt` 三条 `OP_AVXV/AVXD/AVXW` 自检通过 |
 
 > 这些是 task-89（gate_all feat 层接线）所指向的同一批套件；本报告只做合入态独立抽查，
 > 不改 `tests/`、不改 `gate_all.py`。`test_qlmc_tail` 的 SKIP 是既有口径（stage-0 对
@@ -327,14 +327,14 @@ bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe --workdir /tmp/b66gate/a64
 
 ```text
 == 汇总：8 PASS / 0 FAIL / 0 SKIP ==（总耗时 45.14s）
-  PASS a64_mem       PASS=41 FAIL=0 SKIP=0         2.43s  （qemu 对拍）
-  PASS a64_arch      PASS=22 FAIL=0                2.55s  （含门禁自测）
-  PASS a64_prologue  PASS=5 FAIL=0 SKIP=0          0.61s
-  PASS gfx           PASS=25 FAIL=0 SKIP=1        25.51s  （wine + Xvfb + qemu）
-  PASS ucore_parity  PASS=10 FAIL=0                8.42s
-  PASS a64_str2int   PASS=48 FAIL=0 SKIP=0         0.79s
-  PASS toml_serial   PASS=64 FAIL=0                2.77s
-  PASS a64_f64       PASS=44 FAIL=0 SKIP=0         1.95s
+  PASS a64_mem       41 通过 / 0 失败 / 0 跳过      2.43s  （qemu 对拍）
+  PASS a64_arch      22 通过 / 0 失败              2.55s  （含门禁自测）
+  PASS a64_prologue  5 通过 / 0 失败 / 0 跳过       0.61s
+  PASS gfx           25 通过 / 0 失败 / 1 跳过     25.51s  （wine + Xvfb + qemu）
+  PASS ucore_parity  10 通过 / 0 失败               8.42s
+  PASS a64_str2int   48 通过 / 0 失败 / 0 跳过      0.79s
+  PASS toml_serial   64 通过 / 0 失败               2.77s
+  PASS a64_f64       44 通过 / 0 失败 / 0 跳过      1.95s
 A64_GATES_RC=0
 ```
 
@@ -351,7 +351,7 @@ gfx 的 1 条 SKIP 与 `gate_all` gfx 是同一环境边界（win「无显示」
       stage0=b'handles=ok\nbits=15\ncnt=4\ncnt2=2\ndone\n'
       qlmc  =b'handles=ok\nbits=15\ncnt=4\ncnt2=3\ndone\n'
 …
-PASS=299 SKIP=4 KNOWN-RED=0 FAIL=1（用例 304/304）
+PASS 299 / SKIP 4 / KNOWN-RED 0 / FAIL 1（用例 304/304）
 FAIL 用例：s32_thread
 ```
 
@@ -421,7 +421,7 @@ qlmc ELF      ：cnt=3 cnt2=3 | cnt=4 cnt2=3 | …（同样出现 cnt=3）
   20:42:20 → 20:48:56，6m36s，且与 wt-a64sys 的另一个 elf_diff 并发）：
 
 ```text
-PASS=300 SKIP=4 KNOWN-RED=0 FAIL=0（用例 304/304）
+PASS 300 / SKIP 4 / KNOWN-RED 0 / FAIL 0（用例 304/304）
 ELF_DIFF_RERUN_RC=0
 ```
 
