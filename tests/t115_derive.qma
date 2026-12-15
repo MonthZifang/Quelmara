@@ -3,7 +3,7 @@
 // 覆盖：
 //   1) @derive(Json)：编码为 JSON（int / bool / str / 转义 / 嵌套 / vec）
 //   2) @derive(Json) 的解码：from_json(json()) 往返等价（含 vec[struct]）
-//   3) @derive(Eq)：聚合按值相等（语言原生 == 是地址比较，见 07-gaps §7.6）
+//   3) @derive(Eq)：聚合按值相等（语言原生 == 也按字段结构比较，见 07-gaps §7.6）
 //   4) @derive(Show)：人读文本（bool 走 true/false，不是 1/0）
 //   5) 字段顺序 = 声明顺序（JSON key 顺序稳定）
 //   6) 窄整数（u8）按宽度截断
@@ -59,9 +59,11 @@ fn main() {
     assert(p.show() == "Point { x: 1, y: -2 }", "基础 show 形态")
     assert(p.eq(Point { x: 1, y: -2 }), "结构等价：同值")
     assert(!p.eq(Point { x: 1, y: -3 }), "结构等价：异值")
-    // 原生 == 仍是地址比较（派生 Eq 才是按值）
+    // 原生 == 自 v5.60.1 起按字段/变体做结构比较（qlmc v3.78 / stage-0 2026-12-15
+    // 同口径，见 07-gaps §7.6 与 STAGE0-AGGEQ-REPORT.md）；派生 Eq 仍可显式调用。
     let p2 = Point { x: 1, y: -2 }
-    assert(!(p == p2), "原生 == 仍按地址（07-gaps §7.6 未变）")
+    assert(p == p2, "原生 == 按结构比较（07-gaps §7.6 已收）")
+    assert(!(p != p2), "原生 != 与 == 互补")
 
     // 2) 转义与 UTF-8
     let d = Doc { title: "a\"b\\c", body: "行1\n行2\t✓", n: 0 }
