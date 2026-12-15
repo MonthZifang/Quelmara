@@ -209,6 +209,15 @@ CASES = [
     # 无载荷枚举重复构造。**必须是差分用例**：静默错值只有逐字节比对能抓
     # （原先它只是 qlmc 单侧 assert，stage-0 的错误答案没人看）。
     ("s42_aggeq", "tests/selfhost/s42_aggeq.qma"),
+    # v5.61（收 07-gaps §7.6b）：**聚合字面量缺省字段零初始化**。
+    # qlmc 的 `_lower_into_agg` 修前只写"给出的字段"、无载荷 enum 只写 tag；
+    # 帧槽由 `_st_units` 单调分配、**不保证为零** —— PE 上实测
+    # `Q { a: 7 }` 的缺省字段读到栈垃圾（8064 / 639），v3.78 起的结构比较
+    # （`RT_MEMCMP` 整块）于是为 false。本夹具先在 main 里构造一批聚合把
+    # 帧槽垫高（干净栈上缺陷不显形），再构造部分字段字面量 / 无载荷 enum，
+    # assert 缺省字段读回 0 且 `==` 为 true。**必须是差分用例**：静默错值
+    # 只有逐字节比对能抓（stage-0 侧 2026-12-15 已按同一语义显式清零）。
+    ("aggeq_defaults", "tests/aggeq_defaults.qma"),
     # v3.79：**比较 / 逻辑结果一律按 bool 打印**（收 §7.22）。
     # stage-0 曾经自己就不一致：编译期可折叠的比较折成 int（打 1），
     # 运行期的比较是 bool（打 true）。qlmc 为了对齐选了 int 口径 ——
@@ -1098,6 +1107,15 @@ CASES = [
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
     # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
     ("a64_f64", "tests/a64_f64.qma"),
+    # v5.61（task-96）：A64 内部系统调用号分叉的执行级夹具。
+    # 时间/睡眠/让出：修前 A64 上 nanosleep(35)→unlinkat、clock_gettime(228)
+    # →mlock、sched_yield(24)→dup3（编得过、跑得错）；现在是 101/113/124。
+    ("a64_syscall_time", "tests/a64_syscall_time.qma"),
+    # 文件 I/O：修前 A64 上 openat(257)=未知、read(0)=io_setup、access(21)=
+    # epoll_ctl、mkdir(83)=fdatasync、unlink(87)=timerfd_gettime；现在按
+    # openat=56/read=63/write=64/close=57/lseek=62 + faccessat/mkdirat/
+    # unlinkat（AT_FDCWD）分叉。夹具自造 build/ 下的环境，绝对值断言。
+    ("a64_fs_io", "tests/a64_fs_io.qma"),
     # ---- M44（vec 访存口径）----
     # 同一个矩阵-向量乘内核的四种写法（.get/.set、v[i]、mem_load64 裸指针、
     # 同址读改写）以及两个改写对照。**默认 stdout 只有 5 行 checksum**，

@@ -86,3 +86,42 @@ v5.60 集成期引入的 P0 语义回归。
    backlog 划掉（POST-MERGE-EVIDENCE §6）。
 5. 自动向量化仍只覆盖整数归约/点积/vec[int] 运行期上界；A64/NEON、f64、AVX2
    未做。
+
+## 五、发布后修复（post-release）
+
+### 1. qlmc 聚合字面量缺省字段未初始化（07-gaps §7.6b，2026-12-15，task-93）
+
+- **缺陷**：`_lower_into_agg` 对 `E_STRUCTLIT` 只写"给出的"字段、无载荷
+  `E_ENUMCTOR` 只写 tag；帧槽由 `_st_units` 单调分配、**不保证为零**。PE 上
+  `Q { a: 7 }` 的缺省字段读到栈垃圾（实测 `8064` / `639`），v3.78 起的聚合
+  结构比较（`RT_MEMCMP` 整块）因此为 `false`；ELF 干净栈碰巧为 0，缺陷自
+  v3.78 起潜伏，直到 task-90 用 `==` 把它暴露。**不是 task-90 引入**。
+- **修法**：struct 部分字面量在编译期扫出缺失字段，对每个缺失字段发
+  `OP_ADDRF` + `OP_STORE 0`（共享一个零常量与一个基址，不重复发 IR）；
+  无载荷 enum 的载荷字 `[base+8]` 置 0。**失败方向安全**：字段给满的字面量
+  零额外 IR / 零额外 vreg —— 76 项 bench 的 ELF 产物修前修后逐字节相同，
+  性能门禁结论沿用，不重测。
+- **自举（合并 b66fix + CSE P1 之后重建）**：qlmc 源码自身有 4 处 `P { ... }`
+  部分字面量（`_prescan_imports` / `_prescan_consts` / `parse` /
+  `_chk_all_bound_bodies`）——旧编译器不补零、修后编译器补，故第一轮
+  `mm = master_compiler(新源)` 与第二轮 `mm3 = mm(新源)` 不同是**预期**；
+  `mm3 == mm4` 为不动点，即冻结编译器：`build/qlmc.exe` md5 `0cadf0b8…` /
+  1,780,224 B（master 基线冻结编译器 `90fd904b…` 为对照）。stage-0 冷编
+  `t1 → t2 → t3`，`t2 == t3 == build/qlmc.exe`；ELF 链 `ee1 == ee2 == ee3`
+  （md5 `4ad2b3fe…`）。
+- **夹具**：`tests/aggeq_defaults.qma`（新增；先垫高帧槽再构造部分字段字面量 /
+  无载荷 enum，PE+ELF 差分）+ `s42_aggeq` 的 [8] 段补回。修前 PE
+  `8064/0/639/0/false`，修后 `0 0 0 0 true`；stage-0 与 qlmc 两侧逐字节相同。
+- **产物 A/B**（422 夹具，vs master 冻结编译器）：pe 349 同 / 65 双侧同拒 / 8 变；
+  elf 333 同 / 81 同拒 / 8 变；arm64 247 同 / 167 同拒 / 8 变。8 个变化夹具全部归因到
+  "部分字段字面量零填充（新增夹具 + `s42_aggeq`）"与"无载荷 enum 载荷字清零
+  （`t14` / `t156_interp_enum` / `s5_enum` / `s62_optres` / `s90_enum_ret` /
+  `examples/traffic_light`）"，三端实跑行为逐字节相同。A64 红线
+  （`THREE-END-GATE.md` §4 的 23 夹具 vs v5.59 基线 `94e85119`）：same 22 /
+  both-rejected 1 / **changed 0**。
+- **门禁**：`gate_all` **18 PASS / 0 FAIL / 0 SKIP**（qlmc_test 762/0、
+  elf_diff 301/0/4、gfx 25/0/1、std_elf_lib 65/65、bootstrap q1==q2）；
+  check_docs / check_cases（103 ≤ 108）/ check_bad（107）/
+  backlog_gen --check / gen_status_doc --check --run --tier fast 全 PASS；
+  特性套件 `test_qlmc_tail` / `auto_vec`（82/0/5）/ `auto_vec_dot`（14/0/1）不退化。
+  完整证据见 `QLMC-AGGZERO-REPORT.md`。

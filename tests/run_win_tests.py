@@ -5,7 +5,8 @@ Quelmara Windows PE/COFF 后端回归（自研，无 CRT）
 ================================================
 在 Windows 上直接执行 .exe；在非 Windows 上**装了 wine 就用 wine 执行同一批
 PE 用例**（v5.60.1 起默认行为，`--no-wine` / `QUELMARA_WIN_TESTS_WINE=0`
-退回旧的"只做结构/构建检查、执行一律 SKIP"口径）。
+退回旧口径：`run()` 执行类用例一律 SKIP，`exe_runner` 那几条改前就走 wine 的
+用例保持原样）。
 
 为什么改：Linux 侧此前 160 多条 `case_output` / `case_selfcheck` 全部
 `[SKIP] 非 Windows 平台` —— 三端测试的 win 端只有 PE 头/导入表结构检查与
@@ -58,6 +59,26 @@ WINE = None if IS_WIN else shutil.which("wine")
 WINE_ENV = None if IS_WIN else dict(os.environ, WINEDEBUG="-all")
 _WINE_OSERROR_WARNED = False
 
+# wine 服务端/调试通道会往被测进程的 stderr 混基础设施噪声（本机实测：
+# `could not find poll entry matching device 0x... fd`，地址每次不同；另有
+# XDG_RUNTIME_DIR / nodrv / hid / esync 等）。**逐字节比较 stderr 的判据必须先剥掉
+# 这些行**，否则在高并发共享机上会随机假红。口径与 `tests/qlmc_test.py` 的
+# M29 噪声归一化（`_diag_body`）一致。
+_WINE_NOISE_KEYS = (
+    b"err:winediag:", b"err:hid:", b"err:esync:", b"fixme:",
+    b"XDG_RUNTIME_DIR", b"could not find poll entry matching device",
+    b"wine: ", b"wineserver: ",
+)
+
+
+def stderr_body(raw):
+    """剥掉 wine 基础设施噪声行后的 stderr（字节）；非 wine 环境是恒等变换。"""
+    if not raw:
+        return b""
+    lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+    keep = [ln for ln in lines if not any(k in ln for k in _WINE_NOISE_KEYS)]
+    return b"\n".join(keep).rstrip(b"\n")
+
 
 def can_exec():
     """当前环境能不能真跑 PE 产物（Windows 直跑 / Linux+wine）。"""
@@ -108,10 +129,14 @@ def exe_runner(exe):
     所以这个洞一直没被暴露。
 
     与 `tests/qlmc_test.py` / `tests/bootstrap_test.py` 里的同名函数同口径。
+
+    注意：这条通路**不受** `--no-wine` 影响 —— 它在 v5.60.1 之前就一直是
+    "有 wine 就走 wine"，`--no-wine` 只关掉本补丁新增的 `run()` 执行通路
+    （`case_output` / `case_selfcheck*` 等）。否则"退回旧口径"就不再是旧口径。
     """
     if IS_WIN:
         return [exe]
-    if not can_exec():
+    if WINE is None:
         return None
     return [WINE, exe]
 
@@ -1724,7 +1749,7 @@ def test_assert_msg_len():
             except subprocess.TimeoutExpired:
                 bad(f"assert 消息长度 {n}：运行超时")
                 return
-            outs.append((p.returncode, p.stdout, p.stderr.rstrip(b"\r\n")[-80:]))
+            outs.append((p.returncode, p.stdout, stderr_body(p.stderr)))
         if outs[0] != outs[1]:
             fails.append(f"len={n}: stage-0={outs[0]!r} qlmc={outs[1]!r}")
         elif outs[1][0] != 1 or outs[1][1] != b"":
@@ -2406,7 +2431,8 @@ def cli(argv=None):
         elif a in ("-h", "--help"):
             print("用法: python tests/run_win_tests.py [--wine|--no-wine]\n"
                   "  --wine     Linux 上强制用 wine 执行 PE 用例（默认有 wine 即执行）\n"
-                  "  --no-wine  Linux 上不执行，只做 PE 结构/构建检查（旧口径）")
+                  "  --no-wine  退回旧口径：run() 执行类用例只编不跑（exe_runner 的\n"
+                  "             少数既有 wine 用例与改前一致，仍走 wine）")
             return 0
         else:
             print(f"未知参数: {a}（见 --help）", file=sys.stderr)

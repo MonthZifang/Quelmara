@@ -47,7 +47,12 @@ fn main() {
     }
 
     // ---- [5] target_arch 是编译期常量 ----
-    assert(target_arch() == 1, "qlmc 只产 x86-64，target_arch 恒为 1")
+    // v5.61（task-96）：**不能**再断言"恒为 1" —— `--target arm64` 合法地
+    // 返回 2（x86-64 = 1 / aarch64 = 2，见 02-language 的内建表）。本夹具
+    // 是跨目标夹具，断言只钉"取值合法 + 常量可重复"；具体值由各后端自己的
+    // 门禁钉（x86 侧 `tests/a64_*.qma` 的 `--target arm64` 对拍会间接覆盖）。
+    let ta = target_arch()
+    assert(ta == 1 || ta == 2, "target_arch ∈ {1: x86-64, 2: aarch64}")
     assert(target_arch() == target_arch(), "常量调用可重复")
 
     print("PASS: str_ptr / target_arch 语义正确")

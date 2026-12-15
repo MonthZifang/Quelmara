@@ -1302,16 +1302,26 @@ CASES 2 元组），并补了定长数组 / 切片 / 无载荷枚举重复构造
 closure / 接口这类"伪聚合"不在本轮窄口径内（仍按地址比较）；嵌套聚合
 字段在 qlmc 侧不支持（另一个缺口）。
 
-**新发现（qlmc 侧，未修）**：qlmc 的聚合字面量只写**给出的**字段，帧槽不
-保证为零 —— 缺省字段读到的是栈上残留。PE（wine）实测：在 `s42_aggeq` 的
-上下文里 `let q1 = Q { a: 7 }` 两个副本的 `b` 分别是 `8064` / `639`，于是
-`q1 == q2` 为 `false`；单独小程序的帧槽恰好为零所以此前一直没暴露。
-最小复现：`struct Q { a: int, b: int, c: int }` + 前面先构造若干聚合把帧槽
-垫高，再 `let q1 = Q { a: 7 }; let q2 = Q { a: 7 };` → `print(q1.b)` 非 0。
-修复方向：`_lower_into_agg` 对缺省字段 / 无载荷 enum 的载荷字发
-`OP_STORE 0`（qlmc 源码自身不用 enum，且全部字段给满的字面量零额外 IR）。
-本轮不改 qlmc：它会变动自举不动点与全量性能门禁，且当时另一任务正在改
-`bootstrap/qlmc/qlmc.qma`（写域冲突）；已另开任务跟踪。
+**同源缺陷（qlmc 侧，已修）**：上面的解释器侧清零只修了 stage-0；qlmc 的
+聚合字面量当时仍只写**给出的**字段、无载荷 enum 只写 tag，帧槽不保证为零
+—— 缺省字段读到的是栈上残留。PE（wine）实测：在 `s42_aggeq` 的上下文里
+`let q1 = Q { a: 7 }` 两个副本的 `b` 分别是 `8064` / `639`，于是
+`q1 == q2` 为 `false`；ELF 干净栈上碰巧为 0，所以此前一直没暴露。最小
+复现：`struct Q { a: int, b: int, c: int }` + 前面先构造若干聚合把帧槽垫高，
+再 `let q1 = Q { a: 7 }; let q2 = Q { a: 7 };` → `print(q1.b)` 非 0。
+
+修法（`bootstrap/qlmc/qlmc.qma` 的 `_lower_into_agg`）：`E_STRUCTLIT` 在
+编译期扫一遍 nx 链，对**没出现**的字段发 `OP_ADDRF` + `OP_STORE 0`（共享
+一个零常量与一个基址，不重复发 IR）；`E_ENUMCTOR` 在 `nd.c < 0`（无载荷
+变体）时把载荷字 `[base+8]` 置 0。**失败方向安全**：字段全部给满的字面量
+零额外 IR / 零额外 vreg —— 76 项 bench 的 ELF 产物修前修后逐字节相同
+（性能门禁结论沿用）。qlmc 源码自身有 4 处 `P { ... }` 部分字面量
+（`_prescan_imports` / `_prescan_consts` / `parse` / `_chk_all_bound_bodies`），
+所以"旧编译器编新源"与"新编译器编新源"的产物不同，冻结编译器取**不动点
+后**的产物（`n3 == n4`）。回归：`tests/aggeq_defaults.qma`（先垫高帧槽再
+构造部分字段字面量 / 无载荷 enum，assert 缺省字段 == 0 且 `==` 为 true）与
+`s42_aggeq` 的 [8] 段，PE/ELF 两形态、stage-0 与 qlmc 两侧逐字节一致；
+证据见 `QLMC-AGGZERO-REPORT.md`。
 
 ---
 
@@ -5599,3 +5609,32 @@ v5.44 在 qlmc 侧实现 `_own_*` pass（约 599 行，与 stage-0 同在 lower 
 | v5.41 | `import std.gen` 编译器崩溃 | `versions/v5.41/CHANGELOG.md`；t105 / t204 |
 | v5.43 | stage-0 `__str_cmp` | §7.72（本节） |
 | v5.44 | `own_*` 3 条 + `check_bad` exit 0 | §7.76（本节） |
+
+### 7.78 ✅ 已修（v5.61，task-96）：A64 内部系统调用号未分叉 —— `sleep_ms` 不睡、`wall_ms` 返回 0、文件 I/O 全失败
+
+**症状（v5.61 之前；v5.59/v5.60 同病）**：`--target arm64` 的程序能编能跑，
+但 `sleep_ms(n)` 立即返回、`wall_ms()` 返回 0、`file_exists/file_size/read_text/
+write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**不崩、无诊断、
+静默错值**（执行级证据与逐项归因：`A64-EXEC-SWEEP.md` §4）。
+
+**根因**：`--target arm64` 在 CLI 里只设 `arch=ARCH_A64`，target 轴仍是 ELF
+（`tgt=1`）；于是所有 `_cur_target()==1` 的内建 ELF 分支对 A64 同样生效，它们统一
+走 `_elf_syscall*`，而其中的编号是 **x86-64** 的；A64 发射器
+（`_emit_ir_a64_syscall`）把同号原样写进 `x8` —— 同一编号在 AArch64 上是另一个
+系统调用：`nanosleep(35)`→`unlinkat`、`clock_gettime(228)`→`mlock`、
+`sched_yield(24)`→`dup3`、`socket(41)`→`pivot_root`、`openat(257)`=未知系统调用。
+
+**修法（v5.61，`bootstrap/qlmc/qlmc.qma`）**：
+
+- `_a64_sysno()` 给时间/睡眠/让出/文件 I/O 分叉：35→101、228→113、24→124、
+  257→56、0→63、1→64、3→57、8→62；`access→faccessat(48)`、`mkdir→mkdirat(34)`、
+  `unlink→unlinkat(35)` 由调用点补 `AT_FDCWD`（-100）。
+- 其余（网络/epoll/eventfd/timerfd，属 A64-3）在 `_elf_syscall*` **编译期点名
+  拒绝**（rc=2、无产物），不再"编过跑错"。用户内建 `syscall(n, …)` 不经过该闸，
+  裸号语义不变（`docs/02-language.md` 内建表）。
+- 判据：`tests/a64_syscall_time.qma`、`tests/a64_fs_io.qma`（进 CASES）；
+  `tests/a64_syscall_gate_test.py`（闸的 7 条边界）；`tools/dev/run_a64_gates.sh`
+  第 9 级 `a64_exec`（420 夹具两格执行对拍，红判据 = DIFF/TIMEOUT/EXEC_ERR 为 0）。
+  修复报告：`A64-SYSCALL-FIX-REPORT.md`。
+- **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
+  `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。

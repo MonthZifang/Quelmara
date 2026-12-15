@@ -23,6 +23,11 @@
 #   8. a64_f64      python3 tests/a64_f64_test.py --qlmc <qlmc> [--no-qemu]
 #                   （v5.57 A64 块 7：f64 编码/发射/print —— 64 行精确 golden
 #                     + 5 条最小夹具，x86 vs qemu 三通道逐字节）
+#   9. a64_exec     python3 tests/a64_syscall_gate_test.py --qlmc <qlmc>
+#                   python3 tools/dev/a64_exec_sweep.py --qlmc <qlmc> --jobs 4
+#                   （v5.61 task-96：A64 内部系统调用号闸 + 执行级全量差分。
+#                     sweep 判据：DIFF/TIMEOUT/EXEC_ERR = 0；编译期拒绝（A64_REJECT）
+#                     与两侧都编不出（SKIP_BOTH）不是红 —— 详见 A64-EXEC-SWEEP.md）
 #
 # 判据约定（与 tools/dev/gate_all.py、docs/11-agent-rules.md R4 同口径）：
 #   * 退出码 0 = 没有 FAIL；1 = 有 FAIL；2 = 环境不满足（缺编译器/参数错）。
@@ -72,7 +77,7 @@ LIST=0
 SUMMARY_OUT=""
 
 GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-          a64_f64)
+          a64_f64 a64_exec)
 GATE_TITLES=(
   "A64 运行库接线（qemu-aarch64 对拍）"
   "A64 指令/arch 轴（含门禁自测）"
@@ -82,11 +87,12 @@ GATE_TITLES=(
   "A64 块 5：str.to_int 运行库（x86 vs qemu 三通道）"
   "统一核心 G5：Quelmara.toml [core] 单核（clone + 逐字节）"
   "A64 块 7：f64（编码/发射/print，x86 vs qemu 三通道）"
+  "A64 执行级差分（内部 syscall 号分叉 + 420 夹具两格执行对拍）"
 )
 # 每项的命令超时（秒）。超时按 FAIL（标 TIMEOUT），不按 SKIP。
 declare -A GATE_TIMEOUTS=(
   [a64_mem]=1200 [a64_arch]=900 [a64_prologue]=900 [gfx]=1800 [ucore_parity]=1800
-  [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900
+  [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900 [a64_exec]=1800
 )
 
 usage() {
@@ -105,7 +111,7 @@ usage() {
   -h, --help         显示本帮助
 
 清单：a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-      a64_f64
+      a64_f64 a64_exec
 退出码：0 = 没有 FAIL（允许显式 SKIP）；1 = 有 FAIL；2 = 环境/参数错误。
 EOF
 }
@@ -410,6 +416,13 @@ parse_counts() {
       [ -n "$nf" ] && C_FAIL=$nf
       C_PASS=$(grep -cE '[[:space:]]PASS[[:space:]]*$' "$log")
       C_SKIP=""
+      ;;
+    a64_exec)
+      # sweep 汇总行：「  SAME          238」…（状态 + 计数）；红 = DIFF/TIMEOUT/
+      # EXEC_ERR 之和。编译期拒绝（A64_REJECT）与两侧都编不出（SKIP_BOTH）不是红。
+      C_PASS=$(awk '$1=="SAME"{p+=$2} END{print p+0}' "$log")
+      C_FAIL=$(awk '$1=="DIFF"||$1=="TIMEOUT"||$1=="EXEC_ERR"{f+=$2} END{print f+0}' "$log")
+      C_SKIP=$(awk '$1=="SKIP_BOTH"||$1=="SKIP_TIMEOUT"{s+=$2} END{print s+0}' "$log")
       ;;
   esac
 }
@@ -728,6 +741,47 @@ for id in "${selected[@]}"; do
         G_RC=$?
         parse_counts "$id" "$log"
         verdict_from_rc
+      fi
+      ;;
+
+    a64_exec)
+      # v5.61（task-96）：A64 内部系统调用号的**执行级**门禁。
+      #   · 第一段 `a64_syscall_gate_test.py`：网络/epoll 族在 A64 上必须
+      #     编译期点名拒绝（rc=2、无产物），且不许误伤 x86-64 两目标、
+      #     时间/文件 I/O 与用户裸 `syscall()`；
+      #   · 第二段 `a64_exec_sweep.py`：420 夹具两格（qlmc ELF vs qlmc arm64）
+      #     执行对拍，判据 = DIFF/TIMEOUT/EXEC_ERR 为 0；`A64_REJECT`（显式
+      #     点名拒绝）与 `SKIP_BOTH`（两侧都编不出）不是红。
+      # 缺 qemu 时执行级判据整层消失 → SKIP（不假绿）。
+      if [ "$CAN_RUN_QLMC" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      elif [ "$QEMU_OK" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 qemu-aarch64：A64 执行级对拍整层无法验证"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      else
+        run_log "$log" "$PYTHON" tests/a64_syscall_gate_test.py --qlmc "$QLMC_ABS"
+        rc1=$?
+        mkdir -p "$WORKDIR/a64exec" 2>/dev/null || true
+        run_log "$log" "$PYTHON" tools/dev/a64_exec_sweep.py --qlmc "$QLMC_ABS" \
+          --jobs 4 --workdir "$WORKDIR/a64exec" \
+          --json-out "$WORKDIR/a64exec/sweep.json"
+        rc2=$?
+        G_RC=0
+        [ "$rc1" -ne 0 ] && G_RC=$rc1
+        [ "$rc2" -ne 0 ] && G_RC=$rc2
+        [ "$rc1" -eq 124 ] && G_RC=124
+        [ "$rc2" -eq 124 ] && G_RC=124
+        parse_counts "$id" "$log"
+        verdict_from_rc
+        # 工具 rc=2 = 环境不满足（缺 wine/qemu/夹具）—— 按 GATE_RULES 记 SKIP，
+        # 不把环境错误记成产物红（真实分叉在 rc=1 + C_FAIL）。
+        if [ "$G_VERDICT" = FAIL ] && [ "$rc2" -eq 2 ] && [ "$rc1" -eq 0 ]; then
+          G_VERDICT=SKIP
+          G_NOTE="a64_exec_sweep 环境不满足（rc=2：缺 wine/qemu/夹具）"
+        fi
       fi
       ;;
 

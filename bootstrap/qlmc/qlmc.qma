@@ -13243,6 +13243,60 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
             _ir_emit(fc, OP_STORE, 0, a1, v, 8)
             f = fd.nx
         }
+        // v5.61（收 §7.6b）：**缺省字段零填充**。
+        //
+        // 帧槽由 `_st_units` 单调分配，**不保证为零**：PE 上实测 `Q { a: 7 }`
+        // 的 `b`/`c` 读到栈上残值（8064 / 639），v3.78 起按整块 `RT_MEMCMP`
+        // 的结构比较因此可能为假。语言语义（C 复合字面量）要求未给出的字段
+        // 为零，所以这里对 nx 链里**没出现**的字段显式发 `OP_STORE 0`。
+        //
+        // 失败方向：字段全部给满的字面量零额外 IR / 零额外 vreg / 零额外帧槽
+        // （qlmc 源码自身就是这个形状，自举产物因此不受影响）。字段都是
+        // 1 个字（嵌套聚合字段在上面已拒绝），无需递归；窄字段的 8 字节零
+        // 就是它的零值。
+        let nf = _st_nf(fc, si)
+        let mut k = 0
+        let mut miss = 0
+        while k < nf {
+            let mut g = nd.b
+            let mut hit = 0
+            while g >= 0 {
+                if fc.nodes.get(g).a == k {
+                    hit = 1
+                }
+                g = fc.nodes.get(g).nx
+            }
+            if hit == 0 {
+                miss = 1
+            }
+            k = k + 1
+        }
+        if miss == 1 {
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            let az = _vnew(fc)
+            fc.vty.set(az, TY_INT)
+            _ir_emit(fc, OP_ADDRV, az, 0, 0, base_imm)
+            let mut k2 = 0
+            while k2 < nf {
+                let mut g2 = nd.b
+                let mut hit2 = 0
+                while g2 >= 0 {
+                    if fc.nodes.get(g2).a == k2 {
+                        hit2 = 1
+                    }
+                    g2 = fc.nodes.get(g2).nx
+                }
+                if hit2 == 0 {
+                    let af = _vnew(fc)
+                    fc.vty.set(af, TY_INT)
+                    _ir_emit(fc, OP_ADDRF, af, az, 0, k2 * 8)
+                    _ir_emit(fc, OP_STORE, 0, af, z, 8)
+                }
+                k2 = k2 + 1
+            }
+        }
         return
     }
     if nd.op == E_ENUMCTOR {
@@ -13269,6 +13323,19 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
             fc.vty.set(a1, TY_INT)
             _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
             _ir_emit(fc, OP_STORE, 0, a1, pv, 8)
+        } else {
+            // v5.61（收 §7.6b）：**无载荷变体的载荷字显式清零**。
+            //
+            // enum 的槽是 16 字节（tag + 载荷字），结构比较按整块 memcmp，
+            // 帧槽不保证为零 → 两个 `Shape.Dot` 可能比不相等。无载荷变体
+            // 的载荷语义是 0，这里补一条 store（带载荷的路径本来就写满）。
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            let a1 = _vnew(fc)
+            fc.vty.set(a1, TY_INT)
+            _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
+            _ir_emit(fc, OP_STORE, 0, a1, z, 8)
         }
         return
     }
@@ -34659,7 +34726,16 @@ fn _bi_lower_file_exists(fc: FnCtx, nd: Node) -> int {
         // 而 `file_exists` 的契约是**布尔**（PE 版发的是 setne）。
         // 不转换的话 Linux 上"文件不存在"会返回 -2（-ENOENT），
         // 在 `if` 里是真值 —— 语义正好反过来。
-        let r = _elf_syscall(fc, 21, pv, _const_v(fc, 0), z1, z2)
+        // v5.61（task-96）：AArch64 没有 `access` —— 用 `faccessat(AT_FDCWD,
+        // path, mode, 0)`；x86-64 仍是 `access(path, mode)`。两者返回口径
+        // 相同（0 / -errno），下面的 `sete` 判据不用改。
+        let mut r = 0
+        if _cur_arch() == ARCH_A64 {
+            let atfd = _const_v(fc, 0 - 100)              // AT_FDCWD
+            r = _elf_syscall(fc, 21, atfd, pv, _const_v(fc, 0), z1)
+        } else {
+            r = _elf_syscall(fc, 21, pv, _const_v(fc, 0), z1, z2)
+        }
         let zero = _const_v(fc, 0)
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
@@ -38150,7 +38226,14 @@ fn _bi_fs_mkdir(fc: FnCtx, pv0: int) -> int {
         let z1 = _const_v(fc, 0)
         let z2 = _const_v(fc, 0)
         let mode = _const_v(fc, 493)              // 0755
-        let r = _elf_syscall(fc, 83, pv0, mode, z0, z1)
+        // v5.61（task-96）：AArch64 没有 `mkdir` —— `mkdirat(AT_FDCWD, path, mode)`。
+        let mut r = 0
+        if _cur_arch() == ARCH_A64 {
+            let atfd = _const_v(fc, 0 - 100)              // AT_FDCWD
+            r = _elf_syscall(fc, 83, atfd, pv0, mode, z0)
+        } else {
+            r = _elf_syscall(fc, 83, pv0, mode, z0, z1)
+        }
         // 0 成功；-EEXIST(-17) 也算成功；其它负数 → -1
         let out = _vnew(fc)
         fc.vty.set(out, TY_INT)
@@ -38242,7 +38325,14 @@ fn _bi_fs_remove(fc: FnCtx, pv0: int) -> int {
         let z0 = _const_v(fc, 0)
         let z1 = _const_v(fc, 0)
         let z2 = _const_v(fc, 0)
-        let r = _elf_syscall(fc, 87, pv0, z0, z1, z2)
+        // v5.61（task-96）：AArch64 没有 `unlink` —— `unlinkat(AT_FDCWD, path, 0)`。
+        let mut r = 0
+        if _cur_arch() == ARCH_A64 {
+            let atfd = _const_v(fc, 0 - 100)              // AT_FDCWD
+            r = _elf_syscall(fc, 87, atfd, pv0, z0, z1)
+        } else {
+            r = _elf_syscall(fc, 87, pv0, z0, z1, z2)
+        }
         let out = _vnew(fc)
         fc.vty.set(out, TY_INT)
         _ir_emit(fc, OP_CONST, out, 0, 0, 0)
@@ -38338,12 +38428,103 @@ fn _const_v(fc: FnCtx, v: int) -> int {
     return d
 }
 
+/// 内部系统调用号的可读用途（只给 A64 的拒绝诊断用；未收录 → 空串）。
+///
+/// v5.61（task-96）：`--target arm64` 在 CLI 里只设 `arch=ARCH_A64`，target 轴
+/// 仍是 ELF（`tgt=1`），于是所有 `_cur_target() == 1` 的内建 ELF 分支对 A64
+/// 同样生效；它们统一走 `_elf_syscall*`，而里面的编号是 **x86-64** 的。
+/// A64 发射器（`_emit_ir_a64_syscall`）会把编号原样写进 x8 —— 同一编号在
+/// AArch64 上是**另一个系统调用**（nanosleep(35) → unlinkat、(228) → mlock、
+/// socket(41) → pivot_root…），结果就是"编得过、跑得错、不崩也不报告"。
+///
+/// 本表是**拒绝族**（网络/epoll/eventfd/timerfd，属 A64-3）：A64 上尚未分叉，
+/// 一律编译期点名拒绝，不许再静默错值。时间/睡眠/让出/文件 I/O 那一批在
+/// `_a64_sysno` 里真正分叉（见那边的表）。
+fn _elf_syscall_purpose(num: int) -> str {
+    if num == SYS_SOCKET { return "网络内建（socket）" }
+    if num == SYS_BIND { return "网络内建（bind）" }
+    if num == SYS_CONNECT { return "网络内建（connect）" }
+    if num == SYS_LISTEN { return "网络内建（listen）" }
+    if num == SYS_ACCEPT { return "网络内建（accept）" }
+    if num == SYS_SENDTO { return "网络内建（sendto）" }
+    if num == SYS_RECVFROM { return "网络内建（recvfrom）" }
+    if num == SYS_SETSOCKOPT { return "网络内建（setsockopt）" }
+    if num == SYS_GETPEERNAME { return "网络内建（getpeername）" }
+    if num == SYS_POLL { return "网络内建（poll）" }
+    if num == SYS_EPOLL_CREATE1 || num == SYS_EPOLL_CTL ||
+       num == SYS_EPOLL_WAIT {
+        return "epoll 内建"
+    }
+    if num == SYS_EVENTFD2 { return "eventfd 内建" }
+    if num == SYS_TIMERFD_CREATE || num == SYS_TIMERFD_SETTIME {
+        return "timerfd 内建"
+    }
+    return ""
+}
+
+/// x86-64 内部系统调用号 → AArch64 号（只收**参数布局相同**的几个）。
+///
+/// 返回 -1 = 尚未分叉（A64 上必须拒绝，不许原样发射 —— 见 `_a64_syscall_gate`）。
+/// 参数布局不同的三个（access→faccessat、mkdir→mkdirat、unlink→unlinkat）
+/// 由调用点按 `_cur_arch()` 补 `AT_FDCWD`（编译期常量 -100）；映射表这里
+/// 仍登记它们的 x86-64 号，闸因此不必单独维护白名单。
+fn _a64_sysno(num: int) -> int {
+    if num == 0 { return 63 }        // read
+    if num == 1 { return 64 }        // write
+    if num == 3 { return 57 }        // close
+    if num == 8 { return 62 }        // lseek
+    if num == 21 { return 48 }       // access → faccessat(dirfd, path, mode, 0)
+    if num == 24 { return 124 }      // sched_yield
+    if num == 35 { return 101 }      // nanosleep
+    if num == 83 { return 34 }       // mkdir → mkdirat(dirfd, path, mode)
+    if num == 87 { return 35 }       // unlink → unlinkat(dirfd, path, 0)
+    if num == 228 { return 113 }     // clock_gettime
+    if num == 257 { return 56 }      // openat（同签名）
+    return 0 - 1
+}
+
+/// A64 上遇到**尚未分叉**的内部系统调用号 → 编译期点名拒绝（rc=2）。
+///
+/// 失败方向安全：只拒绝，不发射任何占位；x86-64 目标完全不走这里。
+/// 用户内建 `syscall(n, …)` **不经过** `_elf_syscall*`，所以裸号语义不变。
+fn _a64_syscall_gate(num: int) {
+    if _cur_arch() != ARCH_A64 {
+        return
+    }
+    if _a64_sysno(num) >= 0 {
+        return
+    }
+    let nm = _elf_syscall_purpose(num)
+    if len(nm) == 0 {
+        eprint("qlmc: --target arm64 尚未实现：内部系统调用 #" + num.to_str()
+               + "（A64 号未分叉，属 A64-3）")
+    } else {
+        eprint("qlmc: --target arm64 尚未实现：" + nm
+               + "（内部系统调用 #" + num.to_str() + " 的 A64 号未分叉，属 A64-3）")
+    }
+    eprint("      同一编号在 AArch64 上是另一个系统调用 —— 继续发射会变成静默错值；")
+    eprint("      这是编译期明确拒绝，不做成\"编过但跑错\"。")
+    _die(2)
+}
+
+/// 内部系统调用号的**发射用**号码：A64 走映射表，x86-64 原样。
+///
+/// 调用前必须先过 `_a64_syscall_gate`（它保证 A64 上映射结果 >= 0）。
+fn _elf_syscall_num(num: int) -> int {
+    if _cur_arch() == ARCH_A64 {
+        return _a64_sysno(num)
+    }
+    return num
+}
+
 /// 发一条裸 `syscall`（编号 + 最多 5 个参数），返回结果 vreg。
 ///
 /// 与 `_lower_builtin` 里 `bn == "syscall"` 那条路等价，但这里**编号是
 /// 编译期常量**、参数已经是 vreg（不是 AST 节点），所以不走 AST 那条链。
 fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
                 a3: int) -> int {
+    _a64_syscall_gate(num)
+    let n = _elf_syscall_num(num)
     let spill = _st_units(fc, 6)
     _ir_emit(fc, OP_SYSARG, 0, a0, 0, (spill << 16) | 0)
     _ir_emit(fc, OP_SYSARG, 0, a1, 0, (spill << 16) | 1)
@@ -38354,7 +38535,7 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     _ir_emit(fc, OP_SYSARG, 0, z, 0, (spill << 16) | 5)
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
-    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | n)
     return d
 }
 
@@ -38375,6 +38556,8 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
 /// （v4.233 的 `openat` 顺序坑就是没先固定实参）。
 fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
                  a3: int, a4: int, a5: int) -> int {
+    _a64_syscall_gate(num)
+    let n = _elf_syscall_num(num)
     let p0 = _pin(fc, a0)
     let p1 = _pin(fc, a1)
     let p2 = _pin(fc, a2)
@@ -38390,7 +38573,7 @@ fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
     _ir_emit(fc, OP_SYSARG, 0, p5, 0, (spill << 16) | 5)
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
-    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | num)
+    _ir_emit(fc, OP_SYSCALL, d, 0, 0, (spill << 16) | n)
     return d
 }
 

@@ -1,0 +1,51 @@
+// a64_syscall_time.qma —— A64 内部系统调用号（时间/睡眠/让出）的执行级判据
+//
+// v5.61（task-96）：`--target arm64` 的内建 ELF 分支原先把 **x86-64** 的系统调用号
+// 原样写进 AArch64 的 x8 —— `sleep_ms` 实际执行 `unlinkat(35)`（不睡）、
+// `wall_ms` 实际执行 `mlock(228)`（返回 0）、`thread_yield` 实际执行 `dup3(24)`。
+// 编得过、跑得错、不崩也不报告。修法见 `bootstrap/qlmc/qlmc.qma` 的
+// `_a64_sysno` / `_a64_syscall_gate`（nanosleep=101 / clock_gettime=113 /
+// sched_yield=124）。
+//
+// 本夹具用**绝对值断言**钉住三件事（不依赖外部差分；两边一致地错也会红）：
+//   1. wall_ms 落在 2020–2100 之间（修前 A64 恒 0）；
+//   2. sleep_ms(10) 真的等 ≥5 ms（修前 A64 立即返回）；
+//   3. thread_yield 循环不死锁、计数正确。
+//
+// 三个内建在 PE（stage-0 / qlmc）与 ELF 上也是同一套语义，所以本夹具同样是
+// 有效的 PE 差分夹具（已登记进 tests/qlmc_test.py 的 CASES）。
+fn main() {
+    // 1) 墙钟：2020-01-01 ~ 2100-01-01（与 t189 同口径）
+    let ms = wall_ms()
+    assert(ms > 1577836800000, "wall_ms after 2020")
+    assert(ms < 4102444800000, "wall_ms before 2100")
+
+    // 2) 单调不减（同一进程内墙钟只往前走）
+    let a = wall_ms()
+    let b = wall_ms()
+    assert(b >= a, "wall_ms monotonic")
+
+    // 3) sleep_ms(10) 真的睡：下界 5 ms（容忍调度/时钟粒度），上界 2 s
+    let s0 = wall_ms()
+    sleep_ms(10)
+    let d = wall_ms() - s0
+    assert(d >= 5, "sleep_ms(10) elapsed >= 5ms")
+    assert(d < 2000, "sleep_ms(10) elapsed < 2s")
+
+    // 4) 负数钳到 0（v4.266 语义）：立即返回，不挂起
+    let n0 = wall_ms()
+    sleep_ms(-1000)
+    let nd = wall_ms() - n0
+    assert(nd < 1000, "sleep_ms(-1000) clamped to 0")
+
+    // 5) thread_yield：单次 + 循环，不死锁不崩
+    thread_yield()
+    let mut i = 0
+    while i < 5 {
+        thread_yield()
+        i = i + 1
+    }
+    assert(i == 5, "thread_yield loop")
+
+    print("a64_syscall_time ok")
+}
