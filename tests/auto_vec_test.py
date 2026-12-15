@@ -33,17 +33,21 @@ vec[int] 运行期上界归约）的端到端判据。
      另外用 `--no-bounds-check` 再测一次比值（纯 SIMD 增益，打印 + 低阈值回归守卫）——
      点积的 SSE2 64 位乘法每对元素要 3 条 `pmuludq`，p0 吞吐把天花板压在
      1.5 拍/元素（`AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
+     注意：v3 的 baseline 是 v3 改动前、**已含 v2** 的编译器，所以 baseline
+     含 `AVXD` 时"点积对标 baseline"改成"无退化"（≥0.9×）；不含 `AVXD`
+     （pre-v2 baseline）时保持原来的 `>= 1.5×`。探测见 §4 的 `base_has_avxd`。
   7. PE 路径：正向夹具编 `--target win` 跑 wine，stdout 与 ELF 逐字节相同
      （缺 wine 时按项目惯例 SKIP，不算 PASS）。
   8. `--check-opt` 编一次正向夹具：`OP_AVXV` 的读—改—写计数必须与
      `_opt_mark` 自检一致（否则优化期 self-check 会 exit 2）。
 
 v3（`tests/auto_vec_vec.qma`，`OP_AVXW`）在同一套判据上再加五条：
-  9. IR 层：8 个正向函数必须出现 `AVXW`，14 个负向函数一个都不许有；
+  9. IR 层：17 个正向函数必须出现 `AVXW`，14 个负向函数一个都不许有；
   10. 机器码层：v3 产物的 .text 里必须有 `movdqu` 装载 / `paddq` / `movdqu` 存储；
   11. 产物 A/B：非匹配夹具/既有夹具与 baseline 逐字节相同；v3 夹具**必须**
-      与 baseline 不同（向量段真的生成了）；`--target arm64` 产物逐字节相同
-      （A64 后端见不到 `OP_AVXW`）；
+      与 baseline 不同（向量段真的生成了）；点积夹具在 baseline 含 v2 时
+      必须**逐字节相同**（v2 路径零改动），baseline 不含 v2 时必须不同；
+      `--target arm64` 产物逐字节相同（A64 后端见不到 `OP_AVXW`）；
   12. 运行期 fail-fast A/B：`./elf neg` / `over` / `overfrom` 三种越界形态
       在新旧编译器产物上的 rc 与 stderr 必须逐字节相同（"同文"判据）；
   13. 性能：v3 夹具 `./elf bench` 的 `TS/TV >= 1.5`（同源标量段 = 只多一条
@@ -405,6 +409,11 @@ def main():
 
     # ---- 4) 非匹配产物逐字节不变（需要 baseline）----
     print("== 非匹配产物逐字节不变（baseline A/B）==")
+    # v5.59：v3 的 baseline 是"v3 改动前"的编译器（master f00a341），它已经
+    # 含 v2 点积（AVXD）。点积的两条 baseline 判据必须按 baseline 的实际能力
+    # 分口气：含 v2 → "v2 路径零改动 = 产物/性能无变化"；不含 v2 → 原来的
+    # "必须不同 / ≥1.5×"。否则拿一个正确的 pre-v3 baseline 跑，会误报两点红。
+    base_has_avxd = False
     if not args.baseline:
         skip("未给 --baseline，非匹配产物字节不变一项未验证")
     else:
@@ -433,13 +442,26 @@ def main():
             else:
                 bad(f"{rel}: 产物不同（非匹配代码被改动）")
         # 反向证据：点积夹具**必须**与标量版产物不同（向量段确实发出去了；
-        # 只比 stdout 的话，"两边都没向量化"也能绿）。
+        # 只比 stdout 的话，"两边都没向量化"也能绿）—— 这是 baseline 不含 v2
+        # 时的口径；v3 的 baseline 已含 v2 时改成"相同"，见下面的分支。
+        #
+        # v5.59 口径修正：v3 的 baseline（v3 改动前的 master f00a341）**已经
+        # 含 v2 点积**，AVXD 在 baseline 里也存在；此时"与 baseline 不同"
+        # 不再是"v2 生成了"的证据，正确判据是"v2 路径零改动 → 产物逐字节
+        # 相同"。v2 仍然生效由上面的 IR（AVXD）与机器码（pmuludq/pshufd）检查、
+        # 以及同源性能段（点积向量段/标量段 ≥1.5×）承担。
+        _btxt = irdump(args.baseline, src_dot, "dot_full")
+        base_has_avxd = _btxt is not None and "AVXD" in _btxt
         d_new = os.path.join(BUILD, "auto_vec_dot_ab_new.elf")
         d_base = os.path.join(BUILD, "auto_vec_dot_ab_base.elf")
         okd, _, _ = build(args.qlmc, src_dot, d_new)
         okd2, _, _ = build(args.baseline, src_dot, d_base)
         if not (okd and okd2):
             bad("auto_vec_dot: A/B 构建失败")
+        elif base_has_avxd and sha256(d_new) == sha256(d_base):
+            ok("点积夹具：baseline 已含 v2（AVXD）→ 产物逐字节相同（v2 路径零改动）")
+        elif base_has_avxd and sha256(d_new) != sha256(d_base):
+            bad("点积夹具：baseline 已含 v2，产物却不同 —— v2 路径被本次改动影响")
         elif sha256(d_new) != sha256(d_base):
             ok("点积夹具：新编译器产物与标量版不同（向量段确实生成）")
         else:
@@ -663,7 +685,16 @@ def main():
                             bad("dot perf baseline 运行/解析失败")
                         else:
                             ratio2 = tb / tv
-                            if ratio2 >= args.perf_min_ratio:
+                            if base_has_avxd:
+                                # baseline 已含 v2：点积段两侧都向量化，正确
+                                # 判据是"无退化"（v2 路径零改动的性能侧证据）。
+                                if ratio2 >= 0.9:
+                                    ok(f"点积对标改动前编译器无退化：{ratio2:.2f}x"
+                                       f"（base TV={tb} ns，new TV={tv} ns；baseline 已含 v2）")
+                                else:
+                                    bad(f"点积比改动前编译器慢了 {ratio2:.2f}x"
+                                        f"（< 0.9x）：base TV={tb} new TV={tv}")
+                            elif ratio2 >= args.perf_min_ratio:
                                 ok(f"点积对标改动前编译器：{ratio2:.2f}x"
                                    f"（base TV={tb} ns，new TV={tv} ns）")
                             else:

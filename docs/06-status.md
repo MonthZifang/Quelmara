@@ -10809,3 +10809,15 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | **M44 vec 内联** | ❌ 无安全收益 | bounds-off 下 `v.get` 与 gcc 同形、三项基准计时区无 vec 操作；不改编译器，新增 `tests/vec_inline_test.qma` 作未来靶 |
 | **合并后全套门禁（2026-12-15，HEAD `0e5a7c2`，编译器 md5 `8b5bf64e…`）** | **8 PASS / 0 FAIL / 0 SKIP** | docs（735 个 Markdown）/ cases（棘轮 108，CASES 285）/ static_words / bad（107 个负向）PASS；`qlmc_test` **712 通过 / 0 失败**；bootstrap q1==q2；`elf_diff` **279 通过 / 4 跳过 / 0 失败**（283 例）；`gfx_test` **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复）；b35 的 ifconv 回归已修（10.5ms ≈ 0.99× C） |
 | 仍缺 | — | 自动向量化只覆盖整数归约 + 整数点积（vec[int]/f64/A64-NEON/AVX2 加宽未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6×；b61/b48/b52 向量化缺口约 1.6–2.1× |
+
+## v5.59 自动向量化 v3 状态更新（task-46）
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| **自动向量化 v3（`vec[int]` 运行期上界归约）** | ✅ | `while k < B { acc = acc + v.get(k)  k = k + 1 }`（B 是变量/形参）→ `OP_AVXW = 95`：运行期守卫 `mn = min(B-k, len(v)-k)`（`k<0` / `k>=B` / `mn<8` 放弃），`blocks = mn>>>3`；8 元素/轮（`movdqu×4 + paddq×4`）；之后原 `S_WHILE` 标量尾（含 `.get` 越界 fail-fast）一行未改。`paddq` 与标量 mod 2^64 加逐位等价、`k` 终值一致；不匹配 = 零 IR/零 vreg/零帧槽。 |
+| 性能（vs v3 改动前编译器；同机 min-of-5、两趟交替） | ✅ | bench 默认关越界：`b61` **1.85× / 1.82×**、`b48` **1.68× / 1.96×**、`b52` **1.55× / 1.47×**（耗时降 45–46% / 40–49% / 32–35%，两趟均 ≥20%）；保留越界：**2.52–2.58× / 6.64–7.10× / 5.84–6.18×**。对 C（gcc -O2、同关越界）：`b61` 1.06–1.07×、`b48` 0.94–1.04×、`b52` 0.93–1.19×（改动前 1.95–1.97× / 1.74–1.84× / 1.44–1.75×）。 |
+| 夹具/差分 | ✅ | `tests/auto_vec_vec.qma`（17 正向 + 14 负向 + 3 种 fail-fast 参数）与 stage-0 逐字节相同（152 字节，rc=0）；`auto_vec_test` **100 通过 / 0 失败 / 0 跳过**（v1/v2 全在；v3 向量段/同源标量段 4.05×、对标 baseline 4.05×、PE、A64、`--check-opt` 全过）；`qlmc_test` 全量 **714 通过 / 0 失败**。 |
+| 产物 A/B | ✅ | 475 个带 `fn main` 夹具：两侧可编 389 个中 **383 逐字节相同 / 6 差异（全部命中 `AVXW`，stdout+rc 相同）/ 0 单侧失败**；86 个两侧都编不过（平台边界，同因）。arm64：两侧可编 **234** 个产物**全部逐字节相同**、0 差异、0 单侧失败（`_cur_arch()!=X64` 短路）；241 个两侧都编不过。 |
+| 冷编/自举 | ✅ | `sub_c→q1→q2→q3`：**q2==q3**（stage2==stage3，md5 `bcf3a4ae…`）；PE 自举链 **pe1==pe2==pe3**（md5 `af6b8639…`）；stage-0 从当前源码重建官方编译器 md5 `89df4c86…` == `build/qlmc.exe`。 |
+| 门禁 | ✅ | `check_docs` PASS；`check_cases --strict --max-gap 108` RATCHET PASS（108/108）；`check_bad` PASS（107 负向/41 两侧同文）；`check_op_names` PASS（96 项 0..95）；`check_frame_slots` PASS（`_avxw_match` 148 / `_avxw_pre` 97 / `_emit_avxw` 91 / `_lower_stmt` 338 / `_emit_ir` 244，均 < 416）；`auto_vec_test` 100/0/0、`qlmc_test` 714/0。 |
+| 仍缺 | — | `vec[int]` 点积、f64 归约/点积、A64/NEON、AVX2 加宽；尾段不足 8 个元素全走原标量（无 4 元素单块）；只认两条语句 / 步长 1 / 单一句柄的窄形状；没有 `--no-autovec3` 回退开关。详见 `AUTOVEC3-REPORT.md` §7。 |
