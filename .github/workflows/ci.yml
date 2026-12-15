@@ -80,6 +80,10 @@ jobs:
           # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
           python tools/dev/backlog_status.py --self-test
           python tools/dev/backlog_status.py
+          # v5.59：集成后才暴露 —— `backlog_status` 只查台账自身（总数/五元组/
+          # ✅ commit），生成器与真实枚举不一致时它仍是绿的（DEFECTS2 合并后
+          # 行号与 CASES 数变化就是这种红）。补一条生成一致性门禁。
+          python tools/dev/backlog_gen.py --check
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
@@ -416,6 +420,10 @@ jobs:
           # 先跑自测（伪造七类回归），再校验真实 docs/BACKLOG.md。
           python tools/dev/backlog_status.py --self-test
           python tools/dev/backlog_status.py
+          # v5.59：集成后才暴露 —— `backlog_status` 只查台账自身（总数/五元组/
+          # ✅ commit），生成器与真实枚举不一致时它仍是绿的（DEFECTS2 合并后
+          # 行号与 CASES 数变化就是这种红）。补一条生成一致性门禁。
+          python tools/dev/backlog_gen.py --check
           # v4.271：`_builtin_arity` 表 ↔ 内建分派表 必须一致。
           # v4.267 建表时只在函数头写了"新增内建必须加一行" —— 那正是
           # v4.256 §7.58 的教训：纪律不写进门禁就会重犯。漏一行的后果是
