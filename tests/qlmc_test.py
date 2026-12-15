@@ -1228,6 +1228,11 @@ CASES = [
     # 每段与独立参照值对比 bad=0。产物字节会变（每处 64 位 store 少一条 mov），
     # 所以 CASES 比行为：stage-0 与 qlmc 各编一次，stdout + rc 逐字节相同。
     ("store_direct", "tests/store_direct.qma"),
+    # v5.60（task-71）：内层寻址折叠（load→MUL 内存操作数、内存目的 ADD、
+    # R12 作 SIB index）。夹具每段把折叠路径的结果与**独立重算的参照**
+    # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
+    # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
+    ("addrfold", "tests/addrfold.qma"),
 ]
 
 
