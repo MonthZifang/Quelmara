@@ -1,0 +1,27 @@
+// tests/unroll_probe.qma —— M19：同一算术的"字面量界 vs 变量界"对照
+//
+// `unrolled()` 的界是字面量（展开）；`rolled()` 的界是局部变量（不展开）。
+// 两者数学上完全相同，results 必须相等 —— 这是展开器"发射了"与"没算错"
+// 同时成立的探针；结构证据见 UNROLL-REPORT.md（irdump 的 ir= 比值）。
+module unroll_probe
+
+fn rolled() -> int {
+    let n = 24
+    let mut s = 0
+    for i in 0..n { s = s + i * 7 - 3 }
+    return s
+}
+
+fn unrolled() -> int {
+    let mut s = 0
+    for i in 0..24 { s = s + i * 7 - 3 }
+    return s
+}
+
+fn main() {
+    let a = rolled()
+    let b = unrolled()
+    print(a)
+    print(b)
+    assert(a == b, "rolled == unrolled")
+}

@@ -13001,6 +13001,256 @@ fn _lower_block(fc: FnCtx, head: int, ep: int) {
     _emit_defers(fc, base, ep)
 }
 
+// ---------------------------------------------------------------------------
+// M19：**字面量界计数循环展开器**（lowering 期，不是 `_opt` pass）
+//
+// 形状：`for i in <int 字面量>..<int 字面量> { body }`，span >= 4，且 body 是
+// "纯算术 / 对已有局部变量的纯赋值"（白名单见 `_unroll_walk`）。
+// 主循环 4 倍展开 + 0..3 条尾部标量；span <= 8 时整条直落（不建回边）。
+//
+// **为什么在 lowering 而不是 `_opt` 插入式 pass**：LICM 两次撤回的根因都是
+// 插入机制（边扫边插 + 手工改 vstart/vend）不可靠（v4.86 / v4.174，见
+// docs/07-gaps.md §5）。这里**不插入、不改已有 IR**：只是把同一个 AST 体按
+// 源码顺序多 lower 几遍，标签与临时值天然全新，活跃区间由 `_vnew` 正常登记。
+//
+// **为什么保序**：副本按源码顺序逐条执行，没有重排、没有外提、没有合并；
+// 循环变量 `i` 由一个**顺序自增的 vreg**（`iv`）承载 —— 每 lower 完一份副本
+// 就发 `iv += 1`，所以每个副本看到的 `i` 与未展开时对应那一轮完全相同。
+// 只要识别不了（界不是字面量 / 体里有 break/continue/return/调用/内存写/
+// let/嵌套循环）就**不展开**，退回原来的标量循环（产物逐字节不变）。
+//
+// 体白名单刻意保守，理由：
+//   · break/continue/return：控制流会从副本中间跳出，副本与尾部的对应关系
+//     整个失效；
+//   · E_CALL/E_METHOD/E_SPAWN/E_CLOSURE：有副作用/时序，且调用 ABI 会改变
+//     寄存器分配，收益不可测；
+//   · E_INDEX/E_FIELD/S_ASG_*：访存有别名疑义（本版不做别名分析）；
+//   · S_LET：4 份副本会各占一个变量寄存器（_new_var 是"立即占一个
+//     callee-saved"），热循环里可能反而溢出 —— 没测出收益前不放开。
+// ---------------------------------------------------------------------------
+
+/// 展开体的表达式节点数（含根），用于帧压/代码体积闸。
+fn _unroll_expr_size(fc: FnCtx, e: int) -> int {
+    if e < 0 {
+        return 0
+    }
+    let nd = fc.nodes.get(e)
+    if nd.op == E_BIN {
+        return 1 + _unroll_expr_size(fc, nd.b) + _unroll_expr_size(fc, nd.c)
+    }
+    if nd.op == E_UN {
+        return 1 + _unroll_expr_size(fc, nd.b)
+    }
+    return 1
+}
+
+/// 纯算术表达式：E_NUM / E_VAR / E_BIN(白名单运算符) / E_UN(白名单)。
+/// 根类型必须是 int/bool —— f64/str/聚合一律拒绝（f64 会额外吃 XMM 变量槽，
+/// 4 份副本的寄存器压力与收益都不确定）。
+fn _unroll_expr_ok(fc: FnCtx, e: int) -> int {
+    if e < 0 {
+        return 0
+    }
+    let ty = _ty_of_expr(fc, e)
+    if ty != TY_INT && ty != TY_BOOL {
+        return 0
+    }
+    let nd = fc.nodes.get(e)
+    if nd.op == E_NUM || nd.op == E_VAR {
+        return 1
+    }
+    if nd.op == E_BIN {
+        let op = nd.a
+        let mut ok = 0
+        if op == P_PLUS || op == P_MINUS || op == P_STAR || op == P_SLASH ||
+           op == P_PERCENT || op == P_AMP || op == P_PIPE || op == P_CARET ||
+           op == P_SHL || op == P_SHR || op == P_USHR ||
+           op == P_EQ || op == P_NE || op == P_LT || op == P_LE ||
+           op == P_GT || op == P_GE || op == P_AND || op == P_OR {
+            ok = 1
+        }
+        if ok == 0 {
+            return 0
+        }
+        if _unroll_expr_ok(fc, nd.b) == 0 {
+            return 0
+        }
+        return _unroll_expr_ok(fc, nd.c)
+    }
+    if nd.op == E_UN {
+        let op = nd.a
+        if op != P_MINUS && op != P_NOT && op != P_TILDE {
+            return 0
+        }
+        return _unroll_expr_ok(fc, nd.b)
+    }
+    return 0
+}
+
+/// 走语句链（含 if/else 子块），白名单：S_ASSIGN / S_IF / S_NOP。
+/// `iv` = 循环变量名 id（对它写一律拒绝；它由发射器用 vreg 承载）。
+/// `cnt` = 语句计数（越界即拒绝，避免 4 份副本把代码撑爆）。
+fn _unroll_walk(fc: FnCtx, head: int, iv: int, cnt: vec[int]) -> int {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = fc.nodes.get(cur)
+        cnt.set(0, cnt.get(0) + 1)
+        if cnt.get(0) > 24 {
+            return 0
+        }
+        if nd.op == S_ASSIGN {
+            if nd.a == iv {
+                return 0
+            }
+            if _unroll_expr_ok(fc, nd.b) == 0 {
+                return 0
+            }
+            if _unroll_expr_size(fc, nd.b) > 32 {
+                return 0
+            }
+        } else if nd.op == S_IF {
+            if _unroll_expr_ok(fc, nd.a) == 0 {
+                return 0
+            }
+            if _unroll_expr_size(fc, nd.a) > 32 {
+                return 0
+            }
+            if _unroll_walk(fc, nd.b, iv, cnt) == 0 {
+                return 0
+            }
+            if _unroll_walk(fc, nd.n, iv, cnt) == 0 {
+                return 0
+            }
+        } else if nd.op != S_NOP {
+            return 0
+        }
+        cur = nd.nx
+    }
+    return 1
+}
+
+/// 发一条 `iv += 1`（展开副本之间的循环变量步进）。
+fn _unroll_inc(fc: FnCtx, iv: int) {
+    let one = _const_v(fc, 1)
+    _ir_emit(fc, OP_ADD, iv, iv, one, 0)
+}
+
+/// 尝试展开；返回 1 = 已发射（调用方直接 return），0 = 不匹配。
+fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
+    if nd.n < 0 {
+        return 0
+    }
+    let lo = fc.nodes.get(nd.b)
+    let hi = fc.nodes.get(nd.c)
+    if lo.op != E_NUM || hi.op != E_NUM {
+        return 0
+    }
+    if lo.ty != TY_INT || hi.ty != TY_INT {
+        return 0
+    }
+    let l0 = lo.a
+    let h0 = hi.a
+    // 只展开非负、非溢出区间：lo + span 用 int64 算，2^40 是保守上界。
+    if l0 < 0 || l0 > 1099511627776 {
+        return 0
+    }
+    if h0 < l0 + 4 || h0 > 1099511627776 {
+        return 0
+    }
+    // 体白名单。**必须先判断再 lower 任何东西**：不匹配时产物必须与旧版相同。
+    let mut cnt = vec[int].new(1)
+    cnt.push(0)
+    if _unroll_walk(fc, nd.n, nd.a, cnt) == 0 {
+        return 0
+    }
+    let lv = _const_v(fc, l0)
+    let iv = _new_var(fc, nd.a, TY_INT)
+    _ir_emit(fc, OP_MOV, iv, lv, 0, 0)
+    let span = h0 - l0
+    // 小 span：整条直落，不建回边（4..8 次迭代）。
+    if span <= 8 {
+        let mut k = 0
+        while k < span {
+            _lower_block(fc, nd.n, ep)
+            if k + 1 < span {
+                _unroll_inc(fc, iv)
+            }
+            k = k + 1
+        }
+        return 1
+    }
+    // 大 span：4 倍主循环 + span%4 条尾部。
+    let tail = span % 4
+    let main_end = h0 - tail
+    // **上界必须钉进变量**（v2.17 的坑）：临时值的活跃区间不跨回边，
+    // 下一轮比较会读到被循环体临时值覆盖的寄存器。
+    let endv = _new_var(fc, -2, TY_INT)
+    _ir_emit(fc, OP_CONST, endv, 0, 0, main_end)
+    let ltop = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_JCMP, 0x8D, iv, endv, lend)    // jge：i >= main_end 进尾部
+    let mut k = 0
+    while k < 4 {
+        _lower_block(fc, nd.n, ep)
+        _unroll_inc(fc, iv)
+        k = k + 1
+    }
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    let mut t = 0
+    while t < tail {
+        _lower_block(fc, nd.n, ep)
+        if t + 1 < tail {
+            _unroll_inc(fc, iv)
+        }
+        t = t + 1
+    }
+    return 1
+}
+
+/// `for i in lo..hi` 的整段降级（原 `_lower_stmt` 的 S_FOR 分支）。
+///
+/// 单独成函数是**硬要求**：展开判据/发射要占十几个局部槽，而 `_lower_stmt`
+/// 的帧贴着 416 上限（§4.1、tools/dev/check_frame_slots.py）。展开不匹配时
+/// 这里逐条复刻旧分支的 IR 序列，保证非匹配循环产物逐字节不变。
+fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
+    let nd = fc.nodes.get(id)
+    if _unroll_try(fc, nd, ep) == 1 {
+        return
+    }
+    // 与 stage-0 同口径：上下界各求值**一次**，循环变量是隐藏的 int 变量
+    let lo = _lower_expr(fc, nd.b)
+    let hi = _lower_expr(fc, nd.c)
+    // **上界必须钉进变量**：临时值的活跃区间不跨循环回边，下一轮比较会读到
+    // 被别的临时值覆盖的寄存器（v2.17 实测：`for k in 0..3` 死循环）。
+    // **内部变量的 nid 不能用 -1**：`_try_var` / `_find_var` 拿 -1 当
+    // "找不到"的哨兵，`_new_var(fc, -1, ...)` 会把 -1 塞进 `fc.vmap`，
+    // 于是循环体里任何一次 `_try_var(fc, -1)` 都会命中这个内部变量。
+    // v3.50 实测：`for k in 0..3 { if k == 1 { break } }` 让 qlmc 自己
+    // 在编译期崩成 "quelmara: vec index out of bounds" —— 这是**既有
+    // bug**，只是回归里从没有"range 循环 + break"的组合。
+    let hiv = _new_var(fc, -2, TY_INT)
+    _ir_emit(fc, OP_MOV, hiv, hi, 0, 0)
+    let iv = _new_var(fc, nd.a, TY_INT)
+    _ir_emit(fc, OP_MOV, iv, lo, 0, 0)
+    let ltop = _newlab(fc.labs)
+    let lcont = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_JCMP, 0x8D, iv, hiv, lend)    // jge：i >= hi 就退出
+    _loop_push(fc, lcont, lend)
+    _lower_block(fc, nd.n, ep)
+    _loop_pop(fc)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lcont)
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    _ir_emit(fc, OP_ADD, iv, iv, one, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+}
+
 fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     let nd = fc.nodes.get(id)
     if nd.op == S_LET {
@@ -13359,36 +13609,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_FOR {
-        // 与 stage-0 同口径：上下界各求值**一次**，循环变量是隐藏的 int 变量
-        let lo = _lower_expr(fc, nd.b)
-        let hi = _lower_expr(fc, nd.c)
-        // **上界必须钉进变量**：临时值的活跃区间不跨循环回边，下一轮比较会读到
-        // 被别的临时值覆盖的寄存器（v2.17 实测：`for k in 0..3` 死循环）。
-        // **内部变量的 nid 不能用 -1**：`_try_var` / `_find_var` 拿 -1 当
-        // "找不到"的哨兵，`_new_var(fc, -1, ...)` 会把 -1 塞进 `fc.vmap`，
-        // 于是循环体里任何一次 `_try_var(fc, -1)` 都会命中这个内部变量。
-        // v3.50 实测：`for k in 0..3 { if k == 1 { break } }` 让 qlmc 自己
-        // 在编译期崩成 "quelmara: vec index out of bounds" —— 这是**既有
-        // bug**，只是回归里从没有"range 循环 + break"的组合。
-        let hiv = _new_var(fc, -2, TY_INT)
-        _ir_emit(fc, OP_MOV, hiv, hi, 0, 0)
-        let iv = _new_var(fc, nd.a, TY_INT)
-        _ir_emit(fc, OP_MOV, iv, lo, 0, 0)
-        let ltop = _newlab(fc.labs)
-        let lcont = _newlab(fc.labs)
-        let lend = _newlab(fc.labs)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
-        _ir_emit(fc, OP_JCMP, 0x8D, iv, hiv, lend)    // jge：i >= hi 就退出
-        _loop_push(fc, lcont, lend)
-        _lower_block(fc, nd.n, ep)
-        _loop_pop(fc)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lcont)
-        let one = _vnew(fc)
-        fc.vty.set(one, TY_INT)
-        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-        _ir_emit(fc, OP_ADD, iv, iv, one, 0)
-        _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+        // v5.58（M19）：整段搬到 `_lower_for_range` —— 字面量界计数循环
+        // 在那里尝试 4 倍展开；不匹配时函数内部逐条复刻旧序列（产物不变）。
+        // `_lower_stmt` 的帧贴着 416 上限，不能在这一支里再放展开判据。
+        _lower_for_range(fc, id, ep)
         return
     }
     if nd.op == S_FOREACH {

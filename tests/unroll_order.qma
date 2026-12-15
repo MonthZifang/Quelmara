@@ -1,0 +1,62 @@
+// tests/unroll_order.qma —— M19：展开必须**保序**，且非匹配形状原样回退
+//
+// 覆盖：
+//   · 副本之间/副本内部都有"后一条依赖前一条"的写后读链（acc/j/k/m）；
+//   · if/else 两个分支都写同一批变量（展开后每个副本的标签全新）；
+//   · 未匹配形状的对照：体内 let、体内调用、while、非字面量界 —— 不展开，
+//     输出必须与 stage-0 相同。
+module unroll_order
+
+fn double(x: int) -> int { return x * 2 }
+
+fn main() {
+    // 严格保序：acc 依赖上一轮的 acc，j 依赖 acc 的当前值
+    let mut acc = 3
+    let mut j = 0
+    for i in 0..37 {
+        acc = acc * 2 + i
+        j = j + acc % 11
+        acc = acc - j
+    }
+    print(acc)
+    print(j)
+
+    let mut k = 1
+    let mut m = 0
+    for i in 0..18 {
+        if (i & 1) == 0 {
+            k = k + i
+            m = m + k
+        } else {
+            k = k - 1
+            m = m - k
+        }
+    }
+    print(k)
+    print(m)
+
+    // ---- 不匹配形状（必须原样走标量循环）----
+    let mut n = 0
+    for i in 0..20 {               // 体内 let
+        let t = i * 2
+        n = n + t
+    }
+    print(n)
+
+    let mut p = 0
+    for i in 0..20 { p = p + double(i) }   // 体内调用
+    print(p)
+
+    let mut q = 0
+    let lim = 20
+    for i in 0..lim { q = q + i }          // 非字面量界
+    print(q)
+
+    let mut r = 0
+    let mut w = 0
+    while w < 20 {                         // while 不在本展开器范围内
+        r = r + w
+        w = w + 1
+    }
+    print(r)
+}

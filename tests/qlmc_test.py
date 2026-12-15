@@ -1080,6 +1080,14 @@ CASES = [
     # 为什么不是基准：`b28/b23/b59` 的计时区在 v4.177+ 已被改写成裸指针，
     # 计时区里没有 vec 操作（见 VEC-INLINE-REPORT.md §3），量不到 vec 抽象。
     ("vec_inline", "tests/vec_inline_test.qma"),
+    # ---- M19（v5.58）：字面量界计数循环展开器 ----
+    # 三条都是**真差分**（2 元组）：stage-0 没有展开器，qlmc 对匹配形状做
+    # 4 倍展开 + 标量尾；两侧 stdout/rc（归一化 stderr）必须逐字节相同。
+    # `unroll_probe` 另外是"同一算术的字面量界 vs 变量界"对照：结果必须相等，
+    # 结构证据（irdump 的 ir= 比值）见 UNROLL-REPORT.md。
+    ("unroll_basic", "tests/unroll_basic.qma"),
+    ("unroll_order", "tests/unroll_order.qma"),
+    ("unroll_probe", "tests/unroll_probe.qma"),
 ]
 
 
