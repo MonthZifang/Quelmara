@@ -20,7 +20,7 @@
 
 **最终交付：编译器改动全部回退。** 实验期改过的 `bootstrap/qlmc/qlmc.qma` 已按
 **`git checkout` 回退到 55de5c0 原样**（md5 `d3a40258fdf86056b25c59cd2a4d6ab9`），随后
-把最新 master（`1cb7dd2`，含 task-68 的 LEA v2）合入本分支 —— 合并后
+把最新 master（`1858ae6`，含 task-68 的 LEA v2 与 task-69 的条件存储选择）合入本分支 —— 合并后
 `git diff master -- bootstrap/qlmc/qlmc.qma` **为空**，即本任务相对 master **零编译器改动**。
 因此 ABI、寄存器分配器、VERSION、非匹配产物、A64 产物、自举不动点全部继承 master
 基线（55de5c0 的 `build/qlmc.exe` md5 `94e85119…` 已复验是源码的不动点，见 §1）。
@@ -72,7 +72,7 @@
 
 | 项 | 值 |
 |---|---|
-| 实验基线 HEAD | `55de5c0`（master；`bootstrap/qlmc/qlmc.qma` md5 `d3a40258…`）。分支最终已合入最新 master `1cb7dd2`，见 §0.1 / §5.1 |
+| 实验基线 HEAD | `55de5c0`（master；`bootstrap/qlmc/qlmc.qma` md5 `d3a40258…`）。分支最终已合入最新 master `1858ae6`，见 §0.1 / §5.1 |
 | 基线编译器 | `/var/tmp/calls2/qlmc_base.exe` = 主树 `build/qlmc.exe` 复制；1,747,456 B，md5 `94e85119fc166f2665741d65f3761897` |
 | 基线自举不动点（复验） | `qlmc_base.exe` 编 `bootstrap/qlmc/qlmc.qma --target win` → `/var/tmp/calls2/q2_master.exe`，md5 **`94e85119…`（与自身逐字节相同）** |
 | task-62 复现编译器 | 在 `13612e2`（`wt-calls2b`，detached）用基线冷编 → `/var/tmp/calls2/qlmc_task62_rebuilt.exe`，md5 `02727fed428389af734e4d8370fe1174`；**与 `/var/tmp/callarglea/qlmc_new.exe` 逐字节相同**（确认前次负结果用的就是这份源码） |
