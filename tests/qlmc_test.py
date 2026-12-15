@@ -292,6 +292,10 @@ CASES = [
     # pow_mod shape, break/continue, name-collision skip, param-assign/defer/
     # multi-return/call fallbacks.
     ("inline_gen", "tests/s_inline_gen.qma"),
+    # v5.59 inline v1: multi-return-path merge / call chains / by-value param
+    # copies; recursion, loops, aggregate returns and side-effecting callees must
+    # stay out. `--no-inline` product must equal the old path byte-for-byte.
+    ("inline_small", "tests/inline_small.qma"),
     # &T reference semantics (v4.120): pass-address, read/write through,
     # inc/addmul/loop-bump/two-ref-swap. stage-0 vs qlmc must match.
     ("ref", "tests/s_ref.qma"),

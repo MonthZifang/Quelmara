@@ -1,0 +1,124 @@
+// inline_small —— v5.59 内联 v1 的差分夹具
+//
+// 判据：stage-0（不内联 v1）与 qlmc（v1 生效）的 stdout/rc 逐字节一致。
+// 覆盖 v1 专门补的形状：多返回路径合并 / 分支 / 调用链 / 形参按值拷贝；
+// 以及"不该内联"的边界：递归、聚合返回、含可观察副作用（print）的函数、
+// 以及**含循环体**的函数（收尾实测：循环体内联会因变量寄存器争用变慢，
+// 见 INLINE-REPORT §9）。
+// 注意：qlmc 不支持带捕获的闭包（编译期 fail-fast），所以"闭包捕获不内联"
+// 在本夹具里用"调用里有副作用"的形状代替（判据同样是不得改变打印顺序）。
+
+// ---- 多返回路径（v4.117/v4.119 都不匹配，v1 的窄口径核心）----
+fn sign_scale(x: int) -> int {
+    if x < 0 { return 0 - 100 }
+    if x == 0 { return 7 }
+    return x * 3
+}
+
+fn clamp01(x: int) -> int {
+    if x < 0 { return 0 }
+    if x > 1 { return 1 }
+    return x
+}
+
+// ---- 不该内联：含循环体（while/for）----
+fn sum_to(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        s = s + i
+    }
+    return s
+}
+
+// ---- 形参按值拷贝：被调方改写形参不得污染调用方 ----
+fn bump(p: int) -> int {
+    let mut q = p
+    q = q + 1
+    return q
+}
+
+// ---- 调用链（嵌套内联层数受 IL_MAX_DEPTH 限制，结果必须仍然对）----
+fn chain1(x: int) -> int { return x + 1 }
+fn chain2(x: int) -> int { return chain1(x) * 2 }
+fn chain3(x: int) -> int { return chain2(x) - 3 }
+
+// ---- 不该内联：递归 ----
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+
+// ---- 不该内联：聚合返回 ----
+struct Pair { a: int, b: int }
+fn mk_pair(a: int, b: int) -> Pair {
+    return Pair { a: a, b: b }
+}
+
+// ---- 不该内联：含可观察副作用（print 顺序不得被重排/省略）----
+fn noisy(x: int) -> int {
+    print("n" + x.to_str())
+    return x * 10
+}
+
+fn main() {
+    // 多返回路径：负数 / 零 / 正数三条路径都得对
+    print(sign_scale(0 - 9))
+    print(sign_scale(0))
+    print(sign_scale(5))
+
+    // 循环里反复调用多返回函数（内联体带分支，不能破坏循环）
+    let mut acc = 0
+    let mut i = 0
+    while i < 6 {
+        acc = acc + sign_scale(i - 2)
+        i = i + 1
+    }
+    print(acc)
+
+    // clamp01 的边界
+    print(clamp01(0 - 1))
+    print(clamp01(0))
+    print(clamp01(1))
+    print(clamp01(2))
+
+    // 含循环体的函数保持调用（不得被内联）
+    print(sum_to(0))
+    print(sum_to(1))
+    print(sum_to(5))
+
+    // 形参按值拷贝
+    let base = 41
+    print(bump(base))
+    print(base)
+
+    // 调用链
+    print(chain1(10))
+    print(chain2(10))
+    print(chain3(10))
+
+    // 递归仍然正确（不得被误内联成有限展开）
+    print(fact(0))
+    print(fact(1))
+    print(fact(6))
+
+    // 聚合返回仍然正确（v1 只做 8 字节标量）
+    let p = mk_pair(3, 4)
+    print(p.a + p.b)
+
+    // 副作用顺序：先打印的三行必须在，且与其它输出相对顺序不变
+    print(noisy(1))
+    print(noisy(2))
+
+    // 内联后接循环/分支的混合形状
+    let mut total = 0
+    let mut k = 0
+    while k < 4 {
+        if k % 2 == 0 {
+            total = total + sign_scale(k)
+        } else {
+            total = total + clamp01(k)
+        }
+        k = k + 1
+    }
+    print(total)
+}
