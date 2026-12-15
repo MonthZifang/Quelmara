@@ -31,11 +31,13 @@ int main(void) {
     qsort_i64(v, 0, n - 1);
     int64_t s = 0;
     for (int64_t i = 0; i < n; i++) s += v[i] % 1000;
-    printf("%lld\n", (long long)v[0]);
-    printf("%lld\n", (long long)v[n - 1]);
-    printf("%lld\n", (long long)s);
+    int64_t v0 = v[0];
+    int64_t vn = v[n - 1];
     free(v);
     T1();
+    printf("%lld\n", (long long)v0);
+    printf("%lld\n", (long long)vn);
+    printf("%lld\n", (long long)s);
     TPRINT();
     return 0;
 }

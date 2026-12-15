@@ -12,8 +12,9 @@ static int64_t work(int64_t n) {
 
 int main(void) {
     T0();
-    printf("%lld\n", (long long)work(160000000));
+    int64_t r = work(160000000);
     T1();
+    printf("%lld\n", (long long)r);
     TPRINT();
     return 0;
 }

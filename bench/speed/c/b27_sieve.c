@@ -26,8 +26,8 @@ int main(void) {
             for (int64_t q = p * p; q <= n; q += p) c[q] = 0;
     int64_t cnt = 0;
     for (int64_t i = 0; i <= n; i++) cnt += c[i];
-    printf("%lld\n", (long long)cnt);
     T1();
+    printf("%lld\n", (long long)cnt);
     TPRINT();
     free(c);
     return 0;

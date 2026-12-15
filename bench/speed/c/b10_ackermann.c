@@ -12,8 +12,8 @@ static int64_t ack(int64_t m, int64_t n) {
 int main(void) {
     T0();
     int64_t r = ack(2, 8);
-    printf("%lld\n", (long long)r);
     T1();
+    printf("%lld\n", (long long)r);
     TPRINT();
     return 0;
 }

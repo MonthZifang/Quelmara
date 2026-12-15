@@ -24,9 +24,9 @@ int main(void) {
         while (kt[h] != k) h = (h + 1) & mask;
         s += vt[h];
     }
-    printf("%lld\n", (long long)s);
     free(kt); free(vt);
     T1();
+    printf("%lld\n", (long long)s);
     TPRINT();
     return 0;
 }

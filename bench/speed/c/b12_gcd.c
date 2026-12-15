@@ -13,8 +13,8 @@ int main(void) {
     T0();
     int64_t s = 0;
     for (int64_t i = 1; i <= n; i++) s += gcd(i, 1000000 - i);
-    printf("%lld\n", (long long)s);
     T1();
+    printf("%lld\n", (long long)s);
     TPRINT();
     return 0;
 }

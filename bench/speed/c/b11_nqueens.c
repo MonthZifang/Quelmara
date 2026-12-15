@@ -25,8 +25,8 @@ int main(void) {
     T0();
     int64_t total = 0;
     for (int64_t rep = 0; rep < 2000; rep++) total += solve(col, n, 0);
-    printf("%lld\n", (long long)total);
     T1();
+    printf("%lld\n", (long long)total);
     TPRINT();
     return 0;
 }

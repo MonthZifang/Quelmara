@@ -16,8 +16,8 @@ int main(void) {
         int64_t c = clen(i);
         if (c > best) { best = c; bn = i; }
     }
-    printf("%lld\n", (long long)(best * 10000000 + bn));
     T1();
+    printf("%lld\n", (long long)(best * 10000000 + bn));
     TPRINT();
     return 0;
 }

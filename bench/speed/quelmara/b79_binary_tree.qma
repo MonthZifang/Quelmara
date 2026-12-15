@@ -1,32 +1,22 @@
 // b79_binary_tree —— BST 插入 5 万
+// 与 C 版逐行对应：线性扫描 + break（不用哨兵省比较）；后移保持 mem_move
+// （C 侧 gcc 把同形循环识别成 memmove，属于编译器免费变换）。
 fn main() {
-    let t0 = now_ns()
     let keys = vec[int].new(50000)
     let kp = mem_load64(keys, 0)
+    let t0 = now_ns()
     let mut seed = 42
     let mut i = 0
     let mut n = 0
     while i < 50000 {
         seed = (seed * 1103515245 + 12345) % 2147483648
         let key = seed % 100000
-        // v4.216：哨兵查找 —— 在 keys[n] 放一个必定大于 key 的值，线性扫描
-        // 只留一个"是否 <= key"的比较，不再每轮判 pos 未定 / j < n。
-        // C 侧用 break 达到同样效果；哨兵把它显式做掉（每插入一次 1 条 store）。
-        mem_store64(kp, n, 9223372036854775807)
+        let mut pos = n
         let mut j = 0
-        while mem_load64(kp, j) <= key {
+        while j < n {
+            if mem_load64(kp, j) > key { pos = j  break }
             j = j + 1
         }
-        let pos = j
-        // v4.227：后移改用 `mem_move`（重叠安全的**反向**批量拷贝）。
-        //
-        // 为什么：gcc 把 C 侧那个 `for (k=n; k>pos; k--) keys[k]=keys[k-1]`
-        // 整个识别成一次 `memmove` 库调用（反汇编确认），而 qlmc 只能逐元素
-        // 搬 —— 这是 b79 与 C 差距的主要来源（实测 817 → 670 ms，−18%）。
-        //
-        // 为什么不是 `mem_copy`：它是**前向** 8 字节块循环，而这里
-        // dst = src + 8 且区间重叠，前向拷贝会在读到 src[i] 之前把它覆盖掉
-        // （实测校验和从 1 变成别的值）。所以专门加了 `mem_move`。
         let cnt = n - pos
         if cnt > 0 {
             mem_move(mem_ptr(kp, pos * 8 + 8), mem_ptr(kp, pos * 8), cnt * 8)

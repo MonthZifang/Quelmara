@@ -1,4 +1,5 @@
 // b35_branch —— 微基准：分支预测 2000 万次
+// 与 C 版逐行对应：每轮一次条件分支，不做 4× 展开/消分支。
 fn main() {
     let t0 = now_ns()
     let mut acc = 0

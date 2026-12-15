@@ -14,10 +14,10 @@ int main(void) {
     for (int64_t i = 0; i < n; i++) s += v[i];
     int64_t t = 0;
     for (int64_t i = 0; i < n; i += 7) t += v[i];
-    printf("%lld\n", (long long)s);
-    printf("%lld\n", (long long)t);
     free(v);
     T1();
+    printf("%lld\n", (long long)s);
+    printf("%lld\n", (long long)t);
     TPRINT();
     return 0;
 }
