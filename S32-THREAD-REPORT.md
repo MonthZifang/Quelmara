@@ -154,10 +154,10 @@ new_wide_q  runs=400 done=400 bad_cnt=0 bad_cnt2=0 bad_bits=0 bad_rc=0
 $ cd /root/Quelmara/wt-threadfix
 $ python3 tests/elf_diff.py s32_thread
 [PASS] s32_thread: 逐字节一致（37 字节, rc=0）
-PASS=1 SKIP=0 KNOWN-RED=0 FAIL=0（用例 1/305）
+结果：1 通过 / 0 跳过 / 0 已知红 / 0 失败（用例 1/305）
 ```
 
-完整 `elf_diff`：**PASS=301 SKIP=4 KNOWN-RED=0 FAIL=0（用例 305/305）**，`ELF_DIFF_RC=0`；
+完整 `elf_diff`：**301 通过 / 4 跳过 / 0 已知红 / 0 失败（用例 305/305）**，`ELF_DIFF_RC=0`；
 其中 `[PASS] s32_thread: 逐字节一致（37 字节, rc=0）`。
 
 完整 `qlmc_test`（`--qlmc build/qlmc.exe`，约 15 分钟，当时同机另有 gate_all / 自举 / 性能任务）：
@@ -166,15 +166,16 @@ PASS=1 SKIP=0 KNOWN-RED=0 FAIL=0（用例 1/305）
   [PASS] s32_thread: qlmc 产物是 PE32+ AMD64（11264 字节，3 节）
   [PASS] s32_thread: 与 stage-0 输出逐字节相同（37 字节, rc=0）
 ...
-PASS=762 FAIL=0
 QLMC_TEST_RC=0
 ```
+
+汇总为 **762 通过 / 0 失败**（原始日志 `/tmp/tfix/qlmc_test_full.log` 末行）。
 
 ### 4.5 其它门禁
 
 | 门禁 | 结果 |
 |---|---|
-| `tools/dev/check_docs.py` | PASS（780 个 Markdown 文件；含本报告） |
+| `tools/dev/check_docs.py` | PASS（含本报告；无过期断言、索引完整、数字单一来源） |
 | `tools/dev/check_cases.py --strict --max-gap 108` | RATCHET PASS：103 个已知缺口 ≤ 基线 108 |
 | `tools/dev/check_static_words.py` | PASS（std 66 槽位无冲突/无越界；qlmc 19 个 SW_* 无别名） |
 | `tools/dev/check_bad.py` | PASS（107 个负向用例全部按预期编不过） |
@@ -197,6 +198,14 @@ qlmc: --target arm64 尚未实现运行库例程 RT_32（CALLRT 的 imm）
 即 A64 线程运行库（RT_32）本就未实现，本次夹具修改不改变 A64 侧任何可观察行为；
 `a64_exec_sweep --only t197` 改前/改后均记 `A64_REJECT`（同一诊断，JSON 见
 `/tmp/tfix/a64sw_old.json` 与 `/tmp/tfix/a64sw_new.json`）。旧/新夹具都没有生成 A64 产物。
+
+### 4.7 后续 master 编译器抽检（合入前）
+
+本分支基于 `f4749a84`；验证期间 master 推进到 `05aa5f6f`（合入 A64 syscall 号分叉修复，
+编译器 `build/qlmc.exe` md5 `f678bbb47ccef017a59a39280a478529`）。本任务不改编译器，
+但用该新编译器对夹具做了抽检：`--target elf` / `--target win` 重新编译后各跑 10 次，
+输出全部为 37 字节期望值、rc=0；`python3 tests/elf_diff.py s32_thread` 仍 PASS
+（`37 字节, rc=0`）。合入到新 master 后应按 Lead 的最终门禁重跑完整套件。
 
 ## 5. 未覆盖边界（不假绿）
 
