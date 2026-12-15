@@ -81,19 +81,26 @@ def _as_text(data):
     return data or ""
 
 
+def strip_noise_lines(data):
+    """删掉 wine 自身的诊断行（与 `normalize_diag` 第 2 步同一份规则）。
+
+    `normalize_diag` 是自己用的；但"取首行/逐字节比较"的判据（如
+    `tests/qlmc_test.py` 的 `_diag_body()`、INT64_MIN 的 stderr 断言）
+    必须**先**剥掉噪声行，否则 `error: XDG_RUNTIME_DIR ...` /
+    `err:winediag:nodrv_*` / `err:hid:*` 会顶替真正的诊断正文 ——
+    M29 的 8 条环境假红就是这条。返回 str；其余行序与内容不动。
+    """
+    s = _as_text(data).replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line for line in s.split("\n")
+                     if not _WINE_NOISE.match(line.strip()))
+
+
 def normalize_diag(data):
     """把诊断输出归一化成"可跨环境比较"的文本（规则见模块头）。
 
     `data` 可以是 bytes 或 str；返回 str。**不修改仓库任何状态。**
     """
-    s = _as_text(data)
-    s = s.replace("\r\n", "\n").replace("\r", "\n")
-    lines = []
-    for line in s.split("\n"):
-        if _WINE_NOISE.match(line.strip()):
-            continue
-        lines.append(line)
-    s = "\n".join(lines)
+    s = strip_noise_lines(data)
     s = _WIN_PATH.sub("<path>", s)
     s = _POSIX_PATH.sub("<path>", s)
     s = _HEX.sub("<hex>", s)

@@ -39,7 +39,7 @@ PY = sys.executable
 # v4.300：诊断归一化（路径/hex/十进制/wine 噪声）+ 比较。规则集中在
 # `tests/qlm_diag_norm.py`，门禁与审计脚本共用同一份实现。
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from qlm_diag_norm import compare_diag, normalize_diag  # noqa: E402
+from qlm_diag_norm import compare_diag, normalize_diag, strip_noise_lines  # noqa: E402
 # v5.28（BACKLOG B009）：stdout 的**带日期 ISO 时间戳**归一化。只抹墙钟，
 # 不抹普通数字/路径（见 `tests/qlm_stdout_norm.py` 头的边界说明）。
 from qlm_stdout_norm import compare_stdout  # noqa: E402
@@ -2053,7 +2053,12 @@ def main():
     _DIAG_PREFIXES = ("[qlm] 编译错误：", "qlmc: ")
 
     def _diag_body(err):
-        e = (err or "").strip()
+        # v5.59（M29）：先剥掉 wine 的环境噪声行（`error: XDG_RUNTIME_DIR ...`、
+        # `err:winediag:nodrv_*`、`err:hid:*` ...）。它们会排在真正的诊断
+        # 正文前面，旧实现取 `splitlines()[0]` 于是拿噪声当正文 —— 8 条
+        # 环境假红（诊断正文与 rc 其实都对）。规则与 `qlm_diag_norm.py`
+        # 的第 2 步同一份，不另写。
+        e = strip_noise_lines(err).strip()
         for pref in _DIAG_PREFIXES:
             if e.startswith(pref):
                 e = e[len(pref):]
@@ -3076,9 +3081,14 @@ def main():
         p1 = subprocess.run(_exe_runner(t1), capture_output=True)
         want_out = b"-9223372036854775807\n"
         want_err = b"quelmara: str.to_int() invalid decimal input (fail-fast)\n"
+        # v5.59（M29）：wine 会在 stderr 前加环境噪声行（同一批假红），
+        # 所以"stderr 逐字节等于契约消息"要先按同一份规则剥噪声。
+        def _err_body(x):
+            return strip_noise_lines(x).strip().encode("utf-8")
         if p0.stdout == want_out and p1.stdout == want_out \
                 and p0.returncode == 1 and p1.returncode == 1 \
-                and p0.stderr == want_err and p1.stderr == want_err:
+                and _err_body(p0.stderr) == _err_body(want_err) \
+                and _err_body(p1.stderr) == _err_body(want_err):
             ok("INT64_MIN 两侧同文拒绝；INT64_MIN+1 正常解析")
         else:
             bad(f"to_int 边界不符：stage0 out={p0.stdout!r} rc={p0.returncode} "
