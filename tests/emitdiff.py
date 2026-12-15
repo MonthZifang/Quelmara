@@ -180,8 +180,13 @@ def main():
             continue
         for backend, suffix, checker in (("qlm_native.py", ".qel", check_elf),
                                         ("qlm_pe.py", ".qex", check_pe)):
-            a = os.path.join(BUILD, "_emit_a" + suffix)
-            b = os.path.join(BUILD, "_emit_b" + suffix)
+            # 并发门禁/多 agent 同时跑时，固定文件名会互相覆盖 →
+            # 误报"构建不确定"。用 pid+随机后缀保证每次构建独立。
+            tagdir = os.path.join(BUILD, f"_emit_{os.getpid()}_{
+                __import__('secrets').token_hex(3)}")
+            os.makedirs(tagdir, exist_ok=True)
+            a = os.path.join(tagdir, "a" + suffix)
+            b = os.path.join(tagdir, "b" + suffix)
             rc1, e1 = build(src, backend, a)
             rc2, e2 = build(src, backend, b)
             tag = f"{rel} [{backend.split('_')[-1].split('.')[0]}]"

@@ -55,11 +55,11 @@
 | 套件 | 结果 | 命令 | 采集 |
 |---|---|---|---|
 | **编译器对拍** | | | |
-| 词法器对拍 | **PASS=582 FAIL=0**（589 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-15T23:13:02Z，Linux-7.0.0-44-generic-x86_64，7.5s，1f77f044 |
-| 声明级 AST 对拍 | **PASS=453 FAIL=0**（454 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-15T23:13:22Z，Linux-7.0.0-44-generic-x86_64，19.6s，1f77f044 |
-| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-15T23:13:22Z，SKIP，0.0s，1f77f044 |
+| 词法器对拍 | **PASS=582 FAIL=0**（589 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-15T23:18:46Z，Linux-7.0.0-44-generic-x86_64，9.3s，cbec09be |
+| 声明级 AST 对拍 | **PASS=453 FAIL=0**（454 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-15T23:18:54Z，Linux-7.0.0-44-generic-x86_64，8.7s，cbec09be |
+| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-15T23:18:54Z，SKIP，0.0s，cbec09be |
 | IR 架构无关对拍 | **PASS=132 FAIL=0 SKIP=115** | `python tests/irdiff.py` | 2026-12-13T07:26:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
-| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-15T23:13:41Z，Linux-7.0.0-44-generic-x86_64，19.1s，1f77f044 |
+| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-15T23:19:14Z，Linux-7.0.0-44-generic-x86_64，19.6s，cbec09be |
 | **自举与编译器** | | | |
 | qlmc PE 差分（stage-0 vs qlmc） | **PASS=282 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-13T07:19:13Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | 自举等价 + 不动点 | **等价 97/97 组；不动点 PASS** | `python tests/bootstrap_test.py --strict --keep` | 2026-12-13T07:20:36Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
@@ -74,8 +74,8 @@
 | X.509 证书链 / 有效期 / 域名 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/x509_chain_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
 | AArch64 接口 vtable 执行级 | **PASS=7 FAIL=0**（7 个接口用例） | `python tests/a64_iface_test.py` | 2026-12-13T07:18:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | **文档与门禁** | | | |
-| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-15T23:13:41Z，Linux-7.0.0-44-generic-x86_64，0.2s，1f77f044 |
-| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-15T23:13:41Z，Linux-7.0.0-44-generic-x86_64，0.2s，1f77f044 |
+| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-15T23:19:15Z，Linux-7.0.0-44-generic-x86_64，0.7s，cbec09be |
+| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-15T23:19:15Z，Linux-7.0.0-44-generic-x86_64，0.4s，cbec09be |
 <!-- END GENERATED: test-suites -->
 
 > **这张表是生成物**：`docs/status-results.json` 是采集结果，本表由
