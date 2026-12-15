@@ -6,21 +6,31 @@ import std.core
 // reactor 的 GQCS 循环必须真的跑在另一个线程上 —— 单核配置下 spawn 会内联
 // 执行，主线程就永远卡在完成端口里、accept 再也不运行。
 //
-// 本夹具钉三件事：
-//   1. 返回的句柄非 0（CreateThread 成功）；
+// 本夹具钉四件事：
+//   1. 返回的句柄非 0（线程创建成功）；
 //   2. `arg` 真的传进了线程函数（不是恒 0、也不是垃圾）；
-//   3. 多个线程**并发**累加到同一个 static_word 不丢更新（这同时验证
-//      它们确实跑在不同线程上 —— 内联执行的话累加会退化成串行，虽然
-//      结果一样，所以第 4 条才是关键）。
-//   4. 线程里能读到自己那份 arg 的**不同**值 —— 用逐位或累加，
-//      4 个线程各传 1/2/4/8，最终必须恰好是 15（任一 arg 丢失都会少一位）。
+//   3. 4 个线程的计数恰好是 4（不丢更新）；
+//   4. 可以重复起第二批（不是一次性的），第二批 3 个线程的计数恰好是 3。
+//
+// v5.60.1 修订（s32_thread 去竞态；根因见 B66-MERGE-GATE.md §6 / S32-THREAD-REPORT.md）：
+//   旧版对共享 static_word 做普通 `mem_load64` + `mem_store64` 的读-改-写，
+//   却在注释里断言"多线程并发累加不丢更新" —— 非原子 RMW 在并发下**本来**
+//   就会丢更新（gate_all 负载下 stage-0 侧偶发 `cnt2=2`，elf_diff 假红；
+//   把 load/store 之间加一次 thread_yield 放大窗口后两侧都能复现丢更新）。
+//   旧版还有两处同步缺陷：只等 `bits==15` 就重置计数（第一批迟到的 +1 会叠到
+//   第二批），且第二批不检查句柄、等待超时也不报错。
+//   修法（不改变被钉的语义，只把"共享累计"换成真正的原子操作）：
+//   - bits 用 atomic_add 累加互异的 2 的幂 1/2/4/8（和 == 15 等价于按位或）；
+//   - 计数用 atomic_add(+1)，不再有非原子读-改-写；
+//   - 第一批等**计数** == 4 才继续：计数是每个线程的最后一步，所以计数满时
+//     bits 也一定写完、不存在迟到写入；
+//   - 第二批同样检查句柄、等计数 == 3；
+//   - 期望值用 assert 钉住（值不对就 rc!=0，不只依赖 stdout 差分）。
 fn worker(arg: int) -> int {
-    // 按位或：每个线程把自己的 bit 记上。丢一个线程就少一位。
-    let cur = mem_load64(static_word(41), 0)
-    mem_store64(static_word(41), 0, cur | arg)
-    // 计数：每个线程 +1
-    let n = mem_load64(static_word(42), 0)
-    mem_store64(static_word(42), 0, n + 1)
+    // 按位或的等价物：arg 只取 1/2/4/8（第二批为 0），互异 2 的幂之和 == 按位或。
+    atomic_add(static_word(41), arg)
+    // 计数：每个线程 +1（atomic_add 返回旧值，这里不用）。
+    atomic_add(static_word(42), 1)
     return 0
 }
 
@@ -39,15 +49,11 @@ fn main() {
     assert(h3 != 0, "thread_start 返回非 0 句柄（第 4 个）")
     print("handles=ok")
 
-    // 2. 等它们跑完：**轮询到条件成立**，不是固定次数 yield。
-    //
-    // 原来是 `while i < 400 { thread_yield() }` —— 那是"让出 400 次"，
-    // **不是同步**。线程调度慢一点就跑不满，于是 bits 可能是 7 / cnt 是 2。
-    // v3.62 实测 v3.61 基线本身就会偶发 7/2（与本版改动无关），
-    // 说明这是夹具的缺陷：**用固定次数的 yield 当同步，等于赌调度**。
-    // 上限 200000 次只是防死循环（真跑不完就该失败，而不是挂住）。
+    // 2. 等它们跑完：**轮询到计数 == 4**，不是固定次数 yield。
+    //    计数是每个线程的最后一步，所以计数到 4 时 4 个 bit 都已写入。
+    //    上限 200000 次只是防死循环（真跑不完就该由下面的 assert 失败，而不是挂住）。
     let mut i = 0
-    while i < 200000 && mem_load64(static_word(41), 0) != 15 {
+    while i < 200000 && mem_load64(static_word(42), 0) != 4 {
         thread_yield()
         i = i + 1
     }
@@ -57,14 +63,17 @@ fn main() {
     print("bits=" + bits.to_str())          // 15
     let cnt = mem_load64(static_word(42), 0)
     print("cnt=" + cnt.to_str())            // 4
+    assert(bits == 15, "四个线程的 bit 必须都到齐（bits == 15）")
+    assert(cnt == 4, "第一批 4 个线程的计数必须恰好为 4（不丢更新）")
 
-    // 4. 再起一批，确认可以重复调用（不是一次性的）
+    // 4. 再起一批，确认可以重复调用（不是一次性的）；句柄同样必须非 0
     mem_store64(static_word(42), 0, 0)
-    let mut k = 0
-    while k < 3 {
-        thread_start(worker, 0)
-        k = k + 1
-    }
+    let g0 = thread_start(worker, 0)
+    let g1 = thread_start(worker, 0)
+    let g2 = thread_start(worker, 0)
+    assert(g0 != 0, "thread_start 返回非 0 句柄（第二批第 1 个）")
+    assert(g1 != 0, "thread_start 返回非 0 句柄（第二批第 2 个）")
+    assert(g2 != 0, "thread_start 返回非 0 句柄（第二批第 3 个）")
     let mut j = 0
     while j < 200000 && mem_load64(static_word(42), 0) != 3 {
         thread_yield()
@@ -72,6 +81,10 @@ fn main() {
     }
     let cnt2 = mem_load64(static_word(42), 0)
     print("cnt2=" + cnt2.to_str())          // 3
+    assert(cnt2 == 3, "第二批 3 个线程的计数必须恰好为 3（不丢更新、无第一批迟到写入）")
+
+    // 5. 第二批的 arg 是 0，不应再改动 bits（第一批的 15 保持不变）
+    assert(mem_load64(static_word(41), 0) == 15, "第二批 arg=0 不应改动 bits")
 
     print("done")
 }
