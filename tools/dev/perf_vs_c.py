@@ -80,40 +80,29 @@ LANGS = ("quelmara", "c")
 # 校验和一致只证明"输出相同"，**不证明工作量相同**。下面这些基准的 qlmc 版
 # 在源码层改过算法/工作量（C 版仍是朴素写法），因此比值不能解释为编译器差距。
 # 只登记**逐行核对过两侧源文件**的项，不按题猜。
+#
+# v4.313 / task-37（BNORM）：b3_recursion、b77_rec_fib 已在 bnorm 分支恢复成
+# 朴素递归（与 C 同形），b10_ackermann 的 C 侧 printf 已移到 T0()/T1() 之外；
+# 三项的调用次数与计时协议现在都与 C 一致，因此本清单为空。逐项审计与
+# 修改前后校验和见 `BENCH-NORMALIZE-REPORT.md`。
 # ---------------------------------------------------------------------------
-NOT_COMPARABLE = {
-    "b3_recursion": (
-        "qlmc 版 v4.195 把 fib(n) 展开成 fib(n)=2*fib(n-2)+fib(n-3)"
-        "（每节点 2 次调用）；C 版是朴素 fib（3 次调用）。fib(30) 的调用数"
-        "少约 19×，比值不可比。"),
-    "b77_rec_fib": (
-        "同 b3_recursion：qlmc 版展开一层、C 版朴素递归，调用数不同，比值不可比。"),
-    "b10_ackermann": (
-        "计时协议不同：C 版把校验和 printf 放在 T0()/T1() 之内，qlmc 版在 t1 之后；"
-        "而该项负载只有 189 次递归（C 端 34 µs，其中含 printf），比值 0.03× 不可解释。"
-        "协议差异清单见第二节。"),
-}
+NOT_COMPARABLE = {}
 
 # ---------------------------------------------------------------------------
-# 源级手工补偿 / 手工减工的清单（人工逐行核对，仅供读数时提示，不改变比值）。
+# 源级手工补偿的清单（人工逐行核对，仅供读数时提示，不改变比值）。
 #
 # 这些不是"不能跑"，而是"读的时候要知道 qlmc 这一侧的源码不是 C 那一侧的直译"：
 #   · PASSIVE：qlmc 源码手工做了 C 编译器免费给的变换（外提指针/归纳变量/
 #     强度削减），比值**偏保守** —— 编译器缺的优化被源码补偿掉了。
-#   · ACTIVE：qlmc 源码直接减少了工作量（展开/消分支/SWAR/每轮多处理几位），
-#     这些项的比值**偏乐观**，不能当作"qlmc 更快"的证据。
+#   · ACTIVE：qlmc 源码直接减少工作量（展开/消分支/SWAR/每轮多处理几位）——
+#     **task-37 已把原 5 项 ACTIVE 全部恢复成与 C 同形的朴素写法**，清单清零；
+#     保留的 17 项都是操作数/访存字节数与 C 等价、只补偿 gcc 免费变换的 PASSIVE。
 # ---------------------------------------------------------------------------
 SOURCE_AUDIT = {
-    # ---- ACTIVE：qlmc 侧源码减工 ----
-    "b35_branch": ("ACTIVE", "手工 4× 展开并消掉每 4 次的分支；C 版每轮一次条件分支。"),
-    "b47_bitcount": ("ACTIVE", "SWAR 并行位计数（固定 12 条算术）；C 版逐位循环。"),
-    "b85_count_ones": ("ACTIVE", "同 b47：SWAR popcount vs C 逐位循环。"),
-    "b81_bit_reverse": ("ACTIVE", "每轮处理 2 位（16 轮）；C 版每轮 1 位（32 轮）。"),
-    "b74_accum_poly": ("ACTIVE", "手工展开内层 5 次并常量折叠；C 版保留内层循环。"),
     # ---- PASSIVE：qlmc 侧手工补偿 gcc 免费做的优化 ----
     "b18_insertion": ("PASSIVE", "手工外提 data 指针 + 读写位置计数器；C 侧由 gcc 用寻址模式完成。"),
     "b22_knapsack": ("PASSIVE", "手工外提 dp/wt/vl 指针与 LICM；C 侧由 gcc 自动完成。"),
-    "b23_lcs": ("PASSIVE", "手工外提指针、寄存器携带/scalar replacement、整行 mem_copy。"),
+    "b23_lcs": ("PASSIVE", "手工外提 prev/cur 的 data 指针；逐格逻辑与 C 版同形（task-37 去掉了 4 列展开/寄存器携带/mem_copy 整行拷贝）。"),
     "b28_matrix": ("PASSIVE", "手工 slices/data 指针，内层只留 2 个下标；C 侧本就用裸指针。"),
     "b42_matrix_transpose": ("PASSIVE", "手工 data 指针 + 自维护下标。"),
     "b44_stack_sim": ("PASSIVE", "手工把 vec 读写改成 data 指针。"),
@@ -125,7 +114,7 @@ SOURCE_AUDIT = {
     "b72_sort_insert": ("PASSIVE", "手工读写位置计数器（C 侧寻址模式天然免掉）。"),
     "b76_io_line": ("PASSIVE", "建表与扫描都走 data 指针。"),
     "b78_sum_digits": ("PASSIVE", "手工把 div/mod 融合成一次除法（gcc 对 C 版也这么做）。"),
-    "b79_binary_tree": ("PASSIVE", "手工哨兵/显式搬移，替代 C 侧 gcc 优化后的循环。"),
+    "b79_binary_tree": ("PASSIVE", "只保留 mem_move 对应 C 侧 gcc 自动生成的 memmove；线性扫描已恢复成 C 的 break 形式（task-37 去掉了哨兵省比较）。"),
     "b82_array_fill": ("PASSIVE", "mem_store64 直接写数据区（C 侧本来就只有一条 store）。"),
     "b84_pair_swap": ("PASSIVE", "预分配 + data 指针，去掉 push/set 的 len/cap 读取。"),
 }
@@ -899,8 +888,8 @@ def render_report(args, env, passes, rows, summary, probe):
         add(f"清单：{', '.join('`' + b + '`' for b in proto)}。")
         add("")
         add("对毫秒级项，printf（约 2–5 µs）影响 <0.1%，可忽略；"
-            "对本表唯一微秒级的 `b10_ackermann` 影响是决定性的 —— 它已列入不可比。"
-            "若将来把 `b10` 这类微秒级负载加回排名，**必须先统一 print 位置**。")
+            "对微秒级的 `b10_ackermann` 影响是决定性的。task-37 已把两侧 print "
+            "全部移到计时区外；这里再次非空说明夹具回退，**必须先修**。")
         add("")
 
     # ---- 关键发现
@@ -941,11 +930,13 @@ def render_report(args, env, passes, rows, summary, probe):
         "（`b57` 反汇编仍有 `div`）、字符串运行时（`b5`/`b46`）。这类是**可优化差距**。")
     add("")
     if passive or active:
-        add(f"4. **基准夹具本身有历史包袱**：{len(SOURCE_AUDIT)} 项 qlmc 源码做过手工调优、"
-            f"{len(nc)} 项工作量/协议不可比。看 Top-15 时要知道：PASSIVE 项让差距"
-            "**偏保守**（编译器的 LICM/强度削减缺口被源码补掉了），ACTIVE 项让"
-            "`qlmc 更快` **偏乐观**。要拿这张表当优化验收，建议先做夹具归一化"
-            "（见第七节“可优化差距的落点”与源级审计清单）。")
+        add(f"4. **基准夹具源级审计**：{len(SOURCE_AUDIT)} 项 qlmc 源码做过 PASSIVE "
+            "手工补偿（操作数/访存字节数与 C 等价，只是把 gcc 免费给的指针外提/"
+            "强度削减写进了源码），这类项让差距**偏保守**。"
+            + (f"另有 {len(nc)} 项工作量/协议不可比。" if len(nc) else
+               "ACTIVE 减工项与源级不可比项已在 task-37 全部归一化，本表为 0 项。")
+            + " 逐项审计、修改前后校验和与归一化前后对照见 "
+            "`BENCH-NORMALIZE-REPORT.md`。")
         add("")
     add("5. **微秒级项目不要读比值**：`b75_fib_matrix`（0.3–0.6 µs）、"
         "`b10_ackermann`、`b86_matrix_diag` 这类负载受计时/调度噪声支配；"
@@ -1085,10 +1076,10 @@ def render_report(args, env, passes, rows, summary, probe):
     add("- **标量代码生成（S/M）**：没有向量化证据的小差距；优先看循环"
         "开销、寄存器分配、常量折叠等局部 codegen。")
     add("")
-    add("**为什么递归/线程没进 Top-15**：`b8_threads4` 1.28×（线程创建/同步，"
-        "本表未对它做向量化探测）、`b58_rec_sum` 0.68×、`b10_ackermann` 不可比、"
-        "`b3_recursion`/`b77_rec_fib` 源级不可比。递归/线程类的差距目前都在 1.3× "
-        "以内，不是最大头；先做向量化 + 标量 codegen，收益更大。")
+    add("**递归/线程项的位置**：`b3_recursion`/`b77_rec_fib` 已恢复朴素递归"
+        "（与 C 同形，计时协议也一致），比值直接反映调用约定差距；"
+        "`b8_threads4` 是线程创建/同步开销（本表未对它做向量化探测）。"
+        "这些项若进入 Top-15，属真实差距，不再是夹具口径问题。")
     add("")
     add("**可优化差距的落点（按证据）**：")
     add("1. **if-conversion / 分支转 cmov**：`b62_pred_branch`（C 把 if 变 cmov）、"
