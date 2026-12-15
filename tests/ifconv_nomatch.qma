@@ -1,4 +1,4 @@
-// ifconv_nomatch —— v5.60 if-conversion 的**负形状**夹具
+// ifconv_nomatch —— v5.58 if-conversion 的**负形状**夹具
 //
 // 每条都不满足 `_ifconv_try` 的窄条件，必须一行 IR 都不改：
 //   * 条件两边都是变量（不是 int32 字面量）

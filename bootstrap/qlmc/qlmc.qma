@@ -6884,7 +6884,7 @@ fn _cmovns(code: vec[int], dst: int, src: int) {
 }
 
 /// `cmovcc dst, src`（0F 40+cc /r）：条件码与 `_jcc` 同一套（0..15）。
-/// v5.60 的 if-conversion 用 `cmp a, C` 定标志后这里条件采纳真值。
+/// v5.58 的 if-conversion 用 `cmp a, C` 定标志后这里条件采纳真值。
 fn _cmovcc(code: vec[int], cc: int, dst: int, src: int) {
     _rex2(code, 1, dst, src)
     _b(code, 0x0F)
@@ -8627,7 +8627,7 @@ const OP_SYSARG = 91
 /// 语义等价性由 IR 层保证（与标量同为 mod 2^64 加法）。
 const OP_AVXV = 92
 
-/// v5.60：**标量 if-conversion 的条件传送**（x86-64 专用）。
+/// v5.58：**标量 if-conversion 的条件传送**（x86-64 专用）。
 ///
 /// 语义：`dst = (a <cc> C) ? b : dst`，其中：
 ///   * `a` = 比较左操作数（int vreg，已在 lowering 期求值）；
@@ -13168,7 +13168,7 @@ fn _unroll_expr_ok(fc: FnCtx, e: int) -> int {
     return 0
 }
 
-// v5.60：**标量 if-conversion（cmov）**
+// v5.58：**标量 if-conversion（cmov）**
 //
 // 只在**极窄的形状**上生效（失败方向安全：任何一条不满足就返回 0，一行
 // IR 都不发，原 lowering 原样执行）：
@@ -13691,7 +13691,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_IF {
-        // v5.60：窄形状 if-conversion（cmov）。不匹配就返回 0，下面原样执行。
+        // v5.58：窄形状 if-conversion（cmov）。不匹配就返回 0，下面原样执行。
         if _ifconv_try(fc, nd) == 1 { return }
         let lelse = _newlab(fc.labs)
         let lend = _newlab(fc.labs)
@@ -15670,7 +15670,7 @@ fn _opt_pure(op: int) -> int {
     if op == OP_CSUBNS { return 1 }
     // v3.91：窄整数截断也是纯运算
     if op == OP_TRUNC { return 1 }
-    // v5.60：条件传送只算 dst，不碰内存/不跳转/不调用
+    // v5.58：条件传送只算 dst，不碰内存/不跳转/不调用
     if op == OP_CMOVC { return 1 }
     return 0
 }
@@ -15720,7 +15720,7 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     if ins.op == OP_AVXV && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
-    // v5.60：OP_CMOVC 的 dst 同样是**读—改—写**（`dst = cond ? b : dst`）。
+    // v5.58：OP_CMOVC 的 dst 同样是**读—改—写**（`dst = cond ? b : dst`）。
     // 漏了这条会静默错值：DCE 可能把前置的 `MOV dst, fv` 当死代码删掉、
     // 分配器可能把 dst 的寄存器在条件传送前复用 —— 两者都让"假分支的值"
     // 读成垃圾。
@@ -21301,7 +21301,7 @@ fn _emit_csubns(fc: FnCtx, i: int) {
     _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
 }
 
-/// `OP_CMOVC` 的发射器（v5.60，标量 if-conversion）。
+/// `OP_CMOVC` 的发射器（v5.58，标量 if-conversion）。
 ///
 /// 语义：`dst = (a <cc> C) ? b : dst`（dst 读—改—写；lowering 已先把假分支
 /// 的值放进 dst，无 else 时 dst 就是原值）。
@@ -22272,7 +22272,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _emit_avxv(fc, i)
         return
     }
-    // v5.60：标量 if-conversion 的条件传送（x86-64 专用），同理独立成函数
+    // v5.58：标量 if-conversion 的条件传送（x86-64 专用），同理独立成函数
     // —— `_emit_ir` 的帧贴着 416 槽上限，加局部变量会编不过自己。
     if op == OP_CMOVC {
         _emit_cmovc(fc, i)

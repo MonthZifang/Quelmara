@@ -1,4 +1,4 @@
-// ifconv_basic —— v5.60 标量 if-conversion（cmov）正形状夹具
+// ifconv_basic —— v5.58 标量 if-conversion（cmov）正形状夹具
 //
 // 目标：让 x86-64 的 if-conversion 覆盖以下形态，同时保证输出与改动前的
 // 编译器逐字节相同（差分判据在 tests/qlmc_test.py 的 CASES 里）：
