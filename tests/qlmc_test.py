@@ -1174,6 +1174,14 @@ CASES = [
     # 10^5 个 31 位与 2×10^4 个 64 位伪随机往返（零失配才打印 0）。
     # CASES 的判据是 stage-0 与 qlmc 各编一次 PE、stdout + rc 逐字节相同。
     ("str_runtime", "tests/str_runtime.qma"),
+    # v5.60（task-69）：**条件存储选择**（max/min store-select 的 if-conversion）。
+    # 正例覆盖 `if a>b {store a} else {store b}`（max）、`<`（min）、
+    # 反序映射（`if a>b {store b} else {store a}`）、常量下标；负例覆盖两臂
+    # 地址不同 / 缺 else / 值不是比较操作数 / 不同 base / f64 条件。
+    # 判据是 stage-0 与 qlmc 各编一次、stdout + rc 逐字节相同 —— 转换改变
+    # 了产物字节（内层由 `cmp+jcc+两条 store` 变成 `cmp+cmov+一条 store`），
+    # 所以只能比行为；结构证据与 b23 性能见 STORE-SELECT-REPORT.md。
+    ("store_select", "tests/store_select.qma"),
     # ---- v5.59（task-51）：§7.74 的两行能力缺口收口 + 它们解锁的既有夹具 ----
     #
     # `float` 别名（= f64）与 `len([N]T)` 以前只有 stage-0 支持：qlmc 分别报

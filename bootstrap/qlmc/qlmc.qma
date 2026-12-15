@@ -8682,6 +8682,17 @@ const OP_AVXV = 92
 /// 而是 `test a, a`（a 是 bool 变量，本身就是 0/1）→ `cmovne`。
 const IFCONV_CC_NZ = 16
 
+/// v5.60（task-69）：`OP_CMOVC` 的**寄存器比较模式**。`imm` 高 32 位 == 17 时，
+/// 低 32 位是真实条件码（0..15），语义改为
+///
+///     dst = (a <cc> b) ? a : dst
+///
+/// —— 比较两侧都是 vreg（不再是 int32 字面量），且"真值"就是比较左操作数 `a`。
+/// 这一模式专供**条件存储选择**（max/min store-select，b23_lcs 的内层）：
+/// lowering 把假值写进 `dst`，本条按条件覆盖成真值 `a`；随后一条 `STORE`
+/// 把结果写内存。发射器是 `_emit_cmovc_reg`（恰好 `cmp + cmovcc` 两条）。
+const IFCONV_CC_REG = 17
+
 const OP_CMOVC = 93
 
 /// v5.58（task-40）：**自动向量化的 int64 点积块**（x86-64 专用）。
@@ -14415,6 +14426,166 @@ fn _ifconv_try(fc: FnCtx, nd: Node) -> int {
     return 1
 }
 
+/// v5.60（task-69）：条件存储选择的**同址判据** —— 两臂的 base / off 是不是
+/// 同一个简单表达式：同名变量（`E_VAR`，同一作用域 → 同一槽）或同值字面量。
+///
+/// 只认这两种形态：地址必须在 lowering 期证明"逐位相同"，才能把两臂的 store
+/// 合成一条。其它形状（含 `p+1` 这种纯算术地址）一律不认 —— 宁可漏转换。
+fn _ifconv_same_place(fc: FnCtx, x: int, y: int) -> int {
+    if x < 0 || y < 0 || x >= len(fc.nodes) || y >= len(fc.nodes) { return 0 }
+    let a = fc.nodes.get(x)
+    let b = fc.nodes.get(y)
+    if a.op == E_VAR && b.op == E_VAR {
+        if a.a != b.a { return 0 }
+        return _try_var(fc, a.a) == _try_var(fc, b.a)
+    }
+    if a.op == E_NUM && b.op == E_NUM {
+        if a.a != b.a { return 0 }
+        return a.ty == b.ty
+    }
+    return 0
+}
+
+/// v5.60（task-69）：两个**纯 int 表达式**是否结构相同。
+///
+/// 认：同一节点 / 同名变量（解析到同一槽）/ 同值同类型字面量 / 同运算符且
+/// 子节点递归相同。只服务于"条件的两侧就是两臂存的值"这一判据 —— 调用、
+/// 索引、字段等形状根本进不来（`_ifconv_pure` 已经拒绝）。
+fn _ifconv_same(fc: FnCtx, x: int, y: int) -> int {
+    if x < 0 || y < 0 || x >= len(fc.nodes) || y >= len(fc.nodes) { return 0 }
+    if x == y { return 1 }
+    let a = fc.nodes.get(x)
+    let b = fc.nodes.get(y)
+    if a.op != b.op { return 0 }
+    if a.op == E_NUM {
+        if a.a != b.a { return 0 }
+        return a.ty == b.ty
+    }
+    if a.op == E_VAR {
+        if a.a != b.a { return 0 }
+        return _try_var(fc, a.a) == _try_var(fc, b.a)
+    }
+    if a.op == E_UN {
+        if a.a != b.a { return 0 }
+        return _ifconv_same(fc, a.b, b.b)
+    }
+    if a.op == E_BIN {
+        if a.a != b.a { return 0 }
+        if _ifconv_same(fc, a.b, b.b) == 0 { return 0 }
+        return _ifconv_same(fc, a.c, b.c)
+    }
+    return 0
+}
+
+/// 解析一条"条件存储"分支：必须是**恰好一条**内建 `mem_store64(base, off, val)`
+/// 语句（`S_EXPR` 包着 `E_CALL`，且不是用户同名函数的调用）。命中时把
+/// base/off/val 三个节点 id 依次写进 `out[base0..base0+3)`，返回 1。
+fn _ifconv_store_arm(fc: FnCtx, stmt: int, out: vec[int], base0: int) -> int {
+    if stmt < 0 || stmt >= len(fc.nodes) { return 0 }
+    let sn = fc.nodes.get(stmt)
+    if sn.op != S_EXPR || sn.nx != -1 { return 0 }
+    if sn.a < 0 || sn.a >= len(fc.nodes) { return 0 }
+    let cn = fc.nodes.get(sn.a)
+    if cn.op != E_CALL { return 0 }
+    if cn.a < 0 || cn.a >= len(fc.names) { return 0 }
+    if fc.names.get(cn.a) != "mem_store64" { return 0 }
+    if _fn_index(fc, cn.a) >= 0 { return 0 }
+    if cn.b < 0 || cn.c < 0 || cn.n < 0 { return 0 }
+    out.set(base0, cn.b)
+    out.set(base0 + 1, cn.c)
+    out.set(base0 + 2, cn.n)
+    return 1
+}
+
+/// v5.60（task-69）：**条件存储选择**（max/min store-select）的窄口径
+/// if-conversion。v5.59 全表里最大的非递归差距 b23_lcs（2.27×）的内层就是它：
+///
+///     if a > b { mem_store64(p, k, a) } else { mem_store64(p, k, b) }
+///       →  addr = &p[k]（一次）；dv = b；
+///          CMOVC 寄存器比较模式：dv = (a > b) ? a : dv；store [addr] = dv
+///
+/// 为什么不用"物化 bool + `test/cmovne`"（`wt-ifstore` 的形态）：那要
+/// `setcc + movzx + test + cmovne` 四条，实测 b23 **+6.7%** —— 省下的一侧
+/// store 与一次地址计算不够付。这里让 `OP_CMOVC` 直接吃 `cmp a, b` 的标志，
+/// 只发 `cmp + cmovcc` 两条，与 gcc 的 if-converted 内层同形。
+///
+/// 判据（全部满足才转换；任何一条不满足 → 一行 IR / 一个 vreg 都不发）：
+///   * 两臂各**恰好一条**内建 `mem_store64(base, off, val)`（`_ifconv_store_arm`）；
+///   * 两臂的 base / off 是同一个简单表达式（`_ifconv_same_place`）——地址逐位
+///     相同才能合成**一条** store；
+///   * 条件 `<纯 int 表达式> <比较> <纯 int 表达式>`（六种比较全认；**两变量
+///     比较也认**，正是 b23 的 `a > b`），两侧都过 `_ifconv_pure`；
+///   * 两臂存的值恰好是条件的**两个操作数**（顺序可互换，互换时条件取反向）。
+///     这是本窄口径的核心约束：`Ir` 四槽装不下"两个比较操作数 + 两个候选值"，
+///     而 max/min 写法（b23）天然满足；
+///   * 只在 x86-64 的 PE/ELF 目标上生效（A64 一行不动、产物逐字节不变）。
+fn _ifconv_store_try(fc: FnCtx, nd: Node) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    let th = nd.b
+    let en = nd.n
+    if th < 0 || en < 0 { return 0 }
+    // 条件必须是纯 int 比较（两变量比较也认；其它形状见 `_ifconv_pure`）。
+    let cn = fc.nodes.get(nd.a)
+    if cn.op != E_BIN { return 0 }
+    let ccode = _ifconv_cc(cn.a)
+    if ccode < 0 { return 0 }
+    if _ifconv_pure(fc, cn.b) == 0 || _ifconv_pure(fc, cn.c) == 0 { return 0 }
+    // 帧余量：地址临时 + 假值/真值临时 + 常量（都可能落槽）。
+    if fc.cells.get(C_ST) + 8 > _slot_limit() { return 0 }
+    let out = vec[int].new(6)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    if _ifconv_store_arm(fc, th, out, 0) == 0 { return 0 }
+    if _ifconv_store_arm(fc, en, out, 3) == 0 { return 0 }
+    let b1 = out.get(0)
+    let o1 = out.get(1)
+    let v1 = out.get(2)
+    let b2 = out.get(3)
+    let o2 = out.get(4)
+    let v2 = out.get(5)
+    if _ifconv_same_place(fc, b1, b2) == 0 { return 0 }
+    if _ifconv_same_place(fc, o1, o2) == 0 { return 0 }
+    // 条件的两个操作数必须就是两臂存的值（顺序可互换 → 条件取反向）。
+    let mut cc = 0
+    if _ifconv_same(fc, cn.b, v1) == 1 && _ifconv_same(fc, cn.c, v2) == 1 {
+        cc = ccode
+    } else if _ifconv_same(fc, cn.b, v2) == 1 && _ifconv_same(fc, cn.c, v1) == 1 {
+        cc = _ifconv_inv(ccode)
+    } else {
+        return 0
+    }
+    // ---- 降级 ----
+    // 地址只算一次（与 `_bi_lower_mem_store64` 的地址通路逐字一致：常量下标
+    // 在 lowering 端 ×8 折成 ADD，变量下标走 ADDRX）。
+    let p = _lower_expr(fc, b1)
+    let w = _lower_expr(fc, o1)
+    let a = _vnew(fc)
+    fc.vty.set(a, TY_INT)
+    if o1 > 0 && fc.nodes.get(o1).op == E_NUM {
+        let cw = fc.nodes.get(o1).a
+        let cw8 = _vnew(fc)
+        fc.vty.set(cw8, TY_INT)
+        _ir_emit(fc, OP_CONST, cw8, 0, 0, cw * 8)
+        _ir_emit(fc, OP_ADD, a, p, cw8, 0)
+    } else {
+        _ir_emit(fc, OP_ADDRX, a, p, w, 8)
+    }
+    // 假值直接写进 dv（比较右操作数）；真值求到 av（比较左操作数）。
+    // `CMOVC` 寄存器比较模式：`dv = (av <cc> dv) ? av : dv`。
+    let dv = _vnew(fc)
+    fc.vty.set(dv, TY_INT)
+    _lower_into(fc, v2, dv)
+    let av = _lower_expr(fc, v1)
+    _ir_emit(fc, OP_CMOVC, dv, av, dv, (IFCONV_CC_REG << 32) | cc)
+    _ir_emit(fc, OP_STORE, 0, a, dv, 8)
+    return 1
+}
+
 fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     let nd = fc.nodes.get(id)
     if nd.op == S_LET {
@@ -14516,6 +14687,9 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     if nd.op == S_IF {
         // v5.58：窄形状 if-conversion（cmov）。不匹配就返回 0，下面原样执行。
         if _ifconv_try(fc, nd) == 1 { return }
+        // v5.60（task-69）：条件存储选择（单 store 形态，b23）。同样不匹配即
+        // 返回 0，一行 IR / 一个 vreg 都不发。
+        if _ifconv_store_try(fc, nd) == 1 { return }
         let lelse = _newlab(fc.labs)
         let lend = _newlab(fc.labs)
         _lower_cond(fc, nd.a, lelse, 1)
@@ -23143,6 +23317,42 @@ fn _emit_csubns(fc: FnCtx, i: int) {
     _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
 }
 
+/// v5.60（task-69）：`OP_CMOVC` 的**寄存器比较模式**发射器（`imm` 高位 = 17）。
+///
+/// 语义：`dst = (a <cc> b) ? a : dst`（dst 读—改—写；lowering 已把假值写进
+/// dst，且 **b 与 dst 是同一个 vreg** —— 见 `_ifconv_store_try`）。
+///
+///     cmp a, b ; cmovcc dst, a
+///
+/// 三个 vreg 都在寄存器里时**恰好两条**，与 gcc 的 if-converted 内层同形。
+/// `b` 在帧槽时用 `cmp reg, [rbp+disp]` 的内存源形态（仍然两条）。`dst` 落
+/// 帧槽时先 `mov rdx,[slot]`（mov 不改标志）再条件采纳、最后写回 —— 与
+/// `_emit_cmovc` 的帧槽 dst 同构。RAX/RDX 是发射器保留、不参与分配的暂存。
+fn _emit_cmovc_reg(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    let cc = ins.imm & 31
+    let dloc = fc.vloc.get(ins.dst)
+    let mut ar = _reg_hint(fc, ins.a)
+    if ar < 0 {
+        _to_reg(fc, RAX, ins.a)
+        ar = RAX
+    }
+    let bloc = fc.vloc.get(ins.b)
+    if bloc > 0 {
+        _alu_rr(code, 0x39, ar, bloc - 1)                 // cmp a, b
+    } else {
+        _alu_rm(code, 0x3B, ar, RBP, _slot_disp(-bloc - 1))  // cmp a, [b]
+    }
+    if dloc > 0 {
+        _cmovcc(code, cc, dloc - 1, ar)
+        return
+    }
+    _mov_load(code, RDX, RBP, _slot_disp(-dloc - 1))
+    _cmovcc(code, cc, RDX, ar)
+    _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
+}
+
 /// `OP_CMOVC` 的发射器（v5.58，标量 if-conversion）。
 ///
 /// 语义：`dst = (a <cc> C) ? b : dst`（dst 读—改—写；lowering 已先把假分支
@@ -23158,6 +23368,11 @@ fn _emit_cmovc(fc: FnCtx, i: int) {
     let code = fc.code
     let dloc = fc.vloc.get(ins.dst)
     let cc0 = (ins.imm >>> 32) & 31
+    // v5.60（task-69）：寄存器比较模式（条件存储选择）走专用发射器。
+    if cc0 == IFCONV_CC_REG {
+        _emit_cmovc_reg(fc, i)
+        return
+    }
     let mut cval = ins.imm & 4294967295
     if cc0 != IFCONV_CC_NZ && cval > 2147483647 {
         cval = cval - 4294967296          // 还原 signed int32
