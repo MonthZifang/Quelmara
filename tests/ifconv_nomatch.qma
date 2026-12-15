@@ -1,0 +1,42 @@
+// ifconv_nomatch —— v5.60 if-conversion 的**负形状**夹具
+//
+// 每条都不满足 `_ifconv_try` 的窄条件，必须一行 IR 都不改：
+//   * 条件两边都是变量（不是 int32 字面量）
+//   * 两端赋值目标不同
+//   * 分支值含 `/`、`%`（可能陷入，不做无条件求值）
+//   * 无 else 且不是 `x = x ± k` 的"保护增量"
+//   * 分支值含调用
+//   * 条件含 `&&`（不是单一比较）
+// 判据：本夹具的新旧编译器 ELF 产物 sha256 必须相同（见 IFCONV-REPORT.md）。
+fn bump(x: int) -> int {
+    return x + 1
+}
+
+fn main() {
+    let mut x = 0
+    let mut i = 0
+    let mut a = 0
+    let mut b = 0
+    while i < 200 {
+        // 两变量比较：不匹配
+        if i > x { x = x + 2 } else { x = x + 1 }
+        // 目标不同：不匹配
+        if i % 2 == 0 { a = i } else { b = i }
+        x = x + a + b
+        // 分支值含除法：不匹配
+        if i < 100 { x = x / 2 } else { x = 3 * x + 1 }
+        // 分支值含取模：不匹配
+        if i % 5 == 0 { x = x % 97 } else { x = x + 4 }
+        // 无 else 且不是保护增量：不匹配
+        if x < 0 { x = 0 }
+        // 分支值含调用：不匹配
+        if x < 3 { x = bump(x) } else { x = x }
+        // 分支值含调用（改写成纯变量就不是负形状了）：不匹配
+        if i < 7 { x = bump(a) } else { x = b }
+        // 条件含 &&：不匹配
+        if x > 0 && x < 1000000 { x = x + 1 }
+        i = i + 1
+    }
+    print(x)
+    print(a + b)
+}

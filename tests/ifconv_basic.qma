@@ -1,0 +1,74 @@
+// ifconv_basic —— v5.60 标量 if-conversion（cmov）正形状夹具
+//
+// 目标：让 x86-64 的 if-conversion 覆盖以下形态，同时保证输出与改动前的
+// 编译器逐字节相同（差分判据在 tests/qlmc_test.py 的 CASES 里）：
+//   * `if c { x = a } else { x = b }`（两端纯表达式、目标 int）
+//   * `if c { x = x + k }`（无 else 的"保护增量"）
+//   * 条件里常量在左（`5 < 7`、`-3 < v`）
+//   * 条件读目标变量自身（lowering 要先拷旧值）
+//   * 目标变量溢出到帧槽（寄存器压力）
+//   * 真值/假值是常量、变量、复合算术
+fn choose(c: bool, a: int, b: int) -> int {
+    let mut x = -7
+    if c { x = a } else { x = b }
+    return x
+}
+
+fn guarded_inc(x: int, on: bool) -> int {
+    let mut v = x
+    if on { v = v + 3 }
+    return v
+}
+
+fn slot_target(a: int, b: int) -> int {
+    // 12 个互相依赖的局部变量：把 x 顶到帧槽，覆盖 CMOVC 的 dst-in-slot 分支
+    let v1 = a + 1
+    let v2 = v1 * 2
+    let v3 = v2 + b
+    let v4 = v3 - 5
+    let v5 = v4 ^ 3
+    let v6 = v5 | 8
+    let v7 = v6 & 0x7f
+    let v8 = v7 << 1
+    let mut x = v8
+    if a < 5 { x = v1 + v2 + v3 } else { x = v4 + v5 + v6 }
+    return x + v7 + v8
+}
+
+fn main() {
+    let mut acc = 0
+    let mut i = 0
+    while i < 1000 {
+        if (i * 7 + 3) % 5 < 2 { acc = acc + 11 } else { acc = acc - 5 }
+        if i % 3 == 0 { acc = acc + 1 }
+        i = i + 1
+    }
+    print(acc)
+    print(choose(true, 42, 99))
+    print(choose(false, 42, 99))
+    print(guarded_inc(10, true))
+    print(guarded_inc(10, false))
+    let mut y = 0
+    if 5 < 7 { y = 123 } else { y = 456 }
+    print(y)
+    let mut z = 4
+    if z < 2 { z = z + 100 } else { z = z - 1 }
+    print(z)
+    let mut w = 4
+    if -3 < w { w = w * 2 } else { w = w + 1000 }
+    print(w)
+    print(slot_target(3, 17))
+    print(slot_target(9, 17))
+    // 无 else 的保护增量在循环里反复触发（b65 形状）
+    let mut step = 0
+    let mut seed = 12345
+    let mut k = 0
+    while k < 2000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let d = seed % 4
+        if d == 0 { step = step + 1 }
+        if d == 1 { step = step - 1 }
+        k = k + 1
+    }
+    print(step)
+}
