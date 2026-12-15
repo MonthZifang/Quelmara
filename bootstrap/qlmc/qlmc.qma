@@ -24682,7 +24682,32 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
     } else {
         _mov_load(code, RAX, RBP, _slot_disp(-aloc - 1))
     }
-    _to_reg(fc, RCX, ins.dst)
+    // v5.60（task-74）：**64 位 store 的值可以从它当前所在的寄存器直接发**，
+    // 不必先 `mov rcx,rX` —— `mov r/m64,r64` 的 reg 域接受任意通用寄存器
+    // （REX.R 由 `_rex_full` 处理），RCX 只是历史约定。
+    //
+    // 只走"基址已在寄存器 + 值在通用寄存器"这一条窄路径，其余保持原样：
+    //   * 字节 store（STORE8D/STORE8X）继续用 CL —— 8 位 reg 域不带 REX 时
+    //     编码 4..7 是 AH/CH/DH/BH，不是 SPL/BPL/SIL/DIL，换寄存器风险高；
+    //   * 基址从帧槽**装入 RAX** 的路径继续先搬 RCX —— 那条路径会覆盖 RAX，
+    //     保守起见不在这里赌分配器不会把值放在 RAX（RAX/RCX/RDX 不在
+    //     可分配池里，但这个前提不该由发射器单方面假设）；
+    //   * f64 值住 XMM（vloc >= XLOC），必须走 `_to_reg` 的 movq 路径。
+    //
+    // 实测收益：b23_lcs 内层两臂各省一条 `mov`（每格 1 条），b28/b72/b18
+    // 的 store 同形。不改寄存器分配、不改 IR，失败方向安全（不满足条件就
+    // 原路 `_to_reg(RCX, ...)`）。
+    let vloc = fc.vloc.get(ins.dst)
+    let mut vsrc = RCX
+    if isbyte == 0 && aloc > 0 && vloc > 0 && vloc < XLOC {
+        let vr = vloc - 1
+        if vr != base {
+            vsrc = vr
+        }
+    }
+    if vsrc == RCX {
+        _to_reg(fc, RCX, ins.dst)
+    }
     if op == OP_STORED || op == OP_STORE8D {
         if isbyte == 1 {
             _rex_full(code, 0, RCX, 0, base)
@@ -24690,9 +24715,9 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _modrm_mem(code, 2, RCX, base)
             _w32(code, ins.imm)
         } else {
-            _rex_full(code, 1, RCX, 0, base)
+            _rex_full(code, 1, vsrc, 0, base)
             _b(code, 0x89)
-            _modrm_mem(code, 2, RCX, base)
+            _modrm_mem(code, 2, vsrc, base)
             _w32(code, ins.imm)
         }
     } else {
@@ -24702,9 +24727,9 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _modrm_sibidx(code, 2, RCX, base, idx, 3)
             _w32(code, 0)
         } else {
-            _rex_full(code, 1, RCX, idx, base)
+            _rex_full(code, 1, vsrc, idx, base)
             _b(code, 0x89)
-            _modrm_sibidx(code, 2, RCX, base, idx, 3)
+            _modrm_sibidx(code, 2, vsrc, base, idx, 3)
             _w32(code, 0)
         }
     }

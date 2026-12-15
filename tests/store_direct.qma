@@ -1,0 +1,216 @@
+// tests/store_direct.qma —— v5.60（task-74）64 位 store「值直出」夹具
+//
+// 锁住的发射器改动（bootstrap/qlmc/qlmc.qma 的 `_emit_ir_case_stored`）：
+//   OP_STORED / OP_STOREX 的**值**已经在某个通用寄存器里时，直接从该寄存器
+//   发 `mov [base(+idx*8+disp)], reg`，不再先 `mov rcx,reg`。
+//   字节 store（STORE8D/STORE8X）与"基址从帧槽装入 RAX"的路径保持原样。
+//
+// 判据（tests/qlmc_test.py 的 CASES + STORE-DIRECT-REPORT.md）：
+//   * 每段把"优化路径"的结果与**独立算出的参照值**对比，bad 必须为 0；
+//   * 整份 stdout/rc 与 stage-0 逐字节相同；
+//   * 结构证据（反汇编里 store 前不再有 `mov %r?,%rcx`）见报告。
+//
+// 覆盖清单：
+//   * 算术值直接 store（mem_store64 槽索引）        -> seg_arith
+//   * 值来自 load（拷贝）                          -> seg_copy
+//   * if/else 两臂各一条 store（b23_lcs 同形）     -> seg_cond
+//   * 值来自函数调用结果（跨调用后仍能直出）        -> seg_call
+//   * 定长数组下标写（a[i] = ...，数组在栈上）      -> seg_arr
+//   * 窄类型字节 store（mem_store8，必须走原路径）  -> seg_bytes
+//   * 负数 / INT64 边界值                          -> seg_neg
+// 只用 S1 子集：vec/int/[N]int/while/if/mem_*/print。
+
+fn bump(x: int) -> int {
+    return x * 3 + 1
+}
+
+fn seg_arith(p: int, n: int) {
+    let mut k = 0
+    while k < n {
+        mem_store64(p, k, k * 7 + 3)
+        k = k + 1
+    }
+}
+
+fn seg_copy(src: int, dst: int, n: int) {
+    let mut k = 0
+    while k < n {
+        mem_store64(dst, k, mem_load64(src, k) + 1000)
+        k = k + 1
+    }
+}
+
+fn seg_cond(p: int, n: int) {
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y {
+            mem_store64(p, k, x)
+        } else {
+            mem_store64(p, k, y)
+        }
+        k = k + 1
+    }
+}
+
+fn seg_call(p: int, n: int) {
+    let mut k = 0
+    while k < n {
+        mem_store64(p, k, bump(k))
+        k = k + 1
+    }
+}
+
+fn seg_arr() -> int {
+    let mut a = [1, 2, 3, 4, 5, 6, 7, 8]
+    let mut i = 0
+    while i < len(a) {
+        a[i] = i * 9 + 2
+        i = i + 1
+    }
+    let mut s = 0
+    i = 0
+    while i < len(a) {
+        s = s + a[i]
+        i = i + 1
+    }
+    return s
+}
+
+fn seg_bytes(buf: int) -> int {
+    // mem_store8 是字节 store：必须继续走 RCX 路径，且截断语义不变。
+    let mut i = 0
+    while i < 8 {
+        mem_store8(buf, i, i * 37 + 251)
+        i = i + 1
+    }
+    let mut s = 0
+    i = 0
+    while i < 8 {
+        s = s + mem_load8(buf, i)
+        i = i + 1
+    }
+    return s
+}
+
+fn seg_neg(p: int) {
+    mem_store64(p, 0, 0 - 9223372036854775807)
+    mem_store64(p, 1, 0 - 1)
+    mem_store64(p, 2, 9223372036854775807)
+    mem_store64(p, 3, -123456789)
+}
+
+fn newbuf(n: int) -> vec[int] {
+    let v = vec[int].new(n + 8)
+    let mut i = 0
+    while i <= n + 7 {
+        v.push(0)
+        i = i + 1
+    }
+    return v
+}
+
+fn main() {
+    let n = 64
+    let a = newbuf(n)
+    let b = newbuf(n)
+    let p = mem_load64(a, 0)
+    let q = mem_load64(b, 0)
+    let mut bad = 0
+
+    // seg_arith：sum(k*7+3), k in [0,n)
+    seg_arith(p, n)
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    if s != 7 * (n * (n - 1) / 2) + 3 * n {
+        bad = bad + 1
+    }
+
+    // seg_copy：b[k] = a[k] + 1000
+    seg_copy(p, q, n)
+    k = 0
+    s = 0
+    while k < n {
+        s = s + mem_load64(q, k)
+        k = k + 1
+    }
+    if s != 7 * (n * (n - 1) / 2) + 3 * n + 1000 * n {
+        bad = bad + 1
+    }
+
+    // seg_cond：max((k*7+3)%11, (k*5+1)%13)
+    seg_cond(p, n)
+    k = 0
+    s = 0
+    while k < n {
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    let mut ref = 0
+    k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y {
+            ref = ref + x
+        } else {
+            ref = ref + y
+        }
+        k = k + 1
+    }
+    if s != ref {
+        bad = bad + 1
+    }
+
+    // seg_call：b[k] = 3k+1
+    seg_call(q, n)
+    k = 0
+    s = 0
+    while k < n {
+        s = s + mem_load64(q, k)
+        k = k + 1
+    }
+    if s != 3 * (n * (n - 1) / 2) + n {
+        bad = bad + 1
+    }
+
+    // seg_arr：sum(i*9+2), i in [0,8)
+    if seg_arr() != 9 * (8 * 7 / 2) + 2 * 8 {
+        bad = bad + 1
+    }
+
+    // seg_bytes：每字节 (i*37+251) & 0xFF，低 8 位截断
+    let bufb = newbuf(4)
+    let bp = mem_load64(bufb, 0)
+    let mut bsum = 0
+    let mut i = 0
+    while i < 8 {
+        bsum = bsum + ((i * 37 + 251) % 256)
+        i = i + 1
+    }
+    if seg_bytes(bp) != bsum {
+        bad = bad + 1
+    }
+
+    // seg_neg：INT64 边界与负数原样落盘
+    seg_neg(p)
+    if mem_load64(p, 0) != 0 - 9223372036854775807 {
+        bad = bad + 1
+    }
+    if mem_load64(p, 1) != 0 - 1 {
+        bad = bad + 1
+    }
+    if mem_load64(p, 2) != 9223372036854775807 {
+        bad = bad + 1
+    }
+    if mem_load64(p, 3) != -123456789 {
+        bad = bad + 1
+    }
+
+    print("bad=" + bad.to_str())
+}
