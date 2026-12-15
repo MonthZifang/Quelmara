@@ -1558,7 +1558,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 
 | 脚本 | 作用 | 平台 |
 |---|---|---|
-| `tests/run_win_tests.py` | **主回归**：PE 结构 / 基础语义 / 语言特性 / 多核 / 单核降级 / fail-fast / 交叉验证 | Windows |
+| `tests/run_win_tests.py` | **主回归**：PE 结构 / 基础语义 / 语言特性 / 多核 / 单核降级 / fail-fast / 交叉验证。**v5.60.1 起 Linux 侧装了 wine 就真执行同一批 PE 用例**（`--no-wine` / `QUELMARA_WIN_TESTS_WINE=0` 退回"只做结构/构建检查"的旧口径）；真 Windows 专属项（网络服务端 E2E / `args` / IOCP / DWARF 调试链路 / WSL 交叉验证 / gzip 互操作样本）在 Linux 上仍显式 SKIP | Windows；Linux+wine 执行（结构档回退） |
 | `tests/run_native_tests.sh` | 自研 ELF 后端回归（含 AArch64 模拟器执行级） | Linux |
 | `tests/run_tests.sh` | C99 后端回归（gcc -O2，仅交叉验证） | Linux |
 | `tests/test_corelib.sh` | mem/mt/store 运行时回归 | Linux |

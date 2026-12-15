@@ -37,6 +37,7 @@
 跑法：python tests/encoding_diag_test.py
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -47,7 +48,13 @@ import qlm_pe  # noqa: E402
 
 BUILD = os.path.join(ROOT, "build")
 CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
-PASS = FAIL = 0
+PASS = FAIL = SKIP = 0
+IS_WIN = os.name == "nt"
+# v5.60.1：Linux 上跑 PE 产物必须显式走 wine（与 tests/qlmc_test.py 的
+# `_RUN` / run_win_tests.py 的 exe_runner 同口径）。以前这里直接
+# `subprocess.run([enc_bom.exe])` → `OSError: [Errno 8] Exec format error`，
+# 于是 `case_encoding_diag` 在 Linux 上**改前就是一条真红**（与 wine 无关）。
+WINE = None if IS_WIN else shutil.which("wine")
 
 
 def ok(msg):
@@ -60,6 +67,12 @@ def bad(msg):
     global FAIL
     FAIL += 1
     print(f"  [FAIL] {msg}")
+
+
+def skip(msg):
+    global SKIP
+    SKIP += 1
+    print(f"  [SKIP] {msg}")
 
 
 def write_bytes(name, data):
@@ -97,11 +110,20 @@ def main():
         blob, _cfg = qlm_pe.transpile_win(p)
         exe = os.path.join(BUILD, "enc_bom.exe")
         qlm_pe.write_exe(exe, blob)
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
-        if r.returncode == 0 and "bom ok" in r.stdout:
-            ok("带 BOM 的源文件能正常编译运行")
+        if IS_WIN:
+            argv = [exe]
+        elif WINE is not None:
+            argv = [WINE, exe]
         else:
-            bad(f"BOM 文件运行异常 rc={r.returncode} out={r.stdout!r}")
+            skip("带 BOM 的源文件：无 PE 执行环境（非 Windows 且无 wine），跳过运行判据")
+            argv = None
+        if argv is not None:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=None if IS_WIN else dict(os.environ, WINEDEBUG="-all"))
+            if r.returncode == 0 and "bom ok" in r.stdout:
+                ok("带 BOM 的源文件能正常编译运行")
+            else:
+                bad(f"BOM 文件运行异常 rc={r.returncode} out={r.stdout!r}")
     except SyntaxError as e:
         bad(f"BOM 文件编译失败（BOM 应被剥掉）：{str(e)[:120]}")
 
@@ -165,7 +187,7 @@ def main():
         else:
             ok(f"{label} 对非 UTF-8 给统一诊断、无 traceback")
 
-    print(f"\nENCODING_DIAG: PASS={PASS} FAIL={FAIL}")
+    print(f"\nENCODING_DIAG: PASS={PASS} FAIL={FAIL} SKIP={SKIP}")
     return 0 if FAIL == 0 else 1
 
 
