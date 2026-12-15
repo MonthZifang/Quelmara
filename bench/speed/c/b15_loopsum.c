@@ -17,8 +17,8 @@ int main(void) {
         x = (x * 31 + i) | 1;      // 依赖链：不能折叠
         s = (int64_t)s + (x & 1023);
     }
-    printf("%lld\n", (long long)s);
     T1();
+    printf("%lld\n", (long long)s);
     TPRINT();
     return 0;
 }

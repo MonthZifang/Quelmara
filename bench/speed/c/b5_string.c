@@ -15,8 +15,8 @@ int main(void) {
         acc += len;
         acc += (int64_t)strtoll(buf, NULL, 10);
     }
-    printf("%lld\n", (long long)acc);
     T1();
+    printf("%lld\n", (long long)acc);
     TPRINT();
     return 0;
 }

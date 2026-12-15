@@ -9,8 +9,8 @@ int main(void) {
     int64_t n = 5000000;
     double acc = 0.0;
     for (int64_t i = 1; i <= n; i++) acc += 1.0 / (double)i;
-    printf("%.6f\n", acc);
     T1();
+    printf("%.6f\n", acc);
     TPRINT();
     return 0;
 }

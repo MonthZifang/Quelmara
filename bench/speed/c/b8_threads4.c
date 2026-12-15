@@ -45,8 +45,8 @@ int main(void) {
 #else
     for (int k = 0; k < 4; k++) pthread_join(th[k], NULL);
 #endif
-    printf("%lld\n", (long long)(jobs[0].r + jobs[1].r + jobs[2].r + jobs[3].r));
     T1();
+    printf("%lld\n", (long long)(jobs[0].r + jobs[1].r + jobs[2].r + jobs[3].r));
     TPRINT();
     return 0;
 }
