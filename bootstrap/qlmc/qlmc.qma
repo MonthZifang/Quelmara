@@ -13083,11 +13083,16 @@ fn _lower_block(fc: FnCtx, head: int, ep: int) {
 }
 
 // ---------------------------------------------------------------------------
-// M19：**字面量界计数循环展开器**（lowering 期，不是 `_opt` pass）
+// M19：**计数循环展开器**（lowering 期，不是 `_opt` pass）
 //
 // 形状：`for i in <int 字面量>..<int 字面量> { body }`，span >= 4，且 body 是
 // "纯算术 / 对已有局部变量的纯赋值"（白名单见 `_unroll_walk`）。
 // 主循环 4 倍展开 + 0..3 条尾部标量；span <= 8 时整条直落（不建回边）。
+//
+// M19b（task-41）再加第二种形状：`for i in <int 字面量>..<int 变量> { body }`
+// （形参/局部变量做上界，如 b53 的 `for i in 0..n`）。运行期上界可能 0 次
+// 迭代，所以主循环每轮先查 `i + 3 < hi`、不成立落到尾部标量循环，每轮重查
+// `i < hi`；**不假设 hi >= 4**。判定同样全在发射前做完（见 `_unroll_try_varhi`）。
 //
 // **为什么在 lowering 而不是 `_opt` 插入式 pass**：LICM 两次撤回的根因都是
 // 插入机制（边扫边插 + 手工改 vstart/vend）不可靠（v4.86 / v4.174，见
@@ -13346,6 +13351,62 @@ fn _unroll_inc(fc: FnCtx, iv: int) {
     _ir_emit(fc, OP_ADD, iv, iv, one, 0)
 }
 
+/// 表达式子树里有没有读循环变量 `iv`？（白名单表达式已由 `_unroll_expr_ok`
+/// 限定为 E_NUM/E_VAR/E_BIN/E_UN，所以这里的分支是完备的。）
+fn _unroll_expr_reads(fc: FnCtx, e: int, iv: int) -> int {
+    if e < 0 {
+        return 0
+    }
+    let nd = fc.nodes.get(e)
+    if nd.op == E_VAR {
+        if nd.a == iv {
+            return 1
+        }
+        return 0
+    }
+    if nd.op == E_BIN {
+        if _unroll_expr_reads(fc, nd.b, iv) == 1 {
+            return 1
+        }
+        return _unroll_expr_reads(fc, nd.c, iv)
+    }
+    if nd.op == E_UN {
+        return _unroll_expr_reads(fc, nd.b, iv)
+    }
+    return 0
+}
+
+/// 展开体里有没有读循环变量？（含 if 条件与 then/else 子块）
+///
+/// 只用于**发射优化**：如果 body 从不读 `i`，4 份副本之间就不必各发一次
+/// `i += 1`，改成整块结束发一次 `i += 4`。语义完全一样（`i` 在体内只读
+/// 且没被读 = 死值，只在循环控制里用），但省掉 3 条串行加法 —— 在 b53
+/// 这种累加器循环上实测：每块 4 次 `i+=1` 是 14 条/4 轮、循环携带链更深，
+/// 反而比标量版慢 29%；单次 `i+=4` 是 11 条/4 轮。
+fn _unroll_reads_var(fc: FnCtx, head: int, iv: int) -> int {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = fc.nodes.get(cur)
+        if nd.op == S_ASSIGN {
+            if _unroll_expr_reads(fc, nd.b, iv) == 1 {
+                return 1
+            }
+        } else if nd.op == S_IF {
+            if _unroll_expr_reads(fc, nd.a, iv) == 1 {
+                return 1
+            }
+            if _unroll_reads_var(fc, nd.b, iv) == 1 {
+                return 1
+            }
+            if _unroll_reads_var(fc, nd.n, iv) == 1 {
+                return 1
+            }
+        }
+        cur = nd.nx
+    }
+    return 0
+}
+
 /// 尝试展开；返回 1 = 已发射（调用方直接 return），0 = 不匹配。
 fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
     if nd.n < 0 {
@@ -13420,6 +13481,126 @@ fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
     return 1
 }
 
+/// **M19b：运行期上界展开**（形参/局部变量做上界，task-41）。
+///
+/// 形状：`for i in <int 字面量 lo>..<int 变量 hi> { body }`，body 与字面量界
+/// 展开共用同一份白名单（`_unroll_walk`）。`hi` 在进入循环前**求值一次并
+/// 钉进变量**，与 `_lower_for_range` 的旧口径一致（上下界各求值一次；body
+/// 里改这个变量**不影响**循环次数 —— stage-0 实测同口径）。
+///
+/// **不得假设 `hi >= 4`（也不得假设 `hi > lo`）**：运行期上界可能 0 次迭代。
+/// 发射形状（主循环**底测**，极限值 `lim = hi - 4` 只算一次）：
+///
+///     iv = lo
+///     if iv >= hi goto Lend        ; 0 次迭代（也把 hi<=0 挡在 hi-4 之前）
+///     lim = hi - 4
+///     if iv > lim goto Ltail
+///   Ltop:  <body>×4（每份后 iv += 1）
+///     if iv <= lim goto Ltop
+///   Ltail: if iv >= hi goto Lend
+///     <body>; iv += 1; goto Ltail  ; 尾部标量循环，最多 3 次
+///   Lend:
+///
+/// 为什么底测 + 预计算 `lim`，而不是主循环每轮算 `i + 3 < hi`：后者每轮多
+/// 一条依赖 `i` 的加法（`i+3`），在 b53 形状上实测把 IPC 从 4.9 压到 2.9、
+/// 反而慢 35%（14.5M vs 10.3M cycles）。底测版每 4 轮只付一次 `cmp+jle`，
+/// 循环携带依赖仍只有 `i += 1`。
+///
+/// 溢出：`lo` 是字面量且限制在 `[0, 2^40]`（与字面量界展开同一条闸）；先做
+/// `iv >= hi` 的 0 次守卫，能走到 `hi - 4` 时必有 `hi > iv >= 0`，不会下溢。
+/// 剩下的 `i` 回绕要跑到 `2^63` 量级（从不超过 2^40 起步、每轮 +1），物理上
+/// 到不了。
+///
+/// 失败方向安全：所有判定在**发一条 IR 之前**做完；不匹配返回 0，调用方
+/// 依次尝试字面量界展开 / 原标量循环，产物与改动前逐字节相同。
+fn _unroll_try_varhi(fc: FnCtx, nd: Node, ep: int) -> int {
+    if nd.n < 0 {
+        return 0
+    }
+    let lo = fc.nodes.get(nd.b)
+    let hi = fc.nodes.get(nd.c)
+    if lo.op != E_NUM || lo.ty != TY_INT {
+        return 0
+    }
+    // 只认"形参/局部变量"：表达式一律不碰（一次求值的时序更容易藏坑）。
+    if hi.op != E_VAR {
+        return 0
+    }
+    // 上界与循环变量同名（外层的 i）不碰：作用域遮蔽下语义容易看错。
+    if hi.a == nd.a {
+        return 0
+    }
+    let l0 = lo.a
+    if l0 < 0 || l0 > 1099511627776 {
+        return 0
+    }
+    let hv = _try_var(fc, hi.a)
+    if hv < 0 || hv >= len(fc.vty) {
+        return 0
+    }
+    // 只认 8 字节 int：bool / 窄类型 / f64 / 引用 / 聚合一律不碰
+    // （`_lower_expr` 对引用会解引用成临时值，不在本形状里）。
+    if fc.vty.get(hv) != TY_INT {
+        return 0
+    }
+    if _ty_of_expr(fc, nd.c) != TY_INT {
+        return 0
+    }
+    // 体白名单：**先判定再 lower 任何东西**（不匹配时产物必须与旧版相同）。
+    let mut cnt = vec[int].new(1)
+    cnt.push(0)
+    if _unroll_walk(fc, nd.n, nd.a, cnt) == 0 {
+        return 0
+    }
+
+    // —— 到这里才开始发射 ——
+    let lo_v = _const_v(fc, l0)
+    let hi_v = _lower_expr(fc, nd.c)
+    // **上界必须钉进变量**（v2.17 的坑：临时值的活跃区间不跨回边）。
+    let hiv = _new_var(fc, -2, TY_INT)
+    _ir_emit(fc, OP_MOV, hiv, hi_v, 0, 0)
+    let iv = _new_var(fc, nd.a, TY_INT)
+    _ir_emit(fc, OP_MOV, iv, lo_v, 0, 0)
+    let ltop = _newlab(fc.labs)
+    let ltail = _newlab(fc.labs)
+    let lend = _newlab(fc.labs)
+    // 0 次迭代守卫：同时保证走 `hi - 4` 时 `hi > iv >= 0`（不下溢）。
+    _ir_emit(fc, OP_JCMP, 0x8D, iv, hiv, lend)     // jge：i >= hi（可能 0 次）
+    let four = _const_v(fc, 4)
+    let lim = _new_var(fc, -2, TY_INT)
+    _ir_emit(fc, OP_SUB, lim, hiv, four, 0)        // lim = hi - 4
+    _ir_emit(fc, OP_JCMP, 0x8F, iv, lim, ltail)    // jg：剩余不足 4 次
+    // 主循环（底测）：4 份体 + 一次 `iv <= lim` 回跳。
+    //
+    // 副本之间要不要 `iv += 1`，取决于 body 读不读 `i`：**不读**时 `i` 只在
+    // 循环控制里用，整块结束发一次 `iv += 4` 即可（b53 形状）；**读**时每份
+    // 之后都得 `iv += 1`，否则副本里看到的 `i` 不对。两条路产物语义相同，
+    // 但前者少 3 条串行加法、循环携带链更浅（b53 实测差 29%，见报告）。
+    let reads = _unroll_reads_var(fc, nd.n, nd.a)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    let mut k = 0
+    while k < 4 {
+        _lower_block(fc, nd.n, ep)
+        if reads == 1 {
+            _unroll_inc(fc, iv)
+        }
+        k = k + 1
+    }
+    if reads == 0 {
+        let four_inc = _const_v(fc, 4)
+        _ir_emit(fc, OP_ADD, iv, iv, four_inc, 0)
+    }
+    _ir_emit(fc, OP_JCMP, 0x8E, iv, lim, ltop)     // jle：还能再做 4 次
+    // 尾部标量循环：每轮重查 `i < hi`，最多 3 次（也可能一进就退出）。
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltail)
+    _ir_emit(fc, OP_JCMP, 0x8D, iv, hiv, lend)     // jge：i >= hi 就退出
+    _lower_block(fc, nd.n, ep)
+    _unroll_inc(fc, iv)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltail)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    return 1
+}
+
 /// `for i in lo..hi` 的整段降级（原 `_lower_stmt` 的 S_FOR 分支）。
 ///
 /// 单独成函数是**硬要求**：展开判据/发射要占十几个局部槽，而 `_lower_stmt`
@@ -13427,6 +13608,10 @@ fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
 /// 这里逐条复刻旧分支的 IR 序列，保证非匹配循环产物逐字节不变。
 fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
     let nd = fc.nodes.get(id)
+    // v5.58（M19b）：运行期上界（字面量 lo..变量 hi）走第二种形状。
+    if _unroll_try_varhi(fc, nd, ep) == 1 {
+        return
+    }
     if _unroll_try(fc, nd, ep) == 1 {
         return
     }
