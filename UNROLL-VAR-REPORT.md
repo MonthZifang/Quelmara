@@ -182,7 +182,9 @@ stage-0 vs qlmc 差分（stage-0 没有展开器）。stage-0 / 旧 qlmc / 新 q
 | 门禁 | 结果 |
 |---|---|
 | `tests/elf_diff.py --allow-known-red` | **277 PASS / 4 SKIP / 0 KNOWN-RED / 0 FAIL（281/281）**；`unroll_var: 逐字节一致（389 字节, rc=0）` |
-| `tests/qlmc_test.py --qlmc build/qlmc.exe` | 首跑 **707 PASS / 1 FAIL**：唯一 FAIL 是 `rt_elf`（`tests/selfhost/s52_rtelf.qma`）的 `sleep_ms(10)` 在一个**满载**的跑批里量到 9 ms（`print(dt >= 10)` 一侧 false 一侧 true）。该夹具**没有任何循环**，与展开器无关；同一对编译器顺序重跑 5/5 都是 `true`。安静机器上的复跑结果见 §5（不假绿，若仍红会如实写）。 |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | 首跑 **707 PASS / 1 FAIL**：唯一 FAIL 是 `rt_elf`（`tests/selfhost/s52_rtelf.qma`）的 `sleep_ms(10)` 在一个**满载**的跑批里量到 9 ms（`print(dt >= 10)` 一侧 false 一侧 true）。该夹具**没有任何循环**，与展开器无关；同一对编译器顺序重跑 5/5 都是 `true`。
+  **定向复跑**（临时把 `CASES` 只留 `rt_elf` 再还原）：**145 PASS / 0 FAIL** ——
+  该红项确认为满载下的 `sleep_ms` 计时 flake，不是本版回归。 |
 
 ### 3.3 随机差分（120 个程序）
 
@@ -337,7 +339,7 @@ jle Ltop
 | x86 A/B（非匹配） | `tools/dev/product_ab.py` | 1 组差异（`s11_import`，匹配形状，行为相同；§3.4） |
 | 冷编不动点 | 见 §3.6 | **PASS**（PE 三连 / ELF 两连同 md5） |
 | `elf_diff` | `python3 tests/elf_diff.py --allow-known-red` | **281/281，0 FAIL** |
-| `qlmc_test` | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | 见 §3.2：首跑 707 PASS / 1 FAIL（`rt_elf` 计时 flake）；安静机器复跑结果在交付消息里同步 |
+| `qlmc_test` | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | 见 §3.2：首跑 707 PASS / 1 FAIL（`rt_elf` 计时 flake）；该条定向复跑 **145 PASS / 0 FAIL** |
 | `check_static_words` | `python3 tools/dev/check_static_words.py` | **PASS**（std 66 / qlmc 19 槽位） |
 | `check_names` | `python3 tools/dev/check_names.py` | **FAIL 4 处（base 上就有）**：4 个旧报告 md 里把"旧名检查结果"本身写成了残留样例，与本次改动无关；本报告不复述旧名 |
 
