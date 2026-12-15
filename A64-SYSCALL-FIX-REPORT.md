@@ -1,9 +1,9 @@
 # A64-SYSCALL-FIX-REPORT —— A64 内部系统调用号分叉（task-96）
 
 - 任务：task-96（`helper-goal-418dd742-39`）；目标锚：`goal-418dd742`「所有 bug/漏洞/缺陷全部修复」+「三端完整测试」。
-- 分支：`a64sysnum`（基于 master `556c1734`）；worktree `/root/Quelmara/wt-a64sys`。
-- 修复后编译器（官方自举链）：s2 = s3 = md5 **`7ab831283728d26f0ecea40f547aa0b0`**，1,782,272 B
-  （s1 = stage-0 产物 `0ee939e8…`，11,816,960 B；s2 由 s1 编、s3 由 s2 编 → **不动点成立**）。
+- 分支：`a64sysnum`（基于 master `eb6915fa`（已 rebase；aggzero 已合入））；worktree `/root/Quelmara/wt-a64sys`。
+- 修复后编译器（官方自举链）：s2 = s3 = md5 **`f678bbb47ccef017a59a39280a478529`**，1,784,320 B
+  （s1 = stage-0 产物 `350d07bb…`，11,828,224 B；s2 由 s1 编、s3 由 s2 编 → **不动点成立**）。
 - 前置侦察：`A64-EXEC-SWEEP.md`（task-94，420 夹具执行级扫描，暴露本缺陷族）。
 
 ## 0. 结论（先看这里）
@@ -14,7 +14,7 @@
 | 影响 | v5.59 / v5.60 / v5.61 之前全部 A64 产物（`--target arm64`） |
 | 修法（两步） | ① 网络/epoll/eventfd/timerfd（A64-3 未落地）→ **编译期点名拒绝**；② 时间/睡眠/让出/文件 I/O → **按 AArch64 号分叉**（nanosleep 101 / clock_gettime 113 / sched_yield 124 / openat 56 / read 63 / write 64 / close 57 / lseek 62 / faccessat 48 / mkdirat 34 / unlinkat 35，后三个补 `AT_FDCWD`） |
 | 用户裸 `syscall(n,…)` | **不变**（语言定义就是裸号；不经过内部闸） |
-| 执行级判据 | `a64_exec_sweep` 全量 423 夹具：**DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**（修前 420 夹具：DIFF=8、TIMEOUT=5） |
+| 执行级判据 | `a64_exec_sweep` 全量 424 夹具：**DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**（修前 420 夹具：DIFF=8、TIMEOUT=5） |
 | x86-64 影响 | **零**：480 夹具产物 A/B —— ELF 409 同 / 0 变，PE 418 同 / 0 变 |
 | A64 产物影响 | 时间/文件 I/O 用户 13 个变化（预期）、网络用户 12 个转为显式拒绝（预期）、其余 226 个逐字节不变 |
 | 门禁 | 自举不动点 s2==s3；`run_a64_gates.sh` **9/9 PASS**（新增第 9 级 a64_exec）；`elf_diff` 302 通过 / 0 失败；`check_bad` 107 全绿；`check_cases --strict` 缺口 103≤108；`check_docs`/`backlog_gen --check`/`status_doc --run-fast`/`check_frame_slots` 全 PASS |
@@ -44,7 +44,7 @@
 
 ## 2. 修法
 
-### 2.1 第 1 步（commit `fbc27a8e`）：网络/epoll 族 → 编译期点名拒绝
+### 2.1 第 1 步（commit `7e4e4672`）：网络/epoll 族 → 编译期点名拒绝
 
 `_elf_syscall*` 入口新增 `_a64_syscall_gate(num)`：A64 上命中"尚未分叉"表
 （`_elf_syscall_purpose`：socket/bind/connect/listen/accept/sendto/recvfrom/
@@ -60,7 +60,7 @@ qlmc: --target arm64 尚未实现：网络内建（sendto）（内部系统调�
 回归：`tests/a64_syscall_gate_test.py`（7 条边界：拒绝/无产物/文案点名 A64-3 /
 x86-64 ELF 与 PE 不受影响 / 时间族不受误伤 / 用户裸 syscall 不受误伤）。
 
-### 2.2 第 2 步（commit `f5aeb08b`）：时间/睡眠/让出/文件 I/O → 按 AArch64 号分叉
+### 2.2 第 2 步（commit `aafb7b01`）：时间/睡眠/让出/文件 I/O → 按 AArch64 号分叉
 
 `_a64_sysno(x86号) -> AArch64号`，`_elf_syscall*` 在 A64 上先过闸再按映射发射：
 
@@ -97,7 +97,7 @@ x86-64 ELF 与 PE 不受影响 / 时间族不受误伤 / 用户裸 syscall 不�
 `tools/dev/run_a64_gates.sh` 新增第 9 级 **`a64_exec`**：
 
 1. `tests/a64_syscall_gate_test.py --qlmc <qlmc>`（闸的边界）；
-2. `tools/dev/a64_exec_sweep.py --qlmc <qlmc> --jobs 4`（423 夹具两格执行对拍）。
+2. `tools/dev/a64_exec_sweep.py --qlmc <qlmc> --jobs 4`（424 夹具两格执行对拍）。
 
 红判据 = sweep 的 `DIFF + TIMEOUT + EXEC_ERR > 0`；`A64_REJECT`（显式拒绝）与
 `SKIP_BOTH`（两侧都编不出）**不是红**。缺 qemu 时整层 SKIP（不假绿）。
@@ -108,20 +108,20 @@ x86-64 ELF 与 PE 不受影响 / 时间族不受误伤 / 用户裸 syscall 不�
 
 | 阶段 | 产物 | 大小 | md5 |
 |---|---|---|---|
-| s1（stage-0 编） | `/tmp/a64sys/chain/s1.exe` | 11,816,960 B | `0ee939e81cbe703c0fe28795807aa6e5` |
-| s2（s1 编） | `/tmp/a64sys/chain/s2.exe` | 1,782,272 B | **`7ab831283728d26f0ecea40f547aa0b0`** |
-| s3（s2 编） | `/tmp/a64sys/chain/s3.exe` | 1,782,272 B | **`7ab831283728d26f0ecea40f547aa0b0`** |
+| s1（stage-0 编） | `/tmp/a64sys/chain/s1.exe` | 11,828,224 B | `350d07bb47e3c26a446c57379b287282` |
+| s2（s1 编） | `/tmp/a64sys/chain/s2.exe` | 1,784,320 B | **`f678bbb47ccef017a59a39280a478529`** |
+| s3（s2 编） | `/tmp/a64sys/chain/s3.exe` | 1,784,320 B | **`f678bbb47ccef017a59a39280a478529`** |
 
 `cmp s2 s3` → 相同（不动点成立）。s1≠s2 属预期（stage-0 与 qlmc 的 x86-64 发射不同）。
 
-### 3.2 x86-64 产物 A/B（旧官方编译器 `90fd904b` vs 新 `7ab83128`）
+### 3.2 x86-64 产物 A/B（旧官方编译器 `0cadf0b8`（master，aggzero 后）vs 新 `f678bbb4`）
 
-语料：`bench/speed/quelmara/*.qma` + `tests/*.qma` + `tests/selfhost/*.qma` = 480 个。
+语料：`bench/speed/quelmara/*.qma` + `tests/*.qma` + `tests/selfhost/*.qma` = 481 个。
 
 | 目标 | 逐字节相同 | 变化 | 两侧都编不出 |
 |---|---:|---:|---:|
-| `--target elf` | **409** | **0** | 71 |
-| `--target pe` | **418** | **0** | 62 |
+| `--target elf` | **410** | **0** | 71 |
+| `--target pe` | **419** | **0** | 62 |
 
 结论：**x86-64 两个后端零影响**（新增的只是编译器运行期的闸/映射，不改变 x86 发射）。
 
@@ -129,16 +129,16 @@ x86-64 ELF 与 PE 不受影响 / 时间族不受误伤 / 用户裸 syscall 不�
 
 | 分类 | 数量 | 清单 |
 |---|---:|---|
-| 逐字节相同 | **226** | 所有不使用受影响内建的夹具 |
+| 逐字节相同 | **227** | 所有不使用受影响内建的夹具 |
 | 变化（预期） | **13** | `a64_syscall_time`/`a64_fs_io`（新）、`t122_syncport`、`t189_qlmc_time`、`t191_qlmc_fileio`、`t30_io`、`s51_fs`、`s68_fs_mkdir_fail`、`s87_sleep_negative`、`s89_sleep_huge`、`s96_read_text_big`、`s100_read_text_fail`、`s101_write_text_fail`（全部是时间/文件 I/O 用户） |
 | 旧编译/新拒绝（预期） | **12** | `net_connect_linux`、`net_echo_linux`、`t61_udp`、`t186_qlmc_tcp`、`t187_qlmc_peer`、`t188_qlmc_udp`、`t192_qlmc_udp_send`、`t198_qlmc_tcp_connect`、`s107_udp_loopback`、`s108_tcp_loopback`、`s110_epoll_echo`、`s83_tcp_connect_fail`（全部是网络用户） |
 | 两侧都编不出 | 229 | — |
 
 ### 3.4 执行级扫描（`a64_exec_sweep`，新编译器）
 
-| 状态 | 修前（编译器 `90fd904b`，420 夹具） | 修后（`7ab83128`，423 夹具） |
+| 状态 | 修前（编译器 `90fd904b`，420 夹具） | 修后（`f678bbb4`，424 夹具） |
 |---|---:|---:|
-| SAME | 238 | **241** |
+| SAME | 238 | **242** |
 | DIFF | **8** | **0** |
 | ENV_DIFF | 2 | 2 |
 | A64_REJECT | 86 | 98（其中 22 个命中新的 A64-3 网络闸：socket 18 / sendto 3 / epoll 1） |
@@ -182,10 +182,10 @@ A64 与 ELF 完全一致 `0 1 5 hello 0 0 -1`（rc 0）。`p_wall` 修前 A64 `w
 
 | 门禁 | 结果 |
 |---|---|
-| `tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe` | **9/9 PASS**（a64_mem 41、a64_arch 22、prologue 5、gfx 25/1 skip、ucore 10、str2int 48、toml 64、f64 44、**a64_exec 241/0/82 skip**），总耗时 112 s，退出码 0 |
+| `tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe` | **9/9 PASS**（a64_mem 41、a64_arch 22、prologue 5、gfx 25/1 skip、ucore 10、str2int 48、toml 64、f64 44、**a64_exec 242/0/82 skip**），总耗时 133 s，退出码 0 |
 | `tests/a64_syscall_gate_test.py` | 7 通过 / 0 失败 |
 | `tests/elf_diff.py` | 302 通过 / 4 跳过 / 0 已知红 / 0 失败（306/306） |
-| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **764 通过 / 0 失败**（退出码 0；新增 2 个夹具各 +1 用例，基线 756） |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **766 通过 / 0 失败**（退出码 0；基线 756，含合并进来的新夹具） |
 | `check_bad.py` | 107 个负向用例全部按预期（41 条两侧正文逐字相同，0 单侧分叉） |
 | `check_cases.py --strict --max-gap 108` | RATCHET PASS：103 ≤ 108（新夹具已注册，缺口从 104 降到 103） |
 | `check_cases.py --self-test` | 51 通过 / 0 失败 |
@@ -215,7 +215,7 @@ cd /root/Quelmara/wt-a64sys
 python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o /tmp/s1.exe
 wine /tmp/s1.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/s2.exe
 wine /tmp/s2.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/s3.exe
-cmp /tmp/s2 /tmp/s3 && echo 不动点成立          # md5 7ab83128…
+cmp /tmp/s2 /tmp/s3 && echo 不动点成立          # md5 f678bbb4…
 # 闸 + 执行级差分
 python3 tests/a64_syscall_gate_test.py --qlmc /tmp/s2.exe
 python3 tools/dev/a64_exec_sweep.py --qlmc /tmp/s2.exe --jobs 6 --json-out /tmp/sweep.json
@@ -228,6 +228,6 @@ python3 tests/elf_diff.py
 
 ## 6. 证据文件
 
-`/tmp/a64sys/chain/`（s1/s2/s3、日志）、`/tmp/a64sys/full.json`（修后扫描）、
-`/tmp/a64sweep/full3.json`（修前扫描）、`/tmp/a64sys/ab_{elf,pe,arm64}.log`（A/B）、
-`/tmp/a64sys/gate/`（9 级门禁日志）、`/tmp/a64ev/`（探针与 strace 证据）。
+`/tmp/a64sys2/chain/`（s1/s2/s3、日志）、`/tmp/a64sys2/full.json`（修后扫描）、
+`/tmp/a64sweep/full3.json`（修前扫描）、`/tmp/a64sys2/ab_{elf,pe,arm64}.log`（A/B）、
+`/tmp/a64sys2/gate/`（9 级门禁日志）、`/tmp/a64ev/`（探针与 strace 证据）。
