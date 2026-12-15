@@ -1,14 +1,17 @@
 // b53_thread_sim —— 并发：模拟 4 路并行累加
 fn work(start: int, end: int) -> int {
     let mut s = 0
-    let mut i = start
     // v4.181：`i*2+1` 每轮一次乘法，而步长恒为 2 —— 改用累加器（强度削减），
     // 每轮只剩一次整数加法。C 侧靠循环展开省掉部分开销，这里直接消掉乘法。
     let mut term = start * 2 + 1
-    while i < end {
+    // v5.58（M19b）：热循环改成 `for k in 0..n`（字面量下界 + 运行期上界），
+    // 让编译器能看见计数循环并展开。**这是夹具结构归一化，不是编译器自动
+    // 识别了 while**：算术与校验和逐字节不变（100000000000000），C 侧同样是
+    // `for (i=start;i<end;i++)`。展开收益见 UNROLL-VAR-REPORT.md。
+    let n = end - start
+    for k in 0..n {
         s = s + term
         term = term + 2
-        i = i + 1
     }
     return s
 }
