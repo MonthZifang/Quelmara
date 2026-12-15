@@ -59,6 +59,26 @@ WINE = None if IS_WIN else shutil.which("wine")
 WINE_ENV = None if IS_WIN else dict(os.environ, WINEDEBUG="-all")
 _WINE_OSERROR_WARNED = False
 
+# wine 服务端/调试通道会往被测进程的 stderr 混基础设施噪声（本机实测：
+# `could not find poll entry matching device 0x... fd`，地址每次不同；另有
+# XDG_RUNTIME_DIR / nodrv / hid / esync 等）。**逐字节比较 stderr 的判据必须先剥掉
+# 这些行**，否则在高并发共享机上会随机假红。口径与 `tests/qlmc_test.py` 的
+# M29 噪声归一化（`_diag_body`）一致。
+_WINE_NOISE_KEYS = (
+    b"err:winediag:", b"err:hid:", b"err:esync:", b"fixme:",
+    b"XDG_RUNTIME_DIR", b"could not find poll entry matching device",
+    b"wine: ", b"wineserver: ",
+)
+
+
+def stderr_body(raw):
+    """剥掉 wine 基础设施噪声行后的 stderr（字节）；非 wine 环境是恒等变换。"""
+    if not raw:
+        return b""
+    lines = raw.replace(b"\r\n", b"\n").split(b"\n")
+    keep = [ln for ln in lines if not any(k in ln for k in _WINE_NOISE_KEYS)]
+    return b"\n".join(keep).rstrip(b"\n")
+
 
 def can_exec():
     """当前环境能不能真跑 PE 产物（Windows 直跑 / Linux+wine）。"""
@@ -1729,7 +1749,7 @@ def test_assert_msg_len():
             except subprocess.TimeoutExpired:
                 bad(f"assert 消息长度 {n}：运行超时")
                 return
-            outs.append((p.returncode, p.stdout, p.stderr.rstrip(b"\r\n")[-80:]))
+            outs.append((p.returncode, p.stdout, stderr_body(p.stderr)))
         if outs[0] != outs[1]:
             fails.append(f"len={n}: stage-0={outs[0]!r} qlmc={outs[1]!r}")
         elif outs[1][0] != 1 or outs[1][1] != b"":
