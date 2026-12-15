@@ -1145,6 +1145,14 @@ CASES = [
     # P0 回归（task-44）：两臂读目标变量的 if/else 不得 if-conversion。
     # 产物里主循环 4 份副本必须是 4 条 JCMPI，不是 4 条 CMOVC（b35 形状）。
     ("ifconv_b35like", "tests/ifconv_b35like.qma"),
+    # v5.59（task-47）：**标量 codegen**（模归纳扩展 + 常量除数零守卫消除）。
+    #
+    # 夹具内部把"命中新优化的写法"与"参数化标量参照"逐段比较（见文件头
+    # 注释），CASES 的判据是 stage-0 与 qlmc 各编一次、stdout + rc 逐字节
+    # 相同 —— 这是"两项改动都不许改变可观察行为"的直接证据（产物字节会变，
+    # 所以只能比行为）。覆盖 b62 同形、正/负 i、大常量、k=±1、除数
+    # 1/2/3/5/7/64/-5、INT64 边界、循环携带依赖、步长非 1、不匹配形状。
+    ("scalar_opt_b62like", "tests/scalar_opt_b62like.qma"),
 ]
 
 

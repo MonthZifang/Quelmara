@@ -1,0 +1,498 @@
+// tests/scalar_opt_b62like.qma —— v5.59 标量 codegen 夹具（task-47）
+//
+// 两块改动各自的"行为不变"判据都在这个文件里：
+//
+//   A. 归纳变量强度削减（模归纳扩展）：`(i*C + K) % D` 在循环里换成
+//      "随身累加器 + 条件减回绕"，热循环里不再出现 `imul`/`mul` 魔数链。
+//      b62 的形状 `(i*7+3) % 5` 是主目标。判据：结果与"参数化"标量参照
+//      逐位相同（参照用运行期除数，优化器认不出来，走 idiv/魔数原路径）。
+//   B. 常量除数零守卫消除：除数是**编译期非零字面量**时不发 `cmp/je`
+//      运行期守卫；负常量模数 `% -5` 归一化成 `% 5`（C 余数符号只跟被除数
+//      走）。判据：下面每一段的结果与参照一致；`INT64_MIN/MAX` 边界不出现
+//      新的静默错值（含 `% -5`、`/ 5`、`/ -5`）。
+//
+// 覆盖清单（对应任务书 2 项）：
+//   * b62 同形（分支阈值判断）           -> sec_b62
+//   * 正 i / 负 i                        -> sec_pos / sec_neg
+//   * 大常量 C/K/D（D 非 2 的幂）         -> sec_big / sec_big_constbound
+//   * 乘数 k = 1 / k = -1                -> sec_mul_one
+//   * 除数 1 / 2 / 3 / 5 / 7 / 64 / -5   -> sec_divisors
+//   * INT64 边界（MIN/MAX 作为**形参**传进小函数，避免编译期折叠）
+//                                        -> sec_bounds
+//   * 循环携带依赖（累加器参与下一次取模） -> sec_carried
+//   * 运行期初值 / 运行期上界（守卫版）    -> sec_runtime_init
+//   * 运行期负起点 + 步长 >= D（必须拒绝）  -> sec_runtime_step/_k/_step0
+//   * 常量负初值（必须拒绝）              -> sec_const_neg_start
+//   * 不匹配形状（K<0、除数 > 2^31）保持正确 -> sec_nomatch
+//
+// 输出口径：每段打 `<段号> <优化路径结果> <标量参照结果>` 三行；末尾打
+// `bad=<n>` 与 `SCALAR_OPT_B62LIKE`。任何一段不等 -> bad>0 -> 与 stage-0
+// 的差分（tests/qlmc_test.py 的 CASES）直接红，不依赖人工读数字。
+
+// ---------------- 标量参照（参数化 -> 编译器认不出常量形状） ----------------
+
+fn ref_mod(lo: int, hi: int, c: int, k: int, d: int) -> int {
+    let mut acc = 0
+    let mut i = lo
+    while i < hi {
+        acc = acc + (i * c + k) % d
+        i = i + 1
+    }
+    return acc
+}
+
+fn ref_b62(n: int, c: int, d: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        if (i * c + 3) % d < 2 { acc = acc + 1 } else { acc = acc - 1 }
+        i = i + 1
+    }
+    return acc
+}
+
+fn ref_mod_d2(lo: int, hi: int, c: int, k: int, d: int, d2: int) -> int {
+    let mut v = 12345
+    let mut i = lo
+    while i < hi {
+        v = (v + (i * c + k) % d) % d2
+        i = i + 1
+    }
+    return v
+}
+
+// 运行期常量（防止调用点把 5 折进被调方）
+fn five() -> int { return 5 }
+fn seven() -> int { return 7 }
+fn neg_five() -> int { return 0 - 5 }
+fn big_d() -> int { return 4294967296 }
+
+// ---------------- A. 模归纳扩展：正 i ----------------
+
+fn sec_b62(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        if (i * 7 + 3) % 5 < 2 { acc = acc + 1 } else { acc = acc - 1 }
+        i = i + 1
+    }
+    return acc
+}
+
+fn sec_pos(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * 7 + 3) % 5
+        i = i + 1
+    }
+    return acc
+}
+
+// 常量上界（mod_ind 的无守卫路径）
+fn sec_pos_constbound() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 100000 {
+        acc = acc + (i * 7 + 3) % 5
+        i = i + 1
+    }
+    return acc
+}
+
+// ---------------- 负 i（初值负数 -> 归纳削减必须不命中，结果仍要对） ----
+
+fn sec_neg(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0 - n
+    while i < 0 {
+        acc = acc + (i * 7 + 3) % 5
+        i = i + 1
+    }
+    return acc
+}
+
+// ---------------- 大常量 ----------------
+
+fn sec_big(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * 1000003 + 123456789) % 999983
+        i = i + 1
+    }
+    return acc
+}
+
+fn sec_big_constbound() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 20000 {
+        acc = acc + (i * 1000003 + 123456789) % 999983
+        i = i + 1
+    }
+    return acc
+}
+
+// ---------------- 乘数 k = 1 / k = -1 ----------------
+
+fn sec_mul_one(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * 1 + 3) % 5
+        acc = acc + (i * -1 + 3) % 7
+        i = i + 1
+    }
+    return acc
+}
+
+// ---------------- 除数 1 / 2 / 3 / 5 / 7 / 64 / -5 ----------------
+
+fn sec_divisors(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + (i * 13 + 7) % 1
+        s = s + (i * 13 + 7) % 2 * 10
+        s = s + (i * 13 + 7) % 3 * 100
+        s = s + (i * 13 + 7) % 5 * 1000
+        s = s + (i * 13 + 7) % 7 * 10000
+        s = s + (i * 13 + 7) % 64 * 100000
+        s = s + (i * 13 + 7) % -5 * 1000000
+        i = i + 1
+    }
+    return s
+}
+
+// 参数化参照：同一算术，除数来自运行期数组下标（编译器看不到常量）
+fn ref_divisors(n: int) -> int {
+    let ds = [1, 2, 3, 5, 7, 64, 0 - 5]
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        let t = i * 13 + 7
+        let mut w = 1
+        let mut j = 0
+        while j < 7 {
+            s = s + (t % ds[j]) * w
+            w = w * 10
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return s
+}
+
+// ---------------- INT64 边界（形参隔开，避免编译期折叠） ----------------
+
+fn b_min() -> int { return 0 - 9223372036854775807 - 1 }
+fn b_max() -> int { return 9223372036854775807 }
+
+fn m5(x: int) -> int { return x % 5 }
+fn m7(x: int) -> int { return x % 7 }
+fn mn5(x: int) -> int { return x % -5 }
+fn q5(x: int) -> int { return x / 5 }
+fn qn5(x: int) -> int { return x / -5 }
+fn r1(x: int) -> int { return x % 1 }
+fn r2(x: int) -> int { return x % 2 }
+fn r64(x: int) -> int { return x % 64 }
+
+fn refm(x: int, d: int) -> int { return x % d }
+fn refq(x: int, d: int) -> int { return x / d }
+
+// ---------------- 循环携带依赖 ----------------
+
+fn sec_carried(n: int) -> int {
+    let mut v = 12345
+    let mut i = 0
+    while i < n {
+        v = (v + (i * 7 + 3) % 5) % 97
+        i = i + 1
+    }
+    return v
+}
+
+// ---------------- 运行期初值 / 运行期上界（守卫版 + 运行期初值） ----------------
+
+fn sec_runtime_init(start: int, n: int) -> int {
+    let mut acc = 0
+    let mut i = start
+    while i < n {
+        acc = acc + (i * 7 + 3) % 5
+        i = i + 1
+    }
+    return acc
+}
+
+// 运行期初值 + **步长 >= 除数**：v5.59 的「随身累加器 + 一次条件减」在
+// 负数起点下证明不了首轮非负迭代处 v 落在 [0,D)（实测 `(i*3)%5, i+=2,
+// start=-1` 会拿 -2 当余数），所以**整条拒绝**、退回原 DIVC 路径。
+// 这几段锁的是「拒绝之后行为仍正确」，防止以后有人放宽条件又踩回去。
+fn sec_runtime_step(start: int, n: int) -> int {
+    let mut acc = 0
+    let mut i = start
+    while i < n {
+        acc = acc + (i * 3) % 5
+        i = i + 2
+    }
+    return acc
+}
+
+fn sec_runtime_step_k(start: int, n: int) -> int {
+    let mut acc = 0
+    let mut i = start
+    while i < n {
+        acc = acc + (i * 3 + 2) % 5
+        i = i + 2
+    }
+    return acc
+}
+
+// `C*s` 是 D 的整数倍 -> stepm == 0 的形状（旧代码根本没有这条分支）
+fn sec_runtime_step0(start: int, n: int) -> int {
+    let mut acc = 0
+    let mut i = start
+    while i < n {
+        acc = acc + (i * 2) % 6
+        i = i + 3
+    }
+    return acc
+}
+
+// 常量负初值：模归纳必须拒绝（`i >= 0` 的前提不成立）
+fn sec_const_neg_start(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0 - 5
+    while i < n {
+        acc = acc + (i * 3 + 2) % 5
+        i = i + 2
+    }
+    return acc
+}
+
+fn ref_runtime(start: int, n: int, c: int, k: int, d: int, s: int) -> int {
+    let mut acc = 0
+    let mut i = start
+    while i < n {
+        acc = acc + (i * c + k) % d
+        i = i + s
+    }
+    return acc
+}
+
+// ---------------- 不匹配形状（K < 0；除数 > 2^31；步长非 1） ----------------
+
+fn sec_nomatch(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        // K = -3 < 0：模归纳必须拒绝（被除数可能为负）
+        acc = acc + (i * 7 - 3) % 5
+        // 除数 2^32：超出魔数定义域，保持原路径
+        acc = acc + (i * 3 + 1) % 4294967296
+        i = i + 1
+    }
+    return acc
+}
+
+fn ref_nomatch(n: int, c: int, k: int, d: int) -> int {
+    let d_big = 4294967296
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * c + k) % d
+        acc = acc + (i * 3 + 1) % d_big
+        i = i + 1
+    }
+    return acc
+}
+
+// 步长非 1 的归纳变量（i = i + 3）：模归纳要么拒绝、要么把 C*s 算对
+fn sec_step3(n: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * 7 + 3) % 5
+        i = i + 3
+    }
+    return acc
+}
+
+fn ref_step3(n: int, c: int, k: int, d: int) -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + (i * c + k) % d
+        i = i + 3
+    }
+    return acc
+}
+
+// ---------------- main ----------------
+
+fn main() {
+    let mut bad = 0
+
+    // 1. b62 同形
+    let a1 = sec_b62(500000)
+    let b1 = ref_b62(500000, 7, five())
+    print(a1)
+    print(b1)
+    if a1 != b1 { bad = bad + 1 }
+
+    // 2. 正 i 归约
+    let a2 = sec_pos(300000)
+    let b2 = ref_mod(0, 300000, 7, 3, five())
+    print(a2)
+    print(b2)
+    if a2 != b2 { bad = bad + 1 }
+
+    // 3. 常量上界
+    let a3 = sec_pos_constbound()
+    let b3 = ref_mod(0, 100000, 7, 3, five())
+    print(a3)
+    print(b3)
+    if a3 != b3 { bad = bad + 1 }
+
+    // 4. 负 i
+    let a4 = sec_neg(40000)
+    let b4 = ref_mod(0 - 40000, 0, 7, 3, five())
+    print(a4)
+    print(b4)
+    if a4 != b4 { bad = bad + 1 }
+
+    // 5. 大常量（运行期上界 + 常量上界）
+    let a5 = sec_big(50000)
+    let b5 = ref_mod(0, 50000, 1000003, 123456789, 999983)
+    print(a5)
+    print(b5)
+    if a5 != b5 { bad = bad + 1 }
+    let a5b = sec_big_constbound()
+    let b5b = ref_mod(0, 20000, 1000003, 123456789, 999983)
+    print(a5b)
+    print(b5b)
+    if a5b != b5b { bad = bad + 1 }
+
+    // 6. k = 1 / k = -1
+    let a6 = sec_mul_one(200000)
+    let b6 = ref_mod(0, 200000, 1, 3, five()) + ref_mod(0, 200000, 0 - 1, 3, seven())
+    print(a6)
+    print(b6)
+    if a6 != b6 { bad = bad + 1 }
+
+    // 7. 除数 1/2/3/5/7/64/-5
+    let a7 = sec_divisors(20000)
+    let b7 = ref_divisors(20000)
+    print(a7)
+    print(b7)
+    if a7 != b7 { bad = bad + 1 }
+
+    // 8. INT64 边界（与 idiv 参数化参照对照）
+    let mn = b_min()
+    let mx = b_max()
+    print(m5(mn))
+    print(refm(mn, five()))
+    if m5(mn) != refm(mn, five()) { bad = bad + 1 }
+    print(m5(mx))
+    print(refm(mx, five()))
+    if m5(mx) != refm(mx, five()) { bad = bad + 1 }
+    print(m7(mn))
+    print(refm(mn, seven()))
+    if m7(mn) != refm(mn, seven()) { bad = bad + 1 }
+    print(mn5(mn))
+    print(refm(mn, neg_five()))
+    if mn5(mn) != refm(mn, neg_five()) { bad = bad + 1 }
+    print(mn5(mx))
+    print(refm(mx, neg_five()))
+    if mn5(mx) != refm(mx, neg_five()) { bad = bad + 1 }
+    print(q5(mn))
+    print(refq(mn, five()))
+    if q5(mn) != refq(mn, five()) { bad = bad + 1 }
+    print(q5(mx))
+    print(refq(mx, five()))
+    if q5(mx) != refq(mx, five()) { bad = bad + 1 }
+    print(qn5(mn))
+    print(refq(mn, neg_five()))
+    if qn5(mn) != refq(mn, neg_five()) { bad = bad + 1 }
+    print(r1(mn))
+    print(refm(mn, 1 + 0))
+    if r1(mn) != refm(mn, 1 + 0) { bad = bad + 1 }
+    print(r2(mn))
+    print(refm(mn, 1 + 1))
+    if r2(mn) != refm(mn, 1 + 1) { bad = bad + 1 }
+    print(r64(mn))
+    print(refm(mn, 32 + 32))
+    if r64(mn) != refm(mn, 32 + 32) { bad = bad + 1 }
+    print(r64(mx))
+    print(refm(mx, 32 + 32))
+    if r64(mx) != refm(mx, 32 + 32) { bad = bad + 1 }
+
+    // 9. 循环携带依赖
+    let a9 = sec_carried(300000)
+    let b9 = ref_mod_d2(0, 300000, 7, 3, five(), 97)
+    print(a9)
+    print(b9)
+    if a9 != b9 { bad = bad + 1 }
+
+    // 10. 运行期初值（非负 start / 负 start）
+    let a10 = sec_runtime_init(3, 100000)
+    let b10 = ref_mod(3, 100000, 7, 3, five())
+    print(a10)
+    print(b10)
+    if a10 != b10 { bad = bad + 1 }
+    let a10b = sec_runtime_init(0 - 5000, 100000)
+    let b10b = ref_mod(0 - 5000, 100000, 7, 3, five())
+    print(a10b)
+    print(b10b)
+    if a10b != b10b { bad = bad + 1 }
+
+    // 10b. 运行期初值 + 步长 >= 除数（负数起点）：v5.59 必须整条拒绝
+    let a10c = sec_runtime_step(0 - 1, 5)
+    let b10c = ref_runtime(0 - 1, 5, 3, 0, five(), 2)
+    print(a10c)
+    print(b10c)
+    if a10c != b10c { bad = bad + 1 }
+    let a10d = sec_runtime_step_k(0 - 2, 7)
+    let b10d = ref_runtime(0 - 2, 7, 3, 2, five(), 2)
+    print(a10d)
+    print(b10d)
+    if a10d != b10d { bad = bad + 1 }
+    // 正起点 + 同样形状（同样必须拒绝；行为仍正确）
+    let a10e = sec_runtime_step_k(3, 50000)
+    let b10e = ref_runtime(3, 50000, 3, 2, five(), 2)
+    print(a10e)
+    print(b10e)
+    if a10e != b10e { bad = bad + 1 }
+    // stepm == 0 的形状（C*s 是 D 的倍数）
+    let a10f = sec_runtime_step0(0 - 1, 40)
+    let b10f = ref_runtime(0 - 1, 40, 2, 0, 6, 3)
+    print(a10f)
+    print(b10f)
+    if a10f != b10f { bad = bad + 1 }
+    // 常量负初值
+    let a10g = sec_const_neg_start(21)
+    let b10g = ref_runtime(0 - 5, 21, 3, 2, five(), 2)
+    print(a10g)
+    print(b10g)
+    if a10g != b10g { bad = bad + 1 }
+
+    // 11. 不匹配形状 / 步长非 1
+    let a11 = sec_nomatch(20000)
+    let b11 = ref_nomatch(20000, 7, 0 - 3, five())
+    print(a11)
+    print(b11)
+    if a11 != b11 { bad = bad + 1 }
+    let a12 = sec_step3(300000)
+    let b12 = ref_step3(300000, 7, 3, five())
+    print(a12)
+    print(b12)
+    if a12 != b12 { bad = bad + 1 }
+
+    // 12. 大除数（2^32，超出 2^31 魔数域）的单独边界
+    print(big_d())
+    print(refm(1234567890123, big_d()))
+
+    print(bad)
+    print("SCALAR_OPT_B62LIKE")
+}
