@@ -1280,6 +1280,16 @@ CASES = [
     # CASES 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（夹具
     # 里另用 assert 钉住绝对值，防止"两边一起错"）。
     ("cse_call_barrier", "tests/cse_call_barrier.qma"),
+    # v5.61（task-101）：**LICM 外提值跨 print 必须溢出/不提**（P0 静默错值）。
+    # `_opt_licm` 把循环体内的不变量算术 `k*3` 外提到循环头之前，外提值落在
+    # R8（临时池），活跃区间跨循环体内的 OP_PRINT；修前 `_alloc` 的 cp[] 屏障
+    # 清单、`_licm_has_call`、`_load_hoist_one` 的 callish 都不含 PRINT/SYSCALL，
+    # 于是不溢出 → 被 __print_i64/__i64_fmt 改写，第二轮起读到垃圾。
+    # 最小复现 ELF `22 1 1 24` / PE `22 33 33 88`（正确 `22 22 22 66`）。
+    # CASES 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同；夹具里
+    # 每段返回值另用 assert 钉绝对值。**stdout 还由下面的专项按硬编码期望
+    # 逐字节比对（PE + ELF 双格）**，所以 print 的字节本身也在判据里。
+    ("licm_print_clobber", "tests/licm_print_clobber.qma"),
 ]
 
 
@@ -3071,6 +3081,54 @@ def main():
             bad(f"XMM 保存槽（{tgt}）：期望 {want_pit!r}，实得 "
                 f"rc={rr.returncode} stdout={rr.stdout[:80]!r}"
                 f"（46 = 调用方 XMM8 被踩）")
+
+    # ---- v5.61（task-101）：LICM 外提值跨 print 的**硬编码 stdout 判据** ----
+    #
+    # 该夹具已进 CASES（PE 差分）与 elf_diff（ELF 差分），但差分只能证明
+    # "stage-0 与 qlmc 一致"（两个编译器一起错仍判绿）。这里再按**硬编码
+    # 期望 stdout** 逐字节钉一次（PE + ELF 双格），print 的每个字面量都在
+    # 判据里，不再拿 stage-0 当 oracle。修前 ELF 打 `22 1 1 24`、PE 打
+    # `22 33 33 88` 并在此立即翻红。
+    print("== LICM 外提值跨 print（硬编码 stdout，PE+ELF 双格） ==")
+    LICM_PRINT_WANT = (
+        b"A\n" b"22\n22\n22\n"
+        b"B\n" b"21\n21\n21\n21\n"
+        b"C\n" b"v\n22\ntrue\nv\n22\ntrue\nv\n22\ntrue\n"
+        b"D\n" b"22\n22\n22\n22\n"
+        b"E\n" b"22\n22\n22\n22\n"
+        b"F\n"
+        b"G\n" b"22\n22\n22\n22\n"
+        b"H\n" b"eq\n0\neq\n1\neq\n2\neq\n3\n"
+        b"I\n" b"22\n22\n22\n"
+        b"licm-print-clobber ok\n"
+    )
+    lpc_src = os.path.join(ROOT, "tests", "licm_print_clobber.qma")
+    for lpc_tgt, lpc_ext in (("win", "exe"), ("elf", "elf")):
+        lpc_out = os.path.join(BUILD, f"licm_print_clobber_{lpc_tgt}.{lpc_ext}")
+        r = subprocess.run(_exe_runner(QLMC) + ["build", lpc_src,
+                                                "--target", lpc_tgt,
+                                                "-o", lpc_out],
+                           cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(lpc_out):
+            bad(f"licm_print_clobber（{lpc_tgt}）构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            continue
+        os.chmod(lpc_out, 0o755)
+        try:
+            rr = subprocess.run([lpc_out] if lpc_tgt == "elf"
+                                else _exe_runner(lpc_out),
+                                capture_output=True, env=_RUN_ENV, timeout=60)
+        except subprocess.TimeoutExpired:
+            bad(f"licm_print_clobber（{lpc_tgt}）运行超时")
+            continue
+        if rr.returncode == 0 and rr.stdout == LICM_PRINT_WANT:
+            ok(f"licm_print_clobber（{lpc_tgt}）：stdout 与硬编码期望逐字节相同"
+               f"（{len(LICM_PRINT_WANT)} 字节），rc=0")
+        else:
+            bad(f"licm_print_clobber（{lpc_tgt}）：期望 rc=0 且 stdout="
+                f"{LICM_PRINT_WANT[:80]!r}…（{len(LICM_PRINT_WANT)} 字节），实得 "
+                f"rc={rr.returncode} stdout={rr.stdout[:120]!r} "
+                f"stderr={rr.stderr[-120:]!r}")
 
     for case in CASES:
         name, rel = case[0], case[1]
