@@ -1107,6 +1107,15 @@ CASES = [
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
     # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
     ("a64_f64", "tests/a64_f64.qma"),
+    # v5.61（task-96）：A64 内部系统调用号分叉的执行级夹具。
+    # 时间/睡眠/让出：修前 A64 上 nanosleep(35)→unlinkat、clock_gettime(228)
+    # →mlock、sched_yield(24)→dup3（编得过、跑得错）；现在是 101/113/124。
+    ("a64_syscall_time", "tests/a64_syscall_time.qma"),
+    # 文件 I/O：修前 A64 上 openat(257)=未知、read(0)=io_setup、access(21)=
+    # epoll_ctl、mkdir(83)=fdatasync、unlink(87)=timerfd_gettime；现在按
+    # openat=56/read=63/write=64/close=57/lseek=62 + faccessat/mkdirat/
+    # unlinkat（AT_FDCWD）分叉。夹具自造 build/ 下的环境，绝对值断言。
+    ("a64_fs_io", "tests/a64_fs_io.qma"),
     # ---- M44（vec 访存口径）----
     # 同一个矩阵-向量乘内核的四种写法（.get/.set、v[i]、mem_load64 裸指针、
     # 同址读改写）以及两个改写对照。**默认 stdout 只有 5 行 checksum**，

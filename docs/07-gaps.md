@@ -5609,3 +5609,32 @@ v5.44 在 qlmc 侧实现 `_own_*` pass（约 599 行，与 stage-0 同在 lower 
 | v5.41 | `import std.gen` 编译器崩溃 | `versions/v5.41/CHANGELOG.md`；t105 / t204 |
 | v5.43 | stage-0 `__str_cmp` | §7.72（本节） |
 | v5.44 | `own_*` 3 条 + `check_bad` exit 0 | §7.76（本节） |
+
+### 7.78 ✅ 已修（v5.61，task-96）：A64 内部系统调用号未分叉 —— `sleep_ms` 不睡、`wall_ms` 返回 0、文件 I/O 全失败
+
+**症状（v5.61 之前；v5.59/v5.60 同病）**：`--target arm64` 的程序能编能跑，
+但 `sleep_ms(n)` 立即返回、`wall_ms()` 返回 0、`file_exists/file_size/read_text/
+write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**不崩、无诊断、
+静默错值**（执行级证据与逐项归因：`A64-EXEC-SWEEP.md` §4）。
+
+**根因**：`--target arm64` 在 CLI 里只设 `arch=ARCH_A64`，target 轴仍是 ELF
+（`tgt=1`）；于是所有 `_cur_target()==1` 的内建 ELF 分支对 A64 同样生效，它们统一
+走 `_elf_syscall*`，而其中的编号是 **x86-64** 的；A64 发射器
+（`_emit_ir_a64_syscall`）把同号原样写进 `x8` —— 同一编号在 AArch64 上是另一个
+系统调用：`nanosleep(35)`→`unlinkat`、`clock_gettime(228)`→`mlock`、
+`sched_yield(24)`→`dup3`、`socket(41)`→`pivot_root`、`openat(257)`=未知系统调用。
+
+**修法（v5.61，`bootstrap/qlmc/qlmc.qma`）**：
+
+- `_a64_sysno()` 给时间/睡眠/让出/文件 I/O 分叉：35→101、228→113、24→124、
+  257→56、0→63、1→64、3→57、8→62；`access→faccessat(48)`、`mkdir→mkdirat(34)`、
+  `unlink→unlinkat(35)` 由调用点补 `AT_FDCWD`（-100）。
+- 其余（网络/epoll/eventfd/timerfd，属 A64-3）在 `_elf_syscall*` **编译期点名
+  拒绝**（rc=2、无产物），不再"编过跑错"。用户内建 `syscall(n, …)` 不经过该闸，
+  裸号语义不变（`docs/02-language.md` 内建表）。
+- 判据：`tests/a64_syscall_time.qma`、`tests/a64_fs_io.qma`（进 CASES）；
+  `tests/a64_syscall_gate_test.py`（闸的 7 条边界）；`tools/dev/run_a64_gates.sh`
+  第 9 级 `a64_exec`（420 夹具两格执行对拍，红判据 = DIFF/TIMEOUT/EXEC_ERR 为 0）。
+  修复报告：`A64-SYSCALL-FIX-REPORT.md`。
+- **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
+  `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。

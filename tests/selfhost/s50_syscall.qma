@@ -7,8 +7,15 @@
 //   4. 返回负值即 -errno（打开不存在的文件应返回负数）
 //   5. 参数顺序正确性（write 的 fd 不会被 len 覆盖）
 //
-// **只在 Linux（--target native/arm64）可用**：Windows 用户态不能直接发
-// syscall 指令，qlmc 在编译期 fail-fast。
+// **只在 Linux 可用**：Windows 用户态不能直接发 syscall 指令，qlmc 在编译期
+// fail-fast。
+//
+// **编号是 x86-64 的**（getpid=39 / write=1 / open=2）：语言没有条件编译，
+// 同一份源码在 `--target arm64` 上必须换号（aarch64：getpid=172 / write=64 /
+// openat=56 + AT_FDCWD）。本夹具因此**只覆盖 x86-64**；A64 侧的时间/睡眠/
+// 让出与文件 I/O 由 `tests/a64_syscall_time.qma` / `tests/a64_fs_io.qma` 钉
+// （v5.61 task-96）。`--target arm64` 仍能编译本夹具（`syscall()` 是语言给的
+// 裸号），但执行结果按定义与 x86-64 不同 —— A64 执行级扫描把它记 ENV_DIFF。
 //
 // 注意：本夹具不做真实文件读写（避免污染工作区），只用 getpid/write
 // 这类无副作用的调用。

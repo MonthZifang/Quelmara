@@ -1,0 +1,59 @@
+// a64_fs_io.qma —— 文件 I/O 内建的执行级判据（A64 内部系统调用号分叉）
+//
+// v5.61（task-96）：`file_exists` / `file_size` / `read_text` / `write_text` /
+// `fs_mkdir` / `fs_remove` 走的是 `_elf_syscall`，而里面的编号原先是 x86-64 的：
+// AArch64 上 `openat(257)` 是"未知系统调用"、`read(0)` 是 `io_setup`、
+// `write(1)` 是 `io_destroy`、`access(21)` 是 `epoll_ctl`、`mkdir(83)` 是
+// `fdatasync`、`unlink(87)` 是 `timerfd_gettime` —— 读写全失败但不崩。
+// 修法：A64 用 openat=56 / read=63 / write=64 / close=57 / lseek=62 /
+// faccessat=48 / mkdirat=34 / unlinkat=35（后三个补 AT_FDCWD）。
+//
+// 判据是本夹具**自己造环境**（在 build/ 下建目录、写、读、删），用绝对值断言：
+// 不依赖仓库里已有文件、在任何可写 cwd 里都能跑（空目录会先 mkdir("build")），
+// 因此在 A64 执行级扫描的 isolated cwd 里也是**真判据**，不是"两侧一起失败"。
+//
+// 路径选 `build/` 是仓库惯例（s51_fs 同款）：`.gitignore` 已忽略，不留工作区垃圾；
+// 目录本身删不掉（`fs_remove` 只删文件，与 unlink 语义一致），故意断言 -1。
+fn main() {
+    let d = "build/a64_fsprobe"
+    let f = "build/a64_fsprobe/x.txt"
+
+    // 0) 可重入：先清一次（上次运行可能留下文件）
+    fs_remove(f)
+    fs_mkdir("build")                 // 已存在也算成功（幂等）
+    fs_mkdir(d)
+    fs_mkdir(d)                       // 幂等：第二次仍返回 0
+    assert(fs_remove(f) == -1, "missing file remove -> -1")
+
+    // 1) 写：返回写入字节数
+    assert(write_text(f, "hello") == 5, "write_text returns 5")
+
+    // 2) 存在性 + 大小
+    assert(file_exists(f), "file exists after write")
+    assert(file_size(f) == 5, "file_size == 5")
+
+    // 3) 读回来：内容与长度都要对
+    let t = read_text(f)
+    assert(len(t) == 5, "read_text len == 5")
+    assert(t == "hello", "read_text content")
+
+    // 4) 覆盖写：新长度覆盖旧长度
+    assert(write_text(f, "overwritten!") == 12, "overwrite returns 12")
+    assert(file_size(f) == 12, "file_size after overwrite == 12")
+    assert(read_text(f) == "overwritten!", "read_text after overwrite")
+
+    // 5) 空文件：长度 0、内容空串
+    assert(write_text(f, "") == 0, "write empty returns 0")
+    assert(file_size(f) == 0, "empty file size 0")
+    assert(read_text(f) == "", "empty file content")
+
+    // 6) 删：首次 0、再删 -1、删完不存在
+    assert(fs_remove(f) == 0, "remove file -> 0")
+    assert(fs_remove(f) == -1, "remove again -> -1")
+    assert(!file_exists(f), "file gone after remove")
+
+    // 7) 目录：`fs_remove` 只删文件（unlink 语义），目录一律 -1
+    assert(fs_remove(d) == -1, "fs_remove(dir) -> -1")
+
+    print("a64_fs_io ok")
+}
