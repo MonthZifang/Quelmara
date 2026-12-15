@@ -23,7 +23,7 @@
 | 非匹配产物逐字节不变 | ✅ ELF 196 / WIN 198 个夹具逐字节相同；arm64 **278/278 相同、0 差异** |
 | `--check-opt` use 计数自检 | ✅ 371/371 常规与自检都编过、0 个计数不一致 |
 | 冷编不动点 `q2==q3` | ✅ 同 md5 `1686bcb95d3b90aa92c863c692078b51`（与 `wt-leapeh3` 一致） |
-| 门禁 | **qlmc_test PASS=736 FAIL=0**；check_bad 107/107、check_cases 104≤108、check_docs、check_frame_slots |
+| 门禁 | **qlmc_test 736 通过 / 0 失败**；check_bad 107/107、check_cases 104≤108、check_docs、check_frame_slots |
 | `mul K→lea` | 未恢复（task-57 已按实测回退：b13 +10.5%） |
 
 > 一句话：等长 `lea` 是安全的（b65 稳定 −7.6~−7.7%，b13 不退化）；**短编码
@@ -184,7 +184,7 @@ PE 两侧 rc=0；已登记进 `tests/qlmc_test.py` 的 `CASES`（`check_cases --
 
 | 门禁 | 结果 |
 |---|---|
-| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **PASS=736 FAIL=0**（完整 CASES 差分 + 结构/错误路径/并行确定性；`-j1` 与 `-j4` 产物逐字节相同） |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **736 通过 / 0 失败**（完整 CASES 差分 + 结构/错误路径/并行确定性；`-j1` 与 `-j4` 产物逐字节相同） |
 | `check_bad.py` | PASS：107 个负向用例全部按预期编不过（41 个两侧正文逐字相同，0 个已知单侧分叉） |
 | `check_cases.py --strict --max-gap 108` | PASS：104 个已知缺口 ≤ 108（新夹具已注册；CASES 条目 294→295、真差分 291→292） |
 | `check_docs.py` | PASS（754 个 Markdown 文件） |
@@ -218,8 +218,8 @@ python3 tools/dev/backlog_gen.py --check   # PASS
 | selfhost 核心 / 自举占比 | 51013 行 / 55.8% | **51074 行 / 55.9%** |
 | 优化 / 寄存器分配 | 19535 / 20093 | **19565 / 20127** |
 | x86-64 编码 / ELF / PE | 24310 / 43590 / 43661 | **24371 / 43651 / 43722** |
-| 词法器对拍 | PASS=565（572 源文件） | **PASS=566（573 源文件，新增夹具）** |
-| 声明级 AST 对拍 | PASS=440（440 源文件） | **PASS=441** |
+| 词法器对拍 | 565 通过（572 源文件） | **566 通过（573 源文件，新增夹具）** |
+| 声明级 AST 对拍 | 440 通过（440 源文件） | **441 通过** |
 
 修法：`python3 tools/dev/gen_status_doc.py --run --tier fast`（真跑 8 个 fast
 套件，重写 3 个 BEGIN/END GENERATED 区块 + `docs/status-results.json`）。
@@ -228,7 +228,7 @@ python3 tools/dev/backlog_gen.py --check   # PASS
 
 修后：`gen_status_doc --check --run --tier fast` rc=0；
 `check_status_doc --run-fast` rc=0；`check_docs` PASS。heavy 套件（qlmc_test/
-elf_diff/gfx）本任务已用 `tests/qlmc_test.py` 单独实跑（PASS=736 FAIL=0），
+elf_diff/gfx）本任务已用 `tests/qlmc_test.py` 单独实跑（736 通过 / 0 失败），
 但未重采集 `--tier all` 的 JSON，保持 task-64 的"heavy 行保留旧采集"口径。
 
 ---
