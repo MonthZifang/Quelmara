@@ -1,0 +1,132 @@
+// aggeq_defaults.qma —— 聚合字面量缺省字段零初始化（07-gaps §7.6b）
+//
+// 背景：qlmc 的 `_lower_into_agg` 曾只写"给出的字段"、无载荷 enum 只写 tag；
+// 帧槽由 `_st_units` 单调分配、**不保证为零**。PE 上实测缺省字段读到栈垃圾，
+// 于是 v3.78 起的聚合结构比较（`RT_MEMCMP` 整块）会给出 false。stage-0 侧
+// 2026-12-15 已按同一语义显式清零（STAGE0-AGGEQ-REPORT §5）；本夹具是两端
+// 的回归判据。
+//
+// **为什么要"垫高帧槽"**：干净栈上缺省字段碰巧为 0，缺陷不显形。本夹具
+// 在 main 里先构造一批聚合变量把帧槽抬高（main 的栈帧更深，覆盖到运行时
+// 启动阶段留下的栈残值），再构造部分字段字面量 / 无载荷 enum。
+//
+// 判据（PE + ELF 两形态、stage-0 与 qlmc 两侧逐字节一致）：
+//   * 缺省字段读回 0；
+//   * 两份同形字面量 `==` 为 true；不同字段/不同变体仍为 false；
+//   * 缺省字段参与结构比较（不是被忽略的字段）。
+
+struct P { x: int }
+struct Q { a: int, b: int, c: int }
+struct R { p: int, q: int, r: int, s: int }
+
+enum Color { Red, Green }
+enum Shape { Dot, Circle(r: int) }
+
+fn main() {
+    // ---- 垫高帧槽（40 个 3 字聚合 = 120 槽）----
+    let mut acc = 0
+    let d00 = Q { a: 1, b: 2, c: 3 }
+    let d01 = Q { a: 4, b: 5, c: 6 }
+    let d02 = Q { a: 7, b: 8, c: 9 }
+    let d03 = Q { a: 10, b: 11, c: 12 }
+    let d04 = Q { a: 13, b: 14, c: 15 }
+    let d05 = Q { a: 16, b: 17, c: 18 }
+    let d06 = Q { a: 19, b: 20, c: 21 }
+    let d07 = Q { a: 22, b: 23, c: 24 }
+    let d08 = Q { a: 25, b: 26, c: 27 }
+    let d09 = Q { a: 28, b: 29, c: 30 }
+    let d10 = Q { a: 31, b: 32, c: 33 }
+    let d11 = Q { a: 34, b: 35, c: 36 }
+    let d12 = Q { a: 37, b: 38, c: 39 }
+    let d13 = Q { a: 40, b: 41, c: 42 }
+    let d14 = Q { a: 43, b: 44, c: 45 }
+    let d15 = Q { a: 46, b: 47, c: 48 }
+    let d16 = Q { a: 49, b: 50, c: 51 }
+    let d17 = Q { a: 52, b: 53, c: 54 }
+    let d18 = Q { a: 55, b: 56, c: 57 }
+    let d19 = Q { a: 58, b: 59, c: 60 }
+    let d20 = Q { a: 61, b: 62, c: 63 }
+    let d21 = Q { a: 64, b: 65, c: 66 }
+    let d22 = Q { a: 67, b: 68, c: 69 }
+    let d23 = Q { a: 70, b: 71, c: 72 }
+    let d24 = Q { a: 73, b: 74, c: 75 }
+    let d25 = Q { a: 76, b: 77, c: 78 }
+    let d26 = Q { a: 79, b: 80, c: 81 }
+    let d27 = Q { a: 82, b: 83, c: 84 }
+    let d28 = Q { a: 85, b: 86, c: 87 }
+    let d29 = Q { a: 88, b: 89, c: 90 }
+    let d30 = Q { a: 91, b: 92, c: 93 }
+    let d31 = Q { a: 94, b: 95, c: 96 }
+    let d32 = Q { a: 97, b: 98, c: 99 }
+    let d33 = Q { a: 100, b: 101, c: 102 }
+    let d34 = Q { a: 103, b: 104, c: 105 }
+    let d35 = Q { a: 106, b: 107, c: 108 }
+    let d36 = Q { a: 109, b: 110, c: 111 }
+    let d37 = Q { a: 112, b: 113, c: 114 }
+    let d38 = Q { a: 115, b: 116, c: 117 }
+    let d39 = Q { a: 118, b: 119, c: 120 }
+    if d00.a == -1 { acc = acc + 1 }
+    if d39.c == -1 { acc = acc + 1 }
+
+    // ---- 部分字段 struct：缺省字段必须为 0 ----
+    let q1 = Q { a: 7 }
+    let q2 = Q { a: 7 }
+    assert(q1.b == 0, "Q{q1}.b 缺省字段必须为 0")
+    assert(q1.c == 0, "Q{q1}.c 缺省字段必须为 0")
+    assert(q2.b == 0, "Q{q2}.b 缺省字段必须为 0")
+    assert(q2.c == 0, "Q{q2}.c 缺省字段必须为 0")
+    assert(q1 == q2, "两份同形部分字段字面量必须结构相等")
+    print(q1.b)
+    print(q1.c)
+    print(q1 == q2)
+
+    // 缺中间字段；字段顺序无关
+    let q3 = Q { a: 5, c: 9 }
+    let q4 = Q { a: 5, c: 9 }
+    assert(q3.b == 0, "Q{a,c}.b 缺省字段必须为 0")
+    assert(q3 == q4, "Q{a,c} 两份必须相等")
+    let q5 = Q { a: 5, c: 8 }
+    assert(q3 != q5, "末字段不同必须不等")
+
+    // 4 字段只给最后一个
+    let r1 = R { q: 2, s: 4 }
+    let r2 = R { q: 2, s: 4 }
+    assert(r1.p == 0, "R.p 缺省字段必须为 0")
+    assert(r1.r == 0, "R.r 缺省字段必须为 0")
+    assert(r1 == r2, "R{q,s} 两份必须相等")
+    print(r1.p)
+    print(r1.r)
+    print(r1 == r2)
+
+    // ---- 无载荷 enum：载荷字必须清零 ----
+    let s1 = Shape.Dot
+    let s2 = Shape.Dot
+    assert(s1 == s2, "两个无载荷变体必须结构相等")
+    let c1 = Color.Red
+    let c2 = Color.Red
+    assert(c1 == c2, "Color.Red 两份必须相等")
+    let c3 = Color.Green
+    assert(c1 != c3, "不同变体必须不等")
+    print(s1 == s2)
+    print(c1 == c2)
+    print(c1 != c3)
+
+    // 有载荷的形态保持原行为
+    let h1 = Shape.Circle(r: 5)
+    let h2 = Shape.Circle(r: 5)
+    assert(h1 == h2, "带载荷同变体同载荷必须相等")
+    assert(h1 != s1, "带载荷 vs 无载荷必须不等")
+
+    // 缺省字段参与 match 之外的整体拷贝
+    let q6 = q1
+    assert(q6.b == 0, "整体拷贝后缺省字段仍为 0")
+    assert(q6 == q1, "整体拷贝后结构相等")
+
+    // match 读 tag 不受载荷清零影响
+    print(match s1 {
+        Shape.Dot => 11
+        _ => 99
+    })
+    print(acc)
+    print("aggeq_defaults ok")
+}
