@@ -193,7 +193,7 @@ stage-0 arm64 s42     → s42_aggeq ok (rc=0)      qlmc arm64 → s42_aggeq ok (
 | `tests/run_native_tests.sh`（stage-0 native/C 双后端） | **PASS=169 FAIL=0**（基线 169/0） |
 | `check_bad.py` | **PASS：107 个负向用例两侧按预期编不过，0 个已知单侧分叉** |
 | `check_cases.py --strict --max-gap 108` | **RATCHET PASS：103 个已知缺口 ≤ 108**（修前 104） |
-| `check_docs.py` | PASS：770 个 Markdown（含本报告；无过期断言/索引完整/版本同源） |
+| `check_docs.py` | PASS（无过期断言/索引完整/版本目录完整/数字单一来源/版本号同源） |
 | `backlog_gen.py --check` / `backlog_status.py` | PASS（BACKLOG 为生成器 `--write` 重生成） |
 | `gen_status_doc.py --check --run --tier fast` / `check_status_doc.py` | PASS（3 个 GENERATED 区块真跑刷新） |
 | `check_frame_slots.py` | PASS（`_lower_builtin` 69 / `_emit_ir` 271 / `lex` 74 / `parse` 346 槽） |
