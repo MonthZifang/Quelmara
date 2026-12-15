@@ -1127,6 +1127,12 @@ CASES = [
     # 计时行只在带参数时打印 —— 所以是**真差分**（2 元组）。同机 A/B 的
     # 复现命令与数字见 UNROLL-REPORT.md。
     ("unroll_bench", "tests/unroll_bench.qma"),
+    # M19b（task-41）：**运行期上界**（`for i in <字面量>..<形参/局部变量>`）
+    # 展开。夹具覆盖 hi=0/1/2/3/4/5/8/9/16/17/18/33 与负上界、体内读 i /
+    # 不读 i、if/else 体、lo 非零、上界是局部变量、体内改上界变量，以及
+    # 三种不匹配形状；每个形状都带 `while` 手写未展开对照 + assert。
+    # 真差分（stage-0 无展开器）是"与未展开版 stdout 逐字节相同"的外部证据。
+    ("unroll_var", "tests/unroll_var.qma"),
     # v5.60（task-38）：**标量 if-conversion（cmov）**。
     # 正夹具覆盖 if/else 两端纯表达式、无 else 的保护增量、常量在左、
     # 条件读目标自身、目标溢出到帧槽；CASES 的判据是 stage-0 与 qlmc
