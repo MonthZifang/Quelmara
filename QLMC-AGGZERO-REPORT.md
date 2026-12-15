@@ -25,7 +25,8 @@
 | 特性套件 | **不退化** | `test_qlmc_tail` PASS；`auto_vec` 82 通过 / 0 失败 / 5 跳过；`auto_vec_dot` 14/0/1；`run_a64_gates` 8 项全过（§6.3） |
 
 一句话：**修复只影响"部分字段 struct 字面量 / 无载荷 enum 构造"这两类哑形态；
-其余 414 个双侧可编夹具的三端产物逐字节不变，76 项基准零变化，自举与全部门禁成立。**
+除这 8 个目标形态夹具外，其余夹具的三端产物逐字节不变（PE 349 / ELF 333 /
+A64 247 双侧可编，其余为两侧同拒），76 项基准零变化，自举与全部门禁成立。**
 
 ## 1. 缺陷与修前证据
 
@@ -280,7 +281,8 @@ product_ab: PASS（x86 产物逐字节不变）
 | `tests/selfhost/s90_enum_ret.qma` | enum 返回（无载荷） | 相同 |
 | `examples/traffic_light.qma` | 无载荷 enum 状态机 | 相同 |
 
-即：**414 个非目标形态夹具的三端产物逐字节不变**；8 个变化夹具里 6 个是
+即：**除这 8 个目标形态夹具外，414 个夹具中凡两侧可编者（PE 349 / ELF 333 /
+A64 247）的三端产物逐字节不变，其余为两侧同拒**；8 个变化夹具里 6 个是
 "无载荷 enum 载荷字清零"（行为逐字节相同，PE/ELF/qemu 三端实跑均验证），
 2 个正是本缺陷的修复对象。
 
@@ -336,7 +338,13 @@ compiler: build/qlmc.exe (md5 0cadf0b848520317cfe031dad69ae267)
 | 17 | std_import | PASS |
 | 18 | std_elf_lib | PASS：必过 **65/65**、已声明缺口 13 ≤ 13（本轮无环境 FAIL） |
 
-原始日志：`/root/Quelmara/aggzero-work/gate2/logs/`（`gate2.json` 为机器摘要）。
+原始日志：`/root/Quelmara/aggzero-work/gate4/logs/`（`gate4.json` 为机器摘要；
+HEAD `c27b3938`、工作树干净、`dirty=0`、编译器 md5 `0cadf0b8…`、总耗时 9m28.1s）。
+
+> 环境项说明：过程中一次全量重跑（并发负载下）出现 `std_elf_lib` 的
+> `std/aes.qma` 单模块编译 >60s 超时（`GATE-BASELINE.md` 记录过的已知环境项）；
+> **单跑 `python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13` → PASS
+> （必过 65/65、已声明 13 ≤ 13）**；负载降下来后再次全量重跑即本表的 18 项全过。
 
 ### 6.2 其余显式门禁
 
