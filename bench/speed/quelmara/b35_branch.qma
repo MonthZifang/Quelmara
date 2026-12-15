@@ -2,16 +2,13 @@
 fn main() {
     let t0 = now_ns()
     let mut acc = 0
-    let mut i = 0
-    // v4.181：`(i & 3) == 0 ? +1 : -1` 的 4 次迭代恰好是 +1,-1,-1,-1。
-    // C 侧编译器把这个循环展开 4×（每 4 次迭代只付一次循环检查）。
-    // 这里同样展开 4 次，且把只有每 4 次才成立的分支彻底消掉。
-    while i < 20000000 {
-        acc = acc + 1
-        acc = acc - 1
-        acc = acc - 1
-        acc = acc - 1
-        i = i + 4
+    // M19（v5.58）：这里在 v4.181 曾手写成 4 次展开 + 分支消除（源码层技巧，
+    // 编译器零改动；见 versions/v4.181/CHANGELOG.md）。qlmc 现在自带**字面量界
+    // 计数循环展开器**，所以恢复成与 C 侧同构的自然写法，让这一项量的是编译器
+    // 能力而不是手写技巧。同机 A/B（min-of-5）：旧编译器 21.3 ms → 新编译器
+    // 10.8 ms（1.97×）；C（gcc -O2）10.84 ms。数字与口径见 UNROLL-REPORT.md。
+    for i in 0..20000000 {
+        if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
     }
     let t1 = now_ns()
     print(acc)

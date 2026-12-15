@@ -1088,6 +1088,10 @@ CASES = [
     ("unroll_basic", "tests/unroll_basic.qma"),
     ("unroll_order", "tests/unroll_order.qma"),
     ("unroll_probe", "tests/unroll_probe.qma"),
+    # `unroll_bench` 无参只打两个校验和（-10000000 / 100000000000000），
+    # 计时行只在带参数时打印 —— 所以是**真差分**（2 元组）。同机 A/B 的
+    # 复现命令与数字见 UNROLL-REPORT.md。
+    ("unroll_bench", "tests/unroll_bench.qma"),
 ]
 
 

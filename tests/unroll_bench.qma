@@ -1,0 +1,48 @@
+// tests/unroll_bench.qma —— M19 性能闸复现件：b35 / b53 同形内核
+//
+// 无参：只打两个校验和（与 stage-0 逐字节相同，所以能进 CASES 差分）。
+// 带参（任意参数，惯例 `time`）：再打 `T` + 两段进程内纳秒，用于**同机
+// min-of-N A/B**（旧编译器 vs 新编译器；数字不进 CASES 判据）。
+//
+// 两个内核的来历：
+//   · b35 同形 = `bench/speed/quelmara/b35_branch.qma` 的自然写法（v4.181
+//     之前的样子）。字面量界 + if/else 分支 → M19 展开器命中。
+//   · b53 同形 = `bench/speed/quelmara/b53_thread_sim.qma` 的自然 for 写法，
+//     上界来自形参 → **不在**"字面量界"形状内，用来证明不匹配路径原样回退。
+module unroll_bench
+
+fn main() {
+    let mut timing = 0
+    let av = args()
+    if len(av) > 0 {
+        timing = 1
+    }
+
+    // ---- b35 同形：2000 万次分支预测 ----
+    let t0 = now_ns()
+    let mut acc = 0
+    for i in 0..20000000 {
+        if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
+    }
+    let t1 = now_ns()
+    print(acc)
+
+    // ---- b53 同形：4 段 250 万次的计数求和（上界是形参，不展开）----
+    let n = 10000000
+    let t2 = now_ns()
+    let mut s = 0
+    let mut lo = 0
+    while lo < n {
+        let hi = lo + n / 4
+        for k in lo..hi { s = s + k * 2 + 1 }
+        lo = hi
+    }
+    let t3 = now_ns()
+    print(s)
+
+    if timing == 1 {
+        print("T")
+        print(t1 - t0)
+        print(t3 - t2)
+    }
+}
