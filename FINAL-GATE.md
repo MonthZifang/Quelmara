@@ -373,3 +373,95 @@ python3 tests/elf_diff.py --allow-known-red s22_f64print
   `tests/qlmc_test.py` 的跑前清理修掉；
 - `elf_diff` 仍是 1 条已知红 `s22_f64print`（ELF 无 strtod，07-gaps §4.6b），
   未新增。
+
+---
+
+## 附录 B：v5.58 收口门禁实测（2026-12-15，`audit` 工作树）
+
+> 本节接在 v5.56 记录之后，登记 **v5.58.0（master `2adbc94`）** 的实测结果。
+> 纪律同前：不改判据、不跳过、不假绿。原始日志在 `/tmp/audit-v558/logs/`
+> （`/tmp` 可能被清理，本节自含结论与复跑命令）。
+
+### B.1 口径
+
+| 项 | 值 |
+|---|---|
+| 日期（UTC） | 2026-12-15 03:46 → 04:40 |
+| 工作树 | `/root/Quelmara/wt-audit`（分支 `audit`，HEAD `2adbc94…` = master HEAD；跑门禁时只改了本任务文档） |
+| 编译器 | 冻结副本 `build/qlmc.exe`：1,601,536 B，md5 `0fe26360…`，sha256 `16ea86fb…`（= v5.58 发布 PE；**不含** task-44 的 b35 修复与 task-39 的 gfx arm64 修复） |
+| 环境 | Linux `7.0.0-44-generic` x86-64，24 核；Python 3.14.4；wine-10.0；gcc 15.2.0；Xvfb；qemu-aarch64 10.2.1 |
+| 负载 | 共享开发机。主树 `build/qlmc.exe` 在 04:14Z 被其它任务重建过一次（md5 → `f410cc1c…`），发生在本轮 `qlmc_test` 结束**之后**；`elf_diff` / `gfx_test` 用 `wt-audit/build/qlmc.exe` 的冻结副本，不受影响 |
+| 命令 | `python3 tools/dev/gate_all.py --compiler <frozen>/qlmc.exe --workdir /tmp/audit-v558 [--only …]`（三轮：轻项预跑 → 3 个重项 → 轻项编辑后复跑；本表轻项取**复跑**，重项取中轮） |
+
+### B.2 汇总（8 项：7 PASS / 1 FAIL / 0 SKIP）
+
+| # | 项 | 结果 | 子项计数 | 耗时 |
+|---|---|---|---|---|
+| 1 | docs | PASS | 734 个 Markdown；过期断言 / 索引 / 版本目录 / 数字单一来源 / 版本号同源全过 | 1.03s |
+| 2 | cases | PASS（棘轮） | 383 个夹具；CASES 280 条（真差分 277 / qlmc-only 3）；已知缺口 108 = 基线 108（无新增） | 2.09s |
+| 3 | static_words | PASS | std 66 个槽位 + qlmc 19 个 `SW_*`（共 128 个可用） | 0.81s |
+| 4 | bad | PASS | 107 个负向用例；41 个两侧正文逐字相同；0 个已知单侧分叉 | 6.44s |
+| 5 | qlmc_test | PASS | 通过 706 项 / 失败 0 项（冻结副本重跑复核，见 B.3） | 19m32.4s |
+| 6 | bootstrap | PASS | q1 == q2，md5 都是 `0fe26360…`，1,601,536 B | 7.60s |
+| 7 | elf_diff | PASS | 280 例：通过 276 + SKIP 4 + KNOWN-RED 0 + 失败 0 | 13m01.8s |
+| 8 | gfx_test | **FAIL** | 17 PASS / **8 FAIL** / 1 SKIP；8 条 FAIL 全在 arm64（见 B.4） | 1m10.7s |
+
+轻项复跑 04:39:51 → 04:40:09（总 17.96s；编辑前预跑为 25.22s，判定相同）；
+重项 03:51:24 → 04:25:09（总 33m45s）。
+
+**与 v5.56 附录 A 的规模差异**（同一判据，用例随合并增长）：CASES 257 → **280**、
+夹具 360 → **383**、`qlmc_test` 通过 631 → **706**、`elf_diff` 用例 257 → **280**、
+gfx 判据 16 → **26**（v5.57 的 gfxcov / 标题 / 关闭语义）。x86-64/ELF 侧新增判据
+全过；arm64 侧出现运行期回归（B.4）。
+
+### B.3 qlmc_test 的编译器口径（如实记录）
+
+- 正式项：`tests/qlmc_test.py --qlmc /root/Quelmara/Quelmara/build/qlmc.exe` 跑
+  19m32，**通过 706 项 / 失败 0 项**；起止 03:51:24 → 04:10:56，全程该路径 md5
+  未变（主树 04:14Z 的重建在它结束之后）。
+- 复核项：把 `0fe26360…` 冻结到 `/tmp/audit-v558/` 后再跑一遍
+  （04:27:32 → 04:32:57，5m24s；缓存已热），**同样通过 706 项 / 失败 0 项**。
+- stderr 里仍有 wine 的 `XDG_RUNTIME_DIR` 噪声；M29 的
+  `tests/qlm_diag_norm.py` 已剥掉前导噪声行，不影响判定。
+
+### B.4 gfx_test：arm64/qemu SIGSEGV 回归（task-39 修复中）
+
+真实汇总：**17 PASS / 8 FAIL / 1 SKIP**。8 条 FAIL 全部是 arm64 产物在
+qemu 下运行崩（`rc=-11`；`qemu: uncaught target signal 11 (Segmentation fault)`）：
+
+| 判据 | 现象 |
+|---|---|
+| `[5]` arm64 可跑（与 x86-64 逐字节相同） | `rc elf=0 / arm64=-11` |
+| `[5b]` arm64 像素证据 | arm64 输出里没有相等的校验和 |
+| `[5c]` arm64 无 socket → 明确失败 | `rc=-11`（期望非 0 且有诊断） |
+| `[6b]` 绘图原语（arm64 自证） | `rc=-11`；clear/fillrect/line/circle 全部缺 checksum/present/readback |
+| `[6c]` 原语 stdout elf/arm64 逐字节相同 | 左 `client=64x48` / 右 `<EOF>` |
+| `[7b]` arm64 大窗口分块 present | `rc=-11`；缺分块参数与校验和 |
+| `[8]` 窗口标题 WM_NAME（elf + arm64） | elf 探针 rc=0；arm64 夹具 `rc=-11`、`qemu: uncaught target signal 11` |
+| `[8b]` 关闭语义 WM_DELETE_WINDOW | elf 两侧 rc=0；arm64 夹具提前退出 `rc=-11` |
+
+x86-64/ELF 侧全过（`[1] [1b] [2] [2g] [3] [4] [4b] [3b] [5d] [6] [6d] [6e] [7]`），
+`[2b]` 仍是"环境复现不出无显示"的既有 SKIP。`[5d]`（arm64 X11 协议编码逐字节）
+也 PASS ⇒ 编码层没坏，坏在 **arm64 产物的运行期**。**task-39 修复中**；修好后需
+重跑 `tests/gfx_test.py` 与 `tools/dev/run_a64_gates.sh`，本节**不按全绿计**。
+
+### B.5 本版性能口径（引用独立复核，不在本文件重复实测）
+
+- `b35_branch`：unroll-only 编译器上 21.1→10.5 ms、0.99× C；**发布编译器上实测
+  2.01×/2.00×**（21.2 vs C 10.6 ms，ifconv 把循环携带 `acc` 转 `CMOVC`）→
+  **task-44 修复中/待复测，本文件不按 0.99× 计**。
+- `b65_random_walk`：交替 A/B 时间 −12.8%（快 14.6%；IFCONV 原测 −14.3% /
+  快 16.7%，差在噪声内）。
+- autovec：31 项通过 / 0 失败；同进程向量段 2.93×、对旧编译器 2.96×。
+- 逐项两趟表与偏差清单见 `PERF-V558-VERIFY.md`（分支 `perfver`，commit `20c2d80`）。
+
+### B.6 复跑
+
+```bash
+cd /root/Quelmara/wt-audit
+cp /root/Quelmara/Quelmara/build/qlmc.exe build/qlmc.exe   # 先把 release PE 冻结
+python3 tools/dev/gate_all.py --compiler "$PWD/build/qlmc.exe" --workdir /tmp/audit-v558
+python3 tests/qlmc_test.py --qlmc "$PWD/build/qlmc.exe"    # 约 20 分钟（缓存热时约 5 分钟）
+python3 tests/elf_diff.py                                 # 约 13 分钟
+python3 tests/gfx_test.py                                 # 约 1 分钟，arm64 需 qemu-aarch64
+```

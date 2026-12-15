@@ -699,3 +699,22 @@ python3 tools/dev/check_cases.py --strict
 ```
 
 各项总数由 `<!-- BACKLOG-META -->` 声明，`backlog_status.py` 同时校验“声明值 == 实际行数 == 分类小计”；声明值与实际不一致就红，防止有人只改表头数字。
+
+## 11. v5.58 收口对照（2026-12-15）
+
+> 本节只做"旧 ID → 本版状态"的对照，**不新增清单项**（不改 §0 的 404 项与
+> BACKLOG-META 计数）；v5.58 新暴露的**形状缺口**登记在
+> [`07-gaps.md`](07-gaps.md) §5.1。权威账本同步见 `MEMORY-BACKLOG.md` §6。
+
+| 旧 ID | 原条目 | v5.58 状态 | 证据 |
+|---|---|---|---|
+| M19 | 编译器循环展开器 | ✅ 已交付：4× 展开 + 标量尾；unroll-only 编译器上 `b35_branch` 21.1→10.5 ms（2.01×），0.99× C。**final 上被 ifconv 回归到约 2.0×（task-44 修复中/待复测）** | `UNROLL-REPORT.md`；`PERF-V558-VERIFY.md` §3.1 |
+| M21 | LICM / 循环分析 + 插入机制 | ✅ 插入机制重写（冻结扫描区间 + 全部 vreg 区间重算）；窄口径零候选、零回归；LOAD 外提仍等别名分析 | `LICM-REPORT.md` |
+| M29 | qlmc_test 的 wine XDG 噪声归一化 | ✅ 8 条环境假红转真 PASS（`tests/qlm_diag_norm.py::strip_noise_lines`）；全量复跑数字见 `06-status.md` 与 `FINAL-GATE.md` | `PITFIX-REPORT.md` §B |
+| M31 | elf_diff 时间戳归一化 | ✅ v5.46 已修（`32e5b60`），本版复核 t62 连跑通过；elf_diff 无已知红 | `PITFIX-REPORT.md` §C |
+| M44 | vec 内联布局 | ⬜ 审计后**不改编译器**：bounds-off 下与 gcc 同形、三项基准计时区无 vec 操作；判据改靶 `tests/vec_inline_test.qma` | `VEC-INLINE-REPORT.md` |
+
+**v5.58 新增缺口（不进本清单计数）**：自动向量化广度（`vec[int]` / 点积 /
+f64 / NEON）、标量 codegen（归纳变量 / 常量除数守卫 / 内联 / 字符串运行时）、
+递归差距（`b3` / `b77`）、展开器形参界、if-conversion 广度 —— 逐条证据与前置见
+[`07-gaps.md`](07-gaps.md) §5.1。
