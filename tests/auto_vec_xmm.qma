@@ -1,0 +1,59 @@
+// tests/auto_vec_xmm.qma —— 自动向量化**不得踩掉用户的 XMM4/XMM5**，也不得踩 f64 变量
+//
+// 自动向量化用 XMM4/XMM5 当累加器/装载暂存（f64 发射器的恒空闲 scratch）。
+// 用户完全可能用 `xmm_load(4, p)` 装一块 16 字节、在归约循环之后
+// `xmm_store(q, 4)` 取出来 —— 向量化必须原样还回去。实现是在
+// `OP_AVXV` 的发射器里前后各存/取一次（4 条 movdqu），每段循环只付一次。
+//
+// **判据必须把 load/store 紧贴循环**：XMM4/5 是 caller-saved，跨函数调用
+// 本来就不保证保活（stage-0 的标量代码会合法地用到它们）。所以这里
+// load → 两段归约循环 → store 全在同一个函数里、中间无调用，测的是
+// "向量化这段代码有没有偷偷改动 XMM4/5"，而不是 ABI。
+//
+// 同时钉：f64 变量住 XMM6..XMM15，与 XMM4/5 无关，循环前后必须不变。
+module auto_vec_xmm
+
+fn keep_xmm(a: [16]int, p: int, q4: int, q5: int) -> int {
+    xmm_load(4, p)
+    xmm_load(5, p)
+    let mut s = 0
+    for i in 0..16 { s = s + a[i] * 3 }
+    let mut t = 0
+    for i in 4..16 { t = t + a[i] }
+    xmm_store(q4, 4)
+    xmm_store(q5, 5)
+    return s + t
+}
+
+fn main() {
+    let p = mem_alloc(16)
+    let q4 = mem_alloc(16)
+    let q5 = mem_alloc(16)
+    let mut i = 0
+    while i < 16 {
+        mem_store8(p, i, i * 37 + 5)
+        mem_store8(q4, i, 0)
+        mem_store8(q5, i, 0)
+        i = i + 1
+    }
+    let a = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    let x = 1.5
+    let y = 2.25
+    let s = keep_xmm(a, p, q4, q5)
+    let f = x + y
+    print(s)
+    print(f)
+    let mut ok4 = 1
+    let mut ok5 = 1
+    i = 0
+    while i < 16 {
+        if mem_load8(q4, i) != mem_load8(p, i) { ok4 = 0 }
+        if mem_load8(q5, i) != mem_load8(p, i) { ok5 = 0 }
+        i = i + 1
+    }
+    print(ok4)
+    print(ok5)
+    if ok4 == 1 && ok5 == 1 && s == 534 && f == 3.75 {
+        print("AUTOVEC_XMM_OK")
+    }
+}

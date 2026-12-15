@@ -1,0 +1,127 @@
+// tests/auto_vec_mul.qma —— **自动向量化 v1**：`acc = acc + a[i] * k`（k 字面量）
+//
+// 形状：`for i in LO..HI { acc = acc + a[i] * k }` 与 `acc = acc + k * a[i]`
+// （两种写法都认）。实现不是"向量乘法"（SSE2 没有 64 位 pmullq），而是
+// **把常数提出求和号**：Σ(a[i]*k) = k*Σa[i]（mod 2^64 的整数环里恒等），
+// 所以向量段只做加法，最后整段和乘一次 k —— 与标量逐位相同，不依赖取值范围。
+//
+// 覆盖：k = 1 / 0 / -1 / 3 / 7 / 2^40 / INT64_MAX / 负的大常数，
+//       左乘写法，int64 回绕（元素含 INT64_MAX、±2^62、大质数乘积）。
+// 每一段都配一个"变量 k + 变量上界"的标量参照（两者都不会命中自动向量化），
+// 断言逐位相等。
+module auto_vec_mul
+
+fn k1(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * 1 }
+    return s
+}
+
+fn k0(a: [24]int) -> int {
+    let mut s = 12345
+    for i in 0..20 { s = s + a[i] * 0 }
+    return s
+}
+
+fn kneg1(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * -1 }
+    return s
+}
+
+fn k3(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * 3 }
+    return s
+}
+
+fn kbig(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * 1099511627776 }
+    return s
+}
+
+fn kmax(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * 9223372036854775807 }
+    return s
+}
+
+fn knegbig(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + a[i] * -4611686018427387904 }
+    return s
+}
+
+fn kleft(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..20 { s = s + 7 * a[i] }
+    return s
+}
+
+fn ktail(a: [24]int) -> int {
+    let mut s = 0
+    for i in 3..21 { s = s + a[i] * -13 }
+    return s
+}
+
+fn main() {
+    let a = [9223372036854775807, -123456789123456789, 0, 1, -1, 2, -2, 3, -4, 5, 1099511627776, -1099511627776, 77, -88, 999, -1000, 1234567, -7654321, 4611686018427387904, -4611686018427387903, 6, -7, 8, -9]
+    let n = 20
+    let mut r1 = 0
+    let kv1 = 1
+    for i in 0..n { r1 = r1 + a[i] * kv1 }
+    let mut r0 = 12345
+    let kv0 = 0
+    for i in 0..n { r0 = r0 + a[i] * kv0 }
+    let mut rn = 0
+    let kvn = -1
+    for i in 0..n { rn = rn + a[i] * kvn }
+    let mut r3 = 0
+    let kv3 = 3
+    for i in 0..n { r3 = r3 + a[i] * kv3 }
+    let mut rb = 0
+    let kvb = 1099511627776
+    for i in 0..n { rb = rb + a[i] * kvb }
+    let mut rm = 0
+    let kvm = 9223372036854775807
+    for i in 0..n { rm = rm + a[i] * kvm }
+    let mut rnb = 0
+    let kvnb = -4611686018427387904
+    for i in 0..n { rnb = rnb + a[i] * kvnb }
+    let mut rl = 0
+    let kvl = 7
+    for i in 0..n { rl = rl + kvl * a[i] }
+    let mut rt = 0
+    let n2 = 21
+    let kvt = -13
+    for i in 3..n2 { rt = rt + a[i] * kvt }
+    let v1 = k1(a)
+    let v0 = k0(a)
+    let vn = kneg1(a)
+    let v3 = k3(a)
+    let vb = kbig(a)
+    let vm = kmax(a)
+    let vnb = knegbig(a)
+    let vl = kleft(a)
+    let vt = ktail(a)
+    assert(v1 == r1, "k=1 vs scalar")
+    assert(v0 == r0, "k=0 vs scalar")
+    assert(vn == rn, "k=-1 vs scalar")
+    assert(v3 == r3, "k=3 vs scalar")
+    assert(vb == rb, "k=2^40 vs scalar")
+    assert(vm == rm, "k=INT64_MAX vs scalar")
+    assert(vnb == rnb, "k=-2^62 vs scalar")
+    assert(vl == rl, "k on the left vs scalar")
+    assert(vt == rt, "subrange + tail vs scalar")
+    print(v1)
+    print(v0)
+    print(vn)
+    print(v3)
+    print(vb)
+    print(vm)
+    print(vnb)
+    print(vl)
+    print(vt)
+    print("AUTOVEC_MUL_OK")
+}

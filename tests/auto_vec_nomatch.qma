@@ -1,0 +1,132 @@
+// tests/auto_vec_nomatch.qma —— **自动向量化的负向判据**：这些循环一个都不许命中
+//
+// 判据两条：
+//   1) `qlmc irdump` 里这些函数**没有 AVXV**；
+//   2) 用改动前的编译器编同一份源码，产物**逐字节相同**（`auto_vec_test.py
+//      --baseline <旧 qlmc>` 时自动比对）—— 自动向量化只许改"命中形状"的产物。
+//
+// 覆盖的"差一点就命中"：
+//   * 上界是变量（`for i in 0..n`）；
+//   * 非零字面量起点但**跨度不足 4**；
+//   * 循环体两条语句（一条归约 + 一条别的）；
+//   * `s = a[i] + s`（累加器不在左边）；
+//   * 减法归约 `s = s - a[i]`；
+//   * `vec[int]`（长度运行期，编译期证明不了 i 在界内）；
+//   * `while` 循环；
+//   * 下标不是循环变量；
+//   * 点积 `a[i] * b[i]`（两个数组，v1 不做）；
+//   * 循环体里带存储（`o[i] = s`）；
+//   * `[N]i32` / `[N]f64`（元素不是 64 位 int；f64 加法不可结合，绝不能向量化）；
+//   * 乘法因子是变量（`a[i] * k` 的 k 不是字面量）；
+//   * `[N]int` 但上界超过数组长度（编译期常量越界，不认）。
+module auto_vec_nomatch
+
+fn var_bound(a: [8]int, n: int) -> int {
+    let mut s = 0
+    for i in 0..n { s = s + a[i] }
+    return s
+}
+
+fn span3(a: [8]int) -> int {
+    let mut s = 0
+    for i in 1..4 { s = s + a[i] }
+    return s
+}
+
+fn two_stmts(a: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i]  s = s + 1 }
+    return s
+}
+
+fn reversed(a: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = a[i] + s }
+    return s
+}
+
+fn sub(a: [8]int) -> int {
+    let mut s = 100
+    for i in 0..8 { s = s - a[i] }
+    return s
+}
+
+fn via_vec(v: vec[int]) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + v[i] }
+    return s
+}
+
+fn via_while(a: [8]int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < 8 { s = s + a[i]  i = i + 1 }
+    return s
+}
+
+fn not_loop_var(a: [8]int, j: int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[j] }
+    return s
+}
+
+fn dot(a: [8]int, b: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * b[i] }
+    return s
+}
+
+fn store_in_body(a: [8]int, o: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i]  o[i] = s }
+    return s
+}
+
+fn narrow(a: [8]i32) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] }
+    return s
+}
+
+fn floats(a: [8]f64) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + to_int(a[i]) }
+    return s
+}
+
+fn var_factor(a: [8]int, k: int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * k }
+    return s
+}
+
+fn over_bound(a: [8]int) -> int {
+    let mut s = 0
+    for i in 0..9 { s = s + a[i] }
+    return s
+}
+
+fn main() {
+    let a = [1, 2, 3, 4, 5, 6, 7, 8]
+    let b = [8, 7, 6, 5, 4, 3, 2, 1]
+    let o = [0, 0, 0, 0, 0, 0, 0, 0]
+    let n8 = [1, 2, 3, 4, 5, 6, 7, 8]
+    let f8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    let v = vec[int].new(8)
+    let mut i = 0
+    while i < 8 { v.push(a[i])  i = i + 1 }
+    print(var_bound(a, 8))
+    print(span3(a))
+    print(two_stmts(a))
+    print(reversed(a))
+    print(sub(a))
+    print(via_vec(v))
+    print(via_while(a))
+    print(not_loop_var(a, 3))
+    print(dot(a, b))
+    print(store_in_body(a, o))
+    print(narrow(n8))
+    print(floats(f8))
+    print(var_factor(a, 5))
+    print("AUTOVEC_NOMATCH_OK")
+}
