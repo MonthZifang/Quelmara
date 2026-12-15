@@ -23939,7 +23939,90 @@ fn _fail_iat_on_elf(slot: int) {
     _die(2)
 }
 
-fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+/// v5.60（task-73）：shift→op 链的 copy coalescing（窄口径，x86-64）。
+///
+/// 形状（IR 里两条相邻、中间没有任何 IR）：
+///     i    BINI dst=t, a=v, <SHL|SAR|SHR>, imm=1   —— v 是变量，住寄存器 R
+///     i+1  OR/AND/XOR/ADD/SUB dst=v, a=t, b=...     —— 写回同一个变量 v
+///
+/// 原始发射是 `mov d, R; shl d, 1` 再 `mov R, d; or R, b`：两条 reg-reg mov
+/// 纯属拷贝，b81（bit_reverse）内层因此每轮 10 条指令，gcc 标量只有 7 条。
+/// 这里直接在 R 上原地发 `add R, R`（imm=1 时与 `shl R,1` 的语义与标志位
+/// **完全等价**，3 字节，且不占移位端口），再把 t 的位置改指 R —— 后继的
+/// OR 走 `_to_reg` 时发现 t 已经在 R，于是不再发 mov，直接 `or R, b`。
+///
+/// 判据（全部满足才动；否则返回 0，原路径一条字节都不变）：
+///   ① t、v 都在寄存器；t 的活跃区间恰为 [i, i+1]（vend == i+1）——
+///      t 只在后继被读一次，之后没人再读，所以改指 R 不会漏值；
+///   ② 后继 dst == v（写回同一变量）、后继 a == t（用的正是这条 shift）、
+///      后继 b 既不是 v 也不是 t（否则 v 的旧值还要被读，原地写就错了）；
+///   ③ imm == 1（`add d,d` 等价性的口径；其它移位量走原路径）。
+///
+/// 不复用别名寄存器：R 是 v 的固定寄存器，而 v 在 i 之后、i+1 之前无人读；
+/// IR 的跳转只落在 LAB 上，i 与 i+1 相邻 ⇒ 没有旁路入口。A64 不走这里。
+fn _shift_coalesce(fc: FnCtx, i: int, ins: Ir) -> int {
+    if ins.imm != 1 {
+        return 0
+    }
+    let dloc = fc.vloc.get(ins.dst)
+    let aloc = fc.vloc.get(ins.a)
+    if dloc <= 0 || dloc >= XLOC {
+        return 0
+    }
+    if aloc <= 0 || aloc >= XLOC {
+        return 0
+    }
+    let d = dloc - 1
+    let r = aloc - 1
+    if d == r {
+        return 0                       // 已经原地，没有多余的 mov 可省
+    }
+    if fc.vpin.get(ins.a) != 1 {
+        return 0                       // 源必须是变量（位置固定、写回语义明确）
+    }
+    if i + 1 >= len(fc.ir) {
+        return 0
+    }
+    if fc.vend.get(ins.dst) != i + 1 {
+        return 0                       // shift 结果必须只被紧邻的后继读一次
+    }
+    if fc.vstart.get(ins.dst) > i {
+        return 0
+    }
+    let nx = fc.ir.get(i + 1)
+    if nx.dst != ins.a || nx.a != ins.dst {
+        return 0                       // 后继不是「t 与 v 的原地 op」
+    }
+    if nx.op == OP_OR || nx.op == OP_AND || nx.op == OP_XOR ||
+       nx.op == OP_ADD || nx.op == OP_SUB {
+        if nx.b == ins.a || nx.b == ins.dst {
+            return 0                   // v 的旧值/t 还要被当第二个源读
+        }
+    } else if nx.op == OP_BINI {
+        // 后继是「变量 op= 立即数」：b 槽是子操作码，没有第三个寄存器源。
+        let sub = nx.b
+        if sub != OP_ADD && sub != OP_SUB && sub != OP_AND &&
+           sub != OP_OR && sub != OP_XOR {
+            return 0
+        }
+    } else {
+        return 0
+    }
+    let code = fc.code
+    if ins.b == OP_SHL {
+        _alu_rr(code, 0x01, r, r)      // add r,r ≡ shl r,1（含标志位）
+    } else {
+        let mut ext = 5                // shr（逻辑）
+        if ins.b == OP_SAR {
+            ext = 7
+        }
+        _shift_imm(code, ext, r, 1)
+    }
+    fc.vloc.set(ins.dst, r + 1)        // 后继从 R 读 t：不再发 `mov R, d`
+    return 1
+}
+
+fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
     let sub = ins.b
     let dloc = fc.vloc.get(ins.dst)
@@ -23963,6 +24046,11 @@ fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _imul_imm(code, d, d, ins.imm)
         }
     } else if sub == OP_SHL || sub == OP_SAR || sub == OP_SHR {
+        // v5.60（task-73）：shift→op copy coalescing。命中时原地发完 shift
+        // 并返回（结果位置已改指源变量的寄存器），一条 mov 都不发。
+        if _shift_coalesce(fc, i, ins) == 1 {
+            return
+        }
         _to_reg(fc, d, ins.a)
         let mut ext = 4                       // shl
         if sub == OP_SHR {
@@ -24409,7 +24497,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_BINI {
-        return _emit_ir_case_bini(fc, ins, code, op)
+        return _emit_ir_case_bini(fc, i, ins, code, op)
     }
     if op == OP_CSUBNS {
         // 抽成独立函数：`_emit_ir` 的帧已经贴着 `SLOT_TEMP` 上限，

@@ -1194,6 +1194,15 @@ CASES = [
     # INT64 回绕、b13 同形 `3*n+1`、dst==src、非交换律不交换、lea 不写
     # 标志位（结果参与比较）。CASES 再钉一遍与 stage-0 的 stdout 差分。
     ("lea_peephole", "tests/lea_peephole.qma"),
+    # v5.60（task-73）：**shift→op copy coalescing**（x86-64 窄口径）。
+    # 正例覆盖 b81 同形（`r=(r<<1)|(v&1); v=v>>1`）与 | + ^ & 四种写回、
+    # 三种移位（<< >> >>>）、BINI 立即数写回；负例覆盖源被多次读、shift
+    # 结果在 op 之后还被读（跨调用/多次使用）、u8/u32 窄宽度、移位量 != 1、
+    # 运行时移位计数（CL 路径）。CASES 的判据是 stage-0 与 qlmc 各编一次 PE、
+    # stdout + rc 逐字节相同 —— 命中后少发两条 reg-reg mov、产物字节会变，
+    # 所以只能比行为；"非匹配形状产物逐字节不变"由 COPY-COALESCE-REPORT.md
+    # 的 A/B 记数钉住。
+    ("copy_coalesce", "tests/copy_coalesce.qma"),
 ]
 
 
