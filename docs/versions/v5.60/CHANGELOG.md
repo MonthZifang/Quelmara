@@ -68,6 +68,9 @@ v5.60 集成期引入的 P0 语义回归。
 - A64 聚合 A/B（419 夹具）：252 个双侧可编产物**逐字节相同、0 变化**，
   167 个两侧同拒、0 单侧失败；`run_a64_gates.sh` 8/8 PASS。
 - 其他：check_docs/check_cases（104≤108）/check_bad(107)/aux 层 10/10 全 PASS。
+- 三端完整测试（独立复核 `THREE-END-GATE.md`）：`run_a64_gates.sh` **8/8**、
+  gfx 三端矩阵 **25/0/1**、`elf_diff` **297/4/0**、`qlmc_test` **754/0**、
+  A64 红线 24 夹具 changed=0。
 
 ## 四、诚实边界
 

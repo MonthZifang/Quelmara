@@ -53,4 +53,5 @@ build==s2==s3；A64 聚合 A/B **252/252 逐字节相同、0 变化**；aux 10/1
 - 自动向量化仍只覆盖整数归约/点积/vec[int]；A64/NEON、f64、AVX2 未做。
 
 详见 `docs/versions/v5.60/CHANGELOG.md`、`PERF-V560-GATE.md`、
-`V560-MERGE-VERIFY.md`、`POST-MERGE-EVIDENCE.md`、`FINAL-GATE.md` 附录 E。
+`V560-MERGE-VERIFY.md`、`POST-MERGE-EVIDENCE.md`、`THREE-END-GATE.md`、
+`MASTER-HEAD-VERIFY.md`、`PERF-V560-RECFIX-VERIFY.md`、`FINAL-GATE.md` 附录 E。
