@@ -2233,6 +2233,17 @@ fn _type(p: P, pos: vec[int]) -> int {
         if t.s == "bool" { return TY_BOOL }
         if t.s == "str" { return TY_STR }
         if t.s == "f64" { return TY_F64 }
+        // v5.59（收 §7.74）：**`float` 是 `f64` 的别名**。stage-0 从 v1 起就这么
+        // 映射（`qlm.py:5647` 的 `"float": "double"`），`t23_float`/`t148_f64_xmm`
+        // 的形参、返回值、局部变量全写 `float`；qlmc 缺这条别名时同一份源码
+        // 直接 `未知类型 float`（rc=2）。只认 `float` —— **不认 `f32`**：
+        // stage-0 的 `f32` 是真 32 位浮点（`"f32": "float"`），qlmc 没有该类型，
+        // 别名成 f64 会静默改精度。
+        //
+        // 返回类型那条单独扫 token 的路径（`_prescan_f64_fns`）早就写了
+        // `rt.s == "f64" || rt.s == "float"`，说明别名是既定口径，只是
+        // 类型解析器漏了 —— 与 §7.72 的"双路径只有一边置标志"同型。
+        if t.s == "float" { return TY_F64 }
         // v3.91 窄整数（收 §7.46）
         if t.s == "u8" { return TY_U8 }
         if t.s == "u16" { return TY_U16 }
@@ -12398,6 +12409,26 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 fc.vty.set(d, TY_INT)
                 _ir_emit(fc, OP_MOV, d, _vec_field(fc, h, 8), 0, 0)
                 return d
+            }
+            // v5.59（收 §7.74）：**定长数组 `len([N]T)` 是编译期常量 N**
+            // （stage-0 同口径：`len(a)` 对 `let a: [7]int` 打 7，对
+            // `fn f(a: [4]int)` 打 4 —— 数组长度写在类型码里，`_ty_arr_len`）。
+            //
+            // 只接受**纯 place 实参**（变量/字段）：`len(g())` 这类"带调用
+            // 的数组表达式"在 stage-0 侧也是拒绝（实测
+            // `len() 目前只支持定长数组、切片、map 或 str`），所以不让
+            // 它在这里被静默折成常量 —— 那会把调用及其副作用整段丢掉。
+            if aty >= TY_ARRAY {
+                // `nd` 是 **E_CALL 节点本身**，实参形态要看 `nd.b` 的节点
+                // （第一版写成 `nd.op == E_VAR` 恒假 → 走不到这里，实测仍然
+                // 报"len() 只支持 str 与 vec"）。
+                let an = fc.nodes.get(nd.b)
+                if an.op == E_VAR || an.op == E_FIELD {
+                    let d = _vnew(fc)
+                    fc.vty.set(d, TY_INT)
+                    _ir_emit(fc, OP_CONST, d, 0, 0, _ty_arr_len(aty))
+                    return d
+                }
             }
             let a = _lower_expr(fc, nd.b)
             if fc.vty.get(a) != TY_STR {
@@ -45814,7 +45845,7 @@ fn main() {
     // 要么走 Linux `syscall`，没有中间地带。其余运行库（memcpy / alloc /
     // str_cat / f64 / 原子操作…）全是纯机器码，两条后端**完全共用**。
     //
-    // v5.42（A64-1 块 1）：**arch 也是分叉点，但只分一次**。
+    // v5.45（A64 块 1）：**arch 也是分叉点，但只分一次**。
     //
     // 施工图 §5.1：A64 的运行库走 `_a64_gen_runtime(ctx)` 一个总入口，而不是
     // 在这 8 个 `_gen_*_elf` 里逐个加 `if arch`。理由：逐例程加分支会把
@@ -45842,6 +45873,22 @@ fn main() {
         _gen_i64_fmt(ctx, fast_i64)
         _gen_ncores_pe(ctx)                  // v4.264：可用 CPU 数（GetActiveProcessorCount）
     }
+    // v5.59（收 §7.73.2）：**A64 目标不再发射 x86 运行库的死字节**。
+    //
+    // 下面这一整段（`_gen_memcpy` … `_gen_f64_fmt`）是 x86-64 机器码生成器：
+    // 块 1 起 A64 产物里**一直带着它们的字节**，只是 `rt_pos` 的写入被
+    // `_gen_memmove`/`_gen_strcmp` 等少数几处跳过（见那两个函数里的注释）。
+    // 功能无害（A64 的运行库由 `_a64_gen_runtime` + `_a64_emit_late_runtime`
+    // 按需发射，用户函数里的 FK_RT 全部指向 A64 例程，且
+    // `_a64_check_rt_refs` 会拒绝没接线的 RT），但每个 `--target arm64`
+    // 产物都白带 **5 KB 左右**的死指令流（v5.45 登记 §7.73.2，本轮实测
+    // `fn main(){print("hi")}` 5578 B 里有 4.9 KB 以上是死字节）。
+    //
+    // 跳过整段而不是逐个函数加 `if arch`：`main` 的帧已经贴着上限，
+    // 逐个分支只会把帧推得更高；而且"哪些例程 A64 有"本来就由
+    // `_a64_gen_runtime` / `_a64_emit_late_runtime` 一处枚举。
+    // x86（PE/ELF/Mach-O）目标的发射序列**一行不动**。
+    if _cur_arch() != ARCH_A64 {
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)
     _gen_alloc(ctx, uses_free, uses_heapcfg, with_oom)
@@ -45904,6 +45951,7 @@ _gen_memcmp(ctx)
     _gen_ftoi(ctx)
     _gen_fneg(ctx)
     _gen_f64_fmt(ctx)
+    }
     let rt_end = now_ns()
 
     // ---- 并行编译函数体 -------------------------------------------------
@@ -45966,7 +46014,7 @@ _gen_memcmp(ctx)
     let mut fi = 0
     while fi < nfunc {
         let mut pa = (concat_base + off) % 16
-        // v5.42（A64-1 块 1）：**A64 必须补 NOP 字，不能补 0x90**。
+        // v5.45（A64 块 1）：**A64 必须补 NOP 字，不能补 0x90**。
         //
         // x86 的 0x90 是单字节 NOP；AArch64 的指令流是定长 4 字节，插进去
         // 1 个字节会把**后面所有指令整体错位**，第一条就非法（qemu 报 SIGILL）。
@@ -46036,8 +46084,12 @@ _gen_memcmp(ctx)
     //
     // 判据用 `_a64_rt_used`（它扫的是**每函数 fix 表**，x86/A64 两种 kind
     // 编码都认），与 A64 块 3 的"按需发射"同源。
-    if tgt == 1 {
-        if _cur_arch() != ARCH_A64 && _a64_rt_used(arb, nfunc, RT_FPARSE) == 1 {
+    // v5.59（收 §7.73.2）：A64 也不发这两个 x86 ELF 例程 —— 与上面整段
+    // 跳过的同一个理由：`__fparse_elf` / `__now` 是 x86-64 机器码，在 A64
+    // 产物里只会变成永远不会执行的死字节（A64 侧这两条 RT 未接线，
+    // 真被引用时 `_a64_check_rt_refs` 会编译期点名拒绝）。
+    if tgt == 1 && _cur_arch() != ARCH_A64 {
+        if _a64_rt_used(arb, nfunc, RT_FPARSE) == 1 {
             _gen_fparse_elf(ctx)
         }
         _gen_now_elf(ctx)
@@ -46045,8 +46097,12 @@ _gen_memcmp(ctx)
     // v4.227：`mem_move` 的例程也放末尾 —— 理由与上面的 RT_NOWN 完全一样。
     // 加在 `_gen_memcpy` 之后时，实测 b9_json 从 12.26 ms 退化到 14.13 ms
     // （+15%，纯代码布局效应，b9 根本不用 mem_move）。放末尾后 b9 恢复。
-    _gen_memmove(ctx)
-    _gen_strcmp(ctx)
+    // v5.59（收 §7.73.2）：A64 跳过这两个 x86 例程的**整段发射**（以前只跳过
+    // `rt_pos` 的写入，字节照样落进产物 —— 那正是 5 KB 死字节的尾巴）。
+    if _cur_arch() != ARCH_A64 {
+        _gen_memmove(ctx)
+        _gen_strcmp(ctx)
+    }
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----
     //
@@ -46085,7 +46141,7 @@ _gen_memcmp(ctx)
         fi = fi + 1
     }
 
-    // v5.42（A64-1 块 1）：**第二道闸按块拆开**（施工图 §1.5 第 3 条 / §6.10）。
+    // v5.45（A64 块 1）：**第二道闸按块拆开**（施工图 §1.5 第 3 条 / §6.10）。
     //
     // A64-0 时这里无条件拒绝 `--target arm64`（那时连序言/尾声都没有）。
     // 现在 H 档已真正可执行：`_emit_ir_a64` 会发 LEA/PRINT(str)/CONST/RET/

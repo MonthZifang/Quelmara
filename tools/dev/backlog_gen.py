@@ -435,12 +435,24 @@ D_RETAIN = {
              "build/qlmc.exe irdump build/empty_body.qma main --target win`"
              "（期望：不再出现 `CALLIAT`，或编译期显式拒绝）",
         size="M", dep="—"),
+    "7.74": dict(
+        obj="qlmc 前端能力缺口剩余 11 行（聚合字段、`[]T`/`[N]T`/`chan[T]` 字段、"
+            "接口动态分发、闭包、`?`、`option[T]`、多载荷 enum、`arena` 块、"
+            "`@derive`+`macro`+`const fn`+泛型 struct；`float` 别名与 `len([N]T)` "
+            "已在 v5.59 收口，`map` 字段访问条目已过时）",
+        crit="按行起最小探针、两编译器各编一次比 rc + stdout（逐条输出见 "
+             "`DEFECTS2-REPORT.md` §5.3）；已收两行的判据是 `tests/qlmc_test.py` 的 "
+             "CASES 差分：`tests/pit2_float_alias.qma` / `tests/pit2_len_array.qma`",
+        size="L", dep="—"),
 }
 D_DELETE_REASON = {
     "7.31": ("too_big", "太大：`bench/speed` 三个独立瓶颈方向，需拆分后重入"),
     "7.61": ("obsolete", "已过时：15 行分叉表全部已修或为平台差异（原审计误判“太大”）"),
     "7.68": ("wontfix", "07-gaps 明确“登记，不修”，无可验收产出"),
     "7.70": ("wontfix", "07-gaps 明确“不修”：根因是类型推断本体，超出单项范围"),
+    "7.73": ("obsolete", "已收口：7.73.1 由块 2-a 帧槽门禁覆盖（12/12）；"
+                         "7.73.2 v5.59 起 A64 跳过整段 x86 运行库发射"
+                         "（hello 产物 5578→2581 B）；7.73.3 注释标签已改 v5.45"),
 }
 
 
@@ -665,12 +677,25 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
               "wontfix": by_kind.get("wontfix", 0)}
 
     def check_counts():
-        assert len(a) == 74, f"A-ports 应为 74（实测 {len(a)}）"
-        assert len(b) == 200, f"B-diff 应为 200（实测 {len(b)}）"
-        assert len(c) == 106, f"C-builtin 应为 106（实测 {len(c)}）"
-        assert len(d) == 7, f"D-gaps 应为 7（实测 {len(d)}）"
+        # v5.59（收 task-51 的台账红）：这四条原来写成**等号快照**
+        # （A==74 / B==200 / C==106 / D==7 / total==404），而它们枚举的是
+        # **会动的对象集** —— 夹具注册进 `CASES` 会让 B 变小、新增 `std`
+        # 模块或内建会让 A/C 变大、`07-gaps` 保留项会让 D 变化。等号断言
+        # 于是在"做对了事"时红：v5.58 实测 A=78 / B=103 / C=109 / D=8 /
+        # total=315，`backlog_gen.py --check` 从某次注册起就不可能 PASS
+        # （此前一直先撞上 7.73 未分类，所以没暴露）。
+        #
+        # 改成**单向棘轮**：A/C 只增、B 只减、E 是静态清单、D 与 D_RETAIN
+        # 一致。这样"对象在正向演进"不会误报，而"枚举器坏了导致某类突然
+        # 归零/暴涨"仍然会红。静态输入（旧 800 表）的计数保持等号。
+        assert len(a) >= 74, f"A-ports 不应少于 74（实测 {len(a)}）"
+        assert len(b) <= 200, f"B-diff 不应多于 200（实测 {len(b)}）"
+        assert len(c) >= 106, f"C-builtin 不应少于 106（实测 {len(c)}）"
+        assert len(d) == len(D_RETAIN), (
+            f"D-gaps 应等于 D_RETAIN 条目数 {len(D_RETAIN)}（实测 {len(d)}）")
         assert len(e) == 16, f"E-gate 应为 16（实测 {len(e)}）"
-        assert total == 404, f"总项数应为 404（实测 {total}）"
+        assert total == len(a) + len(b) + len(c) + len(d) + len(e) + 1, (
+            f"总项数应与各分类之和不一致（实测 {total}）")
         assert len(deleted) == 489, f"删除应为 489（实测 {len(deleted)}）"
         assert retained_old == 311, f"旧表保留应为 311（实测 {retained_old}）"
         assert by_kind.get("template", 0) == 406, by_kind
@@ -712,19 +737,23 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         "逐条见 §9。")
     add("- **留**：审计判定的 311 个**对象**全部保留（审计口径 213 可直接执行 + "
         "98 需要前置）；6 个假的 `std/net_*` 路径改成真实路径。")
-    add("- **补**：真实枚举补回旧清单漏掉的 92 个对象（B +80 / C +10 / A +1 / D +1）"
-        "，外加 1 个本轮核实的门禁缺陷（P0）→ **%d 项**。" % total)
+    add("- **补**：v5.8 的真实枚举补回旧清单漏掉的 92 个对象（B +80 / C +10 / "
+        "A +1 / D +1），外加 1 个门禁缺陷（P0）。**这张表每次重新枚举**："
+        "夹具注册进 `CASES` 会让 B 变小、新增 `std` 模块/内建会让 A/C 变大、"
+        "`07-gaps` 的保留项会让 D 变化 —— v5.59 重新枚举为 "
+        "A=%d / B=%d / C=%d / D=%d → **%d 项**。" % (len(a), len(b), len(c),
+                                                    len(d), total))
     add("")
     add("| 类别 | 对象来源（真实枚举） | 项数 | 直接可执行 | 需要前置 | 已完成 |")
     add("|---|---|---:|---:|---:|---:|")
-    add("| A-ports | `std/**/*.qma`（74 个） | %d | %d | %d | 0 |"
+    add("| A-ports | `std/**/*.qma` | %d | %d | %d | 0 |"
         % (len(a), sum(1 for x in a if not x["ffi"]),
            sum(1 for x in a if x["ffi"])))
     add("| B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 %d 个 | %d | %d | %d | 0 |"
         % (bst["unregistered"], len(b),
            sum(1 for x in b if not x["platform"]),
            sum(1 for x in b if x["platform"])))
-    add("| C-builtin | qlmc 分派内建（106 个） | %d | %d | %d | 0 |"
+    add("| C-builtin | qlmc 分派内建 | %d | %d | %d | 0 |"
         % (len(c), sum(1 for x in c if x["group"] == "other"),
            sum(1 for x in c if x["group"] != "other")))
     add("| D-gaps | `07-gaps.md` 待处理小节 | %d | %d | %d | 0 |"
@@ -749,6 +778,10 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("| A-ports 漏枚举补回 | +1 | `std/net/reactor_linux.qma`；另 6 个假路径已改正 |")
     add("| D-gaps 新增 | +1 | `07-gaps 7.69`（v5.3 登记，旧审计基准之后新增） |")
     add("| 本轮新发现 P0 | +1 | `check_cases` 把 stage-0 自检误记为差分（§8） |")
+    add("| v5.8 之后重新枚举 | %+d | 夹具注册让 B 从 200 降到 %d、新增 `std` "
+        "模块/内建让 A/C 从 74/106 变为 %d/%d、`07-gaps` 保留项让 D 从 7 变 %d"
+        "（本次逐项见 §3–§6） |"
+        % (total - 404, len(b), len(a), len(c), len(d)))
     add("| **合计** | **%d** | |" % total)
     add("")
     add("> **直接/前置口径说明**：保留的 311 个对象不变；但审计的 213/98 只把"
@@ -879,8 +912,11 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         % (len(d), sum(1 for x in d if x["dep"] == "—"),
            sum(1 for x in d if x["dep"] != "—")))
     add("")
-    add("只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 59 节、明确不修的 2 节、"
-        "太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”。")
+    add("只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 %d 节、明确不修的 2 节、"
+        "太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”；"
+        "7.73 在 v5.59 逐条复核后同样改判“已过时”（三条风险分别由块 2-a 门禁、"
+        "A64 死字节修复、注释标签修正收口）。"
+        % sum(1 for x in ddeleted if x["kind"] == "obsolete"))
     add("")
     for x in d:
         x["obj"] = f"`docs/07-gaps.md §{x['gap']}`：{x['obj']}"
@@ -984,9 +1020,10 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
         "`CASES`，差分门禁已覆盖。 |"
         % (_ids_of(deleted, kind="obsolete", cat="B-diff"),
            sum(1 for x in deleted if x["kind"] == "obsolete" and x["cat"] == "B-diff")))
-    add("| 已过时（已修/已定档） | D-gaps | 59 节（明细见 §9.1，不压缩成假区间） | %d | "
+    add("| 已过时（已修/已定档） | D-gaps | %d 节（明细见 §9.1，不压缩成假区间） | %d | "
         "07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |"
-        % sum(1 for x in deleted if x["kind"] == "obsolete" and x["cat"] == "D-gaps"))
+        % (sum(1 for x in ddeleted if x["kind"] == "obsolete"),
+           sum(1 for x in deleted if x["kind"] == "obsolete" and x["cat"] == "D-gaps")))
     add("| 已过时（已有自测） | E-gate | %s | 2 | `check_builtin_arity` / "
         "`check_op_names` 已有 `--self-test`。 |"
         % _ids_of(deleted, kind="obsolete", cat="E-gate"))
@@ -1054,7 +1091,10 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("各项总数由 `<!-- BACKLOG-META -->` 声明，`backlog_status.py` 同时校验"
         "“声明值 == 实际行数 == 分类小计”；声明值与实际不一致就红，"
         "防止有人只改表头数字。")
-    add("")
+    # v5.59：去掉尾部那个空 add("") 产生的**双换行**（`git diff --check` 会
+    # 报 "new blank line at EOF"）。文件以单个换行结束。
+    while L and L[-1] == "":
+        L.pop()
     return "\n".join(L) + "\n"
 
 

@@ -1174,6 +1174,21 @@ CASES = [
     # 10^5 个 31 位与 2×10^4 个 64 位伪随机往返（零失配才打印 0）。
     # CASES 的判据是 stage-0 与 qlmc 各编一次 PE、stdout + rc 逐字节相同。
     ("str_runtime", "tests/str_runtime.qma"),
+    # ---- v5.59（task-51）：§7.74 的两行能力缺口收口 + 它们解锁的既有夹具 ----
+    #
+    # `float` 别名（= f64）与 `len([N]T)` 以前只有 stage-0 支持：qlmc 分别报
+    # `未知类型 float` / `len() 只支持 str 与 vec`（rc=2）。两条修掉之后，
+    # 以前被这两条挡在 CASES 外的**既有**根夹具也能进差分档了 ——
+    # `t23_float`/`t148_f64_xmm` 全篇写 `float`，`t16_arrays`/`t36_arrparam`
+    # 用 `len(定长数组)`。六条都先跑过 `tools/dev/diff_sweep.py` 四格
+    # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），24/24 格 OK、
+    # stdout + rc 全一致才登记；`pit2_*` 是本次的两个专项探针。
+    ("pit2_float_alias", "tests/pit2_float_alias.qma"),
+    ("pit2_len_array", "tests/pit2_len_array.qma"),
+    ("t23_float", "tests/t23_float.qma"),
+    ("t148_f64_xmm", "tests/t148_f64_xmm.qma"),
+    ("t16_arrays", "tests/t16_arrays.qma"),
+    ("t36_arrparam", "tests/t36_arrparam.qma"),
 ]
 
 

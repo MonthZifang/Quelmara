@@ -1,0 +1,57 @@
+// pit2_float_alias —— docs/07-gaps.md §7.74 的 `float` 别名（v5.59 收口）
+//
+// 背景：stage-0 从 v1 起把 `float` 当 `f64` 的别名（`qlm.py` 的
+// `"float": "double"`），t23_float / t148_f64_xmm 的形参、返回值、局部变量
+// 全写 `float`；qlmc 的类型解析器却只认 `f64`，同一份源码在 qlmc 上直接
+// `未知类型 float`（rc=2）。修法是把 `float` 加进 `_type()` 的标量分支。
+//
+// 本夹具的判据（CASES 差分）：stage-0 与 qlmc 各编一次，stdout + rc 逐字节
+// 相同。覆盖别名能出现的全部位置：
+//   1) `let` 局部变量
+//   2) 形参 + 返回值（`fn area(w: float, h: float) -> float`）
+//   3) struct 字段（`Pt { x: float, y: float }`）
+//   4) `vec[float]` 元素
+//   5) 与 `f64` 混写（别名与本体必须同类型：`f64 * float` 不做转换）
+//
+// 数值刻意选"十进制短、两侧格式化必然一致"的点（3.75 / 0.75 / 13.5 …），
+// 不让 f64 格式化差异掩盖类型别名的判据。
+struct Pt {
+    x: float,
+    y: float,
+}
+
+fn area(w: float, h: float) -> float {
+    return w * h
+}
+
+fn half(x: float) -> f64 {
+    return x * 0.5
+}
+
+fn main() {
+    // 1) 局部变量
+    let a: float = 1.5
+    let b: float = 2.25
+    print(a + b)                  // 3.75
+    print(b - a)                  // 0.75
+    print(b / a)                  // 1.5
+
+    // 2) 形参 / 返回值
+    print(area(3.0, 4.5))         // 13.5
+    print(half(7.0))              // 3.5
+
+    // 3) struct 字段
+    let p = Pt { x: 1.5, y: 2.5 }
+    print(p.x + p.y)              // 4
+    print(to_int(p.x * p.y))      // 3
+
+    // 4) vec[float]
+    let mut v = vec[float].new(4)
+    v.push(0.5)
+    v.push(1.25)
+    print(v.get(0) + v.get(1))    // 1.75
+
+    // 5) 别名 vs 本体：两边都按 f64 走，不需要转换
+    let c: f64 = a
+    print(c + area(a, 2.0))       // 1.5 + 3 = 4.5
+}
