@@ -1073,6 +1073,13 @@ CASES = [
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
     # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
     ("a64_f64", "tests/a64_f64.qma"),
+    # ---- M44（vec 访存口径）----
+    # 同一个矩阵-向量乘内核的四种写法（.get/.set、v[i]、mem_load64 裸指针、
+    # 同址读改写）以及两个改写对照。**默认 stdout 只有 5 行 checksum**，
+    # 计时行只在带参数运行时打印，所以是**真差分**（2 元组），不是 qlmc-only。
+    # 为什么不是基准：`b28/b23/b59` 的计时区在 v4.177+ 已被改写成裸指针，
+    # 计时区里没有 vec 操作（见 VEC-INLINE-REPORT.md §3），量不到 vec 抽象。
+    ("vec_inline", "tests/vec_inline_test.qma"),
 ]
 
 
