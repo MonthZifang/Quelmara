@@ -64,9 +64,13 @@ b57 1.03×、b61 1.06×），剩下的大头是**递归调用（C 的尾递归�
 
 ## 六、最终门禁（合并后，HEAD 见 FINAL-GATE 附录 D）
 
-- `gate_all` 8 项：**8 PASS / 0 FAIL / 0 SKIP**；
-  `qlmc_test` 720/0；`elf_diff` 283/0/4；`gfx_test` 25/0/1；
-  自举 q1==q2；check_docs/check_cases(108)/check_bad(107) 全 PASS。
+- `gate_all` 8 项：**8 PASS / 0 FAIL / 0 SKIP**（新增红项 0）；
+  `qlmc_test` 首跑 727/4（与第二份实例并发 `write_text`/产物竞态）→
+  **串行唯一负载复跑 734 通过 / 0 失败**（9m39s）；
+  `elf_diff` **290 通过 / 4 跳过 / 0 失败**（294 例）；
+  `gfx_test` 25 通过 / 0 失败 / 1 跳过；docs 748 个 Markdown；
+  cases 393 夹具 / CASES 294 / 缺口 104≤108；bad 107 负向（41 同文）；
+  自举 q1==q2（编译器 md5 `94e85119…`）。
 
 ## 七、与 C 的距离（同机 min-of-5，本版实测）
 
