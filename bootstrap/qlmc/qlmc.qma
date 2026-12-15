@@ -11562,6 +11562,31 @@ fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
     return 0
 }
 
+/// 右操作数是否是**编译期非零整数字面量**（含 `-k`，k != 0）。v5.59。
+///
+/// 只认字面量本身，**不认**常量折叠结果与 `const` 标识符：
+/// 前者由 `_opt_strength` 折成 `OP_DIVC`、后者在常量传播后才变常量，
+/// 两者的零守卫都保留（失败方向安全 —— 多一条守卫只是慢，不会错）。
+fn _node_const_nonzero(nodes: vec[Node], nid: int) -> int {
+    if nid < 0 || nid >= len(nodes) {
+        return 0
+    }
+    let nd = nodes.get(nid)
+    if nd.op == E_NUM {
+        if nd.a != 0 {
+            return 1
+        }
+        return 0
+    }
+    if nd.op == E_UN && nd.a == P_MINUS {
+        let c = nodes.get(nd.b)
+        if c.op == E_NUM && c.a != 0 {
+            return 1
+        }
+    }
+    return 0
+}
+
 /// 除法/取模的**运行期零除数守卫**（v4.307）。
 ///
 /// 在真正发 `OP_DIV/OP_MOD` 之前插一次 `cmp r, 0` + `je <fail>`；命中就走
@@ -11570,10 +11595,19 @@ fn _node_const_zero(nodes: vec[Node], nid: int) -> int {
 /// **为什么抽独立函数**：`_lower_expr` 是大函数，这里要 5 个局部量
 /// （d/z/lf/lok/t），就地写有 416 槽风险（v4.256 `_bi_substr` 的同一教训）。
 ///
-/// 常量除数（字面量非零）在 lowering 已证明非零，但这里仍统一发守卫 ——
-/// 两个常量操作数的分支会被后续常量折叠消掉（`_fold_bin` 已能折）；
-/// 若实测发现常量除数路径有可观察开销，再做"已知非零则跳过"的优化。
-fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int, line: int) -> int {
+/// **v5.59：除数是编译期非零字面量时不发守卫**。此前注释假设"两个常量
+/// 操作数的分支会被后续常量折叠消掉"，但 `_fold_bin` 只折算术、不折
+/// `JCMP`，`OP_CONST` 的除数 vreg 又活到发射 —— 实测 b62 热循环里每轮
+/// 白跑 `mov $5,r8` + `test r8,r8` + `je` 三条（见 SCALAR-OPT-REPORT.md）。
+/// 字面量非零是**编译期事实**，守卫不可达，直接省掉；非字面量（变量、
+/// const 名、常量传播产物）一律保留守卫，失败方向与今天逐字节相同。
+fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int, line: int, rnid: int) -> int {
+    // 只在 x86-64（PE/ELF）上省守卫：A64 产物必须逐字节不变（task-47 判据）。
+    if _cur_arch() == ARCH_X64 && _node_const_nonzero(fc.nodes, rnid) == 1 {
+        let tc = _emit_bin(fc, opnd, d, l, r, line)
+        fc.vty.set(d, tc)
+        return d
+    }
     let z = _map_const(fc, 0)
     let lf = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
@@ -12145,7 +12179,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                     eprint("qlmc: integer division by zero")
                     _die(2)
                 }
-                return _lower_divmod(fc, nd.a, d, l, r, _node_line_safe(fc, nid))
+                return _lower_divmod(fc, nd.a, d, l, r, _node_line_safe(fc, nid), nd.c)
             }
         }
         let t = _emit_bin(fc, nd.a, d, l, r, _node_line_safe(fc, nid))
@@ -16461,7 +16495,20 @@ fn _opt_strength(fc: FnCtx, ir: vec[Ir], i: int, op: int, ins: Ir,
     // 区间 (2^31-1, 2^31] 里只有 2^31 一个整数，且它一定是 2 的幂，
     // 所以放宽这一格不会让任何非幂次的 d 进魔数快路径。
     //
-    // d 是 1 的情况上面已经化成 MOV/CONST；d <= 0 保持 idiv（符号要另外处理）。
+    // d 是 1 的情况上面已经化成 MOV/CONST。
+    //
+    // v5.59：**负常数模数归一化** —— C 语义里余数的符号只跟被除数走，
+    // 所以 `x % -d` 与 `x % d` 逐位相同（d >= 2）。把 `% -5` 也压成
+    // `OP_DIVC MOD 5`，走同一条乘倒数/掩码快路径。`% -1` 刻意不归一化：
+    // 现在的口径是落 `idiv`，`INT64_MIN % -1` 会 #DE，改成 0 等于换了
+    // 边缘语义（任务要求"边缘按现有口径"，所以不动）。
+    // 负除数 `/` 仍保持 idiv：`x / -d == -(x / d)` 需要额外一条取负，
+    // 不在本 commit 的窄口径里（失败方向安全，见 SCALAR-OPT-REPORT.md）。
+    if _cur_arch() == ARCH_X64 && op == OP_MOD && cv <= -2 && cv >= -2147483648 {
+        ir.set(i, Ir { op: OP_DIVC, dst: ins.dst, a: ins.a, b: OP_MOD, imm: 0 - cv })
+        return
+    }
+    // d <= 0 的其它情况保持 idiv（符号要另外处理）。
     if op == OP_DIV || op == OP_MOD {
         if cv >= 2 && cv <= 2147483648 {
             ir.set(i, Ir { op: OP_DIVC, dst: ins.dst, a: ins.a, b: op, imm: cv })
@@ -16735,12 +16782,25 @@ fn _const_before(ir: vec[Ir], v: int, h: int) -> int {
 ///   前导（循环头之前）：`v = (k * C) % D`      ← 常量，编译期算好
 ///   循环体：`r = v`（替换原来的 DIVC）；`i = i + s` 之后 `v += C`，
 ///           若 `v >= D` 则 `v -= D`
+///
+/// **v5.59 扩展（`(i * C + K) % D`，K >= 0）**：b62 的形状是
+/// `(i*7+3) % 5`，多了一个常量加数，v2.81 的匹配（要求 DIVC 的操作数
+/// 直接是 `i*C`）直接落空，于是每轮仍留一条 `imul` + 整条魔数除法。
+/// 现在允许 `t = u + K`（`u = i*C`，K >= 0），把整个表达式降成随身累加器：
+///   · 初值 `v0 = (k0*C + K) % D`（k0 常量）或运行期算一次；
+///   · 每轮 `v += (C*s) % D`，一次条件减回绕（v 在 [0, D) 不变）。
+/// 因为 `i >= 0`、`C >= 1`、`K >= 0`，被除的值恒非负，所以 `%` 与模运算
+/// 同值；唯一要证的是**不回绕**：`i*C + K < 2^62`，沿用运行期守卫
+/// （`i <u LIMIT`，LIMIT = (2^62 - K)/C）或常量上界。
+/// 不满足（K < 0、C <= 0、步长非正、上界证不了、i0 初值非负证不了）就
+/// **原样不动** —— 宁可少优化，不能算错。
 /// 归纳削减的**变换**部分（拆出来只为压帧槽：合在 `_opt_mod_ind` 里要 417 个槽，
 /// 上限 416）。参数是已经验证过的形状 + 守卫信息。
 fn _mod_ind_apply(fc: FnCtx, h: int, hit: int, di: int, i0: int, c: int, dd: int,
-                  k0: int, k0_rt: int, step: int, guard: int, lim: int, dst: int) {
+                  k0: int, k0_rt: int, step: int, guard: int, lim: int,
+                  kadd: int, dst: int) {
     let ir = fc.ir
-        let r0 = (k0 * c) % dd
+        let r0 = (k0 * c + kadd) % dd
         let v = _new_var(fc, -1, TY_INT)
         let lskip = _newlab(fc.labs)
         let mut dbase = di
@@ -16779,11 +16839,16 @@ fn _mod_ind_apply(fc: FnCtx, h: int, hit: int, di: int, i0: int, c: int, dd: int
         // `main` 寄存器池挤不下，溢出到帧槽后热循环多两次访存，慢 6.6×。
         // `cmovns` 只需要发射器专用的 RAX（不参与分配），**IR 层一个临时值
         // 都不多要** —— 这是两者的关键差别。
-        _ir_insert(fc, dbase + 1, OP_BINI, v, v, OP_ADD, step)
-        _ir_insert(fc, dbase + 2, OP_CSUBNS, v, v, 0, dd)
-        // lskip 不再被任何分支引用，但标签本身保留（标签 id 是全局递增的，
-        // 删掉会让后面的 id 错位）
-        _ir_insert(fc, dbase + 3, OP_LAB, 0, 0, 0, lskip)
+        if step != 0 {
+            _ir_insert(fc, dbase + 1, OP_BINI, v, v, OP_ADD, step)
+            _ir_insert(fc, dbase + 2, OP_CSUBNS, v, v, 0, dd)
+            // lskip 不再被任何分支引用，但标签本身保留（标签 id 是全局递增的，
+            // 删掉会让后面的 id 错位）
+            _ir_insert(fc, dbase + 3, OP_LAB, 0, 0, 0, lskip)
+        } else {
+            // 每轮增量 ≡ 0 (mod D)：v 是循环不变量，不插更新（也不插死标签）。
+            _ir_insert(fc, dbase + 1, OP_LAB, 0, 0, 0, lskip)
+        }
         // 2) 循环头之前的初始化（h 在最前，最后插）
         if k0_rt == 1 {
             // 运行期算 `v = (i0 * C) % D`。
@@ -16794,10 +16859,25 @@ fn _mod_ind_apply(fc: FnCtx, h: int, hit: int, di: int, i0: int, c: int, dd: int
             let tv = _vnew(fc)
             fc.vty.set(tv, TY_INT)
             fc.vpin.set(tv, 0)
-            _ir_insert(fc, h, OP_DIVC, v, tv, OP_MOD, dd)
-            _ir_insert(fc, h, OP_BINI, tv, i0, OP_MUL, c)
-            fc.vstart.set(tv, h)
-            fc.vend.set(tv, h + 1)
+            if kadd != 0 {
+                // v5.59：`i0*C + K` 要两个临时值；最终顺序
+                //   h: BINI tv = i0*C ; h+1: BINI tw = tv+K ; h+2: DIVC v = tw%D
+                let tw = _vnew(fc)
+                fc.vty.set(tw, TY_INT)
+                fc.vpin.set(tw, 0)
+                _ir_insert(fc, h, OP_DIVC, v, tw, OP_MOD, dd)
+                _ir_insert(fc, h, OP_BINI, tw, tv, OP_ADD, kadd)
+                _ir_insert(fc, h, OP_BINI, tv, i0, OP_MUL, c)
+                fc.vstart.set(tv, h)
+                fc.vend.set(tv, h + 1)
+                fc.vstart.set(tw, h + 1)
+                fc.vend.set(tw, h + 2)
+            } else {
+                _ir_insert(fc, h, OP_DIVC, v, tv, OP_MOD, dd)
+                _ir_insert(fc, h, OP_BINI, tv, i0, OP_MUL, c)
+                fc.vstart.set(tv, h)
+                fc.vend.set(tv, h + 1)
+            }
             if i0 > 0 && i0 < len(fc.vstart) && fc.vstart.get(i0) > h {
                 fc.vstart.set(i0, h + 1)
             }
@@ -16898,14 +16978,48 @@ fn _opt_mod_ind(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
             if DBG_MODIND == 1 { eprint("[modind] t 定义次数 " + ndef_t.to_str()) }
             continue
         }
+        // ---- v5.59：`t = u + K`（K >= 0，u 是循环内单定义的 `i0*C`） ----
+        //
+        // 背景：b62 是 `(i*7+3) % 5`，DIVC 的操作数是 `+3` 之后的值，
+        // v2.81 只认 `t = i*C`，所以整条魔数除法留在热循环里。这里向下
+        // 穿过一层常量加法（K 是编译期常量、非负），把 `(i*C+K) % D` 降成
+        // 随身累加器。**K < 0 不做**：被除的值可能为负，模的截断余数不再
+        // 落在 [0, D)，一次条件减的论证不成立。
         let mt = ir.get(dt)
-        if mt.op != OP_BINI || mt.b != OP_MUL || mt.a <= 0 {
-            if DBG_MODIND == 1 { eprint("[modind] t 的定义 op=" + mt.op.to_str() + " b=" + mt.b.to_str() + " a=" + mt.a.to_str()) }
+        let mut kadd = 0
+        let mut midx = dt
+        if mt.op == OP_BINI && mt.b == OP_ADD && mt.imm >= 0 && mt.a > 0 {
+            kadd = mt.imm
+            let u = mt.a
+            let mut du = 0 - 1
+            let mut ndef_u = 0
+            let mut kk = h
+            while kk <= e {
+                let x = ir.get(kk)
+                if x.dst == u && _opt_writes(x.op) == 1 {
+                    ndef_u = ndef_u + 1
+                    du = kk
+                }
+                kk = kk + 1
+            }
+            if ndef_u != 1 || du >= dt {
+                if DBG_MODIND == 1 { eprint("[modind] u 定义次数 " + ndef_u.to_str() + " du=" + du.to_str() + " dt=" + dt.to_str()) }
+                continue
+            }
+            midx = du
+        }
+        let mm = ir.get(midx)
+        if mm.op != OP_BINI || mm.b != OP_MUL || mm.a <= 0 {
+            if DBG_MODIND == 1 { eprint("[modind] t 的定义 op=" + mm.op.to_str() + " b=" + mm.b.to_str() + " a=" + mm.a.to_str()) }
             continue
         }
-        let i0 = mt.a
-        let c = mt.imm
-        if c < 1 || c >= dd {
+        let i0 = mm.a
+        let c = mm.imm
+        if c < 1 || c > 2147483647 {
+            continue
+        }
+        // 被除的值 = i*C + K 必须恒非负：i >= 0（下面证明）、C >= 1、K >= 0。
+        if kadd >= 4611686018427387904 {
             continue
         }
         // i0 在循环内必须只有一处定义，且是 `i0 = i0 + s`（s > 0），且在用之后
@@ -16929,11 +17043,36 @@ fn _opt_mod_ind(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
             if DBG_MODIND == 1 { eprint("[modind] i0 增量 op=" + mi.op.to_str() + " b=" + mi.b.to_str() + " a=" + mi.a.to_str() + " i0=" + i0.to_str() + " imm=" + mi.imm.to_str()) }
             continue
         }
-        // **步长要乘上去**：`i = i + s` 时 `t = i*C` 每轮涨 `C*s`，不是 `C`。
-        // 只看 `C` 会在 `s != 1` 的循环里算错（一次条件减也兜不住更大的步长）。
+        // **步长要乘上去**：`i = i + s` 时值每轮涨 `C*s`，不是 `C`。
+        // v5.59：取 `(C*s) % D` —— 值恒非负，所以 `v ∈ [0,D)` 且每轮只加
+        // 一个 `< D` 的增量，一次条件减就够；`C*s` 不必再小于 D（b62 的
+        // C=7 > D=5 以前正是被这一条挡住的）。
+        //
+        // 但 `c * s` 自己必须在 int64 里算得下：溢出的积会折成另一个正数，
+        // 后面的 `% D` 就建立在错值上。失败方向安全 —— 证不了就不做。
+        if mi.imm > 4611686018427387904 / c {
+            if DBG_MODIND == 1 { eprint("[modind] 步长 C*s 可能溢出") }
+            continue
+        }
         let step = c * mi.imm
-        if step <= 0 || step >= dd {
-            if DBG_MODIND == 1 { eprint("[modind] 步长 C*s=" + step.to_str() + " 不在 (0,D) 内") }
+        if step <= 0 {
+            if DBG_MODIND == 1 { eprint("[modind] 步长 C*s 非正") }
+            continue
+        }
+        let stepm = step % dd
+        // v5.59：A64 产物必须逐字节不变 —— 放宽形状（带 K / C>=D / C*s>=D）
+        // 只对 x86-64 启用；v2.81 的窄形状对两个后端保持原行为。
+        if _cur_arch() != ARCH_X64 && (kadd != 0 || c >= dd || step >= dd) {
+            continue
+        }
+        // v5.59：**新放宽的形状只在非 2 的幂模数上启用**。
+        //
+        // `% 2^k` 的正数快路径本来就只有一条 `and`（`_opt_divc_unsigned`），
+        // 换成"累加器 + 条件减"要 6 条 —— b23_lcs 的 `(c*11+5)%4` 每格命中，
+        // 实测 +11.9%。所以旧的窄形状（kadd==0 且 C<D 且 C*s<D）保持原样，
+        // 新增的放宽（带 K / C>=D / C*s>=D）一律要求 D 不是 2 的幂。
+        if (kadd != 0 || c >= dd || step >= dd) && (dd & (dd - 1)) == 0 {
+            if DBG_MODIND == 1 { eprint("[modind] 放宽形状但 D 是 2 的幂，跳过") }
             continue
         }
         // 循环外最后一次定义 i0 必须是常量 >= 0
@@ -16945,6 +17084,26 @@ fn _opt_mod_ind(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                 continue
             }
             k0_rt = 1
+        }
+        // v5.59 修正：**运行期初值（形参）路径不接受 `C*s >= D`**。
+        //
+        // 形参可能是负数：这时 `v0 = (i0*C+K) % D` 是负余数，而随身累加器
+        // 每轮只加 `stepm = (C*s) % D`。`stepm != C*s` 时，负数段的漂移
+        // 无法证明在 `i` 变成非负那一轮回到 `[0,D)` —— 实测
+        // `fn f(start){ while i<n { acc += (i*3)%5; i+=2 } }` 用 `f(-1,5)`
+        // 得 -6，stage-0 是 4（随身累加器停在 -2/-1，快路直接拿负数当余数）。
+        // `step < D` 时 `stepm == step`，可证明首个非负迭代处 v 就是真余数
+        // （`v0 + k*C*s - qD` 恒 ≥ 0）；所以只拒绝 `step >= D`。
+        // b62 的形状是**字面量上界**（k0 常量 = 0），不受这一条影响。
+        if k0_rt == 1 && step >= dd {
+            if DBG_MODIND == 1 { eprint("[modind] 运行期初值 + C*s>=D，拒绝") }
+            continue
+        }
+        // 常量初值 `k0 >= 0`：`k0*C + K` 必须在编译期算得下（与运行期守卫
+        // 同一个 2^62 界），否则 `_mod_ind_apply` 里的 `r0` 会溢出。
+        if k0 >= 0 && k0 > (4611686018427387904 - kadd) / c {
+            if DBG_MODIND == 1 { eprint("[modind] 常量初值过大，拒绝") }
+            continue
         }
         // 守卫 `i0 < N`：cc = jge（"到了上界就退出"）。两种形态都要认 ——
         // `while i < 20000000` 折成立即数（JCMPI），`while i < n`（n 是变量）
@@ -16978,15 +17137,15 @@ fn _opt_mod_ind(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
         let mut lim = 0
         if bound < 0 {
             guard = 1
-            lim = 4611686018427387904 / c
-        } else if c * bound > 4611686018427387904 {
+            lim = (4611686018427387904 - kadd) / c
+        } else if bound > (4611686018427387904 - kadd) / c {
             guard = 1                    // 常量上界也会溢出：同样用守卫兜住
-            lim = 4611686018427387904 / c
+            lim = (4611686018427387904 - kadd) / c
         }
         if DBG_MODIND == 1 { eprint("[modind] 命中：D=" + dd.to_str() + " C=" + c.to_str() + " k0=" + k0.to_str() + " N=" + bound.to_str() + " guard=" + guard.to_str()) }
         let dstd = w.dst
         let nv0 = len(fc.vloc)
-        _mod_ind_apply(fc, h, hit, di, i0, c, dd, k0, k0_rt, step, guard, lim, dstd)
+        _mod_ind_apply(fc, h, hit, di, i0, c, dd, k0, k0_rt, stepm, guard, lim, kadd, dstd)
         // 变换会 `_vnew` 出新临时值，而 `cok/cval/use/ndef` 是按**旧**的 vreg 数
         // 开的 —— `_opt_copy` / `_opt_fuse` 里有几处 `use.get(d)` 没做上界检查，
         // 不补齐就是 "vec index out of bounds"（v2.87 试无分支回绕时踩的）。
