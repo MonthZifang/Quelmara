@@ -1246,6 +1246,14 @@ CASES = [
     # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
     # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
     ("addrfold", "tests/addrfold.qma"),
+    # v5.60（task-91）：**print 调用后的临时值必须溢出**（P1 静默错值）。
+    # `_opt_cse` 把 `print(a+b)` 与 `return a+b` 里的同一表达式合成一个临时
+    # vreg；该 vreg 跨 OP_PRINT（内部发 print 运行库 call）存活时必须溢出
+    # 到帧槽。修前 `_alloc` 的 cp[] 屏障清单漏了 OP_PRINT/OP_SYSCALL，临时值
+    # 留在 R8-R11 被 print 清掉 → stage-0 打 `10 30 30`、qlmc 旧版打 `10 20 0`。
+    # CASES 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（夹具
+    # 里另用 assert 钉住绝对值，防止"两边一起错"）。
+    ("cse_call_barrier", "tests/cse_call_barrier.qma"),
 ]
 
 

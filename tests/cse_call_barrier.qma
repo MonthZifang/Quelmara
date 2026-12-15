@@ -1,0 +1,73 @@
+// tests/cse_call_barrier.qma —— task-91：print 调用后的临时值必须溢出到帧槽
+//
+// 背景：`_opt_cse` 会把同一纯算术表达式（如 `a + b`）在 `print(a + b)` 与
+// `return a + b` 两处合成同一个临时 vreg。该值跨 `OP_PRINT`（内部发 print
+// 运行库 call，清 caller-saved）存活时，必须溢出到帧槽；修前 `_alloc` 的
+// 跨调用计数器 `cp[]` 漏了 `OP_PRINT`/`OP_SYSCALL`，临时值留在 R8-R11 被
+// print 清掉 → 静默错值（stage-0 正确，qlmc 旧版错）。
+//
+// 判据：CASES 差分（stage-0 vs qlmc 各编一次 PE，stdout + rc 逐字节相同）；
+// 同时每个输出由 assert 钉住绝对值，不允许"两个编译器一起错"。
+//
+// 覆盖：递归函数内 print 后 return 同表达式 / 同表达式 +1 / 非递归同形 /
+//       用户函数调用后 print 再 return 同表达式（CALL 屏障本来就在，作对照）/
+//       循环体内 print 后累加同一表达式 / f64 局部跨 print。
+
+fn rec1(n: int) -> int {
+    if n <= 0 { return 0 }
+    let a = n * 10
+    let b = rec1(n - 1)
+    print(a + b)
+    return a + b
+}
+
+fn rec2(n: int) -> int {
+    if n <= 0 { return 0 }
+    let a = n * 10
+    let b = rec2(n - 1)
+    print(a + b)
+    return a + b + 1
+}
+
+fn leaf(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    print(a + b)
+    return a + b
+}
+
+fn call_then_print(n: int) -> int {
+    let a = n * 10
+    let b = leaf(n)
+    print(a + b)
+    return a + b
+}
+
+fn loop_shape(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        let a = i * 7
+        let b = i + 2
+        print(a + b)
+        s = s + (a + b)
+        i = i + 1
+    }
+    return s
+}
+
+fn f64_cross_print(a: f64, b: f64) -> f64 {
+    let s = a + b
+    print(s)
+    return s * 2.0
+}
+
+fn main() {
+    assert(rec1(2) == 30, "rec1(2)")
+    assert(rec2(2) == 32, "rec2(2)")
+    assert(leaf(2) == 23, "leaf(2)")
+    assert(call_then_print(2) == 43, "call_then_print(2)")
+    assert(loop_shape(4) == 56, "loop_shape(4)")
+    assert(f64_cross_print(1.5, 2.5) == 8.0, "f64")
+    print("cse-call-barrier ok")
+}
