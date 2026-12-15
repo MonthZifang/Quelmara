@@ -30,15 +30,18 @@
 - **重要口径**：v5.57 的「几何 1.08×」是夹具调优造成的虚低（b3/b77 手工展开 257×/95×、
   5 项减工、15 项 printf 位置不同）；归一化后才是可比的 1.22×。
 
-## 三、门禁（合并后统一跑，2026-12-15 实测）
+## 三、最终门禁（HEAD `0e5a7c2`，编译器 md5 `8b5bf64e…`）
 
-- `check_docs`（734 个 Markdown）/ `check_static_words` / `check_bad`（107 个负向用例）/ `check_cases`（棘轮 108，CASES 280 条）全 PASS
-- 自举不动点：q1 == q2（md5 `0fe26360…`，1,601,536 B）
-- `elf_diff` 280 例：276 通过 + 4 SKIP + 0 FAIL
-- `qlmc_test`：706 通过 / 0 失败
-- `gfx_test`：17 PASS / 8 FAIL / 1 SKIP —— 8 条 FAIL 全是 arm64 在 qemu 下 SIGSEGV 的回归，**task-39 修复中，本版不按全绿计**
-- 回归红线：非匹配夹具产物逐字节不变（autovec 290/290；unroll 118 个自举夹具里 pe 108 / elf 106 逐字节相同 + 各 3 个含匹配循环为预期差异；cmov 114/118 + 4 命中形状；LICM 76/76 bench 字节不变）
-- 逐项日志与口径见 `FINAL-GATE.md` 附录 B
+| 门禁 | 结果 |
+|---|---|
+| `gate_all` 8 项 | **8 PASS / 0 FAIL / 0 SKIP** |
+| `check_docs` / `check_static_words` / `check_bad` | PASS（107 条负向用例、41 条两侧同文） |
+| `check_cases --strict --max-gap 108` | PASS（108/108，CASES 285） |
+| 自举不动点 | PASS（q1 == q2） |
+| `elf_diff` | **279 通过 / 4 跳过 / 0 失败**（283 例） |
+| `qlmc_test` | **712 通过 / 0 失败 / 0 跳过** |
+| `tests/gfx_test.py` | **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复） |
+| 性能抽测（同机 min-of-5） | b35 10.5 vs C 10.6（0.99×）；b65 6.8（较 pre-ifconv −12.8%）；b62 15.9 vs 8.7（1.83×）；b13 136.5 vs 84.2（1.62×） |
 
 ## 四、复跑
 
