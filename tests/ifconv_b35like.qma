@@ -1,0 +1,54 @@
+// ifconv_b35like —— P0 回归夹具：**两臂读取目标变量**的 if/else 不得 if-conversion
+//
+// 形状来自 bench/speed/quelmara/b35_branch.qma（v5.58 final 的 2× 回归）：
+//
+//     for i in 0..N {
+//         if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
+//     }
+//
+// 两臂都读 `acc`，而 `acc` 是循环携带依赖：原分支的依赖链是
+// "分支判条件 → acc ± 1" 一拍；if-conversion 改成"两边都算 + CMOVC"后，
+// acc 的新值要先算出来，再等条件标志做条件传送 —— 循环携带链从 1 拍变
+// 2 拍。M19 把循环展开 4 份后，主循环里就是 4 条 CMOVC；v5.58 final
+// 实测 b35 **21.2ms**（C 10.6ms），unroll-only 编译器 10.8ms。
+//
+// 修复规则：有 else 的两臂，**任一臂读目标变量**就返回原分支路径；
+// 无 else 的"保护增量"（b65 形状）仍保留 cmov。
+//
+// 本夹具同时覆盖"只有 then 读目标"和"只有 else 读目标"两个方向。
+//
+// 判据（见 IFCONV-FIX-REPORT.md）：
+//   * 本夹具 ELF 产物 `cmov*` = **0**（修复前：主循环 4 条 + 两个方向各 1 条 = 6）；
+//   * 主循环 4 份副本是 4 条 `JCMPI`（与 unroll-only 编译器逐字节相同）；
+//   * stdout 与 stage-0 逐字节相同（已登记进 tests/qlmc_test.py 的 CASES）。
+
+// 两臂都读目标（b35 主循环的单条形态）
+fn both_reads(n: int) -> int {
+    let mut acc = 0
+    for i in 0..8192 {
+        if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
+    }
+    return acc + n
+}
+
+// 只有 then 臂读目标
+fn then_reads(c: bool) -> int {
+    let mut x = 5
+    if c { x = x + 10 } else { x = 3 }
+    return x
+}
+
+// 只有 else 臂读目标
+fn else_reads(c: bool) -> int {
+    let mut x = 5
+    if c { x = 3 } else { x = x - 1 }
+    return x
+}
+
+fn main() {
+    print(both_reads(0))
+    print(then_reads(true))
+    print(then_reads(false))
+    print(else_reads(true))
+    print(else_reads(false))
+}

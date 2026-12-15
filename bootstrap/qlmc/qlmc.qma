@@ -13479,6 +13479,32 @@ fn _ifconv_guard_inc(fc: FnCtx, nid: int, name: int) -> int {
     return 1
 }
 
+/// `nid` 这棵纯表达式树里是否**读了变量 `d`**（`_try_var` 解析后的槽号）？
+///
+/// 只服务于有 else 的两臂形状：任一臂读目标变量就**不做** if-conversion。
+/// 原因（P0 回归，b35_branch）：`if c { acc = acc + 1 } else { acc = acc - 1 }`
+/// 的循环携带依赖本来是"分支 → acc 更新"一环；改成"两边都算 + cmov"后，
+/// acc 的新值要先算出来，再等条件标志做条件传送，**循环携带链从 1 拍变
+/// 2 拍**。b35 主循环被 M19 展开 4 份后就是 4 条 `CMOVC`，实测 10.8ms →
+/// 21.2ms（2×）。两臂都不读目标时（`x = a : b`）没有这条依赖，保留 cmov。
+///
+/// 用**解析后的槽号**比较而不是名字 id：同名遮蔽时内层变量不是目标，不能
+/// 误判成"读了目标"（保守方向是宁可返回 1 少转换，但这里能精确就精确）。
+fn _ifconv_reads(fc: FnCtx, nid: int, d: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_VAR {
+        if _try_var(fc, nd.a) == d { return 1 }
+        return 0
+    }
+    if nd.op == E_UN { return _ifconv_reads(fc, nd.b, d) }
+    if nd.op == E_BIN {
+        if _ifconv_reads(fc, nd.b, d) == 1 { return 1 }
+        return _ifconv_reads(fc, nd.c, d)
+    }
+    return 0
+}
+
 /// 尝试把窄形状的 `if` 降成 `CMOVC`（条件直接吃 `cmp` 的标志）。
 /// 返回 1 = 已处理，0 = 不匹配（调用方走原路径）。
 ///
@@ -13551,6 +13577,10 @@ fn _ifconv_try(fc: FnCtx, nd: Node) -> int {
     // ---- 分支值：纯表达式 ----
     if _ifconv_pure(fc, tn.b) == 0 { return 0 }
     if has_else == 1 {
+        // 两臂只要**任一臂读目标变量**就不转换：见 `_ifconv_reads` 的注释
+        // （b35_branch 的循环携带依赖链会被 cmov 拉长一倍）。
+        if _ifconv_reads(fc, tn.b, d) == 1 { return 0 }
+        if _ifconv_reads(fc, ev, d) == 1 { return 0 }
         if _ifconv_pure(fc, ev) == 0 { return 0 }
     } else {
         // 无 else 只认"保护增量"（见 `_ifconv_guard_inc` 的反例 b26）

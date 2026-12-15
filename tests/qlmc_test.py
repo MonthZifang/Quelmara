@@ -1132,6 +1132,9 @@ CASES = [
     # 由 IFCONV-REPORT.md 的 A/B 判据钉住。
     ("ifconv_basic", "tests/ifconv_basic.qma"),
     ("ifconv_nomatch", "tests/ifconv_nomatch.qma"),
+    # P0 回归（task-44）：两臂读目标变量的 if/else 不得 if-conversion。
+    # 产物里主循环 4 份副本必须是 4 条 JCMPI，不是 4 条 CMOVC（b35 形状）。
+    ("ifconv_b35like", "tests/ifconv_b35like.qma"),
 ]
 
 
