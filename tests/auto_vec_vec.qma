@@ -1,0 +1,837 @@
+// tests/auto_vec_vec.qma —— **自动向量化 v3**：vec[int] 的运行期上界归约
+//
+// 形状（不靠 @simd 注解，编译器自己认）：
+//
+//     while k < B {                       // B 是变量/形参（**运行期**上界）
+//         acc = acc + v.get(k)            // acc 是可写 int 变量
+//         k = k + 1                       // 体内恰好这两条语句，顺序固定
+//     }                                   // v 是 vec[int]；v、B 体内不被写
+//
+// 每一段都配一个**同源标量版**：同一条循环体再加一条无害的 `zz = zz`
+// （三条语句就不再是两语句形状）→ 编译器不会向量化它。两侧结果必须逐位
+// 相等（assert），k 的终值也必须一致。这是"向量段与标量段同源"的直接判据。
+//
+// 覆盖：普通全范围 / 非零起点（字面量与形参两种）/ 空循环（k0==B、k0>B）/
+//       同一函数两段 / 嵌套（外层 while 里的内层，b61 形状）/ 累加器非零
+//       初值 / 向量段后接标量尾（B-k 不是 8 的倍数）/ 小循环（<8 元素）/
+//       vec 形参与局部 vec。
+//
+// 负向（一个都不许命中，判据见 auto_vec_test.py 的 irdump 段）：
+//       体内三条语句 / 体内写 vec / 累加器即上界（别名）/ 上界即循环变量 /
+//       累加器不在左边 / 减法 / 乘法 / 常量下标 / `<=` / `!=` / 步长不是 1 /
+//       两个不同 vec / `vec[f64]` / `vec[i32]`。
+//
+// 运行期 fail-fast（向量段之前/之后都必须与标量版**同文**）：
+//       负起点（守卫① 必须放弃向量化，否则会读到数据块之前）；
+//       B > len(v)（向量段只到 len(v)，越界由原标量循环的 `.get` 冷路径报出）；
+//       k0 非零且 B > len(v)（两条守卫的组合）。
+//       用法：`./a.elf neg` / `./a.elf over` / `./a.elf overfrom`
+//       （退出码 1 与 stderr 的 `quelmara: vec index out of bounds (fail-fast)`
+//        由 auto_vec_test.py 与 baseline 产物逐字节比较）。
+//
+// 性能：`./a.elf bench` 打印 `TV` / `TS`（同进程 now_ns，5 轮取最小）——
+//       bench_vec 命中向量化，bench_scalar 是同源标量（只多一条 `zz = zz`）。
+//       默认运行时不打这两行，所以 qlmc_test 的逐字节 stdout 差分不受影响。
+module auto_vec_vec
+
+// ---------------------------------------------------------------------------
+// 正向：全范围（起点 0、上界 n）
+// ---------------------------------------------------------------------------
+fn sum_all(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    assert(k == n, "k terminal value (full range)")
+    return acc
+}
+
+fn sum_all_scalar(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    assert(k == n, "scalar k terminal value (full range)")
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：非零起点（k0 是形参 —— 运行期起点）
+// ---------------------------------------------------------------------------
+fn sum_from(v: vec[int], n: int, k0: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    let mut want = n
+    if k0 >= n { want = k0 }
+    assert(k == want, "k terminal value (offset start)")
+    return acc
+}
+
+fn sum_from_scalar(v: vec[int], n: int, k0: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：空循环（k0 == B / k0 > B）—— 守卫② 必须一次都不碰 v
+// ---------------------------------------------------------------------------
+fn sum_empty(v: vec[int], n: int, k0: int) -> int {
+    let mut acc = 7
+    let mut k = k0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    assert(k == k0, "empty loop keeps k")
+    return acc
+}
+
+fn sum_empty_scalar(v: vec[int], n: int, k0: int) -> int {
+    let mut acc = 7
+    let mut k = k0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：同一函数里两段向量化归约（各自的 6 槽缓冲不能互相踩）
+// ---------------------------------------------------------------------------
+fn sum_twice(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut a = 0
+    while a < 8 {
+        acc = acc + v.get(a)
+        a = a + 1
+    }
+    let mut b = n - 8
+    while b < n {
+        acc = acc + v.get(b)
+        b = b + 1
+    }
+    return acc
+}
+
+fn sum_twice_scalar(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut a = 0
+    while a < 8 {
+        acc = acc + v.get(a)
+        a = a + 1
+        zz = zz
+    }
+    let mut b = n - 8
+    while b < n {
+        acc = acc + v.get(b)
+        b = b + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：嵌套 —— 外层 while 里的内层（b61_cache_scan 的形状）
+//   外层体是 3 条语句（let / while / 赋值）→ 外层不匹配，内层匹配。
+// ---------------------------------------------------------------------------
+fn sum_nested(v: vec[int], n: int, rounds: int) -> int {
+    let mut acc = 0
+    let mut r = 0
+    while r < rounds {
+        let mut k = 0
+        while k < n {
+            acc = acc + v.get(k)
+            k = k + 1
+        }
+        r = r + 1
+    }
+    return acc
+}
+
+fn sum_nested_scalar(v: vec[int], n: int, rounds: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut r = 0
+    while r < rounds {
+        let mut k = 0
+        while k < n {
+            acc = acc + v.get(k)
+            k = k + 1
+            zz = zz
+        }
+        r = r + 1
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：累加器非零初值
+// ---------------------------------------------------------------------------
+fn sum_seed(v: vec[int], n: int, seed: int) -> int {
+    let mut acc = seed
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_seed_scalar(v: vec[int], n: int, seed: int) -> int {
+    let mut acc = seed
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：把 k 的终值也带出来（k*1000000 + acc），与标量版逐位比较
+// ---------------------------------------------------------------------------
+fn sum_counter(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return k * 1000000 + acc
+}
+
+fn sum_counter_scalar(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return k * 1000000 + acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：vec 是局部变量（不是形参）
+// ---------------------------------------------------------------------------
+fn sum_local(n: int) -> int {
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push(i * 2 + 1)
+        i = i + 1
+    }
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_local_scalar(n: int) -> int {
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push(i * 2 + 1)
+        i = i + 1
+    }
+    let mut acc = 0
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：累加器本身是形参（可写 int 形参）
+// ---------------------------------------------------------------------------
+fn sum_param_acc(v: vec[int], n: int, acc: int) -> int {
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_param_acc_scalar(v: vec[int], n: int, acc: int) -> int {
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：上界是"永远为负"的变量（空循环）—— 守卫② 之外还要保证标量版
+//   一次都不跑（负数上界不能因为 `B - k` 回绕而伪造出块数）。
+// ---------------------------------------------------------------------------
+fn sum_neg_bound(v: vec[int], neg: int) -> int {
+    let mut acc = 5
+    let mut k = 0
+    while k < neg {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    assert(k == 0, "negative bound keeps k")
+    return acc
+}
+
+fn sum_neg_bound_scalar(v: vec[int], neg: int) -> int {
+    let mut acc = 5
+    let mut k = 0
+    let mut zz = 0
+    while k < neg {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：起点是运行期表达式（n/2），且**不是** 8 的倍数 → 向量段 + 长尾
+// ---------------------------------------------------------------------------
+fn sum_half(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = n / 2
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    assert(k == n, "k terminal value (n/2 start)")
+    return acc
+}
+
+fn sum_half_scalar(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = n / 2
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：XMM4/5 的保存恢复 —— 循环前后用户持有 xmm_load(4/5) 的值，
+//   AVXW 的发射器必须原样还回（与 OP_AVXV/OP_AVXD 同一口径）。
+// ---------------------------------------------------------------------------
+fn keep_xmm_vec(v: vec[int], n: int, p: int, q4: int, q5: int) -> int {
+    xmm_load(4, p)
+    xmm_load(5, p)
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    xmm_store(q4, 4)
+    xmm_store(q5, 5)
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 正向：高寄存器压力把累加器挤到帧槽（覆盖 `_emit_avxw` 的 dloc<0 分支）
+// ---------------------------------------------------------------------------
+fn sum_spill(v: vec[int], n: int) -> int {
+    let mut a1 = 0
+    let mut a2 = 0
+    let mut a3 = 0
+    let mut a4 = 0
+    let mut a5 = 0
+    let mut a6 = 0
+    let mut a7 = 0
+    let mut a8 = 0
+    let mut j = 0
+    while j < 20 {
+        let mut t = 0
+        while t < 20 {
+            a1 = a1 + 1
+            a2 = a2 + 1
+            a3 = a3 + 1
+            a4 = a4 + 1
+            a5 = a5 + 1
+            a6 = a6 + 1
+            a7 = a7 + 1
+            a8 = a8 + 1
+            t = t + 1
+        }
+        j = j + 1
+    }
+    let mut acc = a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_spill_scalar(v: vec[int], n: int) -> int {
+    let mut a1 = 0
+    let mut a2 = 0
+    let mut a3 = 0
+    let mut a4 = 0
+    let mut a5 = 0
+    let mut a6 = 0
+    let mut a7 = 0
+    let mut a8 = 0
+    let mut j = 0
+    while j < 20 {
+        let mut t = 0
+        while t < 20 {
+            a1 = a1 + 1
+            a2 = a2 + 1
+            a3 = a3 + 1
+            a4 = a4 + 1
+            a5 = a5 + 1
+            a6 = a6 + 1
+            a7 = a7 + 1
+            a8 = a8 + 1
+            t = t + 1
+        }
+        j = j + 1
+    }
+    let mut acc = a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 运行期 fail-fast：负起点 / B > len / 非零起点且 B > len
+//   三个函数都**命中**形状（静态匹配不看运行期值）——
+//   负起点靠守卫① 放弃向量化，B>len 靠守卫的 min 只到 len(v)。
+// ---------------------------------------------------------------------------
+fn sum_neg_start(v: vec[int], n: int, k0: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_beyond(v: vec[int], n: int, big: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < big {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn sum_beyond_from(v: vec[int], n: int, k0: int, big: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    while k < big {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 性能：同源向量段 vs 标量段（只差一条 `zz = zz`）
+// ---------------------------------------------------------------------------
+fn bench_vec(v: vec[int], n: int, reps: int) -> int {
+    let mut acc = 0
+    let mut r = 0
+    while r < reps {
+        let mut k = 0
+        while k < n {
+            acc = acc + v.get(k)
+            k = k + 1
+        }
+        r = r + 1
+    }
+    return acc
+}
+
+fn bench_scalar(v: vec[int], n: int, reps: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut r = 0
+    while r < reps {
+        let mut k = 0
+        while k < n {
+            acc = acc + v.get(k)
+            k = k + 1
+            zz = zz
+        }
+        r = r + 1
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 负向：这些形状一条 IR 都不许向量化（irdump 里不得出现 AVXW）
+// ---------------------------------------------------------------------------
+fn neg_three_stmts(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+        zz = zz + 0
+    }
+    return acc
+}
+
+fn neg_write_vec(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        v.set(k, acc)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_alias_acc_bound(v: vec[int], n: int) -> int {
+    let mut acc = n
+    let mut k = 0
+    while k < acc {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_alias_k_bound(v: vec[int]) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < k {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_reversed(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = v.get(k) + acc
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_sub(v: vec[int], n: int) -> int {
+    let mut acc = 100
+    let mut k = 0
+    while k < n {
+        acc = acc - v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_mul(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * 2
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_const_index(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(3)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_le(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k <= n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_ne(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k != n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_step2(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 2
+    }
+    return acc
+}
+
+fn neg_two_vecs(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + a.get(k) + b.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_f64(v: vec[f64], n: int) -> f64 {
+    let mut acc = 0.0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_i32(v: vec[i32], n: int) -> i32 {
+    let mut acc: i32 = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn main() {
+    let n = 1000
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push(i * 3 - 7)
+        i = i + 1
+    }
+    // 小 vec：5 个元素（不足一个向量块，纯标量）与 29 个元素（向量段 + 尾）
+    let v5 = vec[int].new(5)
+    let mut p = 0
+    while p < 5 {
+        v5.push(p * 11 - 2)
+        p = p + 1
+    }
+    let v29 = vec[int].new(29)
+    p = 0
+    while p < 29 {
+        v29.push(p * 7 + 3)
+        p = p + 1
+    }
+    let v16 = vec[int].new(16)
+    p = 0
+    while p < 16 {
+        v16.push(p * 13 - 5)
+        p = p + 1
+    }
+
+    let r1 = sum_all(v, n)
+    let r1s = sum_all_scalar(v, n)
+    assert(r1 == r1s, "full range == same-source scalar")
+    let r2 = sum_from(v, n, 5)
+    let r2s = sum_from_scalar(v, n, 5)
+    assert(r2 == r2s, "offset start 5 == same-source scalar")
+    let r3 = sum_from(v, n, 995)
+    let r3s = sum_from_scalar(v, n, 995)
+    assert(r3 == r3s, "offset start 995 (tail 5) == same-source scalar")
+    let r4 = sum_empty(v, n, n)
+    let r4s = sum_empty_scalar(v, n, n)
+    assert(r4 == r4s && r4 == 7, "empty loop (k0 == B) == scalar")
+    let r5 = sum_empty(v, n, n + 9)
+    let r5s = sum_empty_scalar(v, n, n + 9)
+    assert(r5 == r5s && r5 == 7, "empty loop (k0 > B) == scalar")
+    let r6 = sum_twice(v, n)
+    let r6s = sum_twice_scalar(v, n)
+    assert(r6 == r6s, "two segments == same-source scalar")
+    let r7 = sum_nested(v, n, 3)
+    let r7s = sum_nested_scalar(v, n, 3)
+    assert(r7 == r7s, "nested inner loop == same-source scalar")
+    let r8 = sum_seed(v, n, 12345)
+    let r8s = sum_seed_scalar(v, n, 12345)
+    assert(r8 == r8s, "non-zero accumulator seed == scalar")
+    let r9 = sum_counter(v, n)
+    let r9s = sum_counter_scalar(v, n)
+    assert(r9 == r9s, "k terminal value encoded == scalar")
+    let r10 = sum_local(n)
+    let r10s = sum_local_scalar(n)
+    assert(r10 == r10s, "local vec == same-source scalar")
+    let r11 = sum_all(v5, 5)
+    let r11s = sum_all_scalar(v5, 5)
+    assert(r11 == r11s, "5 elements (no vector block) == scalar")
+    let r12 = sum_all(v29, 29)
+    let r12s = sum_all_scalar(v29, 29)
+    assert(r12 == r12s, "29 elements (vector block + tail) == scalar")
+    let r13 = sum_from(v29, 29, 3)
+    let r13s = sum_from_scalar(v29, 29, 3)
+    assert(r13 == r13s, "29 elements offset 3 == scalar")
+    let r14 = sum_param_acc(v, n, 42)
+    let r14s = sum_param_acc_scalar(v, n, 42)
+    assert(r14 == r14s, "param accumulator == scalar")
+    // 边界：7（无向量块）/ 8（恰好 1 块）/ 9（1 块 + 尾 1）/
+    //       15（1 块 + 尾 7）/ 16（恰好 2 块）
+    let b7 = sum_from(v16, 7, 0)
+    let b7s = sum_from_scalar(v16, 7, 0)
+    assert(b7 == b7s, "bound 7 (no vector block) == scalar")
+    let b8 = sum_from(v16, 8, 0)
+    let b8s = sum_from_scalar(v16, 8, 0)
+    assert(b8 == b8s, "bound 8 (exactly 1 block) == scalar")
+    let b9 = sum_from(v16, 9, 0)
+    let b9s = sum_from_scalar(v16, 9, 0)
+    assert(b9 == b9s, "bound 9 (1 block + tail 1) == scalar")
+    let b15 = sum_from(v16, 15, 0)
+    let b15s = sum_from_scalar(v16, 15, 0)
+    assert(b15 == b15s, "bound 15 (1 block + tail 7) == scalar")
+    let b16 = sum_from(v16, 16, 0)
+    let b16s = sum_from_scalar(v16, 16, 0)
+    assert(b16 == b16s, "bound 16 (exactly 2 blocks) == scalar")
+    let r15 = sum_neg_bound(v, 0 - 7)
+    let r15s = sum_neg_bound_scalar(v, 0 - 7)
+    assert(r15 == r15s && r15 == 5, "negative bound == scalar (zero iterations)")
+    let r16 = sum_half(v, n)
+    let r16s = sum_half_scalar(v, n)
+    assert(r16 == r16s, "n/2 start (500 elements, tail 4) == scalar")
+    let r17 = sum_spill(v, n)
+    let r17s = sum_spill_scalar(v, n)
+    assert(r17 == r17s, "spilled accumulator == scalar")
+    // XMM4/XMM5 保存恢复：p16 的 16 字节图案必须在向量段前后原样保留。
+    let p16 = mem_alloc(16)
+    let q4 = mem_alloc(16)
+    let q5 = mem_alloc(16)
+    let mut pi = 0
+    while pi < 16 {
+        mem_store8(p16, pi, pi * 37 + 9)
+        mem_store8(q4, pi, 0)
+        mem_store8(q5, pi, 0)
+        pi = pi + 1
+    }
+    let r18 = keep_xmm_vec(v, n, p16, q4, q5)
+    let r18s = sum_all(v, n)
+    assert(r18 == r18s, "loop with live XMM4/5 == plain sum")
+    let mut same4 = 1
+    let mut same5 = 1
+    pi = 0
+    while pi < 16 {
+        if mem_load8(q4, pi) != mem_load8(p16, pi) { same4 = 0 }
+        if mem_load8(q5, pi) != mem_load8(p16, pi) { same5 = 0 }
+        pi = pi + 1
+    }
+    assert(same4 == 1, "XMM4 preserved across AVXW")
+    assert(same5 == 1, "XMM5 preserved across AVXW")
+
+    print(r1)
+    print(r2)
+    print(r3)
+    print(r4)
+    print(r5)
+    print(r6)
+    print(r7)
+    print(r8)
+    print(r9)
+    print(r10)
+    print(r11)
+    print(r12)
+    print(r13)
+    print(r14)
+    print(r15)
+    print(r16)
+    print(r17)
+    print(r18)
+    print(b7)
+    print(b8)
+    print(b9)
+    print(b15)
+    print(b16)
+    print("AUTOVEC_VEC_OK")
+
+    let ar = args()
+    if len(ar) > 0 {
+        if ar[0] == "neg" {
+            print(sum_neg_start(v, n, 0 - 3))
+        }
+        if ar[0] == "over" {
+            print(sum_beyond(v, n, n + 5))
+        }
+        if ar[0] == "overfrom" {
+            print(sum_beyond_from(v, n, 3, n + 5))
+        }
+        if ar[0] == "bench" {
+            let mut best_v = 0
+            let mut best_s = 0
+            let mut tr = 0
+            while tr < 5 {
+                let t0 = now_ns()
+                let sv = bench_vec(v, n, 2000)
+                let t1 = now_ns()
+                let t2 = now_ns()
+                let ss = bench_scalar(v, n, 2000)
+                let t3 = now_ns()
+                assert(sv == ss, "bench products equal")
+                let dv = t1 - t0
+                let ds = t3 - t2
+                if best_v == 0 || dv < best_v { best_v = dv }
+                if best_s == 0 || ds < best_s { best_s = ds }
+                tr = tr + 1
+            }
+            print("TV")
+            print(best_v)
+            print("TS")
+            print(best_s)
+        }
+    }
+}

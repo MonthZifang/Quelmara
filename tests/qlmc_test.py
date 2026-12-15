@@ -1115,6 +1115,12 @@ CASES = [
     # 夹具内每段点积都与"变量上界的标量参照"逐位比较；这里的差分支
     # （stage-0 是标量 imul）是"stdout 与标量版逐字节相同"的另一半证据。
     ("auto_vec_dot", "tests/auto_vec_dot.qma"),
+    # v5.59（task-46）：**自动向量化 v3**（vec[int] 运行期上界归约）。
+    # 夹具里每段都配"同源标量版"（三语句循环，编译器不向量化它）逐位比较；
+    # stage-0 是纯标量，所以这里的差分是"stdout 与标量版逐字节相同"的另一半
+    # 证据。fail-fast 三种形态（`neg`/`over`/`overfrom` 参数）的 rc+stderr
+    # A/B 由 tests/auto_vec_test.py 判。
+    ("auto_vec_vec", "tests/auto_vec_vec.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
     # 三条都是**真差分**（2 元组）：stage-0 没有展开器，qlmc 对匹配形状做
     # 4 倍展开 + 标量尾；两侧 stdout/rc（归一化 stderr）必须逐字节相同。
