@@ -16125,30 +16125,73 @@ fn _opt_mod_ind(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
 /// **循环外的写不管**：`h` 之前由 ① 约束；`> e` 的写只是重新定义，不影响
 /// 退出那一刻的值。
 ///
-/// v4.93：**循环不变量外提（LICM）—— 只提纯算术**。
+/// v4.93 起：**循环不变量外提（LICM）—— 只提纯算术**。
 ///
-/// 前两次尝试都被 checksum 打回，教训写在下面，这次的判据是**保守到可证明**的：
+/// ## 历史（三次尝试，教训逐条保留）
 ///
-///   只提 `_licm_arith` 白名单里的运算（加减乘、位运算、移位、负号）。
-///   **绝不提** MOV / CONST / 任何访存（LOAD* / STORE* / ADDR*）。
+/// 第一次（v4.86）判据是"操作数在循环头之前有定义" —— 对**非 SSA** 的
+/// vreg 不成立（累加器在循环里反复重定义），`b1_int` 的 acc 归零。
+/// 第二次补上"循环内 dst 集合"，`b1_int`/`b9_json` 对了，但 `b11_nqueens`
+/// 从 184000 变 36000 —— 因为**内存写**（`col.set(r,c)`）改的不是 vreg，
+/// dst 集合看不见它。要正确判定必须建模"循环内可能被写的内存"（别名分析）。
 ///
-/// 三个必须同时成立的条件：
-///   ① `dst` 是临时值（`vpin == 0`）且在**整个函数**里只有这一处定义
-///      （`ndef == 1`）。这样它不可能被循环里别的指令改掉 —— 判据是
-///      "全局单定义"，不是"循环内没写"，前者更强、也更容易证明。
-///   ② `dst` **不在** `(h, e]` 区间内……其实由 ① 自动保证（唯一一处定义
-///      就在循环外或就在这条指令上）。
-///   ③ 所有操作数（`a` / `b`，仅当它们是真 vreg）也满足 ①，或者它们在
-///      `h` 之前就已经定值且**不在循环内被定义**（用 loop-defs 集合查）。
+/// 于是 v4.93 把范围收窄到"纯算术 + 全局单定义"，从根上绕开别名问题：
+/// 纯算术不碰内存，全局单定义不可能被任何写（寄存器或内存）影响其"值"。
+/// 白名单 `_licm_arith` 只列加减乘/位运算/移位/取负/取反/BINI，**绝不提**
+/// MOV / CONST / 任何访存（LOAD* / STORE* / ADDR*）/ DIV / MOD。
 ///
-/// 为什么不用"循环内 dst 集合"（第二版的做法）：那次 `b11_nqueens` 从
-/// 184000 变 36000 —— 因为**内存写**（`col.set(r,c)`）改的不是 vreg，
-/// dst 集合看不见它。本版把范围收窄到"纯算术 + 全局单定义"，从根上绕开
-/// 别名问题：纯算术不碰内存，全局单定义不可能被任何写（寄存器或内存）
-/// 影响其"值"。
+/// ## v4.174 之后的新发现：真正的缺陷是**外提值的活跃区间算错**
 ///
-/// 外提方式：在循环头 `h` 之前插一条算新临时值，原地改成 `MOV dst, new`。
-/// `MOV` 不参与外提（不在白名单里），所以不会无限套娃。
+/// v4.93 之后 `_licm_inv2` 的末尾恒 `return 0`（"走完判据"的分支写成了
+/// 返回失败），所以 LICM 一直是**死 pass**：不崩、不报警、不动 IR。
+/// 把末尾改成 `return 1` 能真的提出指令，但 `_opt_licm` 给外提值记的区间是
+/// `vstart = h, vend = k + 1`（"用它的那条指令"）。这是错的：
+///
+///   * 外提指令插在**循环头 LAB 之前**，只在**进入循环时执行一次**；
+///   * 而原地改成的 `MOV dst, nv` 在循环体里**每轮**都读 `nv`。
+///
+/// 线性扫描分配器按 `vend = k+1` 认为寄存器在循环体后半段已经空闲并复用，
+/// 第二轮读到的就是别的临时值 —— 拿它当指针/长度用就是 SIGSEGV
+/// （v4.174 实测 `b28` exit 139）。`_opt_load_hoist` 的注释里早写过同一条
+/// 教训（"nv 的 vend 必须钉到回边，否则首版段错误"）；这次把同一口径
+/// 用在 LICM 上，并加一道插入后的区间重算 + 断言。
+///
+/// ## 这一版的插入机制（task-32 的"冻结扫描区间 + 重算全部区间"）
+///
+///   ① **每次尝试只提一条**：收集完 (h,e) 后立刻插入并 `return`，下一轮
+///      重新扫 IR。插入会让其后所有下标后移，边扫边插会让 (h,e) 过期 ——
+///      v4.86 那次实测退化成编译挂死 4 分钟。
+///   ② **同一循环头的所有回边合并**：`continue` 会发第二条回跳到头，
+///      逐回边当独立循环会把体截断（`_opt_load_hoist` 首版同一教训）。
+///      头用**标签 id**（不是下标）去重，插入移位不会让"已提过"的记录失效。
+///   ③ **入口唯一**：`h` 之前不得有跳转指向本循环头（否则那是第二条入口，
+///      插在 `h` 之前的指令在那条入口上不会执行）；`h-1` 不能是无条件
+///      `JMP`（没有 fallthrough 就没有预头）。
+///   ④ **重算全部区间**（`_licm_ranges`）：`_ir_insert` 只负责把 >= 插入点
+///      的下标 +1；插入后按**当前 IR** 重算每个 vreg 的首定义/末使用，与
+///      旧值取**并集**（只放宽不收紧；收紧会重演上面的寄存器复用），再把
+///      外提值的区间显式钉成 `[h, 回边]` 并断言 —— 不满足就编译期 `die`，
+///      不静默生成错码。
+///
+/// ## 窄口径（只提这些，其余一律原地不动）
+///
+///   · `_licm_arith` 白名单里的**纯算术**（无陷阱、无访存、无调用）。
+///   · `dst` 是**临时值**（`vpin==0`）、**全函数单定义**（`ndef==1`）、
+///     非聚合、非 f64，且它的读**恰好一次**、就在本循环体内（单次使用）。
+///   · 每个操作数对本循环不变：`(h,e]` 内**没有任何定义**，且 `h` 之前
+///     有定义。允许形参 —— 同一次函数调用内形参跨迭代不变；也允许"在外层
+///     循环里、`h` 之前定义"的值 —— 插在 `h` 之前的指令每轮外层迭代都会
+///     重算，对内层循环仍然正确（旧判据把这条一刀切拒了，是过严）。
+///   · 循环体内**没有任何调用族**（CALL*/ARG/STKARG/COPY/MEMCPYN/
+///     MEMMOVEN/ZERON/RETAGG）—— 外提值整段占一个临时寄存器，调用会清
+///     caller-saved。
+///   · 寄存器压力闸：循环内不同临时值种类数 <= `hoist_dcnt`（默认 5）。
+///   · **每个循环头至多 1 条**（v4.116 的教训：多提会把循环自己的临时值
+///     挤进溢出槽，实测 b28/b18/b22 慢 2.4 倍）。
+///   · **不投机提 LOAD**：load 可能陷入，而循环可能一次都不执行
+///     （v2.60 的教训），要提必须先证明"至少执行一次"或做别名分析 ——
+///     见 docs/07-gaps.md §5。本 pass 只做无陷阱的纯算术。
+
 /// v4.93：**局部公共子表达式消除（CSE）**。
 ///
 /// 为什么需要：qlmc 没有 CSE，同一个纯表达式会被反复计算。实测
@@ -16309,71 +16352,24 @@ fn _cse_ok(op: int) -> int {
     return 0
 }
 
+/// 每个循环头至多外提几条（v4.116 的寄存器压力教训：默认 1）。
+const LICM_PER_HEAD = 1
+/// 每个函数最多外提几条（兜底：判据写漏时也绝不会无限插指令）。
+const LICM_BUDGET = 64
+
 fn _opt_licm(fc: FnCtx, ndef: vec[int]) {
-    let ir = fc.ir
-    // 先收集全部回边 (h, e)。
-    let mut hs = vec[int].new(8)
-    let mut es = vec[int].new(8)
-    let mut i = 0
-    while i < len(ir) {
-        let ins = ir.get(i)
-        if _is_backedge(ins.op) == 1 {
-            let hh = _lab_index(ir, ins.imm)
-            if hh >= 0 && hh < i {
-                hs.push(hh)
-                es.push(i)
-            }
-        }
-        i = i + 1
-    }
-    let mut li = len(hs) - 1
-    let mut budget = 128
-    while li >= 0 && budget > 0 {
-        let e = es.get(li)
-        let mut h = hs.get(li)
-        li = li - 1
-        if h < 0 || h >= e || e > len(ir) {
-            continue
-        }
-        // 循环内被定义过的 vreg（用 ndef 的变化判断太贵，直接扫一遍）
-        let mut ldef = vec[int].new(16)
-        let mut m = h
-        while m <= e && m < len(ir) {
-            let x = ir.get(m)
-            if x.dst > 0 && _opt_writes(x.op) == 1 {
-                ldef.push(x.dst)
-            }
-            m = m + 1
-        }
-        let mut k = e - 1
-        while k > h && budget > 0 {
-            let w = ir.get(k)
-            if _licm_arith(w.op) == 1 &&
-               w.dst > 0 && w.dst < len(ndef) && ndef.get(w.dst) == 1 &&
-               fc.vpin.get(w.dst) == 0 && _ty_is_agg(fc.vty.get(w.dst)) == 0 &&
-               _licm_inv2(fc, ir, w.a, h, ldef, ndef) == 1 &&
-               (w.b <= 0 || _licm_inv2(fc, ir, w.b, h, ldef, ndef) == 1) {
-                let nv = _vnew(fc)
-                fc.vty.set(nv, fc.vty.get(w.dst))
-                fc.vpin.set(nv, 0)
-                _ir_insert(fc, h, w.op, nv, w.a, w.b, w.imm)
-                // 新 vreg 的活跃区间（`_vnew` 记的是"追加到末尾"）
-                fc.vstart.set(nv, h)
-                fc.vend.set(nv, k + 1)
-                ir.set(k + 1, Ir { op: OP_MOV, dst: w.dst, a: nv, b: 0, imm: 0 })
-                // 操作数最后一次使用挪到循环外
-                if w.a > 0 && w.a < len(fc.vstart) && fc.vstart.get(w.a) > h {
-                    fc.vstart.set(w.a, h)
-                }
-                if w.b > 0 && w.b < len(fc.vstart) && fc.vstart.get(w.b) > h {
-                    fc.vstart.set(w.b, h)
-                }
-                h = h + 1
-                budget = budget - 1
-            }
-            k = k - 1
+    let mut budget = LICM_BUDGET
+    let mut nh = 0
+    let mut done_heads = vec[int].new(8)
+    while budget > 0 {
+        if _licm_one(fc, ndef, done_heads) == 0 {
+            budget = 0
+        } else {
+            nh = nh + 1
+            budget = budget - 1
         }
     }
+    _tri("    licm: hoisted", nh)
 }
 
 /// 回边判定（与 `_opt_mod_ind` 收集循环时一致）。
@@ -16385,7 +16381,7 @@ fn _is_backedge(op: int) -> int {
     return 0
 }
 
-/// LICM 白名单：**只列纯算术**。特意不含 MOV / CONST / 任何访存。
+/// LICM 白名单：**只列纯算术**。特意不含 MOV / CONST / 任何访存 / DIV / MOD。
 fn _licm_arith(op: int) -> int {
     if op == OP_ADD || op == OP_SUB || op == OP_MUL { return 1 }
     if op == OP_AND || op == OP_OR || op == OP_XOR { return 1 }
@@ -16395,79 +16391,362 @@ fn _licm_arith(op: int) -> int {
     return 0
 }
 
-/// `v` 相对**当前这个循环**（头 `h`）不变吗？
+/// 外提**一条**循环不变量；提了返回 1，调用方必须重扫（冻结扫描区间的核心）。
 ///
-/// 判据分三层，缺一不可：
-///   ① 不在本循环 `(h, e]` 内被定义；
-///   ② 在本循环**外**、但在 `h` **之前**有定义（否则是未定义值）；
-///   ③ `v` 的定义点**在所有外层循环之外**也不行的话 —— 见下面这条关键注释。
+/// 每次调用都重新收集 (h, e)、重算读次数、重新验证入口 —— 插入过的指令只会
+/// 通过 `done_heads`（**标签 id**，不是下标）被记住，所以下标整体后移不会让
+/// "已提过"的记录失效。
+fn _licm_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(fc.vloc)
+    // 收集循环：同一循环头的全部回边合并成一个区间 [h, e = 最大回边]。
+    let mut hs = vec[int].new(8)
+    let mut es = vec[int].new(8)
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        if _is_backedge(ins.op) == 1 {
+            let hh = _lab_index(ir, ins.imm)
+            if hh >= 0 && hh < i {
+                let mut j = 0
+                let mut hit = -1
+                while j < len(hs) {
+                    if hs.get(j) == hh {
+                        hit = j
+                        j = len(hs)
+                    } else {
+                        j = j + 1
+                    }
+                }
+                if hit >= 0 {
+                    if es.get(hit) < i { es.set(hit, i) }
+                } else {
+                    hs.push(hh)
+                    es.push(i)
+                }
+            }
+        }
+        i = i + 1
+    }
+    if len(hs) == 0 {
+        return 0
+    }
+    // 每个 vreg 的读次数 + 最后一次读位置（窄口径：外提值必须单次使用）。
+    let mut uc = vec[int].new(nv)
+    let mut up = vec[int].new(nv)
+    let mut z = 0
+    while z < nv {
+        uc.push(0)
+        up.push(-1)
+        z = z + 1
+    }
+    i = 0
+    while i < n {
+        let x = ir.get(i)
+        if x.op != OP_XMMRR && x.op != OP_XMMRI && x.op != OP_XMMSH {
+            if x.a > 0 && x.a < nv {
+                uc.set(x.a, uc.get(x.a) + 1)
+                up.set(x.a, i)
+            }
+            if x.b > 0 && x.b < nv && _opt_b_vreg(x.op) == 1 &&
+               x.op != OP_XMMLD && x.op != OP_XMMST {
+                uc.set(x.b, uc.get(x.b) + 1)
+                up.set(x.b, i)
+            }
+            if x.dst > 0 && x.dst < nv &&
+               (x.op == OP_MEMCPYN || x.op == OP_MEMMOVEN ||
+                x.op == OP_STORED || x.op == OP_STOREX ||
+                x.op == OP_STORE8D || x.op == OP_STORE8X ||
+                x.op == OP_STORE8I) {
+                uc.set(x.dst, uc.get(x.dst) + 1)
+                up.set(x.dst, i)
+            }
+        }
+        i = i + 1
+    }
+    // 内层优先（回边下标最小的先看）；每个头提过就不再提。
+    let mut li = 0
+    while li < len(hs) {
+        let h = hs.get(li)
+        let e = es.get(li)
+        li = li + 1
+        if h < 0 || h >= e || e >= n {
+            continue
+        }
+        let lid = ir.get(h).imm
+        if _licm_head_cnt(done_heads, lid) >= LICM_PER_HEAD {
+            continue
+        }
+        if _licm_entry_ok(ir, h) == 0 {
+            continue
+        }
+        if _licm_has_call(ir, h, e) == 1 {
+            continue
+        }
+        if _licm_temp_kinds(fc, ir, h, e) > _hoist_dcnt_max() {
+            continue
+        }
+        let mut k = e - 1
+        while k > h {
+            let w = ir.get(k)
+            if _licm_cand_ok(fc, ir, w, k, h, e, ndef, uc, up) == 1 {
+                // **冻结**：只提这一条，插入后立刻返回让调用方重扫。
+                let nwire = _vnew(fc)
+                fc.vty.set(nwire, fc.vty.get(w.dst))
+                fc.vpin.set(nwire, 0)
+                _ir_insert(fc, h, w.op, nwire, w.a, w.b, w.imm)
+                ir.set(k + 1, Ir { op: OP_MOV, dst: w.dst, a: nwire, b: 0, imm: 0 })
+                // 插入后的回边下标是 e+1；**重算全部区间**并断言。
+                _licm_ranges(fc, nwire, h, e + 1)
+                done_heads.push(lid)
+                return 1
+            }
+            k = k - 1
+        }
+    }
+    return 0
+}
+
+/// 头标签 id 在 `done_heads` 里出现几次。
+fn _licm_head_cnt(done: vec[int], lid: int) -> int {
+    let mut c = 0
+    let mut i = 0
+    while i < len(done) {
+        if done.get(i) == lid { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+/// `v` 相对循环 `[h, e]` 不变吗？
 ///
-/// **③ 是 v4.93 第二版踩的坑（必须是最后一道闸）**：
-/// 最早我只看 ①②。但对**嵌套循环**，`v` 可能在本层循环之前定义、
-/// 之后又被**本层循环自己的外层**改写 —— 单调 ①② 会把它当成本层不变量。
-/// 实测 `b28_matrix`：内层 `j` 循环里 `r*n` 的 `r` 是外层循环变量，
-/// 它在 `j` 循环之前"有定义"（外层循环头之前赋过 0），但它每个外层轮次
-/// 都变，把 `r*n` 提出去之后 checksum 从 960991321 变成 326563275。
+/// 判据（比旧版松、但同样可证明）：
+///   ① `(h, e]` 内**没有任何定义** —— 循环执行期间值不变；
+///   ② `h` 之前**有定义** —— 进入循环时不是未初始化值。
 ///
-/// 所以判据改成**保守版**：`v` 的定义必须**唯一**（`ndef == 1`）——
-/// 全函数只有一处写，那它在任何循环里都不可能被改写，无论嵌套多深。
-/// 这是可证明的：唯一写点要么在本循环内（被 ① 排除），要么在本层循环
-/// 之前执行且之后永不改变。
-fn _licm_inv2(fc: FnCtx, ir: vec[Ir], v: int, h: int, ldef: vec[int],
-              ndef: vec[int]) -> int {
+/// 为什么允许"在外层循环里定义"：外提指令插在 `h` 的**前一条**，它每轮
+/// 外层迭代都会重新执行（不是只在函数入口执行一次），所以外层变量对
+/// *本层*循环仍然是"进入时定值、体内不变"的。旧版把这种值一律拒掉，
+/// 把 `b28` 内层 `j` 循环里 `n` 这类真不变量也一起拒了。
+///
+/// 为什么允许形参：同一次函数调用内形参不会变；递归是**新的调用**，
+/// 新调用会重新执行函数入口的 PARAM 定义，与外提无关。旧版"递归时每次
+/// 调用都拿到新值"的理由在"函数内跨迭代"这个语境下不成立。
+fn _licm_inv(ir: vec[Ir], v: int, h: int, e: int) -> int {
     if v <= 0 {
         return 1
     }
-    if _vec_has(ldef, v) == true {
-        return 0            // 本循环内被写过 → 不是不变量
-    }
-    // **关键判据**：`v` 的每一处定义都必须落在 h **之前且不在任何
-    // 包含本循环的外层循环里**。
-    //
-    // 换一种等价的说法：把 `v` 的所有定义点收集起来，要求它们
-    //   (a) 全部 `< h`，且
-    //   (b) 没有任何一个落在"某个同时包含 h 的外层循环"的区间内。
-    //
-    // (b) 才是嵌套循环的正确判据。`b28_matrix` 的内层 `j` 循环里
-    // `r*n`：`r` 在外层 `r` 循环里被 `r = r + 1` 定义 —— 那处定义虽然在
-    // h 之前，但它在**包住 h 的外层循环**里，所以每一轮外层都要变，
-    // 不能提。反之 `n` 只在函数入口定义一次、在任何循环之外，可以提。
-    //
-    // 形参（OP_PARAM/OP_PARAMSTK）也要排除：递归时每次调用都拿到新值。
+    let mut defined = 0
     let mut m = 0
-    while m < h {
+    while m < len(ir) {
         let x = ir.get(m)
         if x.dst == v && _opt_writes(x.op) == 1 {
-            if x.op == OP_PARAM || x.op == OP_PARAMSTK {
-                return 0
+            if m >= h && m <= e {
+                return 0            // 循环内被写 → 不是不变量
             }
-            if _licm_in_outer_loop(ir, m, h) == 1 {
-                return 0        // 定义点在被外层循环里 → 每个外层轮次都会变
+            if m < h {
+                defined = 1
             }
+        }
+        m = m + 1
+    }
+    return defined
+}
+
+/// 入口唯一性：插在 `h` 之前的指令必须每次进入循环都执行。
+///
+///   * `h` 之前不得有跳转指向本循环头（否则存在第二条入口，那条入口
+///     直接落到 LAB、跳过插进去的指令）；
+///   * `h-1` 不能是无条件 `JMP`（没有 fallthrough，预头不存在）。
+fn _licm_entry_ok(ir: vec[Ir], h: int) -> int {
+    if h < 0 || h >= len(ir) {
+        return 0
+    }
+    let lid = ir.get(h).imm
+    if h > 0 {
+        if ir.get(h - 1).op == OP_JMP {
+            return 0
+        }
+    }
+    let mut i = 0
+    while i < h {
+        let x = ir.get(i)
+        if x.imm == lid &&
+           (x.op == OP_JMP || x.op == OP_JZ || x.op == OP_JNZ ||
+            x.op == OP_JCMP || x.op == OP_JCMPI ||
+            x.op == OP_JCMPVLEN || x.op == OP_JCMPSTR) {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+/// 循环体内有没有调用族（外提值整段占临时寄存器，调用会清 caller-saved；
+/// 被调方还可能通过别名改内存）。清单与 `_alloc` 的 cp[] 屏障一致。
+fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
+    let mut m = h
+    while m <= e && m < len(ir) {
+        let x = ir.get(m)
+        if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
+           x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
+           x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
+           x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_RETAGG {
+            return 1
         }
         m = m + 1
     }
     return 0
 }
 
-/// IR 下标 `defpos` 是否落在某个**同时包含 `h`** 的外层循环里？
+/// 循环体内不同临时值（vpin==0 且被写）的种类数 —— 寄存器压力闸。
+fn _licm_temp_kinds(fc: FnCtx, ir: vec[Ir], h: int, e: int) -> int {
+    let nv = len(fc.vloc)
+    let mut seen = vec[int].new(nv)
+    let mut z = 0
+    while z < nv {
+        seen.push(0)
+        z = z + 1
+    }
+    let mut c = 0
+    let mut m = h
+    while m <= e && m < len(ir) {
+        let x = ir.get(m)
+        if x.dst > 0 && x.dst < nv && fc.vpin.get(x.dst) == 0 &&
+           _opt_writes(x.op) == 1 && seen.get(x.dst) == 0 {
+            seen.set(x.dst, 1)
+            c = c + 1
+        }
+        m = m + 1
+    }
+    return c
+}
+
+/// 这一条能提吗？（窄口径的**全部**判据都在这里）
+fn _licm_cand_ok(fc: FnCtx, ir: vec[Ir], w: Ir, k: int, h: int, e: int,
+                 ndef: vec[int], uc: vec[int], up: vec[int]) -> int {
+    if _licm_arith(w.op) == 0 {
+        return 0
+    }
+    let d = w.dst
+    // dst：临时值 + 全函数单定义 + 非聚合/非 f64
+    if d <= 0 || d >= len(ndef) || ndef.get(d) != 1 {
+        return 0
+    }
+    if fc.vpin.get(d) != 0 {
+        return 0
+    }
+    if _ty_is_agg(fc.vty.get(d)) == 1 || fc.vty.get(d) == TY_F64 {
+        return 0
+    }
+    // 单次使用：读恰好一次，且在循环体内、在定义之后 —— 这样
+    // `_opt_copy` 之后即使把 `MOV dst,nv` 转发成直接读 nv，读点也不出循环。
+    if d >= len(uc) || uc.get(d) != 1 {
+        return 0
+    }
+    let u = up.get(d)
+    if u <= k || u > e {
+        return 0
+    }
+    // 操作数：本循环不变
+    if w.a > 0 && _licm_inv(ir, w.a, h, e) == 0 {
+        return 0
+    }
+    if _opt_b_vreg(w.op) == 1 && w.b > 0 && _licm_inv(ir, w.b, h, e) == 0 {
+        return 0
+    }
+    // 至少要有一个真操作数，否则它等价于常量（没有收益）
+    if w.a <= 0 && (_opt_b_vreg(w.op) == 0 || w.b <= 0) {
+        return 0
+    }
+    return 1
+}
+
+/// 一条指令对 `v` 读了几次（角色规则与 `_opt_mark` / `_rebuild_temp_ends` 一致）。
+fn _licm_reads(ins: Ir, v: int) -> int {
+    if v <= 0 {
+        return 0
+    }
+    if ins.op == OP_XMMRR || ins.op == OP_XMMRI || ins.op == OP_XMMSH {
+        return 0
+    }
+    let mut c = 0
+    if ins.a == v {
+        c = c + 1
+    }
+    if ins.b == v && _opt_b_vreg(ins.op) == 1 &&
+       ins.op != OP_XMMLD && ins.op != OP_XMMST {
+        c = c + 1
+    }
+    if ins.dst == v &&
+       (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
+        ins.op == OP_STORED || ins.op == OP_STOREX ||
+        ins.op == OP_STORE8D || ins.op == OP_STORE8X ||
+        ins.op == OP_STORE8I) {
+        c = c + 1
+    }
+    return c
+}
+
+/// 插入后的**区间重算** + 断言（task-32 的"重算全部区间"）。
 ///
-/// 判法：找所有满足 `h2 < defpos` 且 `h2 < h <= e2` 的回边 (h2, e2)。
-/// 若存在这样的外层循环，说明 `defpos` 在它的体内 —— 每次外层迭代都会
-/// 重新执行，那个值对本层循环不是不变量。
-fn _licm_in_outer_loop(ir: vec[Ir], defpos: int, h: int) -> int {
+/// 按当前 IR 把每个 vreg 的首定义/末使用扫一遍，与现有 `vstart`/`vend` 取
+/// **并集**（只放宽不收紧）：插入让下标整体后移、`_vnew` 又把新值记成
+/// "追加到末尾"，只改单个 vreg 很容易漏。收紧会重演 v4.174 的寄存器复用，
+/// 所以这里只做"必须覆盖"的方向。
+///
+/// 外提值单独钉成 `[h, end]`（`end` = 回边下标）：它在预头定义一次，
+/// 循环体里**每轮**被 `MOV` 读，区间不盖到回边就会被分配器在体内复用。
+fn _licm_ranges(fc: FnCtx, vnew: int, h: int, end: int) {
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(fc.vloc)
     let mut i = 0
-    while i < len(ir) {
+    while i < n {
         let ins = ir.get(i)
-        if _is_backedge(ins.op) == 1 {
-            let h2 = _lab_index(ir, ins.imm)
-            if h2 >= 0 && h2 < i && h2 < defpos && defpos <= i && h2 < h && i >= h {
-                return 1
+        let op = ins.op
+        if op != OP_XMMRR && op != OP_XMMRI && op != OP_XMMSH {
+            // 读：a 总是 vreg（XMMLD/XMMST 的 a 也是 vreg）
+            if ins.a > 0 && ins.a < nv && fc.vend.get(ins.a) < i {
+                fc.vend.set(ins.a, i)
+            }
+            if ins.b > 0 && ins.b < nv && _opt_b_vreg(op) == 1 &&
+               op != OP_XMMLD && op != OP_XMMST && fc.vend.get(ins.b) < i {
+                fc.vend.set(ins.b, i)
+            }
+            let dst_read = op == OP_MEMCPYN || op == OP_MEMMOVEN ||
+                           op == OP_STORED || op == OP_STOREX ||
+                           op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I
+            if dst_read == true {
+                if ins.dst > 0 && ins.dst < nv && fc.vend.get(ins.dst) < i {
+                    fc.vend.set(ins.dst, i)
+                }
+            } else if ins.dst > 0 && ins.dst < nv && op != OP_XMMLD &&
+                      op != OP_XMMST && op != OP_STORE8 &&
+                      _opt_writes(op) == 1 {
+                if fc.vstart.get(ins.dst) > i { fc.vstart.set(ins.dst, i) }
+                if fc.vend.get(ins.dst) < i { fc.vend.set(ins.dst, i) }
             }
         }
         i = i + 1
     }
-    return 0
+    fc.vstart.set(vnew, h)
+    fc.vend.set(vnew, end)
+    // 断言：外提值的区间必须盖住它的每个读点，且终点不早于回边。
+    if fc.vstart.get(vnew) != h || fc.vend.get(vnew) < end {
+        eprint("qlmc: 内部错误：LICM 外提值的活跃区间没有盖住循环（不生成错码）")
+        _die(2)
+    }
+    i = 0
+    while i < n {
+        let ins = ir.get(i)
+        if _licm_reads(ins, vnew) > 0 && (i < h || i > end) {
+            eprint("qlmc: 内部错误：LICM 外提值在循环区间之外被读（不生成错码）")
+            _die(2)
+        }
+        i = i + 1
+    }
 }
 
 /// v4.116：**vec 头指针装载的循环外提**。
@@ -17500,22 +17779,8 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
         }
         i = i + 1
     }
-    // v4.86：**没有 LICM**。两版实现都被 checksum 打回，原因见 `docs/07-gaps.md`：
-    //   ① 判据"操作数在 h 之前有定义"对非 SSA 的 vreg 不成立（`b1_int` 归零）；
-    //   ② 补上"循环内 dst 集合"后，`b11_nqueens` 仍从 184000 变 36000 ——
-    //      因为**内存写**（`col.set(r,c)`、聚合字段）改的不是 vreg，
-    //      要正确判定得先有别名分析。收益（b28 -5.7%）撑不起这个风险。
-    //
-    // 两版都试过，都被 checksum 打回：
-    //   第一版判据是"操作数在 h 之前有定义" —— 对非 SSA 的 vreg 根本不成立，
-    //   `b1_int` 的 acc 直接归零。
-    //   第二版加了"循环内 dst 集合"，`b1_int`/`b9_json` 都对上了，但
-    //   `b11_nqueens` 的 184000 变成 36000 —— 因为**内存写**（`col.set(r,c)`、
-    //   写 `vec`/聚合字段）改的不是 vreg，`dst` 集合看不见它。要正确判定，
-    //   必须建模"循环内可能被写的内存"（别名分析），那是另一个量级的工程。
-    //
-    // 单线程纯算术基准的收益（b28 -5.7%）撑不起"递归/数组/容器全类别
-    // 可能算错"的风险，所以关掉。下一步见 docs/07-gaps.md。
+    // LICM 的位置见下面 `_opt_licm`（v5.58 重写后的窄口径版本：
+    // 冻结扫描区间 + 插入后重算全部活跃区间；只提纯算术，不投机提 LOAD）。
     // 拷贝传播放在融合之前：它先把纯搬运消掉，融合看到的形状更干净
     // CSE：v4.93 曾撤回，**v4.105 已重新启用并修对**。
     //
@@ -17556,8 +17821,14 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // 但它**读了 use/ndef 之外的全函数结构**，放在 DCE 之前让死代码一起收掉。
     _opt_flag_loop(fc, use, ndef)
     _tri("    opt: flagloop ir=", len(ir))
-    // v4.93：循环不变量外提。放在最后（它插入指令、改活跃区间，
-    // 之后不再有依赖 IR 下标的 pass）。
+    // ---- v5.58（M21）：循环不变量外提（LICM）**窄口径重新启用** ----
+    //
+    // 从 v4.93 起这里是死 pass（`_licm_inv2` 末尾恒 return 0）。v5.58 按
+    // task-32 重写了插入机制：每次只提一条、冻结 (h,e) 后重扫；外提值的
+    // 活跃区间钉到回边（v4.174 `vend=k+1` 正是 b28 SIGSEGV 的根因）；
+    // 插入后由 `_licm_ranges` 重算全部 vreg 的区间并断言。只开纯算术
+    // 窄口径，不投机提 LOAD（v2.60 教训）。详见 LICM-REPORT.md。
+    // 放在这里（它插入指令、改活跃区间，之后不再有依赖 IR 下标的 pass）。
     _opt_licm(fc, ndef)
     _tri("    opt: licm ir=", len(ir))
     // v4.116：vec 头指针装载外提（判据见 _opt_load_hoist）。同样插指令、

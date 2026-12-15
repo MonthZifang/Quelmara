@@ -3168,6 +3168,171 @@ def main():
             f"stderr={r0.stderr[-160:]!r} / qlmc rc={r1.returncode} "
             f"stderr={r1.stderr[-160:]!r}")
 
+    # ---- v5.58（M21）：LICM 窄口径 —— 真的提了、语义没变、调用族不外提 ----
+    #
+    # v4.93 起 LICM 是死 pass（`_licm_inv2` 末尾恒 return 0）。v5.58 重写了
+    # 插入机制（冻结扫描区间 + 插入后重算全部活跃区间；外提值的 vend 钉到
+    # 回边），只对"纯算术 + 全函数单定义临时值 + 单次使用 + 循环无调用族"
+    # 这层窄口径启用。本门禁独立于 CASES，钉三件事：
+    #   ① **真的提了**：`--trace` 的 `licm: hoisted` 总数 >= 2；
+    #   ② **语义没变**：产物 stdout 与 stage-0 逐字节相同，且等于手算值；
+    #   ③ **调用族/变化操作数不外提**：同一判据跑负控，hoisted == 0。
+    #
+    # 正控里的 `outerdef` 是**区间判据的核心**：`n` 在外层循环里每轮 +1，
+    # 内层 `n*2` 对**内层**循环不变、对**外层**循环可变。正确的插入点是
+    # 内层头之前（每轮外层重算一次）→ 1300；若把 vend 记成"使用点"
+    # （v4.174 的旧 bug）或插到外层头之前，都会算错。
+    print("== LICM：窄口径外提真的发生、语义逐字节不变（v5.58/M21） ==")
+    licm_pos = os.path.join(BUILD, "licm_pos.qma")
+    with open(licm_pos, "w", encoding="utf-8") as f:
+        f.write(
+            "fn work(n: int, m: int) -> int {\n"
+            "    let mut s = 0\n"
+            "    let mut i = 0\n"
+            "    while i < 2000 {\n"
+            "        s = s + n * m\n"
+            "        s = s + (i * 7) % 13\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "    return s\n"
+            "}\n"
+            "fn nested(n: int, k: int) -> int {\n"
+            "    let mut s = 0\n"
+            "    let mut i = 0\n"
+            "    while i < 100 {\n"
+            "        let mut j = 0\n"
+            "        while j < 50 {\n"
+            "            s = s + n * k\n"
+            "            j = j + 1\n"
+            "        }\n"
+            "        s = s + i * n\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "    return s\n"
+            "}\n"
+            "fn outerdef() -> int {\n"
+            "    let mut n = 1\n"
+            "    let mut s = 0\n"
+            "    let mut i = 0\n"
+            "    while i < 10 {\n"
+            "        n = n + 1\n"
+            "        let mut j = 0\n"
+            "        while j < 10 {\n"
+            "            s = s + n * 2\n"
+            "            j = j + 1\n"
+            "        }\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "    return s\n"
+            "}\n"
+            "fn main() {\n"
+            "    print(work(3, 5))\n"
+            "    print(nested(2, 7))\n"
+            "    print(outerdef())\n"
+            "}\n")
+    licm_neg = os.path.join(BUILD, "licm_neg.qma")
+    with open(licm_neg, "w", encoding="utf-8") as f:
+        f.write(
+            "fn call_in_loop(n: int) -> int {\n"
+            "    let mut s = 0\n"
+            "    let mut i = 0\n"
+            "    while i < 300 {\n"
+            "        s = s + n * 3\n"          # 候选形状，但循环里有调用
+            "        let t = now_ns()\n"
+            "        s = s + (t % 2) * 0\n"
+            "        i = i + 1\n"
+            "    }\n"
+            "    return s\n"
+            "}\n"
+            "fn varies(n: int) -> int {\n"
+            "    let mut s = 0\n"
+            "    let mut i = 0\n"
+            "    while i < 100 {\n"
+            "        s = s + n * i\n"          # 操作数 i 每轮变 → 不是不变量
+            "        i = i + 1\n"
+            "    }\n"
+            "    return s\n"
+            "}\n"
+            "fn main() {\n"
+            "    print(call_in_loop(7))\n"
+            "    print(varies(3))\n"
+            "}\n")
+
+    def _licm_hoists(src, out):
+        """编译一次，返回 (rc, 外提总数, stderr 尾部)。"""
+        r = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o", out,
+                                               "--trace"],
+                           capture_output=True, text=True)
+        total = 0
+        for ln in (r.stderr or "").splitlines():
+            m = re.search(r"licm: hoisted=(\d+)", ln)
+            if m:
+                total += int(m.group(1))
+        return r.returncode, total, (r.stderr or "")[-200:]
+
+    lp0 = os.path.join(BUILD, "licm_pos_s0.exe")
+    lp1 = os.path.join(BUILD, "licm_pos_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", licm_pos, "--target", "win",
+                         "-o", lp0], capture_output=True, text=True)
+    rc1, nhoist, err1 = _licm_hoists(licm_pos, lp1)
+    want_pos = b"41994\n79900\n1300\n"
+    if r0.returncode == 0 and rc1 == 0:
+        for _p in (lp0, lp1):
+            try:
+                os.chmod(_p, 0o755)
+            except OSError:
+                pass
+        p0 = subprocess.run(_exe_runner(lp0), capture_output=True, env=_RUN_ENV)
+        p1 = subprocess.run(_exe_runner(lp1), capture_output=True, env=_RUN_ENV)
+        if p0.stdout == want_pos and p1.stdout == want_pos \
+                and p0.returncode == 0 and p1.returncode == 0:
+            ok(f"LICM 正控：两侧 stdout 逐字节相同且等于手算值 {want_pos!r}"
+               f"（rc=0，无崩溃）")
+        else:
+            bad(f"LICM 正控输出不符：期望 {want_pos!r} rc=0；"
+                f"stage0 rc={p0.returncode} out={p0.stdout[:120]!r} "
+                f"stderr={p0.stderr[-120:]!r} / qlmc rc={p1.returncode} "
+                f"out={p1.stdout[:120]!r} stderr={p1.stderr[-120:]!r}")
+        if nhoist >= 2:
+            ok(f"LICM 正控：--trace 外提总数 {nhoist} >= 2（窄口径真的触发）")
+        else:
+            bad(f"LICM 正控：--trace 外提总数 {nhoist} < 2 —— pass 没有真的"
+                f"提出任何指令（死 pass 回归）stderr={err1!r}")
+    else:
+        bad(f"LICM 正控编译失败：stage0 rc={r0.returncode} "
+            f"stderr={r0.stderr[-160:]!r} / qlmc rc={rc1} stderr={err1!r}")
+
+    ln0 = os.path.join(BUILD, "licm_neg_s0.exe")
+    ln1 = os.path.join(BUILD, "licm_neg_q.exe")
+    r0 = subprocess.run([PY, CLI, "build", licm_neg, "--target", "win",
+                         "-o", ln0], capture_output=True, text=True)
+    rcn, nhoist_n, errn = _licm_hoists(licm_neg, ln1)
+    want_neg = b"6300\n14850\n"
+    if r0.returncode == 0 and rcn == 0:
+        for _p in (ln0, ln1):
+            try:
+                os.chmod(_p, 0o755)
+            except OSError:
+                pass
+        p0 = subprocess.run(_exe_runner(ln0), capture_output=True, env=_RUN_ENV)
+        p1 = subprocess.run(_exe_runner(ln1), capture_output=True, env=_RUN_ENV)
+        if p0.stdout == want_neg and p1.stdout == want_neg \
+                and p0.returncode == 0 and p1.returncode == 0:
+            ok(f"LICM 负控：调用族/变化操作数不外提，产物 stdout 逐字节相同"
+               f"（{want_neg!r}）")
+        else:
+            bad(f"LICM 负控输出不符：期望 {want_neg!r} rc=0；"
+                f"stage0 rc={p0.returncode} out={p0.stdout[:120]!r} / "
+                f"qlmc rc={p1.returncode} out={p1.stdout[:120]!r}")
+        if nhoist_n == 0:
+            ok("LICM 负控：--trace 外提总数 0（调用族屏障与不变量判据生效）")
+        else:
+            bad(f"LICM 负控：--trace 外提总数 {nhoist_n} != 0 —— "
+                f"调用族屏障或操作数判据失效 stderr={errn!r}")
+    else:
+        bad(f"LICM 负控编译失败：stage0 rc={r0.returncode} / qlmc rc={rcn} "
+            f"stderr={errn!r}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")
