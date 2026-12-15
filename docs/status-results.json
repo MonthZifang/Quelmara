@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-15T17:42:49Z",
+  "updated_at": "2026-12-15T18:04:11Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "ff1b9ad",
+  "commit": "c95e2be",
   "suites": {
     "artifacts": {
       "status": "PASS",
       "exit_code": 0,
       "elapsed_s": 0.3,
       "command": "python tools/dev/gen_status_doc.py --run --suite artifacts",
-      "collected_at": "2026-12-15T17:42:49Z",
+      "collected_at": "2026-12-15T18:04:10Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "hello_bytes": 12800,
         "loop_bytes": 8192
@@ -22,11 +22,11 @@
     "lexdiff": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 5.85,
+      "elapsed_s": 6.76,
       "command": "python tests/lexdiff.py",
-      "collected_at": "2026-12-15T17:42:12Z",
+      "collected_at": "2026-12-15T18:03:32Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "pass": 572,
         "fail": 0,
@@ -38,11 +38,11 @@
     "parsediff": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 6.5,
+      "elapsed_s": 6.89,
       "command": "python tests/parsediff.py",
-      "collected_at": "2026-12-15T17:42:19Z",
+      "collected_at": "2026-12-15T18:03:39Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "pass": 447,
         "fail": 0,
@@ -54,11 +54,11 @@
     "emitdiff": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 17.84,
+      "elapsed_s": 19.01,
       "command": "python tests/emitdiff.py",
-      "collected_at": "2026-12-15T17:42:37Z",
+      "collected_at": "2026-12-15T18:03:58Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "pass": 10,
         "fail": 0
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 11.3,
+      "elapsed_s": 11.61,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-15T17:42:48Z",
+      "collected_at": "2026-12-15T18:04:10Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
-        "e2e": "❌ 不成立",
-        "core_lines": 52086,
+        "e2e": "✅ 成立",
+        "core_lines": 52115,
         "stage0_lines": 40352,
-        "qlmc_lines": 47265,
+        "qlmc_lines": 47294,
         "components": [
           {
             "name": "词法",
@@ -205,31 +205,31 @@
           {
             "name": "优化",
             "status": "✅ 自举",
-            "line": 20118,
+            "line": 20147,
             "desc": "常量折叠/强度削减/融合/DCE/LICM"
           },
           {
             "name": "寄存器分配",
             "status": "✅ 自举",
-            "line": 20680,
+            "line": 20709,
             "desc": "线性扫描 + 循环深度加权"
           },
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 25365,
+            "line": 25394,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 44657,
+            "line": 44686,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 44728,
+            "line": 44757,
             "desc": "→ Windows 可执行文件"
           }
         ],
@@ -256,11 +256,11 @@
     "gen_stdlib_doc": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 0.21,
+      "elapsed_s": 0.22,
       "command": "python tools/dev/gen_stdlib_doc.py --check --require-doc",
-      "collected_at": "2026-12-15T17:42:37Z",
+      "collected_at": "2026-12-15T18:03:58Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "modules": 78,
         "functions": 831,
@@ -273,9 +273,9 @@
       "exit_code": null,
       "elapsed_s": 0,
       "command": "python tests/bodydiff.py",
-      "collected_at": "2026-12-15T17:42:19Z",
+      "collected_at": "2026-12-15T18:03:39Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "reason": "缺少前置产物 build/_qp.qex"
       },
@@ -286,9 +286,9 @@
       "exit_code": 0,
       "elapsed_s": 0.19,
       "command": "python tools/stage0/qlm_cli.py doc std --missing",
-      "collected_at": "2026-12-15T17:42:37Z",
+      "collected_at": "2026-12-15T18:03:59Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "ff1b9ad",
+      "commit": "c95e2be",
       "metrics": {
         "modules": 78,
         "decls": 834
