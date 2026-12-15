@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""auto_vec_test.py —— **自动向量化 v1/v2**（SSE2 int64 归约 + 点积）的端到端判据。
+"""auto_vec_test.py —— **自动向量化 v1/v2/v3**（SSE2 int64 归约 + 点积 +
+vec[int] 运行期上界归约）的端到端判据。
 
 被测特性：编译器自己认出
     for i in LO..HI { acc = acc + a[i] }          // a 是局部/形参 [N]int
     for i in LO..HI { acc = acc + a[i] * k }      // k 是整型字面量
     for i in LO..HI { acc = acc + a[i] * b[i] }   // v2：两个字面量界 [N]int 点积
+    while k < B { acc = acc + v.get(k)  k = k + 1 }   // v3：B 是运行期变量
 （不依赖 `@simd`），在 x86-64 PE/ELF 上生成 SSE2 `movdqu`+`paddq` 的
 8 元素/轮主循环 + 4 元素单块 + 尾部标量；点积另外用 `pshufd`×2 + `pmuludq`×3
 把每个 64×64 产品拆成 32×32（SSE2 没有 64 位整数乘法），A64 / Mach-O 一字不发。
@@ -35,6 +37,17 @@
      （缺 wine 时按项目惯例 SKIP，不算 PASS）。
   8. `--check-opt` 编一次正向夹具：`OP_AVXV` 的读—改—写计数必须与
      `_opt_mark` 自检一致（否则优化期 self-check 会 exit 2）。
+
+v3（`tests/auto_vec_vec.qma`，`OP_AVXW`）在同一套判据上再加五条：
+  9. IR 层：8 个正向函数必须出现 `AVXW`，14 个负向函数一个都不许有；
+  10. 机器码层：v3 产物的 .text 里必须有 `movdqu` 装载 / `paddq` / `movdqu` 存储；
+  11. 产物 A/B：非匹配夹具/既有夹具与 baseline 逐字节相同；v3 夹具**必须**
+      与 baseline 不同（向量段真的生成了）；`--target arm64` 产物逐字节相同
+      （A64 后端见不到 `OP_AVXW`）；
+  12. 运行期 fail-fast A/B：`./elf neg` / `over` / `overfrom` 三种越界形态
+      在新旧编译器产物上的 rc 与 stderr 必须逐字节相同（"同文"判据）；
+  13. 性能：v3 夹具 `./elf bench` 的 `TS/TV >= 1.5`（同源标量段 = 只多一条
+      `zz = zz` 的三语句循环，编译器不向量化它）。
 
 用法：
     python3 tests/auto_vec_test.py                      # 用 build/qlmc.exe
@@ -242,12 +255,14 @@ def main():
     src_nm = "tests/auto_vec_nomatch.qma"
     src_perf = "tests/auto_vec_perf.qma"
     src_dot = "tests/auto_vec_dot.qma"
+    src_vv = "tests/auto_vec_vec.qma"
 
     # ---- 1) 正向夹具：结果正确 + 标量参照全等 ----
     out_sum = check_positive(args.qlmc, "auto_vec_sum", src_sum)
     out_mul = check_positive(args.qlmc, "auto_vec_mul", src_mul)
     out_xmm = check_positive(args.qlmc, "auto_vec_xmm", src_xmm)
     out_dot = check_positive(args.qlmc, "auto_vec_dot", src_dot)
+    out_vv = check_positive(args.qlmc, "auto_vec_vec", src_vv)
 
     # ---- 2) IR 层：AVXV/AVXD 出现 / 不出现 ----
     print("== IR 层：AVXV/AVXD 出现（正向）/ 不出现（负向）==")
@@ -290,6 +305,57 @@ def main():
         bad("IR：perf_scalar（变量上界）被向量化了 —— 标量参照必须保持标量")
     else:
         ok("IR perf_scalar：无 AVXD（变量上界的标量参照）")
+    # v3：vec[int] 运行期上界归约 —— 正向必须出现 `AVXW`（且**不**出现 AVXV/AVXD）
+    vv_ok = [
+        "sum_all", "sum_from", "sum_empty", "sum_twice", "sum_nested",
+        "sum_seed", "sum_counter", "sum_local", "sum_neg_start",
+        "sum_beyond", "sum_beyond_from", "sum_param_acc", "sum_neg_bound",
+        "sum_half", "sum_spill", "keep_xmm_vec", "bench_vec",
+    ]
+    for fn in vv_ok:
+        txt = irdump(args.qlmc, src_vv, fn)
+        if txt is None:
+            bad(f"irdump {fn} 失败")
+        elif "AVXW" not in txt:
+            bad(f"IR：{fn} 没有 AVXW（vec[int] 运行期上界归约没命中）")
+        elif "AVXV" in txt or "AVXD" in txt:
+            bad(f"IR：{fn} 里出现了 AVXV/AVXD（这条形状只该发 AVXW）")
+        else:
+            ok(f"IR {fn}：有 AVXW")
+    # 同源标量版（三语句循环）必须保持标量：不许出现任何向量块
+    vv_scalar = [
+        "sum_all_scalar", "sum_from_scalar", "sum_empty_scalar",
+        "sum_twice_scalar", "sum_nested_scalar", "sum_seed_scalar",
+        "sum_counter_scalar", "sum_local_scalar", "sum_param_acc_scalar",
+        "sum_neg_bound_scalar", "sum_half_scalar", "sum_spill_scalar",
+        "bench_scalar",
+    ]
+    for fn in vv_scalar:
+        txt = irdump(args.qlmc, src_vv, fn)
+        if txt is None:
+            bad(f"irdump {fn} 失败")
+        elif "AVXW" in txt or "AVXV" in txt or "AVXD" in txt:
+            bad(f"IR：{fn} 是三语句标量参照，却被向量化了")
+        else:
+            ok(f"IR {fn}：无向量块（同源标量参照）")
+    # v3 负向：这些形状一个都不许命中
+    vv_nm = [
+        "neg_three_stmts", "neg_write_vec", "neg_alias_acc_bound",
+        "neg_alias_k_bound", "neg_reversed", "neg_sub", "neg_mul",
+        "neg_const_index", "neg_le", "neg_ne", "neg_step2",
+        "neg_two_vecs", "neg_f64", "neg_i32",
+    ]
+    vv_nm_ok = True
+    for fn in vv_nm:
+        txt = irdump(args.qlmc, src_vv, fn)
+        if txt is None:
+            bad(f"irdump {fn} 失败")
+            vv_nm_ok = False
+        elif "AVXW" in txt:
+            bad(f"IR：{fn} 命中了 vec 归约（v3 负向夹具）")
+            vv_nm_ok = False
+    if vv_nm_ok:
+        ok(f"IR：{len(vv_nm)} 个 v3 非匹配形状全都没有 AVXW")
     nm_ok = True
     nm_fns = ("var_bound", "span3", "two_stmts", "reversed", "sub",
               "via_vec", "via_while", "not_loop_var",
@@ -327,6 +393,15 @@ def main():
                 ok(f"点积 ELF 里有 {k}")
             else:
                 bad(f"点积 ELF 里找不到 {k}")
+    # v3：vec[int] 运行期上界归约的产物必须有 SSE2 的 8 元素/轮主循环
+    elf_vv = os.path.join(BUILD, "auto_vec_vec.elf")
+    if os.path.exists(elf_vv):
+        gotv = has_sse_bytes(elf_vv)
+        for k in ("movdqu_load", "paddq", "movdqu_store"):
+            if gotv[k]:
+                ok(f"v3 ELF 里有 {k}")
+            else:
+                bad(f"v3 ELF 里找不到 {k}")
 
     # ---- 4) 非匹配产物逐字节不变（需要 baseline）----
     print("== 非匹配产物逐字节不变（baseline A/B）==")
@@ -370,6 +445,79 @@ def main():
         else:
             bad("点积夹具：新旧产物逐字节相同 —— 向量段根本没生成")
 
+        # ---- v3：vec[int] 运行期上界归约 ----
+        # 正向夹具**必须**与 baseline 不同（向量段真的生成了）；stdout 必须相同。
+        vv_new = os.path.join(BUILD, "auto_vec_vec_ab_new.elf")
+        vv_base = os.path.join(BUILD, "auto_vec_vec_ab_base.elf")
+        okv1, _, sev1 = build(args.qlmc, src_vv, vv_new)
+        okv2, _, sev2 = build(args.baseline, src_vv, vv_base)
+        if not (okv1 and okv2):
+            bad(f"auto_vec_vec: A/B 构建失败 {sev1[-120:]!r} {sev2[-120:]!r}")
+        elif sha256(vv_new) != sha256(vv_base):
+            ok("v3 夹具：新编译器产物与 baseline 不同（AVXW 向量段确实生成）")
+        else:
+            bad("v3 夹具：新旧产物逐字节相同 —— 向量段根本没生成")
+        # A64 产物逐字节不变：入口 `_cur_arch() != ARCH_X64` 短路，A64 后端见不到
+        # AVXW。**必须用 A64 可编译的最小源码**（主夹具带 xmm_load/mem_alloc/
+        # now_ns/args，A64 后端按设计拒绝 SIMD 内建，见 A64-REPORT.md）。
+        a64_src = os.path.join(BUILD, "auto_vec_vec_a64src.qma")
+        with open(a64_src, "w", encoding="utf-8") as f:
+            f.write(
+                "module auto_vec_vec_a64src\n"
+                "\n"
+                "fn sum_v(v: vec[int], n: int) -> int {\n"
+                "    let mut acc = 0\n"
+                "    let mut k = 0\n"
+                "    while k < n {\n"
+                "        acc = acc + v.get(k)\n"
+                "        k = k + 1\n"
+                "    }\n"
+                "    return acc\n"
+                "}\n"
+                "\n"
+                "fn main() {\n"
+                "    let v = vec[int].new(16)\n"
+                "    let mut i = 0\n"
+                "    while i < 16 {\n"
+                "        v.push(i * 3 - 7)\n"
+                "        i = i + 1\n"
+                "    }\n"
+                "    print(sum_v(v, 16))\n"
+                "}\n")
+        vv_a64n = os.path.join(BUILD, "auto_vec_vec_a64_new")
+        vv_a64b = os.path.join(BUILD, "auto_vec_vec_a64_base")
+        okv3, _, sev3 = build(args.qlmc, a64_src, vv_a64n, "arm64")
+        okv4, _, sev4 = build(args.baseline, a64_src, vv_a64b, "arm64")
+        if not (okv3 and okv4):
+            bad(f"v3 a64src: A/B 构建失败 {sev3[-200:]!r} {sev4[-200:]!r}")
+        elif sha256(vv_a64n) == sha256(vv_a64b):
+            ok("v3 形状 arm64 产物逐字节相同（A64 后端见不到 OP_AVXW）")
+        else:
+            bad("v3 形状 arm64 产物不同 —— 自动向量化泄漏到 A64 后端")
+        # 运行期 fail-fast：三种越界形态的 rc + stderr 必须与 baseline 逐字节相同
+        if okv1 and okv2:
+            for _p in (vv_new, vv_base):
+                try:
+                    os.chmod(_p, 0o755)
+                except OSError:
+                    pass
+            for mode in ("neg", "over", "overfrom"):
+                rn = run_product(vv_new, [mode])
+                rb = run_product(vv_base, [mode])
+                if rn is None or rb is None:
+                    bad(f"v3 fail-fast[{mode}]：运行失败")
+                elif rn.returncode != 1 or rb.returncode != 1:
+                    bad(f"v3 fail-fast[{mode}]：期望 rc=1，实得 {rn.returncode}/{rb.returncode}"
+                        f"（stderr={rn.stderr[-160:]!r}）")
+                elif rn.stderr != rb.stderr:
+                    bad(f"v3 fail-fast[{mode}]：stderr 与 baseline 不同\n"
+                        f"      new={rn.stderr!r}\n      base={rb.stderr!r}")
+                elif rn.stdout != rb.stdout:
+                    bad(f"v3 fail-fast[{mode}]：stdout 与 baseline 不同")
+                else:
+                    ok(f"v3 fail-fast[{mode}]：rc=1 + stderr 与 baseline 逐字节相同"
+                       f"（{rn.stderr.decode('utf-8', 'replace').strip()[:48]}）")
+
     # ---- 5) stdout 与标量版逐字节相同（需要 baseline）----
     print("== stdout 与标量版逐字节相同（baseline A/B）==")
     if not args.baseline:
@@ -378,7 +526,8 @@ def main():
         for name, src, extra in (("auto_vec_sum", src_sum, None),
                                  ("auto_vec_mul", src_mul, None),
                                  ("auto_vec_xmm", src_xmm, None),
-                                 ("auto_vec_dot", src_dot, None)):
+                                 ("auto_vec_dot", src_dot, None),
+                                 ("auto_vec_vec", src_vv, None)):
             e_new = os.path.join(BUILD, name + "_snew.elf")
             e_base = os.path.join(BUILD, name + "_sbase.elf")
             okn, _, _ = build(args.qlmc, src, e_new, "elf", extra)
@@ -523,6 +672,53 @@ def main():
                 else:
                     skip("未给 --baseline：点积与改动前编译器的性能 A/B 未验证")
 
+        # ---- v3：vec[int] 运行期上界归约（默认构建，带越界检查）----
+        #
+        # 向量段每 8 个元素只做一次运行期守卫（`min(B-k, len(v)-k)`），
+        # 标量段每元素一次 `movdqu/paddq` 之外还要 2 条越界 `cmp/jcc` —— 
+        # 这就是向量段 ≥1.5× 的来源。同源标量参照是"三语句"循环（多一条
+        # `zz = zz`），编译器不向量化它。
+        print("---- v3：vec[int] 运行期上界归约 ----")
+        e_vv = os.path.join(BUILD, "auto_vec_vec_perf.elf")
+        okv, _, sev = build(args.qlmc, src_vv, e_vv)
+        if not okv:
+            bad(f"v3 perf 构建失败 {sev[-200:]!r}")
+        else:
+            os.chmod(e_vv, 0o755)
+            tv, ts = parse_tv_ts(run_product(e_vv, ["bench"]))
+            if tv is None or ts is None or tv <= 0:
+                bad("v3 perf 运行/解析失败")
+            else:
+                vratio = ts / tv
+                if vratio >= args.perf_min_ratio:
+                    ok(f"v3 向量段/同源标量段 = {vratio:.2f}x"
+                       f"（TV={tv} TS={ts} ns，阈值 {args.perf_min_ratio}x）")
+                else:
+                    bad(f"v3 向量段只比同源标量段快 {vratio:.2f}x"
+                        f"（< {args.perf_min_ratio}x）：TV={tv} TS={ts} ns")
+            if args.baseline:
+                e_vvb = os.path.join(BUILD, "auto_vec_vec_perf_base.elf")
+                okvb, _, _ = build(args.baseline, src_vv, e_vvb)
+                if not okvb:
+                    bad("v3 perf baseline 构建失败")
+                else:
+                    os.chmod(e_vvb, 0o755)
+                    tb, _tbs = parse_tv_ts(run_product(e_vvb, ["bench"]))
+                    if tb is None or tb <= 0:
+                        bad("v3 perf baseline 运行/解析失败")
+                    else:
+                        # baseline 的向量段是纯标量（两条语句也会被它标量化），
+                        # 所以这里比的是"新向量段 vs 旧标量段"。
+                        ratio3 = tb / tv
+                        if ratio3 >= args.perf_min_ratio:
+                            ok(f"v3 对标改动前编译器：{ratio3:.2f}x"
+                               f"（base TV={tb} ns，new TV={tv} ns）")
+                        else:
+                            bad(f"v3 只比改动前编译器快 {ratio3:.2f}x"
+                                f"（< {args.perf_min_ratio}x）：base TV={tb} new TV={tv}")
+            else:
+                skip("未给 --baseline：v3 与改动前编译器的性能 A/B 未验证")
+
     # ---- 7) PE 路径 ----
     print("== PE 路径（--target win，wine）==")
     e_win = os.path.join(BUILD, "auto_vec_sum.exe")
@@ -555,6 +751,21 @@ def main():
             ok("点积 PE stdout 与 ELF 逐字节相同")
         else:
             bad("点积 PE stdout 与 ELF 不同")
+    # v3 的 PE 半边：PE 后端同样走 `OP_AVXW`，输出必须与 ELF 逐字节相同
+    e_wvv = os.path.join(BUILD, "auto_vec_vec.exe")
+    okwv, _, sewv = build(args.qlmc, src_vv, e_wvv, "win")
+    if not okwv:
+        bad(f"v3 PE 构建失败 {sewv[-200:]!r}")
+    else:
+        rwv = run_product(e_wvv)
+        if rwv is None:
+            skip("wine 不可用，v3 PE 运行段跳过")
+        elif rwv.returncode != 0:
+            bad(f"v3 PE 运行 rc={rwv.returncode} stderr={rwv.stderr[-160:]!r}")
+        elif out_vv is not None and rwv.stdout.decode("utf-8", "replace") == out_vv:
+            ok("v3 PE stdout 与 ELF 逐字节相同")
+        else:
+            bad("v3 PE stdout 与 ELF 不同")
 
     # ---- 8) --check-opt：OP_AVXV/OP_AVXD 的 use[] 计数自检 ----
     print("== --check-opt（优化期 use[] 自检）==")
@@ -570,6 +781,12 @@ def main():
         bad(f"点积 --check-opt 构建失败：{secd[-300:]!r}")
     else:
         ok("点积 --check-opt 构建通过（OP_AVXD 的读—改—写计数与 _opt_mark 一致）")
+    e_cov = os.path.join(BUILD, "auto_vec_vec_co.elf")
+    okcv, _, secv = build(args.qlmc, src_vv, e_cov, "elf", ["--check-opt"])
+    if not okcv:
+        bad(f"v3 --check-opt 构建失败：{secv[-300:]!r}")
+    else:
+        ok("v3 --check-opt 构建通过（OP_AVXW 的读—改—写计数与 _opt_mark 一致）")
 
     print("-" * 56)
     print(f"auto_vec_test: PASS={PASS} FAIL={FAIL} SKIP={SKIP}")
