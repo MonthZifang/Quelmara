@@ -13243,6 +13243,60 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
             _ir_emit(fc, OP_STORE, 0, a1, v, 8)
             f = fd.nx
         }
+        // v5.61（收 §7.6b）：**缺省字段零填充**。
+        //
+        // 帧槽由 `_st_units` 单调分配，**不保证为零**：PE 上实测 `Q { a: 7 }`
+        // 的 `b`/`c` 读到栈上残值（8064 / 639），v3.78 起按整块 `RT_MEMCMP`
+        // 的结构比较因此可能为假。语言语义（C 复合字面量）要求未给出的字段
+        // 为零，所以这里对 nx 链里**没出现**的字段显式发 `OP_STORE 0`。
+        //
+        // 失败方向：字段全部给满的字面量零额外 IR / 零额外 vreg / 零额外帧槽
+        // （qlmc 源码自身就是这个形状，自举产物因此不受影响）。字段都是
+        // 1 个字（嵌套聚合字段在上面已拒绝），无需递归；窄字段的 8 字节零
+        // 就是它的零值。
+        let nf = _st_nf(fc, si)
+        let mut k = 0
+        let mut miss = 0
+        while k < nf {
+            let mut g = nd.b
+            let mut hit = 0
+            while g >= 0 {
+                if fc.nodes.get(g).a == k {
+                    hit = 1
+                }
+                g = fc.nodes.get(g).nx
+            }
+            if hit == 0 {
+                miss = 1
+            }
+            k = k + 1
+        }
+        if miss == 1 {
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            let az = _vnew(fc)
+            fc.vty.set(az, TY_INT)
+            _ir_emit(fc, OP_ADDRV, az, 0, 0, base_imm)
+            let mut k2 = 0
+            while k2 < nf {
+                let mut g2 = nd.b
+                let mut hit2 = 0
+                while g2 >= 0 {
+                    if fc.nodes.get(g2).a == k2 {
+                        hit2 = 1
+                    }
+                    g2 = fc.nodes.get(g2).nx
+                }
+                if hit2 == 0 {
+                    let af = _vnew(fc)
+                    fc.vty.set(af, TY_INT)
+                    _ir_emit(fc, OP_ADDRF, af, az, 0, k2 * 8)
+                    _ir_emit(fc, OP_STORE, 0, af, z, 8)
+                }
+                k2 = k2 + 1
+            }
+        }
         return
     }
     if nd.op == E_ENUMCTOR {
@@ -13269,6 +13323,19 @@ fn _lower_into_agg(fc: FnCtx, nid: int, dst: int, dty: int) {
             fc.vty.set(a1, TY_INT)
             _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
             _ir_emit(fc, OP_STORE, 0, a1, pv, 8)
+        } else {
+            // v5.61（收 §7.6b）：**无载荷变体的载荷字显式清零**。
+            //
+            // enum 的槽是 16 字节（tag + 载荷字），结构比较按整块 memcmp，
+            // 帧槽不保证为零 → 两个 `Shape.Dot` 可能比不相等。无载荷变体
+            // 的载荷语义是 0，这里补一条 store（带载荷的路径本来就写满）。
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            let a1 = _vnew(fc)
+            fc.vty.set(a1, TY_INT)
+            _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
+            _ir_emit(fc, OP_STORE, 0, a1, z, 8)
         }
         return
     }
