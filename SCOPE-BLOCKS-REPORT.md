@@ -157,8 +157,8 @@ cmp s2 s3 → 相等 ⇒ FIXEDPOINT OK
 
 | 门禁 | 结果 |
 |---|---|
-| `tests/qlmc_test.py` | **PASS=768 FAIL=0**（≈18 min，含负数/诊断/结构断言） |
-| `tests/elf_diff.py` | **PASS=304 SKIP=4 KNOWN-RED=0 FAIL=0（用例 308/308）** |
+| `tests/qlmc_test.py` | **768 通过 / 0 失败**（≈18 min，含负数/诊断/结构断言） |
+| `tests/elf_diff.py` | **304 通过 / 4 跳过 / 0 失败 / 0 KNOWN-RED（用例 308/308）** |
 | `tools/dev/check_bad.py` | **110/110 两侧都拒绝**（新增 3 条；41 条同文） |
 | `tools/dev/check_cases.py --strict --max-gap 108` | 缺口 **103 ≤ 108**（无新增） |
 | `tools/dev/check_docs.py` | PASS（782 个 Markdown） |
@@ -210,9 +210,52 @@ cmp s2 s3 → 相等 ⇒ FIXEDPOINT OK
 
 ## 7. 门禁全量（`gate_all`，s2）
 
-命令与逐项结果见 `/tmp/scope/gate_s2.log` 与 `/tmp/scope/gate_s2/gate.json`；
-本报告提交时补最终汇总（24 项 PASS/FAIL 与耗时）。已知的唯一历史红是
-`elf_diff s32_thread`（夹具竞态，task-99 正在修，与本改动无关）。
+命令：`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/scope/gate_s2`
+（原始输出 `/tmp/scope/gate_s2.log` 与 `gate.json`、逐项日志 `/tmp/scope/gate_s2/logs/`）。
+**23 PASS / 1 FAIL / 0 SKIP，总 9m10.8s**：
+
+| 层 | 项 | 结果 |
+|---|---|---|
+| main | docs / cases / static_words / bad | PASS（1.85 / 6.80 / 1.02 / 6.52 s） |
+| main | qlmc_test | **768 通过 / 0 失败**（3m56.3 s） |
+| main | bootstrap | PASS：q1 == q2 == `99f0fde1`（10.81 s，两次自编都 1783808 B） |
+| main | elf_diff | **304 通过 / 4 跳过 / 0 失败**（2m59.2 s） |
+| main | gfx_test | PASS（31.70 s，三端矩阵含 win/elf/arm64） |
+| aux | names / origin / ledger_status / stdlib_doc / builtin_arity / op_names / status_doc / std_import / std_elf_lib | PASS |
+| aux | ledger | **FAIL（见下）** |
+| feat | irdump / bench_gate / qlmc_tail / autovec_dot / autovec / ucore | PASS（6/6） |
+
+- **ledger 的唯一失败是时序问题，不是代码问题**：gate 启动时 `docs/07-gaps.md` 的
+  §7.79 已追加，而 `docs/BACKLOG.md` 还是追加前重生成的那版；`backlog_gen --check`
+  报不一致。**重生成后** `python3 tools/dev/backlog_gen.py --write && --check` PASS
+  （07-gaps 78 节 → 保留 8 / 删除 70），`backlog_status.py` PASS（声明总数 309 /
+  A=78 B=97 C=109 D=8 E=16 P0=1），`check_docs.py` PASS（783 个 Markdown）。
+  本次提交包含重生成后的 `docs/BACKLOG.md`。
+- 已知历史红 `elf_diff s32_thread`（夹具竞态）在本次运行中**没有出现**（task-99 的
+  夹具去竞态补丁已在本 worktree 之外合入 master；本 worktree 基线是 `83b17e21`，
+  其 `tests/t197_qlmc_thread.qma` 尚未修，但本次 `elf_diff` 未复现该竞态 —— 结果
+  为 304/0/4 skip，按"没复现就不算红"记录，不代替 task-99 的结论）。
+
+## 7.1 A64 九级门禁（`run_a64_gates.sh`，s2）
+
+命令：`bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe --workdir /tmp/scope/a64_gates`
+→ **9 PASS / 0 FAIL / 0 SKIP，总 152.20 s**：
+
+| 级 | 项 | 结果 | 耗时 |
+|---|---|---|---|
+| 1 | a64_mem（A64 运行库接线，qemu 对拍） | 41 通过 / 0 失败 | 48.00 s |
+| 2 | a64_arch（A64 指令/arch 轴） | 22 / 0 | 1.79 s |
+| 3 | a64_prologue（序言/尾声，objdump + GNU as） | 5 / 0 | 0.47 s |
+| 4 | gfx（三端图形矩阵） | 25 通过 / 0 失败 / 1 跳过 | 32.61 s |
+| 5 | ucore_parity（统一核心两侧对拍） | 10 / 0 | 8.67 s |
+| 6 | a64_str2int（块 5 字符串转整数） | 48 / 0 | 1.65 s |
+| 7 | toml_serial（G5 单核） | 64 / 0 | 2.24 s |
+| 8 | a64_f64（块 7 f64） | 44 / 0 | 1.57 s |
+| 9 | a64_exec（执行级两格差分，425 夹具） | **243 同 / 0 DIFF / 0 TIMEOUT / 0 EXEC_ERR**；A64_REJECT 98、两侧同拒 81、SKIP_TIMEOUT 1、ENV_DIFF 2（既有环境类，不计红） | 55.06 s |
+
+- gfx 的 1 个 SKIP 是既有环境边界（win「无显示设备负向」本机 wine 复现不出）。
+- a64_exec 的 `ENV_DIFF=2` 是扫描器既有的"环境相关差异"分类（路径/时序类），
+  `DIFF`/`TIMEOUT`/`EXEC_ERR` 三项红判据全 0。
 
 ## 8. 未覆盖边界
 

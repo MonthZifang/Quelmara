@@ -5685,8 +5685,8 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   （外层 `let x` / 块内 `let mut x` / 块后 `x = 7` → 两侧拒绝且同文，行号 16）。
 
 **判据（修复后编译器 s2==s3=`99f0fde1`，官方冷编链 stage-0→s1→s2→s3）**：
-`tests/qlmc_test.py` **768 通过 / 0 失败**；`tests/elf_diff.py` **PASS=304 /
-0 FAIL / 0 KNOWN-RED**；`check_bad` **110/110**（新增 3 条负向）；`check_cases
+`tests/qlmc_test.py` **768 通过 / 0 失败**；`tests/elf_diff.py` **304 通过 /
+0 失败 / 0 KNOWN-RED**；`check_bad` **110/110**（新增 3 条负向）；`check_cases
 --strict --max-gap 108` **103 缺口无新增**；`check_docs` / `check_frame_slots` /
 `backlog_gen --check` / `check_status_doc` PASS；冷编不动点 s2==s3。
 
