@@ -466,21 +466,110 @@ python3 tests/elf_diff.py                                 # 约 13 分钟
 python3 tests/gfx_test.py                                 # 约 1 分钟，arm64 需 qemu-aarch64
 ```
 
-## 附录 C：v5.58 最终 HEAD 实测（2026-12-15，HEAD `0e5a7c2`，编译器 md5 `8b5bf64e…`）
+## 附录 C：v5.58+fixes 最终 HEAD 实测（task-52 参考基线，2026-12-15）
 
-`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/final-gate5/run`：
+> 工作树 `/root/Quelmara/wt-refbase`（分支 `refbase`，基于 master `f00a341`；
+> 与 `0e5a7c2` **代码逐字节相同** —— 其后 4 个提交只改 Markdown）。
+> 冻结编译器 `/tmp/refbase/qlmc.exe`：从主树 `build/qlmc.exe` 复制，
+> 1,621,504 B，md5 `8b5bf64e74fd0eab246b917749883580`，
+> sha256 `b01bda6c5cdc1205cbf56ad04cbc9540320e5178866546d35df14a834c248af3`，
+> 构建时间 2026-12-15 05:51:27Z。开跑时间 09:15:00Z，结束 09:30:44Z。
+> 原始日志 `/tmp/refbase/gate/logs/`；JSON 摘要 `/tmp/refbase/gate.json`。
+> 纪律同前：不改判据、不跳过、不假绿。
 
-| # | 门禁 | 结果 | 计数 |
-|---|---|---|---|
-| 1 | docs | PASS | 735 个 Markdown |
-| 2 | cases | PASS | 棘轮 108 ≤ 108（CASES 285） |
-| 3 | static_words | PASS | — |
-| 4 | bad | PASS | 107 个负向用例（41 条两侧同文） |
-| 5 | qlmc_test | PASS | **712 通过 / 0 失败 / 0 跳过**（32m14s） |
-| 6 | bootstrap | PASS | q1 == q2（不动点） |
-| 7 | elf_diff | PASS | **279 通过 / 4 跳过 / 0 失败**（283 例） |
-| 8 | gfx_test | PASS | **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复） |
+```bash
+python3 tools/dev/gate_all.py --compiler /tmp/refbase/qlmc.exe \
+        --workdir /tmp/refbase/gate --json-out /tmp/refbase/gate.json
+```
 
-**汇总：8 PASS / 0 FAIL / 0 SKIP**。v5.58 期间唯一一次门禁红（gfx arm64 SIGSEGV）
-已由 `A64-GFX-REGRESSION-REPORT.md` 修复（`_emit_ir_a64_store8i` 的 x9 scratch
-撞临时池；LICM 首次暴露），b35 的 ifconv 回归由 `IFCONV-FIX-REPORT.md` 修复。
+### C.1 汇总（8 项：8 PASS / 0 FAIL / 0 SKIP，总耗时 15m44s）
+
+| # | 门禁 | 结果 | 真实计数 | 耗时（gate_all 计时） |
+|---|---|---|---|---|
+| 1 | docs | PASS | 740 个 Markdown（开跑时点）；本任务报告入库后复跑 741，仍 PASS | 1.84s |
+| 2 | cases | PASS | 386 个夹具；CASES 283 条（真差分 280 / qlmc-only 3）；已知缺口 108 ≤ 基线 108 | 5.12s |
+| 3 | static_words | PASS | std 66 个槽位 + qlmc 19 个 `SW_*`（共 128 可用） | 1.16s |
+| 4 | bad | PASS | 107 个负向用例全部两侧拒绝；41 个两侧正文逐字相同；0 个已知单侧分叉 | 9.29s |
+| 5 | qlmc_test | PASS | **712 通过 / 0 失败 / 0 跳过** | 10m05s |
+| 6 | bootstrap | PASS | q1 == q2 == `8b5bf64e…`（1,621,504 B；q1 3.74s、q2 3.58s） | 7.34s |
+| 7 | elf_diff | PASS | **279 通过 / 4 跳过 / 0 失败 / 0 KNOWN-RED**（用例 283/283） | 4m43s |
+| 8 | gfx_test | PASS | **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复） | 30.73s |
+
+编译器与源码同步的判据：冻结二进制编 q1、q1 编 q2，**q1 与 q2 都是
+`8b5bf64e…`，且等于冻结二进制本身**（`/tmp/refbase/gate/logs/bootstrap.log`）。
+因此本轮 8 项门禁用的就是当前源码的自举不动点编译器；`dirty=1` 仅是未跟踪的
+`PERF-REF-V559.md`（`build/` 已被 gitignore）。
+
+### C.2 与已知红对照：新增红项 = 0
+
+GATE-BASELINE（`acb0516`，4 PASS / 4 FAIL）登记的 18 条红项逐类复核：
+
+| 历史红项 | 当时原因 | 本 HEAD 实测 |
+|---|---|---|
+| bad 5 条（int_str_* / parfor_*） | 基线二进制 v5.54 不认识 v5.55 新检查（版本差） | **PASS**：107/107 两侧拒绝（源码自举编译器） |
+| qlmc_test 5 条版本差 | 同上 | **PASS**：712 通过 / 0 失败 |
+| qlmc_test XDG 噪声（偶发 4–5 条） | wine 告警占 stderr 首行 | **PASS**：`tests/qlm_diag_norm.py` 归一化生效，0 失败 |
+| elf_diff `s22_f64print` | ELF 后端无运行时 strtod | **PASS**：KNOWN-RED 0（ELF-STRTOD-REPORT） |
+| gfx 3 条（elf 建窗/arm64 未实现/像素证据） | 旧能力缺口 | **PASS**：25 通过 / 0 失败 / 1 跳过 |
+| gfx arm64 8 条 SIGSEGV（v5.58 新回归） | `_emit_ir_a64_store8i` 的 x9 scratch 撞临时池 | **PASS**：[1b] [5] [5b] [6b] [6c] [7b] [8] [8b] 全部逐字节对拍通过 |
+
+即：历史已知红已全部清零，本轮**新增红项 = 0**。
+
+### C.3 与同日更早一次全量门禁交叉核对
+
+同一 md5 的编译器 06:24Z 曾在主树 `/tmp/final-gate5` 跑出 8 PASS / 0 FAIL
+（qlmc_test 712/0、elf_diff 279 通过 + 4 SKIP、gfx 25/0/1，总耗时 37m10s）；
+本轮为独立工作树重跑，结论一致。本轮 qlmc_test 10m05s、elf_diff 4m43s 明显
+更短，是增量编译缓存已热（`build/` 与缓存目录复用），不是判据变化。
+**勘误**：早前文档写的 docs 735 / CASES 285 两个数字与日志不符；
+真实值是 **740 个 Markdown / CASES 283 条**（见 C.1，日志 `docs.log`、`cases.log`）。
+
+### C.4 性能（同一冻结编译器，详见 `PERF-REF-V559.md`）
+
+- 冻结编译器含 task-44 修复的 IR 证据：`wine /tmp/refbase/qlmc.exe irdump
+  bench/speed/quelmara/b35_branch.qma main` → 主循环 **4×`JCMPI`**（imm=3/5/7/9）
+  + 1 条回边 `JCMPI`、**0×`CMOVC`**；`b65_random_walk` 仍保留 4×`CMOVC`
+  （与 `IFCONV-FIX-REPORT.md` §2.2 的判据同形）。IR 原文 `/tmp/refbase/b35.ir`。
+- 全量 76 项 × 两趟 min-of-5：**76/76 有效、四路校验和全等**；比值中位
+  **1.28×**、几何均值 **1.21×**；>2× 3 项（最大 b3 3.69×）。
+- `b35_branch` **10.564 ms** vs C 10.707 ms（**0.99×**，判据 ≤11.0 ms ✓）；
+  `b65_random_walk` **6.785 ms**（判据 ≤7.3 ms ✓；对 pre-ifconv 0.885×/0.889×）。
+- 交替 A/B 两趟 min-of-5：b35 vs v5.58 发布 PE（md5 `0fe26360…`）
+  0.491×/0.501×、vs pre-ifconv（sha256 `54ff30ca…`）0.950×/1.006×；
+  b65 vs pre-ifconv 0.885×/0.889×、vs 发布 PE 0.999×/1.006×。其余 7 项
+  vs pre-unroll（`565dda54…`）在 ±10% 噪声内持平（b77/b52 各有一趟受并发负载，
+  逐趟数据与噪声锚见 `PERF-REF-V559.md` §10.2）。
+- autovec 两套（`--baseline /tmp/perfver/qlmc.exe`）：`tests/auto_vec_test.py`
+  **55 通过 / 0 失败 / 0 跳过**；`tests/auto_vec_dot_test.py`
+  **19 通过 / 0 失败 / 0 跳过**。
+
+### C.5 夹具对 stage-0 的 stdout/rc（qlmc_test 日志逐项）
+
+qlmc_test 的 CASES 同时覆盖自动向量化、展开器与 ifconv 修复的 stage-0 差分；
+本轮逐项 PASS（节选自 `/tmp/refbase/gate/logs/qlmc_test.log`）：
+
+| 夹具 | 判据行 |
+|---|---|
+| `auto_vec_sum` | qlmc 产物 PE32+；与 stage-0 输出逐字节相同（51 字节, rc=0） |
+| `auto_vec_mul` | 与 stage-0 输出逐字节相同（172 字节, rc=0） |
+| `auto_vec_xmm` | 与 stage-0 输出逐字节相同（28 字节, rc=0） |
+| `auto_vec_nomatch` | 与 stage-0 输出逐字节相同（82 字节, rc=0） |
+| `auto_vec_perf` | 与 stage-0 输出逐字节相同（26 字节, rc=0） |
+| `auto_vec_dot` | 与 stage-0 输出逐字节相同（151 字节, rc=0） |
+| `unroll_basic` / `unroll_order` / `unroll_bench` | 与 stage-0 输出逐字节相同（37 / 37 / 26 字节, rc=0） |
+| `unroll_probe` | 与 stage-0 输出逐字节相同（10 字节, rc=0；stderr 归一化后一致） |
+| `unroll_var` | 与 stage-0 输出逐字节相同（389 字节, rc=0） |
+| `ifconv_b35like` | 与 stage-0 输出逐字节相同（15 字节, rc=0） |
+
+### C.6 复跑
+
+```bash
+cp /root/Quelmara/Quelmara/build/qlmc.exe /tmp/refbase/qlmc.exe   # 冻结（md5 8b5bf64e…）
+cd /root/Quelmara/wt-refbase
+python3 tools/dev/gate_all.py --compiler /tmp/refbase/qlmc.exe \
+        --workdir /tmp/refbase/gate --json-out /tmp/refbase/gate.json
+python3 tools/dev/perf_vs_c.py --qlmc /tmp/refbase/qlmc.exe \
+        --out build/perf_ref --report PERF-REF-V559.md
+python3 tests/auto_vec_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
+python3 tests/auto_vec_dot_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
+```
