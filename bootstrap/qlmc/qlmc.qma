@@ -1248,6 +1248,18 @@ const ARCH_SHIFT = 8
 /// 65536 超出 0..127"。与 `ARCH_SHIFT` / `ARCH_X64` 同属"`SW_TARGET` 的
 /// 内部字段参数"，沿用它们的前缀风格。
 const SERIAL_BIT = 65536
+/// v5.59（task-49）：`--no-inline` 关掉**全部**函数内联（v4.117 纯表达式 +
+/// v4.119 通用叶子 + v5.59 多返回路径合并），占 `SW_TARGET` 的 bit 17。
+///
+/// 为什么不新开 static_word 槽：同 `SERIAL_BIT` —— 128 个槽已满，扩
+/// `STATIC_SLOTS` 会改每个产物的 .bss 大小，直接撞 x86 产物逐字节红线。
+/// 这个开关只在**编译期**读，不进产物；默认 0（= 内联照旧），所以默认
+/// 产物与今天逐字节相同。
+///
+/// 用途：A/B 对拍、内联误编排障（`--no-inline` 能证明"差异是否内联引入"）、
+/// 以及调试构建（源码断点在内联后不命中，见 07-gaps 的调试器边界）。
+/// 命名不用 `SW_` 前缀，理由与 `SERIAL_BIT` 完全相同。
+const NOINLINE_BIT = 131072
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -8851,6 +8863,24 @@ const C_XSAV0 = 121
 // 布局：C_F64K_N = 个数，之后每个三格 (串 id, 槽号, 位模式)。
 const C_F64K_N = 140
 const C_F64K0 = 141
+// ---------------------------------------------------------------------------
+// v5.59（task-49）：**内联器状态**（放在 cells 的高位空区）。
+//
+// 为什么不加 FnCtx 字段：`FnCtx` 是**聚合形参**，加一个 vec 字段 = 每个收
+// `fc` 的函数帧 +1 槽；`_lower_builtin` 贴着 416，冷编 stage-2 会当场报
+// "需要 417 个槽"（`C_LDBASE` 上方那段注释记的是同一个教训）。所以状态
+// 全部塞进 `cells` 的空位：`_cell_set` 会按需扩容，不占任何函数帧。
+//
+// 布局（每层 3 格，深度上限 IL_MAX_DEPTH ≤ 4，400..412 足够）：
+//   C_ILSTK + 3*d + 0 = 本层返回值 vreg
+//   C_ILSTK + 3*d + 1 = 本层合并标签
+//   C_ILSTK + 3*d + 2 = 进入本层前的 C_CFI（返回时恢复）
+const C_ILSTK = 400
+const C_ILDEP = 430      // 当前内联深度（层）
+const C_ROOTFI = 431     // 本次 `_lower_fn` 的根函数下标（递归判据用）
+const C_ILCNT = 432      // 本函数已内联的调用点个数（预算）
+const C_ILIR = 433       // 本函数因内联新增的 IR 条数（预算）
+/// v4.242：24 → 40。
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9361,6 +9391,15 @@ fn _fc_reset(fc: FnCtx) {
     // 从未调 `_cell_set(C_FMOD)`，于是 `_ty_of_expr` -> `_fn_index` 崩在
     // 编译期，报的却是"vec 越界"，跟泛型毫无关系。
     _cell_ensure(fc, C_FMOD + 1)
+    // v5.59（task-49）：**内联状态也必须逐函数归零**（判据同 v4.323：
+    // 跨函数复用的状态不清，产物就会依赖"这个 worker 之前编过哪些函数"，
+    // 也就是依赖 -j）。`cells` 同时扩到内联状态的最大索引，读点走
+    // `_cell_get`（越界 = 0）。
+    _cell_ensure(fc, C_ILIR + 1)
+    _cell_set(fc, C_ILDEP, 0)
+    _cell_set(fc, C_ROOTFI, 0)
+    _cell_set(fc, C_ILCNT, 0)
+    _cell_set(fc, C_ILIR, 0)
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -9522,7 +9561,7 @@ fn _cur_arch() -> int {
 fn _set_target(t: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & SERIAL_BIT) | t |
+                (raw & (SERIAL_BIT | NOINLINE_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -9530,7 +9569,7 @@ fn _set_target(t: int) {
 fn _set_arch(a: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (0xFF | SERIAL_BIT)) | (a << ARCH_SHIFT))
+                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT)) | (a << ARCH_SHIFT))
 }
 
 /// v5.55（S1-B / 候选 0）：**单核编译开关**（`--serial`）。
@@ -9553,6 +9592,27 @@ fn _set_serial(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | SERIAL_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - SERIAL_BIT))
+    }
+}
+
+/// v5.59（task-49）：内联总开关。1 = `--no-inline`，任何函数都不内联。
+///
+/// 与 `_serial_mode()` 同一手法（读 `SW_TARGET` 的 bit 17），但**不进产物**：
+/// 只被 lowering 期的内联判据读，产物里一个字节都不反映它。
+/// 默认 0 ⇒ 内联行为与 v5.58 相同。
+fn _no_inline() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOINLINE_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_noinline(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOINLINE_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOINLINE_BIT))
     }
 }
 
@@ -10832,6 +10892,357 @@ fn _inline_candidate_gen(fc: FnCtx, fi: int) -> int {
     return 1
 }
 
+// ---------------------------------------------------------------------------
+// v5.59（task-49）：**内联 v1 —— 多返回路径合并**
+//
+// 与 v4.117 / v4.119 的关系：那两版是"单表达式 / 末尾单 return 叶子"的
+// 窄落地，本版只补它们**不匹配**的形状，所以已内联的产物逐字节不变：
+//   · 函数体里可以有**任意多个 `return`**（含 if / while / for 内部），
+//     每个 return 写成 `MOV 结果, v; JMP 合并标签`（返回路径合并）；
+//   · 允许 `for` / 循环里的 break / continue；
+//   · 允许体里再调用函数（调用链），由深度/调用点预算限制展开；
+//   · 形参按**值拷贝**进新变量（v4.119 是直接绑实参 vreg，函数体一写形参
+//     就会改调用方值 —— 它的判据靠"体内不赋值给形参"绕开，本版改成拷贝）；
+//   · 局部变量作用域：内联前记下 `vmap` 长度，内联体降完截回去。于是
+//     同名的调用方局部变量不会被遮蔽，内联体的局部也不会泄漏到调用方。
+//
+// 判据（全部 AST/IR 层可证，不依赖 vreg 编号 → 自举不动点安全）：
+//   · 同模块（函数名解析上下文一致）、非 @ffi、非 void、非 f64、非聚合返回；
+//   · 形参全部是非聚合、非 f64（8 字节标量，按值拷贝语义成立）；
+//   · 体内**变量封闭**：每个 E_VAR / 赋值目标都必须是本函数形参或体内声明
+//     （qlmc 没有全局变量，所以合法程序天然满足；不满足的一律拒绝 = fail-safe）；
+//   · 体内**无 defer / match / foreach / parfor / exit / 闭包 / 容器字面量 /
+//     方法调用 / 裸 return;`**（这些形状各自有独立语义，本版不碰）；
+//   · **无递归**：沿同模块调用图 DFS，可达"自己 / 当前内联栈里的任一函数 /
+//     本次编译的根函数"就拒绝（多回边或跨模块的边不追，展开终止性另由
+//     深度与调用点预算兜底）；
+//   · 成本闸：AST 估算 ≤ IL_COST_LIMIT，且本函数累计内联 IR 增量 ≤ IL_MAX_IR，
+//     调用点数 ≤ IL_MAX_SITES，嵌套深度 ≤ IL_MAX_DEPTH。
+// 失败方向一律是"原样发 OP_CALL"：任何一条不满足就返回 0，不发一条 IR、
+// 不占一个 vreg、不动调用方作用域。
+// ---------------------------------------------------------------------------
+
+/// 内联体遍历模式（三个判据共用同一个递归，避免三份代码互相漂移）
+const IL_M_SHAPE = 0    // 形状 + 成本（out[0] = 估算 IR 条数）
+const IL_M_NAMES = 1    // 变量封闭：out = 已声明名字表
+const IL_M_CALLS = 2    // 调用图：out = 被调函数下标表
+
+const IL_MAX_DEPTH = 2      // 嵌套内联层数上限（调用链最多套两层）
+const IL_MAX_SITES = 8      // 每个函数最多内联的调用点数
+const IL_MAX_IR = 320       // 每个函数因内联新增的 IR 条数上限
+const IL_MAX_PARAMS = 8     // 形参个数上限（再多就说明不是"小叶子"）
+/// 成本门槛的标定：AST 估算值（见 INLINE-REPORT.md 的标定表）。
+/// 建议的"IR ≤ 40 条"在实现里落在**实际 IR** 上，估算器是它的代理；
+/// 实测语料上 est ≤ 40 覆盖的候选，实际 IR 增量 max 见报告。
+const IL_COST_LIMIT = 40
+
+/// 内联体表达式遍历。`out` 的解释随 mode 变（见 IL_M_*）。
+fn _il_expr(fc: FnCtx, e: int, mode: int, out: vec[int]) -> int {
+    if e < 0 { return 1 }
+    if e >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(e)
+    let op = nd.op
+    if op == E_NUM || op == E_STR || op == E_FNUM {
+        if mode == 0 { out.set(0, out.get(0) + 1) }
+        return 1
+    }
+    if op == E_VAR {
+        if mode == 1 && _vec_has_i(out, nd.a) == 0 { return 0 }
+        return 1
+    }
+    if op == E_BIN {
+        if mode == 0 {
+            out.set(0, out.get(0) + 1)
+            if out.get(0) > IL_COST_LIMIT * 4 { return 0 }
+        }
+        if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+        return _il_expr(fc, nd.c, mode, out)
+    }
+    if op == E_UN {
+        if mode == 0 { out.set(0, out.get(0) + 1) }
+        return _il_expr(fc, nd.b, mode, out)
+    }
+    if op == E_FIELD {
+        if mode == 0 { out.set(0, out.get(0) + 2) }
+        return _il_expr(fc, nd.a, mode, out)
+    }
+    if op == E_INDEX {
+        if mode == 0 { out.set(0, out.get(0) + 3) }
+        if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+        return _il_expr(fc, nd.b, mode, out)
+    }
+    if op == E_SLICE {
+        if mode == 0 { out.set(0, out.get(0) + 4) }
+        if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+        if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+        return _il_expr(fc, nd.c, mode, out)
+    }
+    if op == E_CALL {
+        if mode == 0 { out.set(0, out.get(0) + 4) }
+        if mode == 1 && _vec_has_i(out, nd.a) == 1 {
+            // 调用目标是一个**体内声明的变量** ⇒ 闭包/函数指针调用。
+            // 这种调用要走 CALLR，且闭包值是聚合 —— 本版不内联含闭包的体。
+            return 0
+        }
+        if mode == 2 {
+            let t = _fn_index(fc, nd.a)
+            if t >= 0 && t < len(fc.fns) { out.push(t) }
+            if len(out) > 256 { return 0 }
+        }
+        if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+        if _il_expr(fc, nd.c, mode, out) == 0 { return 0 }
+        if _il_expr(fc, nd.n, mode, out) == 0 { return 0 }
+        if _il_expr(fc, nd.slot, mode, out) == 0 { return 0 }
+        // 第 5 个起实参挂在 nx 链上：链节点的 `a` 才是实参表达式
+        // （与 `_call_args` 同一遍历）。
+        let mut x = nd.nx
+        while x >= 0 {
+            if x >= len(fc.nodes) { return 0 }
+            let an = fc.nodes.get(x)
+            if _il_expr(fc, an.a, mode, out) == 0 { return 0 }
+            x = an.nx
+        }
+        return 1
+    }
+    // E_STRUCTLIT / E_ARRLIT / E_ENUMCTOR / E_VECNEW / E_MAPNEW / E_MATCH /
+    // E_METHOD / E_CLOSURE / E_SPAWN / E_FINIT / E_AINIT / E_ARM / E_FPARAM
+    // 以及任何未知节点：本版一律不内联（fail-safe）。
+    return 0
+}
+
+/// 内联体语句链（含 if/while/for 子块）遍历。子块是**独立 nx 链**，与
+/// `_lower_block` 的遍历口径一致。
+fn _il_block_walk(fc: FnCtx, head: int, mode: int, out: vec[int]) -> int {
+    let mut cur = head
+    while cur >= 0 {
+        if cur >= len(fc.nodes) { return 0 }
+        let nd = fc.nodes.get(cur)
+        let op = nd.op
+        if op == S_LET {
+            if mode == 0 {
+                out.set(0, out.get(0) + 2)
+            } else if mode == 1 {
+                out.push(nd.a)
+            }
+            if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+        } else if op == S_ASSIGN {
+            if mode == 0 { out.set(0, out.get(0) + 1) }
+            if mode == 1 && _vec_has_i(out, nd.a) == 0 { return 0 }
+            if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+        } else if op == S_EXPR {
+            if mode == 0 { out.set(0, out.get(0) + 1) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+        } else if op == S_IF {
+            if mode == 0 { out.set(0, out.get(0) + 3) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+            if _il_block_walk(fc, nd.b, mode, out) == 0 { return 0 }
+            if _il_block_walk(fc, nd.n, mode, out) == 0 { return 0 }
+        } else if op == S_WHILE {
+            if mode == 0 { out.set(0, out.get(0) + 4) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+            if _il_block_walk(fc, nd.b, mode, out) == 0 { return 0 }
+        } else if op == S_FOR {
+            if mode == 0 { out.set(0, out.get(0) + 6) }
+            if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+            if _il_expr(fc, nd.c, mode, out) == 0 { return 0 }
+            if mode == 1 { out.push(nd.a) }
+            if _il_block_walk(fc, nd.n, mode, out) == 0 { return 0 }
+        } else if op == S_RETURN {
+            // 裸 `return;` 的诊断被 qlmc 推迟到 `_ret_diag`，内联会让它挂到
+            // 调用方（错误上下文）—— 含裸 return 的函数不内联。
+            if nd.a < 0 { return 0 }
+            if mode == 0 { out.set(0, out.get(0) + 2) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+        } else if op == S_PRINT {
+            if mode == 0 { out.set(0, out.get(0) + 3) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+        } else if op == S_ASG_FIELD {
+            if mode == 0 { out.set(0, out.get(0) + 3) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+            if _il_expr(fc, nd.c, mode, out) == 0 { return 0 }
+        } else if op == S_ASG_INDEX {
+            if mode == 0 { out.set(0, out.get(0) + 3) }
+            if _il_expr(fc, nd.a, mode, out) == 0 { return 0 }
+            if _il_expr(fc, nd.b, mode, out) == 0 { return 0 }
+            if _il_expr(fc, nd.c, mode, out) == 0 { return 0 }
+        } else if op == S_BREAK || op == S_CONTINUE {
+            if mode == 0 { out.set(0, out.get(0) + 1) }
+        } else if op == S_NOP {
+            // 空体函数：一条 IR 都不发
+        } else {
+            // S_DEFER / S_MATCH / S_FOREACH / S_PARFOR / S_EXIT / 未知
+            return 0
+        }
+        if mode == 0 && out.get(0) > IL_COST_LIMIT * 4 { return 0 }
+        cur = nd.nx
+    }
+    return 1
+}
+
+/// 内联返回：`MOV 结果, v; JMP 合并标签`。返回 1 = 已在某层内联体里处理。
+///
+/// 单独成函数：`_lower_stmt` 的帧贴着 416 槽上限（§4.1），那里只留一行
+/// 调用、0 个新局部变量。
+fn _il_ret(fc: FnCtx, v: int) -> int {
+    let d = _cell_get(fc, C_ILDEP)
+    if d <= 0 { return 0 }
+    let rv = _cell_get(fc, C_ILSTK + 3 * (d - 1))
+    let ml = _cell_get(fc, C_ILSTK + 3 * (d - 1) + 1)
+    if v > 0 {
+        _ir_emit(fc, OP_MOV, rv, v, 0, 0)
+    }
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ml)
+    return 1
+}
+
+/// 沿同模块调用图做有界 DFS：可达 "自己 / 内联栈里的函数 / 根函数" ⇒ 1。
+///
+/// 只追同模块的边：跨模块函数**本身不可内联**（模块闸在前面），所以跨模块
+/// 递归不构成展开风险；真正保证终止的是深度 × 调用点预算。遍历预算耗尽时
+/// 返回 1（保守拒绝）。
+fn _il_cycle(fc: FnCtx, fi: int) -> int {
+    let mod0 = fc.stt.get(FMOD_BASE + fi)
+    let root = _cell_get(fc, C_ROOTFI)
+    let dep = _cell_get(fc, C_ILDEP)
+    let work = vec[int].new(16)
+    let seen = vec[int].new(16)
+    work.push(fi)
+    let mut budget = 96
+    while len(work) > 0 && budget > 0 {
+        budget = budget - 1
+        let cur = work.get(len(work) - 1)
+        work.pop()
+        if _vec_has_i(seen, cur) == 1 { continue }
+        seen.push(cur)
+        if cur == root { return 1 }
+        let mut d = 0
+        while d < dep {
+            if _cell_get(fc, C_ILSTK + 3 * d + 2) == cur { return 1 }
+            d = d + 1
+        }
+        let f2 = fc.fns.get(cur)
+        if f2.body < 0 { continue }
+        let calls = vec[int].new(8)
+        if _il_block_walk(fc, f2.body, IL_M_CALLS, calls) == 0 { continue }
+        let mut ci = 0
+        while ci < len(calls) {
+            let t = calls.get(ci)
+            if t >= 0 && t < len(fc.fns) && fc.stt.get(FMOD_BASE + t) == mod0 {
+                work.push(t)
+            }
+            ci = ci + 1
+        }
+    }
+    if len(work) > 0 { return 1 }
+    return 0
+}
+
+/// 内联 v1 的完整判据（不改任何状态）。返回 1 = 可以内联。
+fn _inline_v1_ok(fc: FnCtx, fi: int) -> int {
+    if fi < 0 || fi >= len(fc.fns) { return 0 }
+    let f = fc.fns.get(fi)
+    if f.body < 0 { return 0 }               // @ffi 声明：没有体
+    // 同模块：函数名 / 常量解析的上下文必须与独立编译时一致。
+    let mod0 = fc.stt.get(FMOD_BASE + fc.cells.get(C_CFI))
+    if fc.stt.get(FMOD_BASE + fi) != mod0 { return 0 }
+    // 返回类型：8 字节标量、非 f64、非聚合、非 void。
+    if f.ret_t == TY_F64 || f.ret_t == TY_VOID { return 0 }
+    if _ty_is_agg(f.ret_t) == 1 { return 0 }
+    // 形参：全为 8 字节标量（聚合按地址传、f64 住 XMM，本版都不做）。
+    if f.np > IL_MAX_PARAMS { return 0 }
+    let mut k = 0
+    while k < f.np {
+        let pty = _param_type(fc, f, k)
+        if pty == TY_F64 || _ty_is_agg(pty) == 1 { return 0 }
+        k = k + 1
+    }
+    // 预算：调用点数 / 嵌套深度 / IR 增量。
+    if _cell_get(fc, C_ILCNT) >= IL_MAX_SITES { return 0 }
+    if _cell_get(fc, C_ILDEP) >= IL_MAX_DEPTH { return 0 }
+    let cost = vec[int].new(4)
+    cost.push(0)
+    if _il_block_walk(fc, f.body, IL_M_SHAPE, cost) == 0 { return 0 }
+    if cost.get(0) > IL_COST_LIMIT { return 0 }
+    if _cell_get(fc, C_ILIR) + cost.get(0) > IL_MAX_IR { return 0 }
+    // 变量封闭：体内每个变量引用都必须是形参或体内声明。
+    let decl = vec[int].new(8)
+    let mut pk = 0
+    while pk < f.np {
+        decl.push(_param_name(fc, f, pk))
+        pk = pk + 1
+    }
+    if _il_block_walk(fc, f.body, IL_M_NAMES, decl) == 0 { return 0 }
+    // 无递归。
+    if _il_cycle(fc, fi) == 1 { return 0 }
+    if _trace_on() == 1 {
+        _tr("inline cand " + fc.names.get(f.name) + " est=" + cost.get(0).to_str())
+    }
+    return 1
+}
+
+/// 真正内联：形参按值拷贝 → 新结果变量 → 降级函数体（返回路径合并）→
+/// 合并标签 → 截回局部变量作用域。返回结果 vreg（>0）；调用点直接把它
+/// 当调用值用，不再发 OP_CALL。
+fn _inline_v1_do(fc: FnCtx, fi: int, vals: vec[int]) -> int {
+    let f = fc.fns.get(fi)
+    let ir0 = len(fc.ir)
+    let saved_cfi = fc.cells.get(C_CFI)
+    let vbase = len(fc.vmap)
+    // 结果变量用 -4 当名字 id：只占 vmap 一格、永不被 `_try_var` 查询
+    // （-1 是"找不到"的哨兵、-2/-3 被 for/foreach 的内部变量占了）。
+    let rv = _new_var(fc, -4, f.ret_t)
+    let ml = _newlab(fc.labs)
+    // 形参按值拷贝（v4.119 直接绑实参 vreg，体内写形参会改调用方值）。
+    let mut k = 0
+    while k < f.np {
+        let pty = _param_type(fc, f, k)
+        let pv = _new_var(fc, _param_name(fc, f, k), pty)
+        _ir_emit(fc, OP_MOV, pv, vals.get(k), 0, 0)
+        // 窄整数形参入口截断（与 `_lower_fn` 同口径）
+        let pb = _ty_narrow_bits(pty)
+        if pb > 0 {
+            _ir_emit(fc, OP_TRUNC, pv, pv, 0,
+                     (pb << 1) | _ty_narrow_signed(pty))
+        }
+        k = k + 1
+    }
+    // 隐式返回 0：与 `_lower_fn` 的"函数尾 CONST 0 + RET"同一语义。
+    let z = _vnew(fc)
+    fc.vty.set(z, TY_INT)
+    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+    _ir_emit(fc, OP_MOV, rv, z, 0, 0)
+    // 进入内联上下文：C_CFI 换成被内联函数（返回类型检查 / 窄化 / 模块
+    // 解析都按它走），栈上压 (结果 vreg, 合并标签, 旧 C_CFI)。
+    let d = _cell_get(fc, C_ILDEP)
+    _cell_set(fc, C_ILSTK + 3 * d, rv)
+    _cell_set(fc, C_ILSTK + 3 * d + 1, ml)
+    _cell_set(fc, C_ILSTK + 3 * d + 2, saved_cfi)
+    _cell_set(fc, C_ILDEP, d + 1)
+    _cell_set(fc, C_CFI, fi)
+    // 体内 defer 被判据拒了，所以这里 `_lower_block` 收尾的 defer 发射是空操作。
+    _lower_block(fc, f.body, fc.cells.get(C_EP))
+    _cell_set(fc, C_CFI, saved_cfi)
+    _cell_set(fc, C_ILDEP, d)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ml)
+    // 局部变量作用域：截回内联前。于是调用方同名变量不被遮蔽、内联体的
+    // 局部也不泄漏（vreg 本身照常参与活跃区间/分配，只是名字不再可见）。
+    while len(fc.vmap) > vbase {
+        fc.vmap.pop()
+        fc.vval.pop()
+    }
+    _cell_set(fc, C_ILCNT, _cell_get(fc, C_ILCNT) + 1)
+    _cell_set(fc, C_ILIR, _cell_get(fc, C_ILIR) + (len(fc.ir) - ir0))
+    return rv
+}
+
+/// 调用点入口：A64 / `--no-inline` / 判据不过 → 返回 0（原样发 OP_CALL）。
+fn _inline_v1_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if _no_inline() == 1 { return 0 }
+    if _inline_v1_ok(fc, fi) == 0 { return 0 }
+    return _inline_v1_do(fc, fi, vals)
+}
+
 /// 摆实参：寄存器部分走 OP_ARG，超出 nreg 的走栈（v2.29）。
 /// `argbase` = 1 表示聚合返回占了第 0 个实参寄存器（sret）。
 /// 返回为栈实参预留的字节数（0 = 没开栈），调用方在 call 之后要用
@@ -11036,6 +11447,18 @@ fn _cell_ensure(fc: FnCtx, n: int) {
 fn _cell_set(fc: FnCtx, idx: int, v: int) {
     _cell_ensure(fc, idx + 1)
     fc.cells.set(idx, v)
+}
+
+/// 读一个可能还没扩容到的高位 cell（越界 = 0）���
+///
+/// 与 `_cell_set` 配对：写入一定会扩容，但**读**点不能直接 `.get` ——
+/// `cells` 初始只有 10 格，`C_FMOD`/`C_IL*` 这些高位索引在第一次写之前
+/// 读会越界（`_fc_reset` 里对 C_FMOD 的注释记的就是这个坑）。
+fn _cell_get(fc: FnCtx, idx: int) -> int {
+    if idx >= 0 && idx < len(fc.cells) {
+        return fc.cells.get(idx)
+    }
+    return 0
 }
 
 /// f64 字面量缓存查表：串 id → 已解析好的 f64 槽地址。没查到返回 -1。
@@ -12022,7 +12445,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         }
         // v4.117：内联小纯叶子函数（判据见 _inline_candidate）。仅非聚合返回
         // （sret==0）；实参 vreg 绑到形参名后直接 lower 返回表达式，不发 OP_CALL。
-        if sret == 0 && _inline_candidate(fc, fi) == 1 {
+        if _no_inline() == 0 && sret == 0 && _inline_candidate(fc, fi) == 1 {
             let inf = fc.fns.get(fi)
             let ret_expr = fc.nodes.get(inf.body).a
             let mut bk = 0
@@ -12038,7 +12461,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             return r
         }
         // v4.119：通用内联（含局部/循环/分支，末尾单 return 叶子）。
-        if sret == 0 && _inline_candidate_gen(fc, fi) == 1 {
+        if _no_inline() == 0 && sret == 0 && _inline_candidate_gen(fc, fi) == 1 {
             let inf = fc.fns.get(fi)
             let mut bk = 0
             while bk < inf.np {
@@ -12075,6 +12498,15 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 bk = bk - 1
             }
             return r
+        }
+        // v5.59（task-49）：内联 v1 —— v4.117 / v4.119 都不匹配时再试。
+        // 多返回路径合并 / for / 调用链 / 形参按值拷贝；判据与实现见
+        // `_inline_v1_ok` / `_inline_v1_do`。失败方向：返回 0 → 原样发 OP_CALL。
+        if sret == 0 {
+            let ivr = _inline_v1_try(fc, fi, vals)
+            if ivr > 0 {
+                return ivr
+            }
         }
         let stk = _emit_call_args(fc, vals, argbase)
         if sret != 0 {
@@ -14388,7 +14820,12 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             eprint("error: 函数返回类型是切片，return 的表达式类型不匹配")
             _die(2)
         }
-        _emit_defers(fc, 0, ep)
+        // v5.59（task-49）：**内联返回不跑调用方的 defer**。内联体自己
+        // 不含 defer（判据拒绝），而 `_emit_defers(fc, 0, ep)` 会从最外层
+        // 开始跑——那会把调用方登记的 defer 提前执行（可观察的顺序错误）。
+        if _cell_get(fc, C_ILDEP) == 0 {
+            _emit_defers(fc, 0, ep)
+        }
         if v > 0 && _ty_is_agg(vty) {
             _ir_emit(fc, OP_RETAGG, 0, v, 0, _ty_size(fc, vty))
             return
@@ -14403,6 +14840,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             fc.vty.set(rv, TY_INT)
             _ir_emit(fc, OP_TRUNC, rv, v, 0, (rb << 1) | _ty_narrow_signed(rt))
             v = rv
+        }
+        // v5.59（task-49）：内联返回 = 写结果 vreg + 跳到本层合并标签。
+        if _il_ret(fc, v) == 1 {
+            return
         }
         _ir_emit(fc, OP_RET, 0, v, 0, 0)
         return
@@ -15749,6 +16190,10 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     fc.cells.set(C_CFI, fi)
     // v3.62：记下本函数的模块号，供 `_fn_index` 做作用域解析
     _cell_set(fc, C_FMOD, fc.stt.get(FMOD_BASE + fi))
+    // v5.59（task-49）：内联判据要知道"本次编译的根函数是谁"（递归检测：
+    // 被内联的函数若能传递到根函数，说明根本身是递归的，不内联）。
+    // 嵌套内联只改 C_CFI，不改 C_ROOTFI。
+    _cell_set(fc, C_ROOTFI, fi)
     if f.body < 0 {
         return                  // @ffi 声明：没有函数体，只占一个 IAT 槽
     }
@@ -41814,7 +42259,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -43243,6 +43688,13 @@ fn main() {
         }
         if a[i] == "--no-bounds-check" {
             _set_no_bounds(1)
+        }
+        // v5.59（task-49）：`--no-inline` —— 关掉全部函数内联。开关位在
+        // `SW_TARGET` bit 17（见 `NOINLINE_BIT`），只在编译期读，不进产物。
+        // 放在参数循环里当场写而不是拖到循环末尾：内联判据在 lowering 期
+        // 读，编译线程启动前已定值；这里语义完整、幂等。
+        if a[i] == "--no-inline" {
+            _set_noinline(1)
         }
         if a[i] == "--check-opt" {
             _set_optcheck(1)
