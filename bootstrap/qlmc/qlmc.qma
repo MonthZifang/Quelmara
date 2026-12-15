@@ -38405,12 +38405,66 @@ fn _const_v(fc: FnCtx, v: int) -> int {
     return d
 }
 
+/// 内部系统调用号的可读用途（只给 A64 的拒绝诊断用；未收录 → 空串）。
+///
+/// v5.61（task-96）：`--target arm64` 在 CLI 里只设 `arch=ARCH_A64`，target 轴
+/// 仍是 ELF（`tgt=1`），于是所有 `_cur_target() == 1` 的内建 ELF 分支对 A64
+/// 同样生效；它们统一走 `_elf_syscall*`，而里面的编号是 **x86-64** 的。
+/// A64 发射器（`_emit_ir_a64_syscall`）会把编号原样写进 x8 —— 同一编号在
+/// AArch64 上是**另一个系统调用**（nanosleep(35) → unlinkat、(228) → mlock、
+/// socket(41) → pivot_root…），结果就是"编得过、跑得错、不崩也不报告"。
+///
+/// 本表是**拒绝族**（网络/epoll/eventfd/timerfd，属 A64-3）：A64 上尚未分叉，
+/// 一律编译期点名拒绝，不许再静默错值。时间/睡眠/让出/文件 I/O 那一批在
+/// `_a64_sysno` 里真正分叉（见那边的表）。
+fn _elf_syscall_purpose(num: int) -> str {
+    if num == SYS_SOCKET { return "网络内建（socket）" }
+    if num == SYS_BIND { return "网络内建（bind）" }
+    if num == SYS_CONNECT { return "网络内建（connect）" }
+    if num == SYS_LISTEN { return "网络内建（listen）" }
+    if num == SYS_ACCEPT { return "网络内建（accept）" }
+    if num == SYS_SENDTO { return "网络内建（sendto）" }
+    if num == SYS_RECVFROM { return "网络内建（recvfrom）" }
+    if num == SYS_SETSOCKOPT { return "网络内建（setsockopt）" }
+    if num == SYS_GETPEERNAME { return "网络内建（getpeername）" }
+    if num == SYS_POLL { return "网络内建（poll）" }
+    if num == SYS_EPOLL_CREATE1 || num == SYS_EPOLL_CTL ||
+       num == SYS_EPOLL_WAIT {
+        return "epoll 内建"
+    }
+    if num == SYS_EVENTFD2 { return "eventfd 内建" }
+    if num == SYS_TIMERFD_CREATE || num == SYS_TIMERFD_SETTIME {
+        return "timerfd 内建"
+    }
+    return ""
+}
+
+/// A64 上遇到**尚未分叉**的内部系统调用号 → 编译期点名拒绝（rc=2）。
+///
+/// 失败方向安全：只拒绝，不发射任何占位；x86-64 目标完全不走这里。
+/// 用户内建 `syscall(n, …)` **不经过** `_elf_syscall*`，所以裸号语义不变。
+fn _a64_syscall_gate(num: int) {
+    if _cur_arch() != ARCH_A64 {
+        return
+    }
+    let nm = _elf_syscall_purpose(num)
+    if len(nm) == 0 {
+        return
+    }
+    eprint("qlmc: --target arm64 尚未实现：" + nm
+           + "（内部系统调用 #" + num.to_str() + " 的 A64 号未分叉，属 A64-3）")
+    eprint("      同一编号在 AArch64 上是另一个系统调用 —— 继续发射会变成静默错值；")
+    eprint("      这是编译期明确拒绝，不做成\"编过但跑错\"。")
+    _die(2)
+}
+
 /// 发一条裸 `syscall`（编号 + 最多 5 个参数），返回结果 vreg。
 ///
 /// 与 `_lower_builtin` 里 `bn == "syscall"` 那条路等价，但这里**编号是
 /// 编译期常量**、参数已经是 vreg（不是 AST 节点），所以不走 AST 那条链。
 fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
                 a3: int) -> int {
+    _a64_syscall_gate(num)
     let spill = _st_units(fc, 6)
     _ir_emit(fc, OP_SYSARG, 0, a0, 0, (spill << 16) | 0)
     _ir_emit(fc, OP_SYSARG, 0, a1, 0, (spill << 16) | 1)
@@ -38442,6 +38496,7 @@ fn _elf_syscall(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
 /// （v4.233 的 `openat` 顺序坑就是没先固定实参）。
 fn _elf_syscall6(fc: FnCtx, num: int, a0: int, a1: int, a2: int,
                  a3: int, a4: int, a5: int) -> int {
+    _a64_syscall_gate(num)
     let p0 = _pin(fc, a0)
     let p1 = _pin(fc, a1)
     let p2 = _pin(fc, a2)
