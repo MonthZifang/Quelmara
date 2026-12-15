@@ -1073,6 +1073,28 @@ CASES = [
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
     # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
     ("a64_f64", "tests/a64_f64.qma"),
+    # ---- v5.59（task-34 A）：XMM6-15 无保存槽的最小复现 ----
+    #
+    # `inner` 的 f64 临时值跨调用落 XMM8 却没有保存槽 → 被调函数不保存，
+    # 踩掉调用方（XMM8 = 3.0）→ 修前 qlmc 46 / stage-0 43（PE+ELF 同病）。
+    # 修法是 `_alloc` 先给跨调用 f64 临时值定 XMM6-15、再分配保存槽（见
+    # `bootstrap/qlmc/qlmc.qma` 的 v5.59 注释），回归由本条差分 + 上面
+    # "XMM6-15 保存槽" 段的精确 43 断言共同锁住。
+    ("pit_xmm_save", "tests/pit_xmm_save.qma"),
+    # ---- v5.59（task-34 D）：U01 / U02 的历史形状探针（差分档）----
+    #
+    # U01（§7.64）：`v.x + v.y` 两个 f64 字段相加，触发条件是**编译器内部**
+    # 的 E_BIN vreg 编号顺序，源码层不可构造。本条是早期警报（正常编译器
+    # 恒为 4/30/8），真正的移位复现实验见 PITFIX-REPORT.md §D。
+    ("pit_u01_vreg_f64", "tests/pit_u01_vreg_f64.qma"),
+    # U02（handoff/S1-BLOCKERS.md C-1）：同块 get → set → get 后 eprint 不许被吞
+    # （stderr 判据由 CASES 的 compare_diag 一起比）。
+    ("pit_u02_same_handle_get_set_get",
+     "tests/pit_u02_same_handle_get_set_get.qma"),
+    # U02 C-2：push 后继续读同一组句柄，不许 `vec index out of bounds`。
+    ("pit_u02_push_then_read", "tests/pit_u02_push_then_read.qma"),
+    # U02 C-3：平行表两种 push 顺序都要正确（反序是 S1 的规避形状）。
+    ("pit_u02_parallel_push_order", "tests/pit_u02_parallel_push_order.qma"),
 ]
 
 
@@ -2814,6 +2836,51 @@ def main():
     else:
         bad(f"IR：big 的 FBIN 与循环体除法的 FBIN 同址（mul=r{mul_loc} "
             f"div=r{div_loc}）—— 跨循环 f64 临时值的 XMM 被循环体复用")
+
+    # == XMM6-15 保存槽：跨调用 f64 临时值（v5.59 / task-34 A）==
+    #
+    # XMM-ALLOC-REPORT.md §6 的最小复现：`inner` 里 `let d = 2.0*3.0` 的
+    # 临时值跨 `h()` 调用落 XMM8，但保存槽是在临时值放置**之前**分配的 →
+    # 没有保存槽 → 被调函数不保存 XMM6-15，踩掉调用方的 f64 变量。
+    #
+    # 判据不是"能跑"，而是**精确 43**（stage-0 golden 当场编）+ qlmc 两
+    # 目标同值。修前 qlmc PE/ELF 都是 46（调用方 XMM8 的 3.0 变成 inner
+    # 的 6.0），所以这条对回归是硬判据；光比"两侧一致"会漏掉 stage-0
+    # 也错的情形，故先钉 stage-0 的值再比 qlmc。
+    print("== XMM6-15 保存槽：跨调用 f64 临时值（v5.59 / task-34 A） ==")
+    pit_xmm = os.path.join(ROOT, "tests", "pit_xmm_save.qma")
+    want_pit = b"43\n"
+    pit_out0 = os.path.join(BUILD, "pit_xmm_save_stage0.bin")
+    try:
+        build_with([PY, CLI, "build", pit_xmm, "--target", "native",
+                    "-o", pit_out0], pit_out0)
+        os.chmod(pit_out0, 0o755)
+        g0 = subprocess.run([pit_out0], capture_output=True, timeout=60)
+        if g0.returncode == 0 and g0.stdout == want_pit:
+            ok(f"XMM 保存槽：stage-0 native = {want_pit!r}（golden，当场编）")
+        else:
+            bad(f"XMM 保存槽：stage-0 native 应为 {want_pit!r}，实得 "
+                f"rc={g0.returncode} stdout={g0.stdout[:80]!r}")
+    except (RuntimeError, subprocess.TimeoutExpired) as ex:
+        bad(f"XMM 保存槽：stage-0 native 构建/运行失败：{ex}")
+    for tgt, ext in (("elf", "elf"), ("win", "exe")):
+        outx = os.path.join(BUILD, f"pit_xmm_save_{tgt}.{ext}")
+        r = subprocess.run(_exe_runner(QLMC) + ["build", pit_xmm,
+                                                "--target", tgt, "-o", outx],
+                           cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(outx):
+            bad(f"XMM 保存槽（{tgt}）构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            continue
+        os.chmod(outx, 0o755)
+        rr = subprocess.run([outx] if tgt == "elf" else _exe_runner(outx),
+                            capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.returncode == 0 and rr.stdout == want_pit:
+            ok(f"XMM 保存槽（{tgt}）：stdout = {want_pit!r}，与 stage-0 相同")
+        else:
+            bad(f"XMM 保存槽（{tgt}）：期望 {want_pit!r}，实得 "
+                f"rc={rr.returncode} stdout={rr.stdout[:80]!r}"
+                f"（46 = 调用方 XMM8 被踩）")
 
     for case in CASES:
         name, rel = case[0], case[1]
