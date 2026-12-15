@@ -1,0 +1,88 @@
+// cse_zero_barrier.qma —— OP_ZERO 必须是分配器的「调用屏障」（CSE 跨聚合零初始化）
+//
+// 背景（v5.61，CSE-ZERO-BARRIER-REPORT.md）：
+//   `let x: Agg`（无初始化）在 lowering 期发射 `OP_ADDRV + OP_ZERO`，而
+//   `OP_ZERO` 的 x86-64 发射器发 `call RT_ZERO`（`__zero` 的实参走 r8 并
+//   `add r8,16` / `inc r8`）。分配器 `_alloc` 的 cp[]「跨调用」屏障清单漏了
+//   OP_ZERO，于是跨它的临时值 `crosses == 0`，被留在临时池 R8-R11 —— 正好
+//   被 __zero 清掉。CSE 又把「零初始化声明前后各算一次的同一纯表达式」
+//   合并成同一个临时值，于是静默错值：应打 23，修前 ELF 打
+//   140730210514352 / PE 打 1690xxxx 一类的大整数（rc=0、无诊断）。
+//
+// 本夹具是 qlmc-only（stage-0 不接受「无初始化聚合声明」，v5.8 起 qlmc
+// 才有该语法），由 tests/cse_zero_barrier_test.py 在 ELF / PE(wine) /
+// arm64(qemu) 三端各跑两遍，判据 = 期望 stdout 逐字节 + 两次运行一致 + 无
+// 大整数（句柄/栈垃圾特征）。
+//
+// 期望 stdout：23 / 23 / 60 / 23 / 23 / 0
+
+struct S { a: int, b: int }
+struct T { x: int, y: int, z: int }
+
+// [1] 最小复现：数组字面量里的 `a+b`（临时值）跨后面的 OP_ZERO 被 CSE 复用
+fn case_basic(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    let arr = [a + b, 7]
+    let s: S
+    return a + b + s.a
+}
+
+// [2] 三字段聚合（ZERO 24 字节，走 16B/8B/尾部三段清零路径），同一形态
+fn case_three_field(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    let arr = [a + b, 7]
+    let t: T
+    return a + b + t.x
+}
+
+// [3] 乘法形态（CSE 白名单里的另一个二元 op；修前旧编译器打大整数）
+fn case_mul(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    let arr = [a * b, 7]
+    let s: S
+    return a * b + s.a
+}
+
+// [4] 连续两个零初始化聚合：第二个 ZERO 也会清 r8，临时值同样要溢出
+fn case_two_zeros(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    let arr = [a + b, 7]
+    let s: S
+    let t: S
+    return a + b + s.a + t.b
+}
+
+// [5] 对照（无聚合声明）：同一表达式在修前/修后都必须正确
+fn case_control(n: int) -> int {
+    let a = n * 10
+    let b = n + 1
+    let arr = [a + b, 7]
+    return a + b
+}
+
+// [6] 零初始化语义：结构体字段与定长数组元素必须真为 0（与数组下标读写路径
+//     一起覆盖，避免「只是恰好栈上为 0」的假绿）
+fn case_zeroed_semantics(n: int) -> int {
+    let t: T
+    let z: [4]int
+    let mut sum = t.x + t.y + t.z
+    let mut i = 0
+    while i < 4 {
+        sum = sum + z[i]
+        i = i + 1
+    }
+    return sum + n - n
+}
+
+fn main() {
+    print(case_basic(2))
+    print(case_three_field(2))
+    print(case_mul(2))
+    print(case_two_zeros(2))
+    print(case_control(2))
+    print(case_zeroed_semantics(2))
+}

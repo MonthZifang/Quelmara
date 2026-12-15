@@ -5638,3 +5638,58 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   修复报告：`A64-SYSCALL-FIX-REPORT.md`。
 - **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
   `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。
+
+### 7.79 ✅ 已修（v5.61）：`OP_ZERO` 不在分配器「跨调用」屏障清单 → CSE 跨聚合零初始化静默错值
+
+**症状**：同一纯表达式在「无初始化聚合声明」前后各出现一次时，qlmc 在
+ELF 与 PE 上都打出大整数（栈垃圾），rc=0、无诊断。最小复现
+`tests/cse_zero_barrier.qma` 第 1 例（应打 `23`）：
+
+```text
+修前（master eb6915fa / 编译器 0cadf0b8）：
+  ELF  140735352588912   PE  16908008
+修后（官方冷编链，见 CSE-ZERO-BARRIER-REPORT.md）：
+  ELF/PE/arm64 全部 23
+```
+
+**根因链**：
+
+1. `let x: Agg`（无初始化）在 lowering 期发 `OP_ADDRV + OP_ZERO`
+   （`qlmc.qma` 的 S_LET 分支）。
+2. `OP_ZERO` 的 x86-64 发射器发 `call RT_ZERO`（`__zero`：实参走 **r8**，
+   函数体里 `add r8,16` / `inc r8` 继续写 r8）——**它是一道调用**。
+3. 但 `_alloc` 的 cp[]「跨调用」屏障清单只收
+   `CALL/CALLRT/CALLIAT/CALLR/CALLV/MEMCPYN/MEMMOVEN/ZERON/COPY/RETAGG`，
+   **漏了 OP_ZERO**（注释原文就写着"凡是内部真的发 call 的指令都要算进来"）。
+4. 于是跨 OP_ZERO 的临时值 `crosses == 0`，被分到临时池 R8-R11；
+   CSE（`_opt_cse`）又把零初始化声明前后**同一表达式**合并成同一个临时值，
+   该值留在 r8 被 `__zero` 清掉 → `return` 读到垃圾。
+5. A64 的 `OP_ZERO` 是 `bl RT_ZERO`（同样清 caller-saved 的 x9-x12），
+   只是当前 A64 的 `__zero` 实现恰好不写这几个寄存器，所以**此前未暴露**；
+   本次按同一口径一并纳入屏障（A64 产物只在含 OP_ZERO 的函数上变，
+   见报告 §5）。
+
+**修法**（只改屏障清单，不改 CSE、不改寄存器分配）：
+
+| 位置 | 修改 |
+|---|---|
+| `_alloc` 的 cp[]（约 `:21388`） | 条件补 `ins.op == OP_ZERO` |
+| `_licm_has_call`（约 `:19203`） | 清单补 `OP_ZERO`（与 cp[] 同口径） |
+| `_load_hoist_one` 的 callish 扫描（约 `:19466`） | 同上 |
+
+修好后**跨 ZERO 复用同一表达式重新变成安全优化**（临时值会被溢出到帧槽），
+所以不需要像 PRINT/SYSCALL 那样把它加进 `_opt_cse` 的 CSE 屏障。`OP_PRINT` /
+`OP_SYSCALL` **仍不在 cp[]**（task-91 已论证它们进 cp[] 会改 76/76 基准产物，
+须独立性能门禁；当前由 CSE 屏障兜住，见 `CSE-CALL-BARRIER-REPORT.md` §7.1）。
+
+**夹具与判据**：`tests/cse_zero_barrier.qma`（qlmc-only：stage-0 不接受
+无初始化聚合声明）+ `tests/cse_zero_barrier_test.py`（ELF / PE+wine /
+arm64+qemu 三端各跑两遍，期望 stdout 逐字节 `23 23 60 23 23 0`，且不许出现
+绝对值 >1e9 的整数）。修前旧编译器该脚本 1 PASS / 2 FAIL（A64 恰好正确），
+修后三端 3 PASS。
+
+**爆炸半径**（报告 §5 有原始表）：76 项基准 ELF 产物 **0 变**；全量夹具
+（`tests/*.qma` + `tests/selfhost/*.qma` + `examples/*.qma`）x86-64 ELF 产物
+**0 变**（全仓无「无初始化聚合声明」，grep 0 命中）；A64 产物只在含 OP_ZERO
+的函数上变。编译器自身源码 0 处该语法 —— 所以修复不改变编译器自举产物，
+冷编不动点按原口径成立。
