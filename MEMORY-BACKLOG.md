@@ -465,3 +465,15 @@ python3 tools/dev/check_docs.py             # 文档门禁（本文件不写 PAS
 | 条件存储选择（store-select cmov，b23） | b23 2.27× 是真实 codegen 差距：qlmc 保留 `cmp+jle` 双路径，C 同源写法 gcc -O2 也 if-convert；补丁已在 `wt-ifstore`（未验证） | `wt-ifstore`、task-61 记录 |
 | 递归重写/内联（b3/b77 3.0×） | 3.0× = ×2.14（每调用 codegen vs C -fno-inline）× ×1.42（gcc 递归内联）；需 M20 递归内联，非调用约定 | `PERF-V559-FINAL.md` 附录 E、`PERF-RESIDUAL-AUDIT.md` |
 | gate_all aux tier（backlog_gen/backlog_status/check_names 进第 9 项） | 两条台账红曾因不在 8 项里漏到发布 HEAD；已人工清零（ledgerred） | `LEDGER-RED-REPORT.md`、task-63 |
+
+## 10. v5.60 收口（2026-12-15）
+
+- 新增：自递归单层内联（b3 +22%/b77 +23%）、条件存储选择（b23 −15%）、
+  64 位 store 值直出（b72 −15%/b18 −13%）、内层寻址折叠（b28 −11%）、
+  shift→op copy coalescing（b81 −29%）、LEA v2（b65 −7.6%）。
+- P0 修复：条件取反静默错值、recinline RET0、recinline deep 爆栈（b58 0.89ms）。
+- 门禁：gate_all 17 PASS + std_elf_lib 环境超时（单跑 65/65）；qlmc_test 754/0；
+  elf_diff 297/4/0；gfx 25/0/1；A64 252/252 同；不动点 3d4f1fba。
+- 未修：b66_integrate +7~13%（task-83，常量左置 `3*x` 指令选择）；
+  b3/b77 二层递归内联（L）；b23 store 端口；b13/b28 循环级重写。
+- vec push 快路径实测 −0.8%，已从 backlog 划掉（POST-MERGE-EVIDENCE §6）。
