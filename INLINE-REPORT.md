@@ -19,7 +19,7 @@
 | 非匹配/谓词真夹具 stdout/rc | 402 个夹具：**0 个行为回归**；100 个产物变化逐条列在 §5 | task-49 #2 |
 | 冷编不动点 | `stage2 == stage3`（sha256 `6b64824e6491ddf3…`） | task-49 #3 |
 | `check_docs` / `check_cases` / `check_bad` | PASS / RATCHET PASS（108≤108）/ PASS（107 负向） | task-49 #4 |
-| `qlmc_test`（全量，PE+wine） | **PASS=714 FAIL=0**（含新夹具 `inline_small` 两条 PASS） | task-49 #4 |
+| `qlmc_test`（全量，PE+wine） | **通过 714 项 失败 0 项**（含新夹具 `inline_small` 两条 PASS） | task-49 #4 |
 | 76 项基准 A/B（新 vs master） | **76/76 PASS**；b57 167.5→119.6ms（−28.6%）；无 ≥5% 回归 | 无 >5% 无法解释的退化 |
 
 ## 1. 环境与复跑命令
@@ -250,7 +250,7 @@ sha256(s2) == sha256(s3)   ✅
 python3 tools/dev/check_docs.py                         -> PASS（740 个 md）
 python3 tools/dev/check_cases.py --strict --max-gap 108 -> RATCHET PASS：108<=108（无新增缺口）
 python3 tools/dev/check_bad.py                          -> PASS：107 个负向用例两侧按预期编不过
-python3 tests/qlmc_test.py --qlmc <新 PE 编译器>        -> PASS=714 FAIL=0
+python3 tests/qlmc_test.py --qlmc <新 PE 编译器>        -> 通过 714 项 失败 0 项
 ```
 
 `tests/inline_small.qma` 已注册进 `tests/qlmc_test.py` 的 `CASES`（2 元组），
