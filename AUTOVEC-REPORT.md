@@ -24,7 +24,7 @@
   `-j auto` 产物 == `-j1` 产物；`tests/bootstrap_test.py --strict` 全 PASS。
 - **门禁**：`check_docs` / `check_cases --strict --max-gap 108` /
   `check_static_words` / `check_op_names` / `check_bad`（107/107）/
-  `check_frame_slots` / `elf_diff`（新增 5 例）全 PASS；`tests/auto_vec_test.py`
+  `check_frame_slots` / `elf_diff`（**全量 268/268，0 FAIL**）全 PASS；`tests/auto_vec_test.py`
   **31 项全过、0 失败**（带 baseline 时 31 项全跑）。
 - **ARM 未做**（诚实边界）：`--target arm64` 上 `_cur_arch() == ARCH_A64` 直接
   短路，不产生 `OP_AVXV`，产物与改动前逐字节相同；NEON 版本（`add v.2d`）
@@ -237,6 +237,7 @@ movdqu xmm5, [rbp+save5]
 | `check_std_elf_lib.py` | PASS（必过 65/65，13 个已声明缺口） |
 | `check_type_annot.py` / `check_return_ty.py` | PASS（会红 0 处 / rc=0） |
 | `tests/elf_diff.py`（新增 5 例） | 5/5 PASS |
+| `tests/elf_diff.py`（**全量**） | **268/268：264 PASS + 4 SKIP + 0 FAIL**（rc=0；基线是 263 例，新增 5 例全 PASS） |
 | `tests/auto_vec_test.py --baseline …` | **31 项全过、0 失败、0 跳过**（不提供 baseline 时 23 过 / 3 跳过 / 0 失败） |
 | `tests/qlmc_test.py`（全量） | 未在本工作树跑完（耗时数小时）；但 123/123 既有夹具 + 76/76 基准产物逐字节相同 ⇒ 既有用例的 stdout 不可能变；新增 5 例已按同一判据单独跑过（5/5） |
 
@@ -305,6 +306,14 @@ movdqu xmm5, [rbp+save5]
   `_opt_load_hoist` 的未知操作码白名单会保守拒绝）。
 - **`--target macho`**：`_avx_try` 里 `fc.target != 0 && != 1` 直接返回 0，
   与"只对 x86-64 ELF/PE"的任务口径一致。
+- **对齐剥皮未做**：`movdqu` 本身支持非对齐，但 16B 装载跨 cache line 时
+  会多一拍；按 16B 对齐先剥 0..1 个标量元素可能再快几个百分点，本轮不做。
+- **调试 / 覆盖率**：`--dbg-info` 的行表/变量位置表是按语句与 vreg 生成的，
+  向量化循环体的"逐元素执行次数"没有逐条行表（语句级仍有）；qlmc 没有
+  覆盖率插桩（stage-0 的 `cov` 走另一条链路），本轮不需要接。
+- **const 形式的上界/因子**是支持的（parse 期把 `const N = 16` 替换成
+  `E_NUM`），但数组**类型标注** `[N]int` 仍要求整数字面量（语言既有规则，
+  与本 pass 无关）。
 
 ## 9. 复跑
 
