@@ -4740,6 +4740,19 @@ v4.256 做"统一核心"时开了三路系统侦察（内建/语言特性/平台
 | ⑭ | 两侧 | ✅ **v4.270 已修**：`sleep_ms(正整数 ≥ 2^32)` PE/ELF 分叉 | PE 的 `Sleep(DWORD)` 把 2^32 截断成 0 → 立即返回；ELF 真睡 49 天。修法：**PE 分块循环睡满**（`C = 0xFFFFFFFE` = DWORD 能表达的最大非 INFINITE 值），不设上限 —— 调用方要睡 49 天就睡 49 天，"睡满"是正确的、PE 睡不了是实现限制。**不变量**：送给 `Sleep` 的实参只有常量 `C` 或余数 `m ≤ C`，`0xFFFFFFFF`（=INFINITE）数学上不可能到达。判据用 timeout + **静态核对 IR 里 `I_SLEEP` 实参是 4294967294 而非 4294967295** | 静默错值 |
 | ⑮ | 两侧 | `tcp_connect` 超长 DNS 标签（>63 字节）的解析行为 PE/ELF 不一致 | **Linux** 的 `getaddrinfo` 直接判格式错（`EAI_NONAME`）→ fail-fast；**Windows** 的 `GetAddrInfoA` **接受它** → 走成功路径、rc=0。这是**平台差异、不是编译器分叉**（每侧的两个编译器各自一致）。v4.272 的负例夹具一度把它当成可移植断言，**Windows CI 因此红过一次**；v4.273 改成 POSIX-only 断言 + Windows SKIP。**教训：负例的"保证失败"要按平台分别论证** —— RFC 2606 保留 TLD（`invalid.invalid`）才是全平台可移植的，超长标签不是 | 平台差异 |
 
+> **v5.59 复核（task-51）：15 行逐条过了一遍，结论不变（全部已收 / 平台差异）。**
+> 能直接起进程的 10 行用**两编译器各编一次、比 stdout+rc**：
+> ① `map.get(缺键)` 两侧同文 `quelmara: map key not found (fail-fast)` + rc=1；
+> ② 键 `0` → `true / 42 / 1`（`has/get/遍历`）两侧相同；
+> ③ `let c = v.pop()` 的 struct → `16`；④ `fs_mkdir` 失败/成功 → `-1 / 0`；
+> ⑥ `defer` 的 `continue` 与 `break` 路径 → `30`；
+> ⑦ `1e19 / 1e300 / 1e-7` 两侧同文；⑨ `for x in vec[f64] / vec[bool] /
+> vec[struct]` → `1.5 2.5 3 true false`；⑩ `map.new(0)` 两侧同文拒绝；
+> ⑫ 连续两个 `parfor` 归约 → `6 / 6`；⑬ `sleep_ms(-5)` 立即返回（不挂死）。
+> ⑤⑧⑪⑭⑮ 是内部辅助位/平台差异，判据分别是 `tcp_loopback` 四格、
+> `vec_elem_types`、`cores()` 的 PE 实测、`sleep_ms` 分块 IR 断言与
+> v4.272 的平台差异说明，本轮不重跑（夹具都在门禁里）。
+
 **另有若干"会分叉但不应单方面修"的项**（要改文档或改夹具，不是改编译器）：
 
 - `for k in map` 的**遍历顺序**两侧不同（stage-0 用 splitmix64/FNV-1a，
@@ -4959,6 +4972,13 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 > `r/l`、再 `let d = _vnew(fc)`）冷编 → 同一夹具仍是 4/30/8，**未复现**。
 > 因此本条**不转 ✅**：触发集合未知，"这次没踩到"不等于"已修"；定案仍需
 > 一个能确定性扫 vreg 编号的控制器（PRE-D）。
+
+> **v5.59 复核（task-51）**：探针 `tests/pit_u01_vreg_f64.qma` 在当前编译器上
+> 仍是 **4 / 30 / 8**（stage-0 与 qlmc 的 PE/ELF 四方一致）。本轮不再重复
+> task-34 的 E_BIN 求值序实验 —— "换一种任意写法再没复现"不构成比它更强的
+> 证据，而触发集合未知正是本条的定义。**判定不变**：保持 🟡 潜伏，
+> `D_RETAIN` 的 7.64 保留，判据仍是"能确定性移位 vreg 编号的控制器（PRE-D）
+> + 旧复现转绿"，不是 `s21_f64` 常绿（它从 v4.307 起就一直绿）。
 
 ### 7.65 ✅ 已定档（v4.323）：**编译器产物依赖并发度（`-j` 值）**
 
@@ -5421,19 +5441,33 @@ ISO 时间戳的 ELF 夹具都会随机红。
 ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 **qlmc 侧不需要改**，属纯 stage-0 单侧缺陷。
 
-### 7.73 🟡 A64 块 1 的三条残余风险（v5.45 登记，全部影响块 2）
+### 7.73 ✅ 已收口（v5.45 登记 / v5.59 逐条复核）：A64 块 1 的三条残余风险
 
-| # | 风险 | 后果 / 判据 |
+| # | 风险 | 现状（v5.59） |
 |---|---|---|
-| 7.73.1 | **`x28` 槽访存路径零覆盖** | H 档程序不产生溢出（>5 个变量才落 F 档；实测 `--target arm64` 下第 6 个变量落 `s0`、frame=40 B）。`ldr/str [x28,#off]` 的代码存在但**从未执行**。**块 2 的第一条判据应是"6 个变量 + print"。** |
-| 7.73.2 | **A64 产物约 5.1 KB 死字节** | 活的 A64 代码只有 180 B（entry 36 + `print_str` 44 + main 100），其余是 §5.1 接法下**仍会发射的共用 x86 运行库**（now/memmove/strcmp 等）。功能无害（永不执行），但**块 3 之前要决定跳不跳**；跳过需处理 `_call_rt` 的 `rt_pos=-1` 依赖。 |
-| 7.73.3 | **注释版本标签** | `qlmc.qma` 注释写 `v5.42（A64-1 块 1）`，主线 v5.42 已被占用。**纯注释**，发版时统一改。 |
+| 7.73.1 | **`x28` 槽访存路径零覆盖** | ✅ **块 2-a 已收**：`tests/a64_frame_slot_test.py` 就是按本条写的判据 —— 用"体内有调用"的哑函数造出 6/8 个**运行期值**逼出溢出（常量折叠会把朴素写法折成立即数，只证明写不证明读），objdump 逐个断言 `str/ldr [x28,#off]` 的偏移是 `F-8*(i+1)`，另有偏移扰动负控、qemu 与独立解码器三通道。v5.59 实测 12 项全通过（0 失败、0 跳过）。 |
+| 7.73.2 | **A64 产物约 5.1 KB 死字节** | ✅ **v5.59 已修**：x86-64 运行库发射段（`_gen_memcpy` … `_gen_f64_fmt`、`_gen_now_elf`/`_gen_fparse_elf`、`_gen_memmove`/`_gen_strcmp`）在 `_cur_arch() == ARCH_A64` 时**整段跳过**，不再"发射 x86 字节但只跳过 `rt_pos` 写入"。`fn main(){print("hi")}` 的 `--target arm64` 产物 **5578 B → 2581 B**（反汇编确认代码段 0x78..0x1c0 全是 A64 指令，末尾 `nop` 对齐；x86 死指令流消失）。`rt_pos=-1` 依赖由 `_a64_rt_supported` + `_a64_check_rt_refs` 兜底（没接线的 RT 编译期点名）。**残留**：rdata 里仍有 ~2 KB 的 IAT/诊断字符串（x86 PE 名称表），但那是**x86 ELF 产物同样携带**的共用成本（x86 ELF 的 `print("hi")` 5899 B 里同样有 `GetStdHandle` 等 45 条字符串），不属本条。 |
+| 7.73.3 | **注释版本标签** | ✅ **v5.59 已修**：`qlmc.qma` 三处 `v5.42（A64-1 块 1）` 改成 `v5.45（A64 块 1）` —— 块 1 实际落地版本是 v5.45（`docs/versions/v5.45/CHANGELOG.md` 首行），v5.42 是同期的视图生命周期检查。 |
 
-> **另有一条施工图登记、块 1 未触发的语义差异**：`FTOI`。x86 `cvttsd2si` 对
-> `NaN` / `+1e30` 给 `INT64_MIN`；A64 `fcvtzs` **饱和**给 `0` / `INT64_MAX`。
-> 块 7（f64）必须二选一：用 3 条 `fcmp+csel` 复刻，或显式登记 SKIP。
+> **原先登记的 `FTOI` 语义差异已在块 7 收口**：x86 `cvttsd2si` 对 `NaN` /
+> `+1e30` 给 `INT64_MIN`，A64 `fcvtzs` 是**饱和**的 —— 块 7 没有走"登记 SKIP"，
+> 而是用位模式阈值 + `fcmp/csel` 前置一段判定再发 `fcvtzs`
+> （`_emit_ir_a64_ftoi` 的注释），`tests/a64_f64.qma` 的 to_int 段
+> （NaN/±Inf/越界/±0）在 qemu 上与 x86-64 逐字节相同。
 
-### 7.74 🟡 qlmc 能力缺口（v5.45 汇总，均未修）
+**v5.59 复核证据（task-51）**：
+
+- 产物：修前 5578 B / 修后 **2581 B**；`qemu-aarch64` 两侧都输出 `hi`、rc=0；
+  `tests/a64_hello_test.py` **12 项全通过**（含 `e_entry`/`p_align`/`bl`
+  目标/`a64_emu` 三 bias/strace 的每一层）。
+- A64 全量门禁：`tools/dev/run_a64_gates.sh` **8 PASS / 0 FAIL / 0 SKIP**
+  （a64_mem 41、a64_arch 22、a64_prologue 5、gfx 25+1 SKIP、ucore_parity 10、
+  a64_str2int 48、toml_serial 64、a64_f64 44）；另有
+  frame_slot 12、iface 7、fib 28、atomic 29、xchg 32+1 SKIP、elf_container 7 全 PASS。
+- x86 侧不受影响：同一批夹具用旧/新编译器各编一次，**双方都编过的 305 个
+  ELF 产物逐字节相同**（逐项明细见 `DEFECTS2-REPORT.md` §6.5）。
+
+### 7.74 🟡 qlmc 能力缺口（v5.45 汇总；v5.59 收口 3 行，其余 11 行仍开）
 
 **这些不是"夹具没注册"，是 qlmc 前端/后端不支持、stage-0 支持的能力分叉**
 （v5.31 / v5.37 / v5.42 逐条实测）。优先级与路线见 §1/§6，这里只做单一清单。
@@ -5446,13 +5480,13 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 | `chan[T]` 字段 | ❌（`_type()` 没有 `chan` 分支） | 未实测 | — |
 | `interface` 动态分发 | ❌（parse 期拒） | ✅ | t101 / t116 |
 | 闭包 / `closure` 类型 | ❌（"未知类型 closure"） | ✅ | t126 / t157 |
-| `float` 别名（= f64） | ❌（"未知类型 float"） | ✅ | t23 / t148 |
+| `float` 别名（= f64） | ✅ **v5.59 已修**（`_type()` 的标量分支认 `float` → `TY_F64`；只认 `float`，不认 `f32`） | ✅ | `tests/pit2_float_alias.qma` / t23 / t148 |
 | `?` 传播算子 | ❌（"非法字符 '?'"） | ✅ | t17 / t20 |
 | `option[T]` | ❌ | ✅ | t19 |
-| `len([N]T)` | ❌（只支持 str/vec） | ✅ | t16 / t36 |
+| `len([N]T)` | ✅ **v5.59 已修**（`len` lowering 补 `aty >= TY_ARRAY` → 编译期常量 `_ty_arr_len`；只收纯 place 实参） | ✅ | `tests/pit2_len_array.qma` / t16 / t36 |
 | 多载荷 enum | ❌（"期望标点 #2"） | ✅ | t12 / t13 |
 | `arena { }` 块 | ❌ | ✅ | t22 |
-| `map` 字段访问 | ❌ | ✅ | t86 |
+| `map` 字段访问 | ✅ **v5.45 后已修**（旧表过期；`s.m.get/set/has` 与 stage-0 逐字节相同，`.len()` 是 qlmc 独有扩展） | ✅ | t86 / `DEFECTS2-REPORT.md` §5.3 |
 | `@derive` / `macro` / `const fn` / 泛型 struct | ❌ | ✅ | t115 / t124 / t98 / t99 |
 
 **两处口径修正（v5.31 实测，旧文档写过 ✅）**：
@@ -5460,6 +5494,17 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 - `[]T` 字段：qlmc **❌**（落聚合闸门），不是"视图 2 槽"；
 - `chan[T]` 字段：qlmc **❌**，`_type()` 根本没有 `chan` 分支（比聚合闸门更早报
   "期望类型"）；stage-0 侧本区间未单独实测，**不替它标 ✅**。
+
+**v5.59 逐条复核（task-51）**：表里 14 行逐行起了最小探针（两编译器各编一次，
+比 rc + stdout；探针原文与逐条输出见 `DEFECTS2-REPORT.md` §5.3），结论是
+**3 行已收、11 行仍开**：
+
+| 行 | 修前实测 | 结论 / 判据 |
+|---|---|---|
+| `float` 别名 | qlmc `未知类型 float`（rc=2）/ stage-0 打 `1.5` | ✅ **已修**：`tests/pit2_float_alias.qma` 进 `CASES`（局部/形参/返回值/struct 字段/`vec[float]`/与 `f64` 混写六处，stdout 逐字节相同） |
+| `len([N]T)` | qlmc `len() 只支持 str 与 vec`（rc=2）/ stage-0 打 7 | ✅ **已修**：`tests/pit2_len_array.qma` 进 `CASES`（局部/形参/条件判据/算术四处，stdout 逐字节相同）；`len(g())` 这类"带调用的数组表达式"仍拒绝（stage-0 同口径，不许把调用副作用折掉） |
+| `map` 字段访问 | qlmc rc=0，`42 / true / 7` 与 stage-0 相同 | ✅ **过时条目**（v5.45 之后某版已落），本轮只更正文档 |
+| 其余 11 行 | 仍 rc=2，诊断与上表逐字相同（聚合字段 / `[]T` / `[N]T` / `chan[T]` 字段、接口动态分发、闭包、`?`、`option[T]`、多载荷 enum、`arena`、`@derive`+`macro`+`const fn`+泛型 struct） | ❌ **保持开放**，需按行拆成单项任务；其中 `[N]T` 字段在 stage-0 侧仍是"假支持"（前端挡住、不可观测），不单方面修 qlmc |
 
 **已收口的两个能力缺口**（不在上表）：顶层 `test "名字" {}` 块与 `slice_of`
 零拷贝内建都由 v5.29 落地。
