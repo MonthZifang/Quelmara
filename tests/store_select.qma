@@ -182,6 +182,220 @@ fn f64_cond(n: int) -> int {
     return s
 }
 
+
+// ---------------------------------------------------------------------------
+// v5.60b（task-69）：**整块**形态（两条块内 let + if）正例 ——
+//     { let a = <load>; let b = <load>; if a > b { store a } else { store b } }
+// qlmc 把两条 let 的值直接求进临时值（`_ifconv_pair_try`），不建立变量。
+//
+// 判据：两个变量名在这个文件里**只出现两次**（条件一次 + 两臂各一次）——
+// 这是整块转换的语义前提（没有别的引用才敢丢掉变量），所以名字刻意取了
+// 不会被别处复用的 `pqa`/`pqb`。
+fn pair_block_max(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 13 + 7) % 19)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let pqa = mem_load64(p, k)
+        let pqb = mem_load64(p, k - 1)
+        if pqa > pqb { mem_store64(p, k, pqa) } else { mem_store64(p, k, pqb) }
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的**反序条件**：`if a < b { store b } else { store a }`（等价 max）。
+// 同时覆盖"条件取反"的换算（`_ifconv_cc(_ifconv_inv(...))`）。
+fn pair_block_rev(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 17 + 5) % 23)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let pqr = mem_load64(p, k)
+        let pqs = mem_load64(p, k - 1)
+        if pqr < pqs { mem_store64(p, k, pqs) } else { mem_store64(p, k, pqr) }
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的负例 1：变量在 if 之后还有引用（第三次使用）→ 名字计数 != 2，
+// **不转换**，按原语义保留变量。
+fn pair_used_after(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 3 + 1) % 7)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let qa5 = mem_load64(p, k)
+        let qa6 = mem_load64(p, k - 1)
+        if qa5 > qa6 { mem_store64(p, k, qa5) } else { mem_store64(p, k, qa6) }
+        s = s + qa5 + qa6
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的负例 2：有类型注解的 let（注解路径要过 `_check_type_annot`，
+// 整块识别不接管）→ 不转换。
+fn pair_annot(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 5 + 2) % 11)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let qb1: int = mem_load64(p, k)
+        let qb2: int = mem_load64(p, k - 1)
+        if qb1 > qb2 { mem_store64(p, k, qb1) } else { mem_store64(p, k, qb2) }
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的负例 3：`let mut` → 不转换。
+fn pair_mut(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 7 + 3) % 13)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let mut qc1 = mem_load64(p, k)
+        let mut qc2 = mem_load64(p, k - 1)
+        if qc1 > qc2 { mem_store64(p, k, qc1) } else { mem_store64(p, k, qc2) }
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的负例 4：两臂 base 不同 → 不同址，不转换。
+fn pair_bad_base(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let w = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  w.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let q = mem_load64(w, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 7 + 3) % 13)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let qd1 = mem_load64(p, k)
+        let qd2 = mem_load64(p, k - 1)
+        if qd1 > qd2 { mem_store64(p, k, qd1) } else { mem_store64(q, k, qd2) }
+        s = s + mem_load64(p, k) + mem_load64(q, k)
+        k = k + 1
+    }
+    return s
+}
+
+// 整块形态的负例 5：两臂的值不是这两个变量（真值多 +1）→ 不转换。
+fn pair_bad_val(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k <= n + 1 { mem_store64(p, k, (k * 9 + 4) % 17)  k = k + 1 }
+    let mut s = 0
+    k = 1
+    while k <= n {
+        let qe1 = mem_load64(p, k)
+        let qe2 = mem_load64(p, k - 1)
+        if qe1 > qe2 { mem_store64(p, k, qe1 + 1) } else { mem_store64(p, k, qe2) }
+        s = s + mem_load64(p, k)
+        k = k + 1
+    }
+    return s
+}
+
+// ---------------------------------------------------------------------------
+// P0 缺陷回归（v5.60 合入 master 后发现的**静默错值**）：条件取反的换算
+// 以前在"机器条件码"上套 `_ifconv_inv`（那是吃 parse 操作码的），只有
+// `>` / `<=` 两种靠数值巧合正确。下面三条在修复前会算出别的值：
+//   * `if x < y { store y } else { store x }`  → 错成 min
+//   * `if x >= y { store y } else { store x }` → 错成 max
+//   * `if keep < 0 { store 0 } else { store keep }` → keep > 0 时被写成 0
+fn lt_max_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x < y { mem_store64(p, k, y) } else { mem_store64(p, k, x) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+fn ge_min_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x >= y { mem_store64(p, k, y) } else { mem_store64(p, k, x) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// std/http.qma 的 SCAN 同形：`if keep < 0 { store 0 } else { store keep }`。
+fn keep_guard_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let keep = (k * 7 + 3) % 11 - 5
+        if keep < 0 { mem_store64(p, k, 0) } else { mem_store64(p, k, keep) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
 fn main() {
     print(42)
     print(max_store(64))
@@ -193,5 +407,18 @@ fn main() {
     print(expr_val(20))
     print(diff_base(20))
     print(f64_cond(20))
-    print(43)
+    // v5.60b：整块形态（两条 let + if）
+    print(pair_block_max(48))
+    print(pair_block_rev(48))
+    // 整块形态的负例
+    print(pair_used_after(48))
+    print(pair_annot(48))
+    print(pair_mut(48))
+    print(pair_bad_base(48))
+    print(pair_bad_val(48))
+    // P0 缺陷回归：条件取反的四种方向
+    print(lt_max_store(48))
+    print(ge_min_store(48))
+    print(keep_guard_store(48))
+    print(44)
 }
