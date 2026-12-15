@@ -1209,6 +1209,12 @@ CASES = [
     # INT64 回绕、b13 同形 `3*n+1`、dst==src、非交换律不交换、lea 不写
     # 标志位（结果参与比较）。CASES 再钉一遍与 stage-0 的 stdout 差分。
     ("lea_peephole", "tests/lea_peephole.qma"),
+    # v5.60（task-74）：**64 位 store 值直出**（`_emit_ir_case_stored` 不再无条件
+    # `mov rcx,值`）。夹具把算术值 / load 拷贝 / if-else 两臂 / 调用结果 /
+    # 定长数组下标写 / 字节 store（必须仍走 RCX）/ INT64 边界各钉一遍，
+    # 每段与独立参照值对比 bad=0。产物字节会变（每处 64 位 store 少一条 mov），
+    # 所以 CASES 比行为：stage-0 与 qlmc 各编一次，stdout + rc 逐字节相同。
+    ("store_direct", "tests/store_direct.qma"),
 ]
 
 
