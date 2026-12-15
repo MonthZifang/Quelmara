@@ -96,6 +96,10 @@ def cb_stdout_big_ints(out):
 
 CASES = [
     ("fib", "examples/fib.qma"),
+    # v5.59（task-48）：递归调用开销专项 —— 同形双调用递归 + 调用计数/深度 +
+    # 无 defer/有 defer 两种 `return <变量>` 出口。锁住"返回值不被 pin 后仍然
+    # 正确"，以及深栈不因序言改动提前爆栈（deep_count(2000) 走真栈帧）。
+    ("call_overhead", "tests/call_overhead.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),
