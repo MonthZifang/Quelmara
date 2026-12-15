@@ -21221,6 +21221,16 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                             if tp > gi && tp <= sp {
                                                 let mut fine = 0
                                                 if k > gi && k < i && tp > k { fine = 1 }
+                                                // v5.59（task-49）：**体内向后跳**只有在
+                                                // 环里含 `ivar += step` 时才危险（那会让
+                                                // 一次守卫放行里重复加步长，上界失效）。
+                                                // 内层循环的回边（tp..k）不跨 sp 时，外
+                                                // 层步长每轮仍只执行一次 —— 允许。
+                                                // 触发场景：内联把带 while 的小函数搬进
+                                                // 计数循环后，外层归纳变量的判据突然撞上
+                                                // 内层回边而整条失效（b57 内联后的 main）。
+                                                if k > gi && k < i && tp <= k &&
+                                                   (sp < tp || sp > k) { fine = 1 }
                                                 if fine == 0 { ok = 0 }
                                             }
                                         }
@@ -21594,6 +21604,391 @@ fn _nn_lcg_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int], safe: v
 }
 
 /// 非 2 的幂的魔数是否安全（qlmc 原公式对 d<2^31 全部成立，已被 s25_divmod 钉死）。
+// ---------------------------------------------------------------------------
+// v5.59（task-49）：**循环携带变量的非负归纳（sound）**
+//
+// ## 缺口
+//
+// `_nn_propagate` 只认「唯一且在使用之前定义」的单定义临时值；`_nn_loop_induct`
+// 认计数循环的归纳变量；`_nn_lcg_induct` 认 `v=(v*C+K)%D`；`_nn_loop_down`
+// 认收敛型循环的守卫变量。**循环携带的累加器/余数链**（b57 pow_mod 的
+// `r=(r*b)%mod`、`b=(b*b)%mod`、`acc=(acc+r)%mod`）全落在缝里：
+// 它们有 2 个定义（入口 + 体内），单定义判据不成立，于是 `% 常量` 一直走
+// 有符号魔数链（15 条、~19 拍），比无符号链（8 条、~10 拍）慢一倍。
+//
+// ## 判据（每条都必须在编译期可证，证不出就不标）
+//
+// 对回边区间 [h, i] 内**唯一一个**写点 j（`_loop_def1`）的变量 v：
+//   ① `ndef[v] == 2`：全程只有"入口 1 次 + 体内 1 次"两个写点；
+//   ② 入口写点 ep < h，且 v 没被取址（`_nn_escaped == 0`）；
+//   ③ CFG 闸（与 `_nn_lcg_induct` 同一套，逐条都是必要的）：
+//      · 没有跳转落进 (ep, h) —— 否则入口定义可能被跳过；
+//      · 没有回边区间把 ep 包住 —— 否则入口定义会被外层循环重复执行；
+//   ④ 入口值非负且带**上界**（CONST / 已证非负 / 单定义链）；
+//   ⑤ 体内更新值在"v ∈ [0, U]"假设下非负且 ≤ U'，且从 U 出发迭代到
+//      不动点（U 单调增、上界 2^62 → 有限步收敛；12 步不收敛就放弃）。
+//      上界是必须的：乘法/加法一旦可能溢出 2^62，符号位就可能翻成负，
+//      归纳前提当场崩塌（b83 的 LCG 注释记的是同一条）。
+//
+// ## 为什么是 sound 的
+//
+// 归纳量是"**程序执行次数**"，不是循环迭代次数：
+//   · 第一次执行写点前，v 的值来自 ep（已证 ∈[0,U]）；
+//   · 之后每次执行写点，更新值 ≤ U（不动点保证），其它时刻 v 不变；
+// 所以任意时刻 v ∈ [0,U]。② 保证没有第二个写点；③ 保证 ep 恰好在第一次
+// 进入循环体之前执行一次；⑤ 的溢出闸保证归纳步不因回绕失效。
+// 证不出就**什么都不标**，DIVC 继续走有符号链（失败方向安全）。
+// ---------------------------------------------------------------------------
+
+/// 在循环 [h,e] 内证明 vreg `x` 非负，返回上界（-1 = 证不出）。
+///
+/// `at` 是使用点下标：x 的定义必须严格在它之前。`hyp/hypub` 是归纳假设
+/// 变量（-1 = 无）。只认保非负的运算；乘法/加法都带 2^62 溢出闸。
+fn _nn_c_prove(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+               h: int, e: int, at: int, hyp: int, hypub: int,
+               x: int, depth: int) -> int {
+    if depth > 10 { return -1 }
+    if x <= 0 || x >= len(fc.vloc) { return -1 }
+    if x == hyp { return hypub }
+    if nn.get(x) == 1 && ub.get(x) >= 0 { return ub.get(x) }
+    if x >= len(ndef) || ndef.get(x) != 1 { return -1 }
+    let ir = fc.ir
+    // 该 vreg 在本区间内的唯一写点
+    let mut dx = -1
+    let mut k = h
+    while k <= e {
+        if k < len(ir) {
+            let w = ir.get(k)
+            if w.dst == x && _opt_writes(w.op) == 1 {
+                if dx >= 0 { return -1 }
+                dx = k
+            }
+        }
+        k = k + 1
+    }
+    if dx < 0 || dx >= at { return -1 }
+    return _nn_c_inst(fc, ndef, nn, ub, h, e, dx, hyp, hypub, depth)
+}
+
+/// 证明"下标 dx 这条指令产生的值"非负，返回上界（-1 = 证不出）。
+fn _nn_c_inst(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+              h: int, e: int, dx: int, hyp: int, hypub: int,
+              depth: int) -> int {
+    if depth > 10 { return -1 }
+    if dx < 0 || dx >= len(fc.ir) { return -1 }
+    let LIM = 4611686018427387904
+    let d = fc.ir.get(dx)
+    if d.op == OP_CONST {
+        if d.imm >= 0 && d.imm < LIM { return d.imm }
+        return -1
+    }
+    if d.op == OP_MOV {
+        return _nn_c_prove(fc, ndef, nn, ub, h, e, dx, hyp, hypub,
+                           d.a, depth + 1)
+    }
+    if d.op == OP_ADD || d.op == OP_MUL {
+        let ba = _nn_c_prove(fc, ndef, nn, ub, h, e, dx, hyp, hypub,
+                             d.a, depth + 1)
+        if ba < 0 { return -1 }
+        let bb = _nn_c_prove(fc, ndef, nn, ub, h, e, dx, hyp, hypub,
+                             d.b, depth + 1)
+        if bb < 0 { return -1 }
+        if d.op == OP_ADD {
+            if ba < LIM && bb < LIM - ba { return ba + bb }
+            return -1
+        }
+        if ba == 0 || bb == 0 { return 0 }
+        if ba <= (LIM - 1) / bb { return ba * bb }
+        return -1
+    }
+    if d.op == OP_BINI {
+        let k2 = d.imm
+        let ba = _nn_c_prove(fc, ndef, nn, ub, h, e, dx, hyp, hypub,
+                             d.a, depth + 1)
+        if ba < 0 { return -1 }
+        if d.b == OP_ADD {
+            if k2 >= 0 && k2 < LIM && ba < LIM - k2 { return ba + k2 }
+            return -1
+        }
+        if d.b == OP_MUL {
+            if k2 < 0 { return -1 }
+            if ba == 0 || k2 == 0 { return 0 }
+            if ba <= (LIM - 1) / k2 { return ba * k2 }
+            return -1
+        }
+        if d.b == OP_AND {
+            if k2 >= 0 && k2 < LIM { return k2 }
+            return -1
+        }
+        if d.b == OP_SAR || d.b == OP_SHR {
+            return ba >> (k2 & 63)
+        }
+        return -1
+    }
+    if d.op == OP_DIVC {
+        // d 是编译期常量且 > 0（调用方保证，防守再判一次）
+        if d.imm < 1 { return -1 }
+        let ba = _nn_c_prove(fc, ndef, nn, ub, h, e, dx, hyp, hypub,
+                             d.a, depth + 1)
+        if ba < 0 { return -1 }
+        if d.b == OP_MOD || d.b == SUB_MODU { return d.imm - 1 }
+        if d.b == OP_DIV || d.b == SUB_DIVU { return ba / d.imm }
+        return -1
+    }
+    return -1
+}
+
+/// 给循环体内的单定义临时值补 nn/ub（`_nn_safe` 把循环内定义全挡了）。
+/// 只在无归纳假设下使用：证出的是**全局事实**，写回 nn/ub/safe 是 sound 的。
+fn _nn_c_derive_all(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+                    safe: vec[int], h: int, e: int) {
+    let nv = len(fc.vloc)
+    let mut i = h
+    while i <= e {
+        if i < len(fc.ir) {
+            let ins = fc.ir.get(i)
+            let d = ins.dst
+            if d > 0 && d < nv && d < len(ndef) && ndef.get(d) == 1 &&
+               nn.get(d) == 0 {
+                let b = _nn_c_prove(fc, ndef, nn, ub, h, e, i + 1, -1, 0, d, 0)
+                if b >= 0 {
+                    nn.set(d, 1)
+                    ub.set(d, b)
+                    // 标记无符号 DIVC 要求 safe[d] 指向"定义之后"的位置
+                    safe.set(d, i + 1)
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// 对所有回边区间补跑 `_nn_c_derive_all`（体内单定义临时值）。
+///
+/// 为什么要单独一遍：归纳变量/循环携带变量标好之后，体内那些
+/// `t = a*b` / `t = acc + r` 的临时值才有"接地事实"可推；而 `_nn_safe`
+/// 早已把循环内定义全标成 blocked，不补这一遍，`%` 的**操作数**就没有
+/// safe 位置，标记循环会把它们跳过。
+fn _nn_c_derive_loops(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+                      safe: vec[int]) {
+    let n = len(fc.ir)
+    let mut i = 0
+    while i < n {
+        let jm = fc.ir.get(i)
+        if _nn_jump(jm.op) == 1 {
+            let h = _lab_index(fc.ir, jm.imm)
+            if h >= 0 && h < i {
+                _nn_c_derive_all(fc, ndef, nn, ub, safe, h, i)
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// 旋转计数循环（v4.167 之后 while 的常态形态）的归纳变量证明。
+///
+/// 形态：`LAB head / <body + ivar += step> / LAB test / JCMPI cc, ivar, hi, head`
+/// —— 守卫在**回边上**，不是循环头。`_nn_loop_induct` 只认"守卫在头"的
+/// 未旋转形态，于是 b57 的 `while i <= 1000000`（旋转后）证不出 i 的上界，
+/// 后面整条余数链就都证不动。
+///
+/// 只认递增方向（`<` / `<=`）：进入体内时 ivar ≤ hi（`<=`）或 ≤ hi-1（`<`），
+/// 体内最大值 maxv 由此得到；递减方向的下界语义不同，本版不碰。
+fn _nn_rot_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+                  cv: vec[int], safe: vec[int]) {
+    let ir = fc.ir
+    let nv = len(fc.vloc)
+    let n = len(ir)
+    let LIM = 4611686018427387904
+    let mut i = 0
+    while i < n {
+        let jm = ir.get(i)
+        if (jm.op == OP_JCMPI || jm.op == OP_JCMP) && jm.a > 0 && jm.a < nv {
+            let h = _lab_index(ir, jm.imm)
+            if h >= 0 && h < i {
+                let ivar = jm.a
+                let cc = jm.dst
+                let enter_lt = cc == 0x8C
+                let enter_le = cc == 0x8E
+                if (enter_lt || enter_le) && ndef.get(ivar) == 2 {
+                    // hi 值：JCMPI 是常量，JCMP 走"循环前唯一 CONST"
+                    let mut hi = -1
+                    if jm.op == OP_JCMPI {
+                        hi = jm.b
+                    } else {
+                        let hd = _nn_safe_def(ndef, safe, jm.b)
+                        if hd >= 0 && hd < h && ir.get(hd).op == OP_CONST {
+                            hi = ir.get(hd).imm
+                        }
+                    }
+                    let mut ok = 1
+                    // 回边唯一：不许其它跳转落进同一 head（否则守卫可绕过）
+                    let mut k = 0
+                    while k < n {
+                        let jw = ir.get(k)
+                        if k != i && _nn_jump(jw.op) == 1 && jw.imm == jm.imm {
+                            ok = 0
+                        }
+                        k = k + 1
+                    }
+                    // 步：体内唯一写，且是 `ivar += 常量`
+                    let mut sp = -1
+                    let mut step = 0
+                    k = h + 1
+                    while k < i {
+                        let w = ir.get(k)
+                        if w.dst == ivar && _opt_writes(w.op) == 1 {
+                            if sp < 0 && w.op == OP_BINI && w.b == OP_ADD &&
+                               w.imm > 0 {
+                                sp = k
+                                step = w.imm
+                            } else {
+                                sp = -2
+                            }
+                        }
+                        k = k + 1
+                    }
+                    // 入口定义：循环外最后一次写必须是 CONST lo
+                    let mut ep = -1
+                    k = 0
+                    while k < h {
+                        let eu = ir.get(k)
+                        if eu.dst == ivar && _opt_writes(eu.op) == 1 { ep = k }
+                        k = k + 1
+                    }
+                    if ok == 1 && sp > h && sp < i && ep >= 0 && hi >= 0 &&
+                       hi < LIM {
+                        let ec = ir.get(ep)
+                        let mut maxv = hi - 1
+                        if enter_le { maxv = hi }
+                        if ec.op == OP_CONST && ec.imm >= 0 && ec.imm <= maxv {
+                            // 入口定义不能被跳过 / 不能被外层循环改写
+                            k = 0
+                            while k < n {
+                                let jw = ir.get(k)
+                                if _nn_jump(jw.op) == 1 {
+                                    let tp = _lab_index(ir, jw.imm)
+                                    if tp > ep && tp < h { ok = 0 }
+                                    if tp >= 0 && tp < k && tp <= ep && ep <= k {
+                                        ok = 0
+                                    }
+                                }
+                                k = k + 1
+                            }
+                            // 溢出闸：maxv + step < 2^62；不许地址逃逸
+                            if step >= LIM || maxv >= LIM - step { ok = 0 }
+                            if _nn_escaped(fc, ivar) == 1 { ok = 0 }
+                            if ok == 1 {
+                                nn.set(ivar, 1)
+                                ub.set(ivar, maxv + step)
+                                safe.set(ivar, ep + 1)
+                                // 区间上界用 i 而不是 i+1：回边本身不定义任何
+                                // vreg，而 `_nn_loop_derive_all` 是闭区间扫描
+                                // `[h, e]` —— 传 i+1 在"回边正好是函数最后一条
+                                // 指令"时会越界读（t177_ws_sse 实测）。
+                                _nn_loop_derive_all(ir, nv, ndef, nn, ub, cv,
+                                                    safe, h, i,
+                                                    ivar, maxv + step)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// 循环携带变量的非负归纳（判据见上方大注释）。一次调用处理所有回边；
+/// 调用方反复调用到不再增长（r 依赖 b 这类链需要两轮）。
+fn _nn_carry_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
+                    cv: vec[int], safe: vec[int]) {
+    let ir = fc.ir
+    let nv = len(fc.vloc)
+    let n = len(ir)
+    let mut i = 0
+    while i < n {
+        let jm = ir.get(i)
+        if _nn_jump(jm.op) == 1 {
+            let h = _lab_index(ir, jm.imm)
+            if h >= 0 && h < i {
+                let mut j = h + 1
+                while j <= i {
+                    let dv = ir.get(j)
+                    let v = dv.dst
+                    if v > 0 && v < nv && nn.get(v) == 0 && ndef.get(v) == 2 &&
+                       _opt_writes(dv.op) == 1 &&
+                       _loop_def1(ir, h, i, v) == j &&
+                       _nn_escaped(fc, v) == 0 {
+                        // 入口定义 = 循环外最后一次写
+                        let mut ep = -1
+                        let mut k = 0
+                        while k < h {
+                            let eu = ir.get(k)
+                            if eu.dst == v && _opt_writes(eu.op) == 1 { ep = k }
+                            k = k + 1
+                        }
+                        if ep >= 0 {
+                            // CFG 闸：只保留"入口不能被**跳过**"这一条
+                            // （有跳转落进 (ep,h) ⇒ 到循环头的路径可能没执行
+                            // 入口写点）。
+                            //
+                            // **不保留** `_nn_lcg_induct` 那条"入口不能被外层
+                            // 回边包住"：那条是为 LCG 的"入口值必须落在 [0,D-1]
+                            // 才使 v*C+K 不溢出 2^62"服务的。本 pass 的归纳量是
+                            // **写点执行序列**：v 只有 2 个写点，两个写点的结果
+                            // 都已单独证成 ∈[0,U]，所以中间值（含被外层循环重跑
+                            // 入口、或入口被跳过时保留的旧值）必然也是某个写点的
+                            // 结果 ∈[0,U]；未初始化读是源码层 UB（qlmc 的 `let`
+                            // 无初值也发 CONST 0）。b57 内联后 `b/r/e` 的入口写点
+                            // 就在外层循环体里，用旧闸会整条误杀。
+                            let mut ok = 1
+                            k = 0
+                            while k < n {
+                                let jw = ir.get(k)
+                                if _nn_jump(jw.op) == 1 {
+                                    let tp = _lab_index(ir, jw.imm)
+                                    if tp > ep && tp < h { ok = 0 }
+                                }
+                                k = k + 1
+                            }
+                            if ok == 1 {
+                                // 入口值：非负 + 上界
+                                let b0 = _nn_c_inst(fc, ndef, nn, ub, 0, ep, ep,
+                                                    -1, 0, 0)
+                                if b0 >= 0 {
+                                    // 不动点：U0 = 入口上界；U' = 更新上界(U)
+                                    let mut curv = b0
+                                    let mut stable = 0
+                                    let mut it = 0
+                                    while it < 12 && stable == 0 {
+                                        let bu = _nn_c_inst(fc, ndef, nn, ub,
+                                                            h, i, j, v, curv, 0)
+                                        if bu < 0 { break }
+                                        if bu <= curv {
+                                            stable = 1
+                                        } else {
+                                            curv = bu
+                                        }
+                                        it = it + 1
+                                    }
+                                    if stable == 1 {
+                                        nn.set(v, 1)
+                                        ub.set(v, curv)
+                                        safe.set(v, ep + 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fn _divc_umagic_ok(d: int) -> int {
     if d < 3 { return 0 }
     return 1
@@ -21679,6 +22074,23 @@ fn _opt_divc_unsigned(fc: FnCtx, ndef: vec[int]) {
     // 下界 >= 0，循环里的 `x % D` / `x / D` 就能走无符号快路径。
     _nn_loop_down(fc, ndef, nn, ub, cv, safe, dn)
     _nn_propagate(fc, ndef, nn, ub, cv, safe)
+    // v5.59（task-49）：**旋转计数环 + 循环携带非负归纳**。
+    //
+    // 补的是 v4.122~v4.169 全部漏掉的一类：`r=(r*b)%mod` / `b=(b*b)%mod` /
+    // `acc=(acc+r)%mod` 这种"入口 1 次 + 体内 1 次"的循环携带变量。
+    // b57_pow_mod 内联后这三个余数链仍走有符号魔数链（15 条/19 拍），
+    // 证出 [0,U] 后改走无符号链（8 条/10 拍）。判据与 soundness 论证见
+    // `_nn_carry_induct` 上方。b57 的 `while i <= 1000000` 被 v4.167 旋转后
+    // 守卫在回边上，由 `_nn_rot_induct` 单独证。
+    _nn_rot_induct(fc, ndef, nn, ub, cv, safe)
+    _nn_propagate(fc, ndef, nn, ub, cv, safe)
+    let mut ci = 0
+    while ci < 3 {
+        _nn_carry_induct(fc, ndef, nn, ub, cv, safe)
+        _nn_c_derive_loops(fc, ndef, nn, ub, safe)
+        _nn_propagate(fc, ndef, nn, ub, cv, safe)
+        ci = ci + 1
+    }
     // ---- 标记无符号 DIVC（2 的幂 → and/shr；其它 → 无符号魔数）----
     i = 0
     while i < len(ir) {
