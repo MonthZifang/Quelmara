@@ -3,11 +3,11 @@
 """gate_all.py —— Quelmara 全套门禁，一条命令复跑（基线/合并对照用）。
 
 为什么需要它：门禁散在 4 个 tools/dev/check_*.py 与 4 个 tests/*.py 里，
-复跑一次要记 8 条命令、还要记得哪些需要 build/qlmc.exe、哪些需要 wine /
+复跑一次要记十几条命令、还要记得哪些需要 build/qlmc.exe、哪些需要 wine /
 Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是把口径固定成
 一份清单、一个编译器参数、一份统一摘要。
 
-跑什么（顺序即清单）：
+主门禁（main 层，顺序即清单）：
   1. docs          python3 tools/dev/check_docs.py
   2. cases         python3 tools/dev/check_cases.py --strict --max-gap 108
   3. static_words  python3 tools/dev/check_static_words.py
@@ -17,15 +17,37 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
   7. elf_diff      python3 tests/elf_diff.py                      （重，wine）
   8. gfx_test      python3 tests/gfx_test.py                      （wine/Xvfb）
 
+辅助一致性门禁（aux 层，默认同跑；--no-aux 关闭）：
+  9. names         python3 tools/dev/check_names.py                 旧名/旧扩展名残留
+ 10. origin        python3 tools/dev/check_origin.py                依赖原创性
+ 11. ledger        python3 tools/dev/backlog_gen.py --check         BACKLOG 生成器一致
+ 12. ledger_status python3 tools/dev/backlog_status.py              台账五元组/总数
+ 13. stdlib_doc    python3 tools/dev/gen_stdlib_doc.py --check --require-doc
+ 14. builtin_arity python3 tools/dev/check_builtin_arity.py         内建实参表一致
+ 15. op_names      python3 tools/dev/check_op_names.py              opcode 名字表
+ 16. status_doc    python3 tools/dev/check_status_doc.py            06-status 机器区块
+ 17. std_import    python3 tools/dev/check_std_import.py            78 个 std 模块可单独导入
+ 18. std_elf_lib   python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13
+                                                                   （需编译器/wine）
+
+为什么有 aux 层：v5.59 集成时才暴露的两条红（`backlog_gen --check` 与
+`check_names`）都不在上面 8 项里，前者连 CI 也没接（CI 只跑 backlog_status）。
+于是出现"gate_all 8/8 PASS、台账/静态一致性却是红的"，只能靠人肉发现。
+aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不改上面的判据，
+`--no-aux` 可回退到旧口径（只看 8 项）。历史文档里的"8 项门禁"是 v5.59
+快照口径，不是本脚本现在的默认项数。
+
 判据约定（与仓内其它门禁一致）：
   * 退出码 0 = PASS，非 0 = FAIL，超时 = FAIL（标 TIMEOUT）。
   * SKIP ≠ PASS：单项缺工具（如没有 wine/Xvfb）记 SKIP，不算失败，
     但摘要里单独计数；子项汇总里 PASS=0 且 SKIP>0 时才把整项记 SKIP。
   * 不改判据、不跳过红项、不修失败 —— 这里只是"如实跑+如实汇总"。
+  * aux 项同样 rc=0 才 PASS；它们只是被"漏跑"补进来，不是放宽/替代 CI。
 
 编译器口径：
   * `--compiler` 指定本次门禁的 qlmc PE（Linux 上经 wine 跑）。
-  * qlmc_test 直接 `--qlmc <compiler>`；check_bad / elf_diff / gfx_test
+  * qlmc_test 直接 `--qlmc <compiler>`；check_bad / elf_diff / gfx_test /
+    check_std_elf_lib
     硬编码 `<worktree>/build/qlmc.exe`，所以脚本会把 --compiler 装到该
     路径（同一 md5 时不动）。build/ 已被 .gitignore 忽略，产物不进库。
   * 不给 --compiler 时用 <worktree>/build/qlmc.exe（必须先构建好）。
@@ -38,6 +60,8 @@ stderr），--json-out 另存一份。
     python3 tools/dev/gate_all.py --compiler /root/Quelmara/wt-mx/build/qlmc.exe
     python3 tools/dev/gate_all.py --compiler build/qlmc.exe --json
     python3 tools/dev/gate_all.py --only docs,cases,static_words
+    python3 tools/dev/gate_all.py --only aux            # 只跑 10 项辅助一致性门禁
+    python3 tools/dev/gate_all.py --no-aux              # 旧口径：只跑 8 项主门禁
     python3 tools/dev/gate_all.py --list
 """
 from __future__ import annotations
@@ -63,8 +87,18 @@ BASELINE_COMPILER = "/root/Quelmara/wt-mx/build/qlmc.exe"
 
 BASE_ENV = dict(os.environ, WINEDEBUG="-all", PYTHONUNBUFFERED="1")
 
-# 需要 qlmc PE 的项：check_bad / qlmc_test / bootstrap / elf_diff / gfx_test。
-COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test"}
+# 需要 qlmc PE 的项：check_bad / qlmc_test / bootstrap / elf_diff / gfx_test
+# 以及 aux 层里要用 build/qlmc.exe 编 ELF 的 check_std_elf_lib。
+COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test",
+                  "std_elf_lib"}
+
+# aux 层：台账/静态一致性门禁（默认同跑；--no-aux 回退旧口径）。
+# 选材判据：① 曾有"集成后才红"或长期红的历史；② 秒级、无副作用；
+# ③ 不需要 Xvfb/qemu。重项（run_a64_gates / auto_vec / win 套件 /
+# check_frame_slots / bench_gate）仍按各自命令跑，不塞进这里。
+AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
+           "builtin_arity", "op_names", "status_doc", "std_import",
+           "std_elf_lib")
 
 # qlmc_test 的完整用例集是"可能较久"的重项，超时给足；其余按经验值。
 TIMEOUTS = {
@@ -76,6 +110,17 @@ TIMEOUTS = {
     "bootstrap": 3600,
     "elf_diff": 5400,
     "gfx_test": 1800,
+    # aux 层（本机实测合计约 45s；超时给足，不因慢机器误判）
+    "names": 120,
+    "origin": 300,
+    "ledger": 300,
+    "ledger_status": 120,
+    "stdlib_doc": 120,
+    "builtin_arity": 120,
+    "op_names": 120,
+    "status_doc": 120,
+    "std_import": 600,
+    "std_elf_lib": 900,
 }
 
 
@@ -283,6 +328,31 @@ def gate_specs(compiler: str):
          [PY, "tests/elf_diff.py"], TIMEOUTS["elf_diff"], ("wine",)),
         ("gfx_test", "三端图形接口判据（AGFX）", "cmd",
          [PY, "tests/gfx_test.py"], TIMEOUTS["gfx_test"], ("wine",)),
+        # ---- aux 层：台账/静态一致性（默认同跑；--no-aux 关闭） ----
+        ("names", "旧名/旧扩展名残留（check_names）", "cmd",
+         [PY, "tools/dev/check_names.py"], TIMEOUTS["names"], ()),
+        ("origin", "依赖原创性（check_origin）", "cmd",
+         [PY, "tools/dev/check_origin.py"], TIMEOUTS["origin"], ()),
+        ("ledger", "BACKLOG 生成器一致性（backlog_gen --check）", "cmd",
+         [PY, "tools/dev/backlog_gen.py", "--check"], TIMEOUTS["ledger"], ()),
+        ("ledger_status", "BACKLOG 台账五元组（backlog_status）", "cmd",
+         [PY, "tools/dev/backlog_status.py"], TIMEOUTS["ledger_status"], ()),
+        ("stdlib_doc", "std 文档与源码一致（gen_stdlib_doc --check）", "cmd",
+         [PY, "tools/dev/gen_stdlib_doc.py", "--check", "--require-doc"],
+         TIMEOUTS["stdlib_doc"], ()),
+        ("builtin_arity", "内建实参个数表（check_builtin_arity）", "cmd",
+         [PY, "tools/dev/check_builtin_arity.py"], TIMEOUTS["builtin_arity"],
+         ()),
+        ("op_names", "opcode 名字表（check_op_names）", "cmd",
+         [PY, "tools/dev/check_op_names.py"], TIMEOUTS["op_names"], ()),
+        ("status_doc", "06-status 机器区块漂移（check_status_doc 结构档）",
+         "cmd", [PY, "tools/dev/check_status_doc.py"], TIMEOUTS["status_doc"],
+         ()),
+        ("std_import", "std 模块单独可导入（check_std_import）", "cmd",
+         [PY, "tools/dev/check_std_import.py"], TIMEOUTS["std_import"], ()),
+        ("std_elf_lib", "std ELF 库覆盖棘轮（65 必过 / 13 已声明）", "cmd",
+         [PY, "tools/dev/check_std_elf_lib.py", "--strict", "--max-gap", "13"],
+         TIMEOUTS["std_elf_lib"], ("wine",)),
     ]
 
 
@@ -327,22 +397,30 @@ def main():
     ap.add_argument("--tail", type=int, default=20,
                     help="失败项打印 stderr 尾部行数（默认 20）")
     ap.add_argument("--only", default=None,
-                    help="只跑指定项（逗号分隔 id，便于单点复跑）")
+                    help="只跑指定项（逗号分隔 id，便于单点复跑；"
+                         "'aux' = 全部辅助一致性门禁）")
+    ap.add_argument("--no-aux", action="store_true",
+                    help="只跑 8 项主门禁（旧口径；跳过 aux 层）")
     ap.add_argument("--list", action="store_true", help="列出清单后退出")
     args = ap.parse_args()
 
     compiler_path = (os.path.abspath(args.compiler) if args.compiler
                      else BUILD_COMPILER)
-    specs = gate_specs(compiler_path)
-    ids = [s[0] for s in specs]
+    specs_all = gate_specs(compiler_path)
     if args.list:
-        for i, s in enumerate(specs, 1):
-            print("%d. %-12s %s" % (i, s[0], s[1]))
+        for i, s in enumerate(specs_all, 1):
+            tier = "aux " if s[0] in AUX_IDS else "main"
+            print("%2d. [%s] %-12s %s" % (i, tier, s[0], s[1]))
         return 0
 
+    specs = [s for s in specs_all
+             if not (args.no_aux and s[0] in AUX_IDS)]
+    ids = [s[0] for s in specs]
     selected = ids
     if args.only:
         want = [x.strip() for x in args.only.split(",") if x.strip()]
+        if "aux" in want:
+            want = [x for x in want if x != "aux"] + list(AUX_IDS)
         unknown = [x for x in want if x not in ids]
         if unknown:
             sys.stderr.write("FAIL：--only 里有未知项：%s（可用：%s）\n"
@@ -413,6 +491,7 @@ def main():
         missing = [t for t in requires
                    if not (os.name == "nt" and t == "wine") and not _have(t)]
         item = {"id": gate_id, "title": title, "kind": kind,
+                "tier": "aux" if gate_id in AUX_IDS else "main",
                 "log": log_path, "cmd": None, "verdict": None,
                 "exit_code": None, "duration_s": 0.0, "timed_out": False,
                 "counts": None, "meta": None,
@@ -528,6 +607,12 @@ def main():
     summary["finished_at"] = _now_iso()
     summary["total_duration_s"] = round(total, 3)
     summary["counts"] = {"pass": npass, "fail": nfail, "skip": nskip}
+    tiers = {}
+    for r in results:
+        d = tiers.setdefault(r.get("tier", "main"),
+                             {"pass": 0, "fail": 0, "skip": 0})
+        d[r["verdict"].lower()] += 1
+    summary["tiers"] = tiers
     summary["exit_code"] = 0 if nfail == 0 else 1
     summary["items"] = results
 
@@ -545,14 +630,20 @@ def main():
         print()
         print("== 汇总：%d PASS / %d FAIL / %d SKIP ==（总耗时 %s）"
               % (npass, nfail, nskip, _fmt_dur(total)))
+        for tier in ("main", "aux"):
+            if tier in tiers:
+                d = tiers[tier]
+                print("== [%s] %d PASS / %d FAIL / %d SKIP =="
+                      % (tier, d["pass"], d["fail"], d["skip"]))
         for r in results:
             extra = ""
             if r["verdict"] == "FAIL":
                 extra = " —— %s" % r.get("note", "")
             elif r["verdict"] == "SKIP":
                 extra = " —— %s" % r.get("skip_reason", r.get("note", ""))
-            print("  %-5s %-12s %s%s" % (r["verdict"], r["id"],
-                                         _fmt_dur(r["duration_s"]), extra))
+            print("  %-5s %-12s [%s] %s%s"
+                  % (r["verdict"], r["id"], r.get("tier", "main"),
+                     _fmt_dur(r["duration_s"]), extra))
         fails = [r["id"] for r in results if r["verdict"] == "FAIL"]
         if fails:
             print("FAIL 项：%s（明细见日志 %s）"
