@@ -1235,6 +1235,14 @@ CASES = [
     # INT64 回绕、b13 同形 `3*n+1`、dst==src、非交换律不交换、lea 不写
     # 标志位（结果参与比较）。CASES 再钉一遍与 stage-0 的 stdout 差分。
     ("lea_peephole", "tests/lea_peephole.qma"),
+    # v5.60（task-83）：常量左置 MUL 的**形状收窄**回归。leav2 把 `3 * n`
+    # 交换成单条三操作数 `imul`，b66_integrate 因此慢 10.5%（逐指令证据见
+    # B66-REGRESSION-REPORT.md）；修法是"只有乘数是 2 的幂才交换，其余保留
+    # v5.59 的 CONST + MUL"。本夹具锁住 b66 同形积分循环（acc=999992）、
+    # 3/5/7/9/11/16/0/±1/负常量在 INT32/INT64 边界上的左置 vs 右置逐位一致、
+    # 归纳变量 `3*i` 形状、仍允许交换的 ADD/AND/OR/XOR，以及乘法结果参与
+    # 比较/分支。CASES 判据是 stage-0 与 qlmc 各编一次、stdout + rc 逐字节同。
+    ("b66_regression", "tests/b66_regression.qma"),
     # v5.60（task-73）：**shift→op copy coalescing**（x86-64 窄口径）。
     # 正例覆盖 b81 同形（`r=(r<<1)|(v&1); v=v>>1`）与 | + ^ & 四种写回、
     # 三种移位（<< >> >>>）、BINI 立即数写回；负例覆盖源被多次读、shift
@@ -1255,6 +1263,14 @@ CASES = [
     # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
     # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
     ("addrfold", "tests/addrfold.qma"),
+    # v5.60（task-91）：**print 调用后的临时值必须溢出**（P1 静默错值）。
+    # `_opt_cse` 把 `print(a+b)` 与 `return a+b` 里的同一表达式合成一个临时
+    # vreg；该 vreg 跨 OP_PRINT（内部发 print 运行库 call）存活时必须溢出
+    # 到帧槽。修前 `_alloc` 的 cp[] 屏障清单漏了 OP_PRINT/OP_SYSCALL，临时值
+    # 留在 R8-R11 被 print 清掉 → stage-0 打 `10 30 30`、qlmc 旧版打 `10 20 0`。
+    # CASES 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（夹具
+    # 里另用 assert 钉住绝对值，防止"两边一起错"）。
+    ("cse_call_barrier", "tests/cse_call_barrier.qma"),
 ]
 
 

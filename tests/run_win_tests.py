@@ -3,7 +3,20 @@
 """
 Quelmara Windows PE/COFF 后端回归（自研，无 CRT）
 ================================================
-在 Windows 上直接执行 .exe；在非 Windows 上只做结构/构建检查并跳过执行。
+在 Windows 上直接执行 .exe；在非 Windows 上**装了 wine 就用 wine 执行同一批
+PE 用例**（v5.60.1 起默认行为，`--no-wine` / `QUELMARA_WIN_TESTS_WINE=0`
+退回旧的"只做结构/构建检查、执行一律 SKIP"口径）。
+
+为什么改：Linux 侧此前 160 多条 `case_output` / `case_selfcheck` 全部
+`[SKIP] 非 Windows 平台` —— 三端测试的 win 端只有 PE 头/导入表结构检查与
+qlmc 的 PE 产物差分，**stage-0 PE 运行时的执行语义在本机从未跑过**。
+wine 是仓库既有约定（`exe_runner` 自 v4.235 起就要求"非 Windows 上跑 PE
+必须显式走 wine"，`qlmc_test` / `elf_diff` / `gfx_test` 都这么干），这里把
+同一条通路推广到主回归的每个执行用例。
+
+仍然只在真 Windows 上跑的（wine 上不可靠或语义不同，保持显式 SKIP）：
+网络服务端 E2E（PE-only 运行时）、`args`（`GetCommandLineA`）、跨模块 const、
+IOCP reactor、DWARF/调试器链路、PE×ELF 交叉验证（需要 WSL）、gzip 互操作样本。
 
 覆盖：
   [1] PE 结构：MZ/PE32+/AMD64/console、导入仅 kernel32、无 CRT 符号、体积
@@ -37,6 +50,22 @@ IS_WIN = os.name == "nt"
 # workflow 就能在失败时把清单贴进 summary，不用再去猜哪条红了。
 FAILLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                        "..", "build", "win_failures.log")
+
+# v5.60.1：Linux + wine 上真执行 PE 产物。
+WINE = None if IS_WIN else shutil.which("wine")
+# wine 会在 stderr 前加 XDG_RUNTIME_DIR / nodrv 之类环境噪声（M29 同款），
+# 关掉调试通道是仓库既有口径。
+WINE_ENV = None if IS_WIN else dict(os.environ, WINEDEBUG="-all")
+_WINE_OSERROR_WARNED = False
+
+
+def can_exec():
+    """当前环境能不能真跑 PE 产物（Windows 直跑 / Linux+wine）。"""
+    if IS_WIN:
+        return True
+    if WINE is None:
+        return False
+    return os.environ.get("QUELMARA_WIN_TESTS_WINE", "1") != "0"
 
 
 def ok(msg):
@@ -82,16 +111,38 @@ def exe_runner(exe):
     """
     if IS_WIN:
         return [exe]
-    wine = shutil.which("wine")
-    if wine is None:
+    if not can_exec():
         return None
-    return [wine, exe]
+    return [WINE, exe]
 
 
 def run(exe, timeout=120, args=None):
-    if not IS_WIN:
+    """执行一个 PE 产物；不能执行时返回 None（调用方记 SKIP）。
+
+    Windows 直跑；Linux 有 wine 且未被 `QUELMARA_WIN_TESTS_WINE=0` 关掉时
+    走 `wine <exe>`（与 `exe_runner` / `qlmc_test._RUN` 同口径）。
+
+    超时返回 rc=124（而不是抛 `TimeoutExpired` 把整个回归带走）：Windows 上
+    原来的行为是抛异常中止全员，这里对 wine 侧做失败方向安全的收敛 ——
+    超时是**失败**不是 SKIP，调用方照常判红。
+    wine 本身起不来（沙箱拦截 / 前缀损坏）记 SKIP 不记 FAIL：那是环境问题，
+    与"产品行为错了"是两件事 —— CI 注释的口径是"沙箱被拦截时自动 SKIP，
+    不会假红"。
+    """
+    if not can_exec():
         return None
-    p = subprocess.run([exe] + list(args or []), capture_output=True, timeout=timeout)
+    cmd = [exe] if IS_WIN else [WINE, exe]
+    try:
+        p = subprocess.run(cmd + list(args or []), capture_output=True,
+                           timeout=timeout, env=WINE_ENV)
+    except OSError as exc:      # wine 起不来（沙箱拦截 / 前缀损坏）
+        global _WINE_OSERROR_WARNED
+        if not _WINE_OSERROR_WARNED:
+            _WINE_OSERROR_WARNED = True
+            print(f"  [SKIP] wine 启动失败（环境问题，后续执行用例记 SKIP）：{exc}")
+        return None
+    except subprocess.TimeoutExpired:
+        return 124, b"", b"timeout"
     return p.returncode, p.stdout, p.stderr
 
 
@@ -184,7 +235,7 @@ def case_output(name, src, expect_lines=None, expect_last=None):
     build(os.path.join(ROOT, src), out)
     r = run(out, timeout=300)
     if r is None:
-        skip(f"{name}: 非 Windows 平台，跳过执行")
+        skip(f"{name}: 无可用的 PE 执行环境（非 Windows 且无 wine）")
         return
     rc, stdout, stderr = r
     text = stdout.decode("utf-8", "replace")
@@ -202,7 +253,7 @@ def case_selfcheck(name, src):
     build(os.path.join(ROOT, src), out)
     r = run(out, timeout=600)
     if r is None:
-        skip(f"{name}: 非 Windows 平台，跳过执行")
+        skip(f"{name}: 无可用的 PE 执行环境（非 Windows 且无 wine）")
         return
     rc, stdout, stderr = r
     ok(f"{name} 自校验通过（assert 全过）") if rc == 0 \
@@ -254,7 +305,7 @@ def case_selfcheck_to(name, src, seconds):
     build(os.path.join(ROOT, src), out)
     r = run(out, timeout=seconds)
     if r is None:
-        skip(f"{name}: 非 Windows 平台，跳过执行")
+        skip(f"{name}: 无可用的 PE 执行环境（非 Windows 且无 wine）")
         return
     rc, stdout, stderr = r
     ok(f"{name} 自校验通过（assert 全过）") if rc == 0 \
@@ -286,10 +337,14 @@ def case_qlmc_aggeq():
         return
     r2 = run(out, timeout=60)
     if r2 is None:
-        skip("聚合判等：非 Windows 平台，跳过执行")
+        skip("聚合判等：无可用的 PE 执行环境（非 Windows 且无 wine）")
         return
     rc, stdout, stderr = r2
-    if rc == 0 and "s42_aggeq ok" in stdout:
+    # v5.60.1：`run()` 返回的是**原始字节**（与 Windows 直跑同口径）。这里原来
+    # 直接拿 `str in bytes` 比，只要执行真的成功（rc=0）就 `TypeError` 把整个
+    # 主回归带走 —— v3.78 引入，一直没暴露是因为 Windows CI 不构建 qlmc.exe
+    # （上一层 `qlmc.exe 未构建` 先 SKIP 了），而 Linux 侧执行一律 SKIP。
+    if rc == 0 and "s42_aggeq ok" in stdout.decode("utf-8", "replace"):
         ok("聚合 == / != 结构比较：assert 全过")
     else:
         bad(f"聚合判等失败 rc={rc} out={stdout[-200:]!r} err={stderr[-200:]!r}")
@@ -1726,7 +1781,7 @@ def main():
     test_stack_reserve()
 
     print("== [2] 基础语义 ==")
-    if IS_WIN:
+    if can_exec():
         rc, stdout, _ = run(out)
         lines = stdout.decode().splitlines()
         ok("hello: 首行 Hello, Quelmara") if lines and lines[0] == "Hello, Quelmara" \
@@ -1734,7 +1789,7 @@ def main():
         ok("hello: 字符串拼接 + 循环 3 tick") if lines[1].startswith("cores online: ") \
             and lines[2:] == ["tick 0", "tick 1", "tick 2"] else bad(f"hello 行 {lines!r}")
     else:
-        skip("hello 执行")
+        skip("hello 执行：无可用的 PE 执行环境（非 Windows 且无 wine）")
     case_output("fib", "examples/fib.qma", ["75025"])
     case_output("loop_sum", "examples/loop_sum.qma", ["1199999988"])
     case_output("utf8", "tests/win_utf8.qma", ["你好，Quelmara", "中文 + 拼接 ✓", "0", "1", "2"])
@@ -2336,5 +2391,32 @@ def main():
     return 0 if FAIL == 0 else 1
 
 
+def cli(argv=None):
+    """命令行入口：`--no-wine` 回退旧口径（执行一律 SKIP），`--wine` 强制 wine。
+
+    默认在 Linux 上"有 wine 就执行"——这正是三端测试里 win 端的执行覆盖来源。
+    没有 wine 时自动退回结构/构建检查，不会假红。
+    """
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for a in argv:
+        if a == "--no-wine":
+            os.environ["QUELMARA_WIN_TESTS_WINE"] = "0"
+        elif a == "--wine":
+            os.environ["QUELMARA_WIN_TESTS_WINE"] = "1"
+        elif a in ("-h", "--help"):
+            print("用法: python tests/run_win_tests.py [--wine|--no-wine]\n"
+                  "  --wine     Linux 上强制用 wine 执行 PE 用例（默认有 wine 即执行）\n"
+                  "  --no-wine  Linux 上不执行，只做 PE 结构/构建检查（旧口径）")
+            return 0
+        else:
+            print(f"未知参数: {a}（见 --help）", file=sys.stderr)
+            return 2
+    if not IS_WIN and "--wine" in argv and WINE is None:
+        print("--wine 需要 wine，但当前环境找不到 wine", file=sys.stderr)
+        return 2
+    print(f"执行环境: {'Windows 原生' if IS_WIN else ('Linux + wine' if can_exec() else '仅结构/构建检查（无 wine 或 --no-wine）')}")
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
