@@ -8595,7 +8595,7 @@ const OP_SYSCALL = 90
 /// rdi / rsi / rdx / r10 / r8 / r9（**x86-64 Linux 的约定**，注意第 4 个是
 /// r10 而不是 rcx —— rcx 被 `syscall` 指令本身用来存返回地址）。
 const OP_SYSARG = 91
-/// v5.59（task-33）：**自动向量化的 8 路 int64 归约块**（x86-64 专用）。
+/// v5.58（task-33）：**自动向量化的 8 路 int64 归约块**（x86-64 专用）。
 ///
 /// 由 `_avx_emit` 在 lowering 期产生，只会出现在 x86-64 的 PE/ELF 目标上
 /// （`_avx_try` 里 `_cur_arch() != ARCH_X64` 直接返回 0），A64 后端永远
@@ -13653,7 +13653,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_FOR {
-        // v5.59（task-33）：**自动向量化 v1**（SSE2 计数归约）。
+        // v5.58（task-33）：**自动向量化 v1**（SSE2 计数归约）。
         // 识别 `for i in 0..N { acc = acc + a[i] }` 一族并直接发向量 IR；
         // 不匹配时返回 0 且一个 vreg/一条 IR 都不产生。
         if _avx_try(fc, nd) == 1 { return }
@@ -14720,7 +14720,7 @@ fn _own_check_fn(fc: FnCtx, fi: int) {
 }
 
 // ---------------------------------------------------------------------------
-// v5.59（task-33）：**自动向量化 v1 —— SSE2 计数归约**
+// v5.58（task-33）：**自动向量化 v1 —— SSE2 计数归约**
 //
 // 用户要求"架构自动向量化"：不靠 `@simd` 注解、不靠手写 `xmm_*` 内建，
 // 编译器自己认出可向量化的计数归约循环并生成 SSE2。首版**刻意只有一种
@@ -15415,7 +15415,7 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     if (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN) && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
-    // v5.59：OP_AVXV 的 dst 是**读—改—写**（`dst += 向量和`），必须算一次读。
+    // v5.58：OP_AVXV 的 dst 是**读—改—写**（`dst += 向量和`），必须算一次读。
     if ins.op == OP_AVXV && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
@@ -18495,7 +18495,7 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
             }
         }
         let mut w = _depth_weight(depth.get(i))
-        // v5.59：`OP_AVXV` 自带一个 8 元素/轮的向量主循环，但它在 IR 里只有
+        // v5.58：`OP_AVXV` 自带一个 8 元素/轮的向量主循环，但它在 IR 里只有
         // 一条指令 —— 深度分析看不见，按普通指令计权会让它唯一的基址/累加器
         // 输给外层普通循环里的变量、被赶到帧槽。按"深度 2"（×16）计权。
         // 只影响"谁进寄存器"的排序，不改任何 IR 语义。
@@ -19018,7 +19018,7 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
         }
         i = i + 1
     }
-    // v5.59（task-34）：**跨调用的 f64 临时值先定 XMM6-15，再分配保存槽**。
+    // v5.58（task-34）：**跨调用的 f64 临时值先定 XMM6-15，再分配保存槽**。
     //
     // 缺陷：保存槽只按"分配临时值之前的 vloc"扫描（下一段），而 f64 临时值
     // 是**之后**才在 `crosses > 0 && TY_F64` 分支里拿到 XMM6+n 的 —— 它没有
@@ -19169,7 +19169,7 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
                 }
             }
             // v3.75（§7.33）的"f64 且区间跨调用 → 分非易失 XMM6..15"已上移：
-            // 这类临时值现在在 `_alloc` 开头**先**定寄存器（v5.59），保存槽
+            // 这类临时值现在在 `_alloc` 开头**先**定寄存器（v5.58），保存槽
             // 才能跟着分配。走到这里还没位置的跨调用 f64 临时值只剩"XMM
             // 用满"一种（它上面已被预演跳过），落到下面的临时槽池即可。
             if placed == 0 && crosses == 0 {
@@ -21262,7 +21262,7 @@ fn _emit_xmm(fc: FnCtx, ins: Ir) {
     }
 }
 
-/// `OP_AVXV` 的发射器（v5.59，自动向量化 v1）。
+/// `OP_AVXV` 的发射器（v5.58，自动向量化 v1）。
 ///
 /// 语义见 `const OP_AVXV` 的注释：`dst += sum([a, a+cnt*8))`，`dst` 是
 /// 读—改—写的 int 变量，`cnt` 是编译期常量（4 的倍数）。
@@ -21916,7 +21916,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     // v2.55：f64 的几条指令整体交给 `_emit_f64`（见那里的注释：不能给本函数
     // 加局部变量，帧已经顶到上限）
-    // v5.59：自动向量化的归约块（x86-64 专用）交给独立发射器。
+    // v5.58：自动向量化的归约块（x86-64 专用）交给独立发射器。
     if op == OP_AVXV {
         _emit_avxv(fc, i)
         return

@@ -47,7 +47,7 @@ IR 证据（修前 `irdump`）：
 `XMM6+n` 的 —— 它没有保存槽。序言/尾声只保存 `C_XSAV0 >= 0` 的寄存器，
 于是被调函数不保存就改写调用方的 callee-saved XMM 变量。
 
-修法（v5.59）：
+修法（v5.58）：
 
 1. 在 `_alloc` 开头、保存槽扫描**之前**，用**同一份** `_temp_start_order` 与
    同一 `crosses` 判据预演一遍"会占用 XMM6-15 的 f64 临时值"，只写
@@ -160,7 +160,7 @@ qlmc PE/ELF:    4 / 30 / 8        （入 CASES，作为早期警报）
 结论：**用文档记载的移位手法在当前源码上未复现**。这不等于"已修"：触发集合
 未知，也可能已被 v4.296/v5.58 等分配器改动掩盖。判定仍需"能确定性扫 vreg
 编号的控制器 / 分配器顺序断言"（PRE-D），故 `docs/07-gaps.md` §7.64 保持 🟡，
-只加 v5.59 复核注。
+只加 v5.58 复核注。
 
 ### D.2 U02（S1-BLOCKERS C-1/C-2/C-3 三个"静默错"形状）
 
@@ -196,7 +196,7 @@ stage-1 的 111/111 组产物逐字节相同、不动点成立），说明三个
  M bootstrap/qlmc/qlmc.qma     （_alloc：f64 跨调用临时值先定 XMM6-15 再分保存槽）
  M tests/qlm_diag_norm.py      （strip_noise_lines，normalize_diag 复用）
  M tests/qlmc_test.py          （CASES +5 / XMM 专项段 / _diag_body / to_int）
- M docs/07-gaps.md             （§7.71 → ✅ 附复核；§7.64 加 v5.59 探针注）
+ M docs/07-gaps.md             （§7.71 → ✅ 附复核；§7.64 加 v5.58 探针注）
  + tests/pit_xmm_save.qma
  + tests/pit_u01_vreg_f64.qma
  + tests/pit_u02_same_handle_get_set_get.qma

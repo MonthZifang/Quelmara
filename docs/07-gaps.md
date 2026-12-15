@@ -4938,7 +4938,7 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 **证据**：`docs/versions/v4.307/CHANGELOG.md` §三b（两轮自伤回归 + 教训）。
 
-> **v5.59 复核（task-34 D）**：夹具 `tests/pit_u01_vreg_f64.qma`
+> **v5.58 复核（task-34 D）**：夹具 `tests/pit_u01_vreg_f64.qma`
 >（`V{x,y}` 的 `v.x + v.y` + 两个变体）已入 `CASES`，在 stage-0 与 qlmc
 > 的 PE/ELF 上都是 4/30/8。另做了一个**不提交**的实验编译器：把
 > `bootstrap/qlmc/qlmc.qma` 的 E_BIN 分支改回 v4.307 首版写法（先求值
@@ -5349,7 +5349,7 @@ stage-0-only 回归断言。
 | §7.69 空体函数假 IAT 槽 | ✅ 已修（v5.13 收口，v5.18 清单再次实测确认） |
 | §7.70 `_ty_of_expr` 五类漏项 | ✅ 已修（v5.9，本轮无回归） |
 
-### 7.71 ✅ 已修（v5.46 落地 / v5.59 复核）：`elf_diff` 的裸字节比较没有时间戳归一化
+### 7.71 ✅ 已修（v5.46 落地 / v5.58 复核）：`elf_diff` 的裸字节比较没有时间戳归一化
 
 **一句话**：v5.29 的 B009 时间戳归一化只接进了 `diff_sweep` / `qlmc_test` 的
 **stdout 判据**；`elf_diff` 走的是**裸字节比较**，没有归一化。任何输出带
@@ -5369,7 +5369,7 @@ ISO 时间戳的 ELF 夹具都会随机红。
 **只抹 ISO 时间戳、不抹普通数字**（照 B009 的口径）；合入后重跑 `elf_diff`，
 再决定 `t62_pool_log` 是否注册。这是"同一约定在多个消费点没贯彻"的又一例。
 
-**v5.59 复核（task-34 C）**：`32e5b60` 已是主线祖先（v5.46），`judge_run`
+**v5.58 复核（task-34 C）**：`32e5b60` 已是主线祖先（v5.46），`judge_run`
 用 `qlm_stdout_norm.compare_stdout` 判 `same` / `ts_same` / `diff`；
 `t62_pool_log` 也已按 B160 登记进 `CASES`（`fc14281`）。实测：
 

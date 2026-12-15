@@ -1,4 +1,4 @@
-// pit_xmm_save —— XMM6-15 无保存槽的**最小复现**（task-34 A，v5.59）
+// pit_xmm_save —— XMM6-15 无保存槽的**最小复现**（task-34 A，v5.58）
 //
 // 背景：qlmc 把 f64 值直接放进 XMM。XMM6-15 在 Win64 里是 callee-saved，
 // 序言/尾声按 `_alloc` 提前分配的保存槽（C_XSAV0）统一保存恢复。
