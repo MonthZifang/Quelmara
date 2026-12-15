@@ -1,0 +1,226 @@
+// copy_coalesce.qma —— v5.60（task-73）shift→op 链 copy coalescing 的差分夹具
+//
+// 形状（x86-64 发射器 `_shift_coalesce`，bootstrap/qlmc/qlmc.qma）：
+//
+//     t = v <</>>/>>> 1            ;  BINI dst=t, a=v, <shift>, imm=1
+//     v = t |/+/^/&/... b          ;  后继 op 的 dst 就是 v、a 就是 t
+//
+// 原始发射是 `mov d,v; shl d,1` 再 `mov v,d; or v,b` —— 两条 reg-reg mov
+// 纯属拷贝；命中后原地 `add v,v`（对 imm=1 与 `shl v,1` 语义/标志位等价）
+// 并让后继直接在 v 的寄存器上 op。b81_bit_reverse 每轮因此从 10 条降到 8 条。
+//
+// 判据：与 stage-0（tools/stage0/qlm_cli.py）各编一次、stdout + rc 逐字节
+// 相同（tests/qlmc_test.py 的 CASES 登记；A64/PE 两侧都编）。
+// 所以这里只打**确定性**的值：不依赖时间、地址、线程调度。
+//
+// 正例覆盖：| + ^ & 四种写回、三种移位（<<、>>、>>>）、while 里的累加器；
+// 负例覆盖：源被多次读、shift 结果在 op 之后还被读（跨调用/多次使用）、
+// 不同宽度（u8/u32）、移位量 != 1、运行时移位计数（CL 路径）。
+
+// ---- 正例 1：b81 同形（r = (r<<1) | (v&1); v = v>>1）----
+fn bitrev(x: int) -> int {
+    let mut v = x
+    let mut r = 0
+    let mut i = 0
+    while i < 32 {
+        r = (r << 1) | (v & 1)
+        v = v >> 1
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 正例 2：写回是 +（OP_ADD 形态）----
+fn sh_add(x: int) -> int {
+    let mut v = x
+    let mut r = 0
+    let mut i = 0
+    while i < 16 {
+        r = (r << 1) + (v & 1)
+        v = v >> 1
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 正例 3：写回是 ^（OP_XOR 形态）----
+fn sh_xor(x: int) -> int {
+    let mut v = x
+    let mut r = 0
+    let mut i = 0
+    while i < 16 {
+        r = (r << 1) ^ (v & 1)
+        v = v >> 1
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 正例 4：写回是 &（OP_AND 形态）----
+fn sh_and(x: int) -> int {
+    let mut r = x
+    let mut mask = 0x3fff
+    let mut i = 0
+    while i < 8 {
+        r = (r << 1) & mask
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 正例 5：逻辑右移（>>> 形态，`y = (y>>>1) | ...`）----
+fn sh_ror(x: int) -> int {
+    let mut y = x & 0xFFFF
+    let mut i = 0
+    while i < 8 {
+        y = (y >>> 1) | ((y & 1) << 15)
+        i = i + 1
+    }
+    return y
+}
+
+// ---- 正例 6：写回是 BINI 立即数（r = (r<<1) + 1）----
+fn sh_inc(x: int) -> int {
+    let mut r = x
+    let mut i = 0
+    while i < 8 {
+        r = (r << 1) + 1
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 正例 7：算术右移写回（>> 形态，负数必须保持符号扩展）----
+fn sar_fold(x: int) -> int {
+    let mut v = x
+    let mut i = 0
+    while i < 20 {
+        v = (v >> 1) | (v & 0x40000000)
+        i = i + 1
+    }
+    return v
+}
+
+// ---- 负例 1：源被多次读（同一变量连做两次 shift）----
+fn neg_multi(x: int) -> int {
+    let mut r = x
+    let mut i = 0
+    while i < 8 {
+        let a = r << 1
+        let b = r << 2
+        r = (a | b) & 0xFFFF
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 负例 2：shift 结果在 op 之后还要读（t 不能与变量合并）----
+fn neg_keep_temp(x: int) -> int {
+    let mut r = x
+    let mut acc = 0
+    let mut i = 0
+    while i < 6 {
+        let t = r << 1
+        let bit = r & 1
+        r = t | bit
+        acc = acc + (t & 7)
+        i = i + 1
+    }
+    return r ^ acc
+}
+
+fn mix(a: int, b: int) -> int {
+    return a * 3 + b
+}
+
+// ---- 负例 3：shift 结果跨调用（t 被调用实参读，且 CALL 夹在中间）----
+fn neg_call(x: int) -> int {
+    let mut r = x
+    let mut i = 0
+    while i < 8 {
+        let t = r << 1
+        let u = mix(t, i)
+        r = t | (u & 0xFF)
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 负例 4a：u32 窄宽度（截断指令夹在中间）----
+fn neg_u32(x: u32) -> u32 {
+    let mut v = x
+    let mut i = 0
+    while i < 8 {
+        v = (v << 1) | ((v >> 31) & 1)
+        i = i + 1
+    }
+    return v
+}
+
+// ---- 负例 4b：u8 窄宽度 ----
+fn neg_u8(x: u8) -> u8 {
+    let mut v: u8 = x
+    let mut i = 0
+    while i < 5 {
+        v = (v << 1) | (v >> 7)
+        i = i + 1
+    }
+    return v
+}
+
+// ---- 负例 5：移位量 != 1（不能发 add d,d）----
+fn neg_shift3(x: int) -> int {
+    let mut r = x
+    let mut i = 0
+    while i < 6 {
+        r = (r << 3) | (r & 7)
+        i = i + 1
+    }
+    return r
+}
+
+// ---- 负例 6：运行时移位计数（CL 路径，不是 BINI）----
+fn neg_cl(x: int, n: int) -> int {
+    let mut r = x
+    let mut i = 0
+    while i < 6 {
+        r = (r << n) | (r & 3)
+        i = i + 1
+    }
+    return r
+}
+
+fn main() {
+    // b81 同形：1000 个输入 * 32 轮
+    let mut acc = 0
+    let mut j = 0
+    while j < 1000 {
+        acc = acc ^ bitrev(j)
+        j = j + 1
+    }
+    print(acc)
+
+    // 其它正例
+    print(bitrev(-1234567))
+    print(sh_add(0x13579BDF))
+    print(sh_add(-987654321))
+    print(sh_xor(0x2468ACE))
+    print(sh_xor(-42))
+    print(sh_and(0x1FFF))
+    print(sh_ror(0xBEEF))
+    print(sh_inc(7))
+    print(sh_inc(0))
+    print(sar_fold(-1000000))
+    print(sar_fold(1000000))
+
+    // 负例：形状不匹配时必须与 stage-0 逐字节相同
+    print(neg_multi(0x1234))
+    print(neg_keep_temp(0x5678))
+    print(neg_call(0x9ABC))
+    print(neg_u32(0xDEADBEEF))
+    print(neg_u8(0xA5))
+    print(neg_u8(255))
+    print(neg_shift3(0x1F))
+    print(neg_cl(3, 1))
+    print(neg_cl(3, 5))
+}

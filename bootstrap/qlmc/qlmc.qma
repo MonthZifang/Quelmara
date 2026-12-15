@@ -1251,8 +1251,9 @@ const SERIAL_BIT = 65536
 /// v5.59（task-49）：`--no-inline` 关掉**v5.59 内联 v1**（多返回路径合并 /
 /// for / 调用链 / 形参拷贝），占 `SW_TARGET` 的 bit 17。
 ///
-/// **只关 v1，不关 v4.117 / v4.119**：那两个是 v5.58 就已经存在的"旧路径
-/// 叶子内联"，`--no-inline` 的判据是"关掉 v1 后产物回到旧路径逐字节一致"。
+/// **只关 v1 与 v5.60 的自递归单层内联，不关 v4.117 / v4.119**：后两个是
+/// v5.58 就已经存在的"旧路径叶子内联"，`--no-inline` 的判据是"关掉**新**
+/// 内联后产物回到旧路径逐字节一致"。
 /// 若把旧路径一起关掉，b57 这类"旧路径本来就会内联"的夹具会从 ~167ms
 /// 掉到 ~455ms —— 那就不是 A/B v1，而是换了一个编译器。默认 v1 生效，
 /// 与 v5.58 的差异只在 v1 命中的形状上。
@@ -1266,6 +1267,15 @@ const SERIAL_BIT = 65536
 /// 以及调试构建（源码断点在内联后不命中，见 07-gaps 的调试器边界）。
 /// 命名不用 `SW_` 前缀，理由与 `SERIAL_BIT` 完全相同。
 const NOINLINE_BIT = 131072
+/// v5.60（M20）：`--no-rec-inline` 关掉**自递归单层内联**，占 `SW_TARGET`
+/// 的 bit 18。与 `NOINLINE_BIT` 同一手法：只在编译期读、不进产物，
+/// 默认 0 ⇒ 自递归单层内联生效。
+///
+/// 为什么单独一个位而不是复用 `NOINLINE_BIT`：两者是**正交**的开关 ——
+/// `--no-inline` 关的是调用点内联 v1（普通被调函数搬进调用方），
+/// `--no-rec-inline` 关的是"当前函数体里直接自递归调用展开一层"。
+/// A/B 时需要分别定位"差异是普通内联引入的还是自递归内联引入的"。
+const RECINLINE_BIT = 262144
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -8948,6 +8958,7 @@ const C_ILOVFS = 435     // 撞上限时的"已用"槽数（最终诊断用）
 const C_ILOVFN = 436     // 撞上限时的"本次要"槽数（最终诊断用）
 const C_ILNOINL = 437    // 1 = 本次重试禁用内联 v1（`_inline_v1_try` 读）
 const C_ILOVFOK = 438    // 1 = 允许"撞上限不立刻 die"（重试机制置位）
+const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（≤ IL_REC_SITES）
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9462,7 +9473,7 @@ fn _fc_reset(fc: FnCtx) {
     // 跨函数复用的状态不清，产物就会依赖"这个 worker 之前编过哪些函数"，
     // 也就是依赖 -j）。`cells` 同时扩到内联状态的最大索引，读点走
     // `_cell_get`（越界 = 0）。
-    _cell_ensure(fc, C_ILOVFOK + 1)
+    _cell_ensure(fc, C_RECIL + 1)
     _cell_set(fc, C_ILDEP, 0)
     _cell_set(fc, C_ROOTFI, 0)
     _cell_set(fc, C_ILCNT, 0)
@@ -9471,6 +9482,7 @@ fn _fc_reset(fc: FnCtx) {
     _cell_set(fc, C_ILOVFS, 0)
     _cell_set(fc, C_ILOVFN, 0)
     _cell_set(fc, C_ILNOINL, 0)
+    _cell_set(fc, C_RECIL, 0)
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -9632,7 +9644,7 @@ fn _cur_arch() -> int {
 fn _set_target(t: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (SERIAL_BIT | NOINLINE_BIT)) | t |
+                (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -9640,7 +9652,8 @@ fn _set_target(t: int) {
 fn _set_arch(a: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT)) | (a << ARCH_SHIFT))
+                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) |
+                (a << ARCH_SHIFT))
 }
 
 /// v5.55（S1-B / 候选 0）：**单核编译开关**（`--serial`）。
@@ -9684,6 +9697,26 @@ fn _set_noinline(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOINLINE_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOINLINE_BIT))
+    }
+}
+
+/// v5.60（M20）：自递归单层内联开关。1 = `--no-rec-inline`，不展开自递归。
+///
+/// 与 `_no_inline()` 同一手法（读 `SW_TARGET` 的 bit 18），只在 lowering 期
+/// 读，不进产物。默认 0 ⇒ 自递归单层内联生效。
+fn _no_rec_inline() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & RECINLINE_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_rec_inline(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | RECINLINE_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - RECINLINE_BIT))
     }
 }
 
@@ -11020,6 +11053,13 @@ const IL_MAX_DEPTH = 2      // 嵌套内联层数上限（调用链最多套两�
 const IL_MAX_SITES = 8      // 每个函数最多内联的调用点数
 const IL_MAX_IR = 320       // 每个函数因内联新增的 IR 条数上限
 const IL_MAX_PARAMS = 8     // 形参个数上限（再多就说明不是"小叶子"）
+/// v5.60（M20）：自递归单层内联的**调用点预算**（每个根函数最多展开几个）。
+///
+/// 标定见 REC-INLINE-REPORT.md：只展开"第一处"时 b3/b77 实测只有 ~12%
+/// （低于本任务 15% 的验收线），展开前两处（fib 的 n-1 与 n-2）到 20%
+/// 上下 —— 两处各自都只展开**一层**（展开体里的递归调用一律保留 OP_CALL），
+/// 所以代码量上界是"函数体 ≤ 3 份"，终止性与"只展开一层"的判据不变。
+const IL_REC_SITES = 2
 /// 成本门槛的标定：AST 估算值（见 INLINE-REPORT.md 的标定表）。
 /// 建议的"IR ≤ 40 条"在实现里落在**实际 IR** 上，估算器是它的代理；
 /// 实测语料上 est ≤ 40 覆盖的候选，实际 IR 增量 max 见报告。
@@ -11243,8 +11283,12 @@ fn _il_cycle(fc: FnCtx, fi: int) -> int {
     return 0
 }
 
-/// 内联 v1 的完整判据（不改任何状态）。返回 1 = 可以内联。
-fn _inline_v1_ok(fc: FnCtx, fi: int) -> int {
+/// 内联 v1 的**形状**判据（不改任何状态，**不含"是否递归"**）。
+///
+/// v5.60（M20）把它从 `_inline_v1_ok` 拆出来：普通调用点要"形状 + 无递归"，
+/// 直接自递归调用点要"形状 + **允许**递归（只展开一层）"。两半共用同一份
+/// 形状判据，避免"自递归内联换了另一种判据"这种漂移。
+fn _inline_v1_shape_ok(fc: FnCtx, fi: int) -> int {
     if fi < 0 || fi >= len(fc.fns) { return 0 }
     let f = fc.fns.get(fi)
     if f.body < 0 { return 0 }               // @ffi 声明：没有体
@@ -11278,18 +11322,31 @@ fn _inline_v1_ok(fc: FnCtx, fi: int) -> int {
         pk = pk + 1
     }
     if _il_block_walk(fc, f.body, IL_M_NAMES, decl) == 0 { return 0 }
-    // 无递归。
-    if _il_cycle(fc, fi) == 1 { return 0 }
     if _trace_on() == 1 {
         _tr("inline cand " + fc.names.get(f.name) + " est=" + cost.get(0).to_str())
     }
     return 1
 }
 
+/// 内联 v1 的完整判据（普通调用点）：形状 + 无递归。不改任何状态。
+fn _inline_v1_ok(fc: FnCtx, fi: int) -> int {
+    if _inline_v1_shape_ok(fc, fi) == 0 { return 0 }
+    if _il_cycle(fc, fi) == 1 { return 0 }
+    return 1
+}
+
 /// 真正内联：形参按值拷贝 → 新结果变量 → 降级函数体（返回路径合并）→
 /// 合并标签 → 截回局部变量作用域。返回结果 vreg（>0）；调用点直接把它
 /// 当调用值用，不再发 OP_CALL。
-fn _inline_v1_do(fc: FnCtx, fi: int, vals: vec[int]) -> int {
+///
+/// `is_rec` 只影响"隐式返回 0"的发射（v5.60 M20 的微优化）：
+///   · 0 = 普通内联 v1：保持旧顺序（体内前），**产物逐字节不变**；
+///   · 1 = 自递归单层内联：体内**最后一条顶层语句是 S_RETURN** 时整条省掉
+///     —— 控制流到达体内末尾必然经过那条 return，隐式 0 可证明不可达。
+///     其余形状（末尾不是 return）仍按旧顺序发射，语义不变。
+/// 为什么不做"挪到体内之后"：实测那样会多出一条 `jmp` 跳过零代码，
+/// b3 反而慢 12%（REC-INLINE-REPORT §性能 对照表）。省掉是严格更优。
+fn _inline_v1_do(fc: FnCtx, fi: int, vals: vec[int], is_rec: int) -> int {
     let f = fc.fns.get(fi)
     let ir0 = len(fc.ir)
     let saved_cfi = fc.cells.get(C_CFI)
@@ -11313,10 +11370,24 @@ fn _inline_v1_do(fc: FnCtx, fi: int, vals: vec[int]) -> int {
         k = k + 1
     }
     // 隐式返回 0：与 `_lower_fn` 的"函数尾 CONST 0 + RET"同一语义。
-    let z = _vnew(fc)
-    fc.vty.set(z, TY_INT)
-    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
-    _ir_emit(fc, OP_MOV, rv, z, 0, 0)
+    // 自递归内联且体内末条是 S_RETURN 时，这条不可达，直接不发（省 2 条
+    // 热路径 IR，且合并标签紧贴体内末尾，发射器的"JMP 到下一条"消掉）。
+    let mut need_zero = 1
+    if is_rec == 1 {
+        let mut last = f.body
+        while fc.nodes.get(last).nx >= 0 {
+            last = fc.nodes.get(last).nx
+        }
+        if fc.nodes.get(last).op == S_RETURN {
+            need_zero = 0
+        }
+    }
+    if need_zero == 1 {
+        let z = _vnew(fc)
+        fc.vty.set(z, TY_INT)
+        _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+        _ir_emit(fc, OP_MOV, rv, z, 0, 0)
+    }
     // 进入内联上下文：C_CFI 换成被内联函数（返回类型检查 / 窄化 / 模块
     // 解析都按它走），栈上压 (结果 vreg, 合并标签, 旧 C_CFI)。
     let d = _cell_get(fc, C_ILDEP)
@@ -11348,7 +11419,56 @@ fn _inline_v1_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     // 帧槽超限后的重试：本函数禁用 v1，回到旧路径再编一次。
     if _cell_get(fc, C_ILNOINL) == 1 { return 0 }
     if _inline_v1_ok(fc, fi) == 0 { return 0 }
-    return _inline_v1_do(fc, fi, vals)
+    return _inline_v1_do(fc, fi, vals, 0)
+}
+
+// ---------------------------------------------------------------------------
+// v5.60（M20）：**自递归单层内联**（b3_recursion / b77_rec_fib 主攻）
+//
+// 背景（PERF-RESIDUAL-AUDIT §b3/b77）：b3 3.09× = ×2.14（每调用 codegen，
+// 对 C -fno-inline）× ×1.42（gcc 把 fib 递归内联了一层）。qlmc 没有递归
+// 内联 —— 上面 v1 的 `_il_cycle` 判据**故意**把任何环都拒掉。
+//
+// 本版只开一个最窄的口子：**在函数自己的函数体里，把直接自递归调用展开
+// 一层**（gcc 的 "Inlined fib into fib"）。形状闸与普通内联完全相同
+// （`_inline_v1_shape_ok`：非 @ffi、非 f64/聚合/void、形参是标量、体内无
+// 循环/defer/闭包、成本 ≤ IL_COST_LIMIT），所以能进来的函数都很小。
+//
+// 调用点预算 `IL_REC_SITES = 2`：fib 的 `n-1` 与 `n-2` 两处都展开一层。
+// 只展开第一处实测只有 ~12%（b3），达不到任务的 15% 验收线；两处各展开
+// 一层是 20% 左右，而**展开层数仍然只有一层**（不是指数展开）。标定数据
+// 见 REC-INLINE-REPORT.md §性能。
+//
+// 终止性：预算 `C_RECIL`（每个根函数累计展开的调用点数 ≤ IL_REC_SITES）。
+//   · 展开体内部的递归调用：`C_ILDEP != 0` → 不展开（保留 OP_CALL）；
+//   · 本函数体里预算用完后的递归调用：`C_RECIL >= IL_REC_SITES` → 不展开。
+// 于是代码量上界 = "函数体 ≤ 3 份"，不会指数展开。
+//
+// 失败方向：任何一条不满足都返回 0，**不发一条 IR、不占一个 vreg**，
+// 调用点原样发 OP_CALL（与旧路径逐字节相同）。
+// ---------------------------------------------------------------------------
+
+/// 调用点入口：只对"当前根函数体里、直接调用自己"的调用点生效。
+///
+/// 判据顺序有讲究：先判"是不是自递归"（最便宜、最常见的拒绝理由），
+/// 再跑形状闸（要遍历 AST，比读几个 cell 贵得多）。
+fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if _no_inline() == 1 { return 0 }
+    if _no_rec_inline() == 1 { return 0 }
+    // 帧槽超限后的重试：本函数禁用内联，回到旧路径再编一次。
+    if _cell_get(fc, C_ILNOINL) == 1 { return 0 }
+    // 只在根函数体、且被调就是自己时：嵌套在别的内联体里不再展开。
+    if _cell_get(fc, C_ILDEP) != 0 { return 0 }
+    if fi != _cell_get(fc, C_CFI) { return 0 }
+    // 预算：每个根函数最多展开 IL_REC_SITES 个自递归调用点（每个一层）。
+    if _cell_get(fc, C_RECIL) >= IL_REC_SITES { return 0 }
+    // 形状闸与普通内联同源（递归判据在这里**不**适用：本就是要展开递归）。
+    if _inline_v1_shape_ok(fc, fi) == 0 { return 0 }
+    // 先记预算再展开：展开体降级期间遇到的递归调用不会再进来
+    // （那一层由 `C_ILDEP != 0` 拒掉，预算只数"根函数体里"的展开次数）。
+    _cell_set(fc, C_RECIL, _cell_get(fc, C_RECIL) + 1)
+    return _inline_v1_do(fc, fi, vals, 1)
 }
 
 /// 摆实参：寄存器部分走 OP_ARG，超出 nreg 的走栈（v2.29）。
@@ -12668,6 +12788,14 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             let ivr = _inline_v1_try(fc, fi, vals)
             if ivr > 0 {
                 return ivr
+            }
+            // v5.60（M20）：普通内联都拒掉后再试"直接自递归单层展开"。
+            // 顺序不能反：v1 的形状闸更宽（含循环/for/调用链），自递归内联
+            // 只想要"函数自己调自己"这一种；先跑 v1 保证既有内联覆盖与
+            // 旧产物逐字节不变。
+            let rvr = _inline_v1_self_try(fc, fi, vals)
+            if rvr > 0 {
+                return rvr
             }
         }
         let stk = _emit_call_args(fc, vals, argbase)
@@ -16747,6 +16875,8 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     // 被内联的函数若能传递到根函数，说明根本身是递归的，不内联）。
     // 嵌套内联只改 C_CFI，不改 C_ROOTFI。
     _cell_set(fc, C_ROOTFI, fi)
+    // v5.60（M20）：自递归单层内联的"本函数已展开次数"逐函数归零。
+    _cell_set(fc, C_RECIL, 0)
     if f.body < 0 {
         return                  // @ffi 声明：没有函数体，只占一个 IAT 槽
     }
@@ -24154,7 +24284,90 @@ fn _fail_iat_on_elf(slot: int) {
     _die(2)
 }
 
-fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
+/// v5.60（task-73）：shift→op 链的 copy coalescing（窄口径，x86-64）。
+///
+/// 形状（IR 里两条相邻、中间没有任何 IR）：
+///     i    BINI dst=t, a=v, <SHL|SAR|SHR>, imm=1   —— v 是变量，住寄存器 R
+///     i+1  OR/AND/XOR/ADD/SUB dst=v, a=t, b=...     —— 写回同一个变量 v
+///
+/// 原始发射是 `mov d, R; shl d, 1` 再 `mov R, d; or R, b`：两条 reg-reg mov
+/// 纯属拷贝，b81（bit_reverse）内层因此每轮 10 条指令，gcc 标量只有 7 条。
+/// 这里直接在 R 上原地发 `add R, R`（imm=1 时与 `shl R,1` 的语义与标志位
+/// **完全等价**，3 字节，且不占移位端口），再把 t 的位置改指 R —— 后继的
+/// OR 走 `_to_reg` 时发现 t 已经在 R，于是不再发 mov，直接 `or R, b`。
+///
+/// 判据（全部满足才动；否则返回 0，原路径一条字节都不变）：
+///   ① t、v 都在寄存器；t 的活跃区间恰为 [i, i+1]（vend == i+1）——
+///      t 只在后继被读一次，之后没人再读，所以改指 R 不会漏值；
+///   ② 后继 dst == v（写回同一变量）、后继 a == t（用的正是这条 shift）、
+///      后继 b 既不是 v 也不是 t（否则 v 的旧值还要被读，原地写就错了）；
+///   ③ imm == 1（`add d,d` 等价性的口径；其它移位量走原路径）。
+///
+/// 不复用别名寄存器：R 是 v 的固定寄存器，而 v 在 i 之后、i+1 之前无人读；
+/// IR 的跳转只落在 LAB 上，i 与 i+1 相邻 ⇒ 没有旁路入口。A64 不走这里。
+fn _shift_coalesce(fc: FnCtx, i: int, ins: Ir) -> int {
+    if ins.imm != 1 {
+        return 0
+    }
+    let dloc = fc.vloc.get(ins.dst)
+    let aloc = fc.vloc.get(ins.a)
+    if dloc <= 0 || dloc >= XLOC {
+        return 0
+    }
+    if aloc <= 0 || aloc >= XLOC {
+        return 0
+    }
+    let d = dloc - 1
+    let r = aloc - 1
+    if d == r {
+        return 0                       // 已经原地，没有多余的 mov 可省
+    }
+    if fc.vpin.get(ins.a) != 1 {
+        return 0                       // 源必须是变量（位置固定、写回语义明确）
+    }
+    if i + 1 >= len(fc.ir) {
+        return 0
+    }
+    if fc.vend.get(ins.dst) != i + 1 {
+        return 0                       // shift 结果必须只被紧邻的后继读一次
+    }
+    if fc.vstart.get(ins.dst) > i {
+        return 0
+    }
+    let nx = fc.ir.get(i + 1)
+    if nx.dst != ins.a || nx.a != ins.dst {
+        return 0                       // 后继不是「t 与 v 的原地 op」
+    }
+    if nx.op == OP_OR || nx.op == OP_AND || nx.op == OP_XOR ||
+       nx.op == OP_ADD || nx.op == OP_SUB {
+        if nx.b == ins.a || nx.b == ins.dst {
+            return 0                   // v 的旧值/t 还要被当第二个源读
+        }
+    } else if nx.op == OP_BINI {
+        // 后继是「变量 op= 立即数」：b 槽是子操作码，没有第三个寄存器源。
+        let sub = nx.b
+        if sub != OP_ADD && sub != OP_SUB && sub != OP_AND &&
+           sub != OP_OR && sub != OP_XOR {
+            return 0
+        }
+    } else {
+        return 0
+    }
+    let code = fc.code
+    if ins.b == OP_SHL {
+        _alu_rr(code, 0x01, r, r)      // add r,r ≡ shl r,1（含标志位）
+    } else {
+        let mut ext = 5                // shr（逻辑）
+        if ins.b == OP_SAR {
+            ext = 7
+        }
+        _shift_imm(code, ext, r, 1)
+    }
+    fc.vloc.set(ins.dst, r + 1)        // 后继从 R 读 t：不再发 `mov R, d`
+    return 1
+}
+
+fn _emit_ir_case_bini(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
     // dst = a <sub> imm。子操作码在 ins.b，常量在 ins.imm（由优化层压出来的）
     let sub = ins.b
     let dloc = fc.vloc.get(ins.dst)
@@ -24178,6 +24391,11 @@ fn _emit_ir_case_bini(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _imul_imm(code, d, d, ins.imm)
         }
     } else if sub == OP_SHL || sub == OP_SAR || sub == OP_SHR {
+        // v5.60（task-73）：shift→op copy coalescing。命中时原地发完 shift
+        // 并返回（结果位置已改指源变量的寄存器），一条 mov 都不发。
+        if _shift_coalesce(fc, i, ins) == 1 {
+            return
+        }
         _to_reg(fc, d, ins.a)
         let mut ext = 4                       // shl
         if sub == OP_SHR {
@@ -24649,7 +24867,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_BINI {
-        return _emit_ir_case_bini(fc, ins, code, op)
+        return _emit_ir_case_bini(fc, i, ins, code, op)
     }
     if op == OP_CSUBNS {
         // 抽成独立函数：`_emit_ir` 的帧已经贴着 `SLOT_TEMP` 上限，
@@ -44269,7 +44487,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -45699,13 +45917,19 @@ fn main() {
         if a[i] == "--no-bounds-check" {
             _set_no_bounds(1)
         }
-        // v5.59（task-49）：`--no-inline` —— 只关 v5.59 内联 v1，v4.117 /
-        // v4.119 旧路径保持（见 `NOINLINE_BIT` 的注释）。开关位在
-        // `SW_TARGET` bit 17，只在编译期读，不进产物。
+        // v5.59（task-49）：`--no-inline` —— 关 v5.59 内联 v1 与 v5.60
+        // 自递归单层内联；v4.117 / v4.119 旧路径保持（见 `NOINLINE_BIT`
+        // 的注释）。开关位在 `SW_TARGET` bit 17，只在编译期读，不进产物。
         // 放在参数循环里当场写而不是拖到循环末尾：内联判据在 lowering 期
         // 读，编译线程启动前已定值；这里语义完整、幂等。
         if a[i] == "--no-inline" {
             _set_noinline(1)
+        }
+        // v5.60（M20）：`--no-rec-inline` —— 只关"自递归单层内联"，
+        // 普通内联 v1 / v4.117 / v4.119 全部保持。与 `--no-inline` 正交，
+        // A/B 时能分别定位差异来源（见 `RECINLINE_BIT` 的注释）。
+        if a[i] == "--no-rec-inline" {
+            _set_no_rec_inline(1)
         }
         if a[i] == "--check-opt" {
             _set_optcheck(1)

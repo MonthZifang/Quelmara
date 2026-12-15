@@ -100,6 +100,10 @@ CASES = [
     # 无 defer/有 defer 两种 `return <变量>` 出口。锁住"返回值不被 pin 后仍然
     # 正确"，以及深栈不因序言改动提前爆栈（deep_count(2000) 走真栈帧）。
     ("call_overhead", "tests/call_overhead.qma"),
+    # v5.60（M20）：自递归单层内联专项 —— fib 同形双调用递归（两处各展开
+    # 一层）/ 单处自递归 + 位运算 / 多返回 / 嵌套在实参里的递归 / 含 while
+    # 与含 defer 的递归反例（形状闸拒绝，保持 OP_CALL）/ 深栈 1500。
+    ("rec_inline", "tests/rec_inline.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),
@@ -1209,6 +1213,15 @@ CASES = [
     # INT64 回绕、b13 同形 `3*n+1`、dst==src、非交换律不交换、lea 不写
     # 标志位（结果参与比较）。CASES 再钉一遍与 stage-0 的 stdout 差分。
     ("lea_peephole", "tests/lea_peephole.qma"),
+    # v5.60（task-73）：**shift→op copy coalescing**（x86-64 窄口径）。
+    # 正例覆盖 b81 同形（`r=(r<<1)|(v&1); v=v>>1`）与 | + ^ & 四种写回、
+    # 三种移位（<< >> >>>）、BINI 立即数写回；负例覆盖源被多次读、shift
+    # 结果在 op 之后还被读（跨调用/多次使用）、u8/u32 窄宽度、移位量 != 1、
+    # 运行时移位计数（CL 路径）。CASES 的判据是 stage-0 与 qlmc 各编一次 PE、
+    # stdout + rc 逐字节相同 —— 命中后少发两条 reg-reg mov、产物字节会变，
+    # 所以只能比行为；"非匹配形状产物逐字节不变"由 COPY-COALESCE-REPORT.md
+    # 的 A/B 记数钉住。
+    ("copy_coalesce", "tests/copy_coalesce.qma"),
     # v5.60（task-74）：**64 位 store 值直出**（`_emit_ir_case_stored` 不再无条件
     # `mov rcx,值`）。夹具把算术值 / load 拷贝 / if-else 两臂 / 调用结果 /
     # 定长数组下标写 / 字节 store（必须仍走 RCX）/ INT64 边界各钉一遍，
