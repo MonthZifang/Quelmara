@@ -222,6 +222,7 @@ def main():
     fn_checks = [
         (src_sum, "sum_full"), (src_sum, "sum_range"), (src_sum, "sum_small"),
         (src_sum, "sum_odd"), (src_sum, "sum_twice"), (src_sum, "sum_param"),
+        (src_sum, "spill_acc"),
         (src_mul, "k1"), (src_mul, "k3"), (src_mul, "knegbig"), (src_mul, "kleft"),
         (src_mul, "ktail"),
         (src_xmm, "keep_xmm"),

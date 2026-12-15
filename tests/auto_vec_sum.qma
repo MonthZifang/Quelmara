@@ -52,6 +52,42 @@ fn sum_param(a: [12]int) -> int {
     return s
 }
 
+// 高寄存器压力：外层套一个两层循环把 a1..a8 的"使用权重"顶高，
+// 分配器会把 acc（和 k != 1 时的向量和）挤到帧槽 —— 覆盖
+// `_emit_avxv` 的 "dst 在帧槽" 分支（读 [rbp+dst] → 加两个 lane → 写回）。
+fn spill_acc() -> int {
+    let arr = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
+    let mut a1 = 0
+    let mut a2 = 0
+    let mut a3 = 0
+    let mut a4 = 0
+    let mut a5 = 0
+    let mut a6 = 0
+    let mut a7 = 0
+    let mut a8 = 0
+    let mut j = 0
+    while j < 30 {
+        let mut k = 0
+        while k < 30 {
+            a1 = a1 + 1
+            a2 = a2 + 1
+            a3 = a3 + 1
+            a4 = a4 + 1
+            a5 = a5 + 1
+            a6 = a6 + 1
+            a7 = a7 + 1
+            a8 = a8 + 1
+            k = k + 1
+        }
+        j = j + 1
+    }
+    let mut acc = 1000
+    for i in 0..16 { acc = acc + arr[i] * 3 }
+    let mut s = acc + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+    s = s + arr[1] + arr[14]
+    return s
+}
+
 fn main() {
     let a = [-500, 261, 22, -217, -456, 305, 66, -173, -412, 349, 110, -129, -368, 393, 154, -85, -324, 437, 198, -41, -280, 481, 242, 3, -236, -475, 286, 47, -192, -431, 330, 91]
     let b = [-94, -57, -20, 17, 54, 91, -83, -46, -9, 28, 65, 102, -72, -35, 2, 39, 76, -98, -61, -24, 13, 50, 87, -87, -50, -13, 24, 61, 98, -76]
@@ -77,6 +113,7 @@ fn main() {
     let od = sum_odd(b)
     let tw = sum_twice(c)
     let pr = sum_param(d)
+    let sp = spill_acc()
     assert(f0 == rf, "full range vs scalar")
     assert(f7 == rf + 7, "full range + seed")
     let mut rr = 100
@@ -91,6 +128,9 @@ fn main() {
     for i in 16..24 { rtt = rtt + c[i] }
     assert(tw == rtt, "two reduction loops vs scalar")
     assert(pr == rp - 7, "param array vs scalar")
+    // 8 个变量各被两层循环累加 30*30=900 次 → 和 7200；
+    // acc = 1000 + 3*sum(arr) = 1000+4080 = 5080；再加 arr[1]+arr[14]=170。
+    assert(sp == 12450, "accumulator spilled to frame slot")
     print(f0)
     print(f7)
     print(rg)
@@ -98,5 +138,6 @@ fn main() {
     print(od)
     print(tw)
     print(pr)
+    print(sp)
     print("AUTOVEC_SUM_OK")
 }

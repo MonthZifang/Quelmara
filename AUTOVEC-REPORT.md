@@ -25,7 +25,7 @@
 - **门禁**：`check_docs` / `check_cases --strict --max-gap 108` /
   `check_static_words` / `check_op_names` / `check_bad`（107/107）/
   `check_frame_slots` / `elf_diff`（新增 5 例）全 PASS；`tests/auto_vec_test.py`
-  **PASS=30 FAIL=0**（带 baseline 时 30 项全跑）。
+  **31 项全过、0 失败**（带 baseline 时 31 项全跑）。
 - **ARM 未做**（诚实边界）：`--target arm64` 上 `_cur_arch() == ARCH_A64` 直接
   短路，不产生 `OP_AVXV`，产物与改动前逐字节相同；NEON 版本（`add v.2d`）
   留作下一步。
@@ -124,7 +124,10 @@ movdqu xmm5, [rbp+save5]
 ; 尾部 0..3 个元素：原标量体（含数组越界检查，语义与标量版一致）
 ```
 
-- **11 条指令 / 8 元素**（主循环）。首版先用既有 IR 拼
+- **11 条指令 / 8 元素**（主循环）。`spill_acc`（`tests/auto_vec_sum.qma`）
+  故意用两层循环把 8 个变量的权重顶高，把累加器挤进帧槽
+  （irdump：`AVXV dst=86(s27)`）—— 覆盖发射器"dst 在帧槽"的分支，
+  结果与改动前编译器逐位相同（12450）。首版先用既有 IR 拼
   （`ADDRX/ADDRF/XMMLD/XMMRR`），那套发射器为了通用性要发
   `mov/shl/add/mov`，实测 **17 条/4 元素**、只快 1.47×；专用发射器
   把地址算进 `lea`/基址递增并用 `movdqu [rcx+disp8]`，才到 **≈3.0×**。
@@ -164,7 +167,7 @@ movdqu xmm5, [rbp+save5]
 
 | 夹具 | 新编译器（向量） | 改动前编译器（标量） | stage-0（标量） |
 |---|---|---|---|
-| auto_vec_sum | 45 B `md5 eb79b656…` | 45 B 相同 | 45 B 相同 |
+| auto_vec_sum | 51 B `md5 …`（含帧槽分支的 spill_acc） | 51 B 相同 | 51 B 相同 |
 | auto_vec_mul | 172 B | 172 B 相同 | 172 B 相同 |
 | auto_vec_xmm | 28 B | 28 B 相同 | 28 B 相同 |
 | auto_vec_nomatch | 59 B | 59 B 相同 | 59 B 相同 |
@@ -181,8 +184,8 @@ movdqu xmm5, [rbp+save5]
 
 ### 5.2 IR / 机器码层
 
-- `qlmc irdump`：正夹具的 13 个函数全部出现 `AVXV`
-  （`sum_full/sum_range/sum_small/sum_odd/sum_twice/sum_param/k1/k3/knegbig/kleft/ktail/keep_xmm`）；
+- `qlmc irdump`：正夹具的 14 个函数全部出现 `AVXV`
+  （`sum_full/sum_range/sum_small/sum_odd/sum_twice/sum_param/spill_acc/k1/k3/knegbig/kleft/ktail/keep_xmm`）；
   负夹具的 **14 个函数 0 个 AVXV**。
 - 产物字节：`F3 0F 6F`（movdqu 装载）/ `66 0F D4`（paddq）/
   `F3 0F 7F`（movdqu 存储）在 ELF 里都能找到。
@@ -233,7 +236,7 @@ movdqu xmm5, [rbp+save5]
 | `check_std_elf_lib.py` | PASS（必过 65/65，13 个已声明缺口） |
 | `check_type_annot.py` / `check_return_ty.py` | PASS（会红 0 处 / rc=0） |
 | `tests/elf_diff.py`（新增 5 例） | 5/5 PASS |
-| `tests/auto_vec_test.py --baseline …` | **PASS=30 FAIL=0 SKIP=0**（不提供 baseline 时 PASS=22 SKIP=3） |
+| `tests/auto_vec_test.py --baseline …` | **31 项全过、0 失败、0 跳过**（不提供 baseline 时 23 过 / 3 跳过 / 0 失败） |
 | `tests/qlmc_test.py`（全量） | 未在本工作树跑完（耗时数小时）；但 123/123 既有夹具 + 76/76 基准产物逐字节相同 ⇒ 既有用例的 stdout 不可能变；新增 5 例已按同一判据单独跑过（5/5） |
 
 ## 6. 性能数字
@@ -249,7 +252,7 @@ movdqu xmm5, [rbp+save5]
 
 - **对标改动前编译器：5,160,533 / 1,733,453 = 2.98×**（判据要求 ≥1.5×）。
 - `tests/auto_vec_test.py` 的 5 轮取最小判据在多次运行里给出
-  **2.93× / 2.95× / 2.98× / 3.09×**（本机同时有其它 agent 跑门禁，
+  **2.93× / 2.94× / 2.95× / 3.05× / 3.09×**（本机同时有其它 agent 跑门禁，
   偶发抖动；已用 `taskset` 绑核 + min-of-5 降噪）。
 - 理论侧：标量循环 ≈ 5 uops/元素（LOADX、ADD、add imm、cmp+jcc），
   向量主循环 11 uops/8 元素 ≈ 1.4 uops/元素；实测 ~3× 与"发射宽度受限"一致。
