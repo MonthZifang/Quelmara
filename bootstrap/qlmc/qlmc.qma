@@ -11477,6 +11477,12 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     if _cell_get(fc, C_RECIL) >= IL_REC_SITES { return 0 }
     // 形状闸与普通内联同源（递归判据在这里**不**适用：本就是要展开递归）。
     if _inline_v1_shape_ok(fc, fi) == 0 { return 0 }
+    // v5.60 P0（s_tail_ret0 rc=2）：函数体可能掉出末尾（RET0 / 隐式零返回候选）时
+    // 不内联——自递归调用被内联后 IR 形状改变，`_ret_diag`/`_tail_plan` 的 RET0
+    // 豁免判据失效，会把合法的隐式零返回误报成"缺少 return"。fib 这类末句是
+    // return 的函数不受影响（收益保留）。
+    let f0 = fc.fns.get(fi)
+    if _ret_terminates(fc, f0.body) == 0 { return 0 }
     // 先记预算再展开：展开体降级期间遇到的递归调用不会再进来
     // （那一层由 `C_ILDEP != 0` 拒掉，预算只数"根函数体里"的展开次数）。
     _cell_set(fc, C_RECIL, _cell_get(fc, C_RECIL) + 1)
