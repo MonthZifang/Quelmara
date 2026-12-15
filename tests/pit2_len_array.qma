@@ -1,0 +1,55 @@
+// pit2_len_array —— docs/07-gaps.md §7.74 的 `len([N]T)`（v5.59 收口）
+//
+// 背景：stage-0 支持 `len(定长数组)`（长度写在类型码里，编译期常量 N）；
+// qlmc 的 `len` 内建只认 str / vec / map / slice，遇到定长数组直接
+// `len() 只支持 str 与 vec`（rc=2）。修法是在 `len` 的 lowering 里补一条
+// `aty >= TY_ARRAY` 分支：常量 `_ty_arr_len(aty)`，且只接受纯 place 实参
+// （变量/字段）—— `len(带调用的数组表达式)` 在 stage-0 侧同样是拒绝，
+// 折成常量会把调用和它的副作用整段丢掉。
+//
+// 本夹具的判据（CASES 差分）：stage-0 与 qlmc 各编一次，stdout + rc 逐字节
+// 相同。覆盖：
+//   1) 局部定长数组 `len(a)`
+//   2) 形参 `fn f(a: [K]int)` 里的 `len(a)`
+//   3) `len` 出现在条件判据里（`while i < len(a)`）—— 常量折叠后仍是合法循环
+//   4) `len` 参与算术（`len(a) * 2 + len(b)`）
+// 每个期望值都写在注释里，输出不符时一眼能看出哪一层错了。
+fn sum_all(a: [4]int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < len(a) {
+        s = s + a[i]
+        i = i + 1
+    }
+    return s
+}
+
+fn lens(a: [5]int) -> int {
+    return len(a)
+}
+
+fn main() {
+    // 1) 局部定长数组
+    let a: [7]int = [10, 20, 30, 40, 50, 60, 70]
+    print(len(a))                 // 7
+
+    // 2) 形参
+    let b: [4]int = [1, 2, 3, 4]
+    print(sum_all(b))             // 10
+    let c: [5]int = [1, 2, 3, 4, 5]
+    print(lens(c))                // 5
+
+    // 3) 条件判据里的 len
+    let mut i = 0
+    let mut acc = 0
+    while i < len(a) {
+        acc = acc + a[i]
+        i = i + 1
+    }
+    print(acc)                    // 280
+    print(i)                      // 7
+
+    // 4) 参与算术
+    print(len(a) * 2 + len(b))    // 18
+    print(len(a) - len(c))        // 2
+}

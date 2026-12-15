@@ -1167,6 +1167,21 @@ CASES = [
     # 所以只能比行为）。覆盖 b62 同形、正/负 i、大常量、k=±1、除数
     # 1/2/3/5/7/64/-5、INT64 边界、循环携带依赖、步长非 1、不匹配形状。
     ("scalar_opt_b62like", "tests/scalar_opt_b62like.qma"),
+    # ---- v5.59（task-51）：§7.74 的两行能力缺口收口 + 它们解锁的既有夹具 ----
+    #
+    # `float` 别名（= f64）与 `len([N]T)` 以前只有 stage-0 支持：qlmc 分别报
+    # `未知类型 float` / `len() 只支持 str 与 vec`（rc=2）。两条修掉之后，
+    # 以前被这两条挡在 CASES 外的**既有**根夹具也能进差分档了 ——
+    # `t23_float`/`t148_f64_xmm` 全篇写 `float`，`t16_arrays`/`t36_arrparam`
+    # 用 `len(定长数组)`。六条都先跑过 `tools/dev/diff_sweep.py` 四格
+    # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），24/24 格 OK、
+    # stdout + rc 全一致才登记；`pit2_*` 是本次的两个专项探针。
+    ("pit2_float_alias", "tests/pit2_float_alias.qma"),
+    ("pit2_len_array", "tests/pit2_len_array.qma"),
+    ("t23_float", "tests/t23_float.qma"),
+    ("t148_f64_xmm", "tests/t148_f64_xmm.qma"),
+    ("t16_arrays", "tests/t16_arrays.qma"),
+    ("t36_arrparam", "tests/t36_arrparam.qma"),
 ]
 
 
