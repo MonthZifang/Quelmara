@@ -162,7 +162,7 @@ $ python3 tools/stage0/qlm_cli.py build main.qma --target win -o main.exe
    不一致。两者都要改 `tools/dev/backlog_gen.py`，本任务写域外；建议单开
    任务。本次只保证不新增 §7.x 开放节，不把红扩大。
 2. **`check_names.py` 既有红**：`GFX-PRESENT-REPORT.md` /
-   `GFX-WINTITLE-REPORT.md` 里作为“旧名检查结果”被引用的 `rosoto` 被
+   `GFX-WINTITLE-REPORT.md` 里作为“旧名检查结果”被引用的 `rosoto` 被  <!-- legacy-ok: 历史报告对旧名门禁结果的引用，非代码残留 -->
    当成残留命中；主检出 master 同样红（属报告文本，不是旧名代码），
    本任务未动。
 3. **`docs/06-status.md` 的 60/60 + 14/14 历史行**：位于 “v5.28” 与

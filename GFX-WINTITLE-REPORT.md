@@ -255,7 +255,7 @@ $ python3 tools/dev/check_ucore_parity.py      → PASS：0 个失败
 | 门禁 | 命中 | 说明 |
 |---|---|---|
 | `check_docs` | `STAGE0-CFIX-REPORT.md:13` 的 `PASS` 计数 166 | base `4fb49d7` 就有的"实测数字外溢"；任务-18（chore2）负责把 166/3 更新成 169/0 |
-| `check_names` | `GFX-PRESENT-REPORT.md:255` 含旧名 `rosoto` | base 上就有，与 gfx 标题/关闭无关 |
+| `check_names` | `GFX-PRESENT-REPORT.md:255` 含旧名 `rosoto` | base 上就有，与 gfx 标题/关闭无关 |  <!-- legacy-ok: 历史报告对旧名门禁结果的引用，非代码残留 -->
 | `check_cases --strict --max-gap 108` | `FAIL：109 个可执行夹具未进真差分级` | base 上就有，任务-18 的棘轮项；`tests/gfx/` 不在 CASES 覆盖面内 |
 
 `check_docs` 的另一条 `docs/03-stdlib.md 与 std/ 源码不一致` 是**本分支引入**的

@@ -252,7 +252,7 @@ PASS：std 60 个 static_word 槽位无冲突/无越界/登记一致；...
 $ python3 tools/dev/check_docs.py
 PASS：无过期断言、索引完整、版本目录完整、数字单一来源、版本号同源
 $ python3 tools/dev/check_names.py
-PASS：无旧名残留（内容与路径）、无 .ros、C 运行时符号自洽
+PASS：无旧名残留（内容与路径）、无旧扩展名残留、C 运行时符号自洽
 $ python3 tools/dev/check_origin.py
 PASS：仅依赖标准库、无外部运行时特征、无第三方产物（自有 Python 87800 行）
 ```
