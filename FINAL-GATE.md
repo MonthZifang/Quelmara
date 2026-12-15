@@ -573,3 +573,193 @@ python3 tools/dev/perf_vs_c.py --qlmc /tmp/refbase/qlmc.exe \
 python3 tests/auto_vec_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
 python3 tests/auto_vec_dot_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
 ```
+
+## 附录 D：v5.59 最终 HEAD 实测（task-53 最终收口，2026-12-15）
+
+> 工作树：`/root/Quelmara/Quelmara`（master）。门禁口径 HEAD `922266d`
+> （开跑时；其后 `e324f9a` / `d4c9cfe` / `bba07f7` / `68560c6` / `400d773` 均为
+> 文档与台账工具提交，`bootstrap/qlmc/qlmc.qma` 未变，编译器 md5 一致）。
+> 编译器：`build/qlmc.exe`，1,747,456 B，md5 `94e85119fc166f2665741d65f3761897`，
+> sha256 `cecfff496f38fe9765205c253ea34199c087c28da185a7ca2fe155ae5235b02a`，
+> 构建时间 2026-12-15T13:45:21Z。环境：Linux 7.0.0-44-generic x86_64 24 核，
+> Python 3.14.4，wine-10.0，Xvfb/qemu-aarch64/aarch64-binutils 在 PATH。
+> 纪律：不改判据、不跳过、不假绿；同一时间只跑一个门禁/基准实例（唯一例外
+> 见 D.2，且已用串行复跑归零）。
+
+### D.1 命令与汇总
+
+```bash
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
+        --workdir /tmp/finalgate559/gate --json-out /tmp/finalgate559/gate.json
+```
+
+开跑 2026-12-15T13:47:50Z、结束 14:19:14Z，gate_all 计时总耗时 **31m18.2s**；
+原始日志 `/tmp/finalgate559/gate/logs/`，JSON 摘要 `/tmp/finalgate559/gate.json`。
+
+| # | 门禁 | 结果 | 真实计数（日志原文口径） | 耗时 | 日志 |
+|---|---|---|---|---|---|
+| 1 | docs | PASS | 检查 748 个 Markdown；过期断言/索引/版本目录/数字单一来源/版本号同源全过 | 0.71s | `docs.log` |
+| 2 | cases | PASS（棘轮） | 检查 393 个夹具；CASES 294 条（真差分 291 / qlmc-only 3）；已知缺口 104 ≤ 108 | 1.60s | `cases.log` |
+| 3 | static_words | PASS | std 66 个槽位 + qlmc 19 个 `SW_*`（共 128 可用） | 0.78s | `static_words.log` |
+| 4 | bad | PASS | 107 个负向用例两侧都拒绝；41 个两侧正文逐字相同；0 个已知单侧分叉 | 5.74s | `bad.log` |
+| 5 | qlmc_test | 首跑 FAIL → 串行复跑 PASS | 首跑 727 通过 / 4 失败（并发假红，见 D.2）；串行复跑 **734 通过 / 0 失败** | 15m51.2s / 9m39s | `qlmc_test.log`；`/tmp/finalgate559/qlmc_test_serial.log` |
+| 6 | bootstrap | PASS | q1 == q2 == `94e85119…`（1,747,456 B；q1 5.10s、q2 5.01s） | 10.03s | `bootstrap.log` |
+| 7 | elf_diff | PASS | 290 通过 / 4 跳过 / 0 KNOWN-RED / 0 失败（用例 294/294） | 13m25.7s | `elf_diff.log` |
+| 8 | gfx_test | PASS | 25 通过 / 0 失败 / 1 跳过（arm64 8 项全恢复；跳过为既有 win 无显示不可复现项） | 1m42.4s | `gfx_test.log` |
+
+**结论：8/8 通过；新增红项 = 0。**
+
+### D.2 qlmc_test 首跑 4 条假红 → 串行复跑 734 通过 / 0 失败
+
+- **首跑**：727 通过 / 4 失败。4 条为 `ifconv_nomatch`、`str_runtime`、
+  `t36_arrparam`（"qlmc 产物不是 PE"）、"数组实参 → []T"（`write_text() failed`）。
+- **同一时段第二份实例**：另一 agent 于 14:00:13 在同一主树启动
+  `tests/qlmc_test.py`（输出 `/var/tmp/lea/qlmc_test_base.log`），两份进程共用
+  `build/qlmc_*.exe` 产物路径。对方同样 727 通过 / 4 失败，但**失败夹具集合不同**
+  （`ifconv_basic` / `ifconv_b35like` / `pit2_float_alias` / `to_int` 边界）。
+  判定：**非确定性的产物路径覆盖竞态**（一方删除/截断另一方正在写的产物），
+  不是源码回归；失败形态（`write_text() failed`、"产物不是 PE"）与磁盘无关
+  （开跑时 `/tmp` 有 3.6G、`/` 有 6.7G 可用）。首跑日志保留为证据。
+- **串行复跑**（唯一负载，`XDG_RUNTIME_DIR=/tmp/xdg`，`WINEDEBUG=-all`）：
+  **734 通过 / 0 失败**，EXIT=0，9m39s（14:20:45→14:30:24），
+  日志 `/tmp/finalgate559/qlmc_test_serial.log`。
+- 计数差 734−731 = 3：首跑里 4 个夹具构建失败后其后续断言被跳过，串行复跑补回
+  3 条断言；本 HEAD 总用例 734。
+
+### D.3 与已知红对照：新增红项 = 0
+
+逐类复核 GATE-BASELINE（`acb0516`）登记的 18 条：bad 5 条 → 107/107 两侧拒绝；
+qlmc_test 5 条版本差 → 0 失败；XDG/wine 噪声 → 0 失败；elf_diff `s22_f64print`
+→ KNOWN-RED 0；gfx 3 条 → 25/0/1；gfx arm64 8 条 SIGSEGV → `[1b] [5] [5b] [6b]
+[6c] [7b] [8] [8b]` 全过。
+与 task-52 参考基线（附录 C，8/0/0）对照：**无新增红、无判据变化**；
+本 HEAD 用例数更多（elf_diff 294 例、CASES 294 条）仍全过。
+
+### D.4 自举/冷编不动点与编译器内容
+
+| 项 | 值 |
+|---|---|
+| stage1 | `build/qlmc.exe`，1,747,456 B，md5 `94e85119…` |
+| stage2 | build 编 `bootstrap/qlmc/qlmc.qma --target win` → `q1.exe`，md5 `94e85119…` |
+| stage3 | q1 编同一源码 → `q2.exe`，md5 `94e85119…` |
+| 判据 | **stage1 == stage2 == stage3**（`cmp` 逐字节相同） |
+| IR 抽样 | `b35_branch` main：**5×`JCMPI` / 0×`CMOVC`**（`/tmp/finalgate559/ir_b35.txt`） |
+
+产物 `/tmp/finalgate559/bootstrap/{q1,q2}.exe`；门禁内 bootstrap 项独立复跑 q1==q2
+（`bootstrap.log`），同 md5。
+
+### D.5 性能验收（13 项关键基准 × 两趟交替 ABBA，min-of-5）
+
+口径：new = `build/qlmc.exe`；ref = `/tmp/refbase/qlmc.exe`（v5.58+fixes 冻结二进制，
+sha256 `b01bda6c5cdc1205cbf56ad04cbc9540320e5178866546d35df14a834c248af3`）；
+pass1 = new→ref、pass2 = ref→new；每趟 `--langs quelmara c --reps 5`；合成值 =
+两趟最小（等价 min-of-10）；C 为同表 `gcc -O2`。日志
+`/tmp/finalgate559/perf/{new1,new2,ref1,ref2}.{log,json}`，合成表
+`/tmp/finalgate559/perf/ab13_final.json`。
+
+| 基准 | ref（v5.58） | new（v5.59） | C（-O2） | new/C | 提速（ref/new） | 耗时降幅 |
+|---|---:|---:|---:|---:|---:|---:|
+| b35_branch | 10.7632 | **10.5441** | 10.6454 | **0.99×** | 1.021× | −2.0% |
+| b65_random_walk | 6.9759 | **6.7735** | 4.4496 | 1.52× | 1.030× | −2.9% |
+| b61_cache_scan | 6.2115 | **3.3972** | 3.1670 | 1.07× | **1.828×** | −45.3% |
+| b48_sum_matrix | 0.1803 | **0.0958** | 0.0892 | 1.07× | **1.883×** | −46.9% |
+| b52_io_scan | 0.8084 | **0.5432** | 0.4529 | 1.20× | **1.488×** | −32.8% |
+| b62_pred_branch | 15.6673 | **8.6888** | 8.7245 | **1.00×** | **1.803×** | −44.5% |
+| b57_pow_mod | 167.4488 | **118.0128** | 115.2545 | 1.02× | 1.419× | −29.5% |
+| b3_recursion | 9.2320 | **7.6195** | 2.4464 | 3.11× | 1.212× | −17.5% |
+| b77_rec_fib | 0.8543 | **0.6854** | 0.2312 | 2.96× | 1.247× | −19.8% |
+| b5_string | 72.6915 | **42.4792** | 47.0328 | **0.90×** | 1.711× | −41.6% |
+| b46_strcat | 14.8214 | **12.7065** | 10.4870 | 1.21× | 1.166× | −14.3% |
+| b28_matrix | 35.5713 | 35.3509 | 24.7384 | 1.43× | 1.006× | −0.6% |
+| b13_collatz | 135.8363 | **122.3390** | 83.9261 | 1.46× | 1.110× | −9.9% |
+
+- **13/13 四路校验和一致**（new1 == new2 == ref1 == ref2 的 stdout 校验和；同趟
+  quelmara == C）。
+- **无 >5% 退化**：最小 ref/new = **1.006×**（`b28_matrix`，漂移 0.2%/0.4%，
+  噪声内）；13 项全部 ≥ 1.0×，无一项变慢。
+- **绝对阈值**：`b35_branch` **10.54 ms ≤ 11.0 ms**；`b65_random_walk`
+  **6.77 ms ≤ 7.3 ms**。
+- **收益复现**（相对 v5.58 参考二进制）：vec3 声称 ≥15% → b61 **−45.3%**、
+  b48 **−46.9%**、b52 **−32.8%**（三项均 ≥20%）；scalar 声称 b62 ≥10% →
+  **−44.5%**；callopt 声称 b3/b77 ≥10% → **−17.5% / −19.8%**；inline 声称 b57
+  ≥10% → **−29.5%**（对 C 1.02×）；strrt 声称 b5/b46 ≥10% → **−41.6% /
+  −14.3%**（b5 对 C 0.90×）。
+- **噪声**：共享开发机开跑 loadavg 2.05–2.10、结束约 2.7；`b61` 两趟漂移 12.5%
+  （内存带宽型），`b48`/`b52` 是 0.09–0.81 ms 的微秒级项，比值只作同表横向参考。
+
+### D.6 回归红线复核
+
+1. **冷编/自举不动点**：见 D.4（stage1==stage2==stage3）。
+2. **A64 行为门禁**：`bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe
+   --workdir /tmp/finalgate559/a64` —— **8 项全部 PASS / 0 失败 / 0 跳过**，
+   总耗时 47.60s；计数 a64_mem 41、a64_arch 22、a64_prologue 5、gfx 25（+1
+   跳过）、ucore_parity 10、a64_str2int 48、toml_serial 64、a64_f64 44；
+   日志 `/tmp/finalgate559/a64_gates.log`。
+3. **A64 产物字节的如实说明**：相对 v5.58 参考二进制，A64 产物**并非**逐字节
+   不变 —— 差异来自 defects2 的 §7.73.2 死字节修复（A64 不再发射整段 x86
+   运行库）：`a64_zero` 6414→3417 B、v3 `a64src` 6634→3637 B，**都是 −2997 B**
+   （与 `DEFECTS2-REPORT.md` 的 hello 5578→2581 同值），公共前缀 96 B / 公共
+   后缀 1351 B 同形。各优化任务（vec3/scalar/callopt/inline/strrt）的「A64 产物
+   不变」声明按各自报告口径成立（vec3 234 产物全同；scalar 482 夹具 0 差异；
+   callopt 16/16；inline 入口短路；strrt 270/270），本轮以 A64 行为门禁 8 级 +
+   gfx 25/0/1 复核。
+4. **非匹配产物（x86）与自动向量化零泄漏**：用最终源码把 `_avx_try` /
+   `_avxw_pre` 首行强制 `return 0` 编出消融对照 `qlmc_noavx.exe`
+   （md5 `961267c2c6c272719f1f8518bbf12baf`），对 6 个夹具做产物三分对照
+   （日志 `/tmp/finalgate559/ablate/`）：
+   - 对照有效性：最终 PE 编译器与「源码原样 ELF 编译器」的产物 6/6 逐字节相同；
+   - `auto_vec_nomatch` / `selfhost/s1_basics` / `selfhost/s4_agg`：最终编译器
+     产物 **== 消融编译器产物**（自动向量化对这些产物零影响）；
+   - `auto_vec_sum` / `auto_vec_dot` / `auto_vec_vec`：产物不同（向量段确实生成）。
+   它们与 v5.58 参考的字节差经 IR 对照归因到 callopt 的 `ADD slot; RET slot`
+   往返消除（IR/vreg 少 1 条、寄存器分配 r7→r6 等），非自动向量化。
+
+### D.7 auto_vec 两套判据
+
+- **对 v5.58 参考基线**（含 v1/v2、不含 v3）：`auto_vec_test` 95 通过 / 5 失败，
+  `auto_vec_dot_test` 17 通过 / 2 失败。7 条失败**全部**是「与 v5.58 产物逐字节
+  不同」的跨版本 A/B 项（非匹配夹具 / s1_basics / s4_agg / 点积夹具 / v3 arm64）；
+  正向夹具、IR 层（AVXV/AVXD/AVXW 命中与负向不命中）、机器码
+  （movdqu/paddq/pmuludq/pshufd）、stdout 与标量版、性能（v3 向量段 4.05×；
+  点积 2.63×、纯 SIMD 1.51×）、PE、`--check-opt`、fail-fast 全程 PASS。
+- **对消融对照**（同一 HEAD 源码、仅把 `_avx_try` / `_avxw_pre` 首行强制
+  `return 0`，即只关自动向量化本身）：`auto_vec_test` **100 通过 / 0 失败 /
+  0 跳过**（EXIT=0，日志 `/tmp/finalgate559/autovec_ablation_full.log`）、
+  `auto_vec_dot_test` **19 通过 / 0 失败 / 0 跳过**（EXIT=0，日志
+  `/tmp/finalgate559/autovec_dot_ablation.log`）；D.6 的 4 条非匹配/点积/A64
+  A/B 项全部转 PASS。同趟性能段实跑：v1/v2 向量段 2.97× / 2.71×、
+  v3 3.81×、点积纯 SIMD 1.57×。消融对照与最终编译器只差自动向量化本身，
+  是 auto_vec 套件 A/B 的正确控制。
+- **结论**：自动向量化的正确性判据全过；对 v5.58 的 7 条字节 A/B 红是
+  「基线与后续 v5.59 codegen 变更」的跨版本口径差，不是自动向量化泄漏
+  （消融对照 + IR 归因双重证据）。
+
+### D.8 复跑
+
+```bash
+# 0) 编译器
+md5sum build/qlmc.exe                     # 94e85119fc166f2665741d65f3761897
+
+# 1) 八项门禁（约 31 分钟；qlmc_test/elf_diff 较重）
+python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
+        --workdir /tmp/finalgate559/gate --json-out /tmp/finalgate559/gate.json
+
+# 2) qlmc_test 串行唯一负载复跑（正式口径）
+XDG_RUNTIME_DIR=/tmp/xdg WINEDEBUG=-all python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe \
+  > /tmp/finalgate559/qlmc_test_serial.log 2>&1; echo "EXIT=$?"
+
+# 3) 13 项两趟交替 A/B（驱动脚本 /tmp/finalgate559/ab13.py；单趟命令示例）
+QLMC=$PWD/build/qlmc.exe WINE=$(command -v wine) python3 bench/speed/run.py \
+  --langs quelmara c --reps 5 --require-complete \
+  --only b35_branch b65_random_walk b61_cache_scan b48_sum_matrix b52_io_scan \
+         b62_pred_branch b57_pow_mod b3_recursion b77_rec_fib b5_string \
+         b46_strcat b28_matrix b13_collatz \
+  --json /tmp/finalgate559/perf/new1.json --output-dir /tmp/finalgate559/perf/new1/build
+
+# 4) A64 8 级行为门禁
+bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe --workdir /tmp/finalgate559/a64
+
+# 5) auto_vec 两套（v5.58 参考基线；消融对照命令见 D.6）
+python3 tests/auto_vec_test.py     --qlmc build/qlmc.exe --baseline /tmp/refbase/qlmc.exe
+python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline /tmp/refbase/qlmc.exe
+```
