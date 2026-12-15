@@ -1417,6 +1417,17 @@ class Lower:
 
     def lower_struct_lit(self, sname, fields, fn, env):
         addr = self.alloc_struct(fn, sname)
+        # 未给出的字段显式清零：C 后端复合字面量天然零填充，而 native 后端
+        # 只写给出的字段，帧槽里是上一帧的垃圾。聚合判等改成整块 memcmp 后
+        # （收 07-gaps §7.6 stage-0 侧），不清零会让 `Q { a: 1 } == Q { a: 1 }`
+        # 读到未初始化字而随机为假。
+        off = 0
+        for fname, ftype in self.structs[sname]:
+            w = self.field_words(ftype)
+            if fname not in fields:
+                for k in range(w):
+                    fn.emit("store", addr, ("imm", off + k), ("imm", 0))
+            off += w
         for fname, fexpr in fields.items():
             off, ftype = self.field_offset(sname, fname)
             val = self.eval(fexpr, fn, env)
@@ -1488,6 +1499,11 @@ class Lower:
                     val = self.trunc_to(fn, val, nb)   # 窄载荷按声明宽度截断（v1.40）
                 fn.emit("store", addr, ("imm", off), val)
                 off += 1
+        # 本变体不占用的载荷字清零（同 struct：结构比较是整块 memcmp）
+        total = self.agg_size(ename)
+        while off < total:
+            fn.emit("store", addr, ("imm", off), ("imm", 0))
+            off += 1
         return self._mark_struct(fn, addr, ename)
 
     def lower_match(self, e, fn, env, as_expr):
@@ -2470,6 +2486,62 @@ class Lower:
         fn.emit("fcvt", kind, d, v)
         return self._mark_float(fn, d, to_w) if to_w else d
 
+    def _agg_eq(self, fn, a, b, op):
+        """聚合 `==` / `!=` 的结构比较（收 `07-gaps.md` §7.6 的 stage-0 侧）。
+
+        qlmc v3.78 起聚合判等走 `OP_ADDRV + RT_MEMCMP`（表达式与条件两条
+        路径都接）；stage-0 此前一直比帧槽地址 —— `P { x: 1 } == P { x: 1 }`
+        恒 false，不崩不报错只是答案错。这里按同口径补齐：两侧都是聚合值时
+        按区域字节数调运行库 `__memcmp`，再判差值是否为 0。
+
+        窄口径（失败方向安全，不匹配返回 None → 落回原地址比较路径）：
+
+        * struct / enum：两侧同一个声明名（与 qlmc `_ty_is_agg && tl == tr`
+          同口径）；closure / 接口这类伪聚合不在 `structs`/`enums` 里，保持原状；
+        * 定长数组：两侧同长度，且元素类别（f64 / 窄整型）元数据一致
+          （qlmc 的类型码把元素类型也编进去，元数据不一致时不比）；
+        * 切片：两侧都是切片（2 字 `{ptr, len}`，qlmc 的 TY_SLICE 16 字节）。
+
+        只处理 `==` / `!=`；聚合的 `<` / `>` 没有自然定义（qlmc 也保持地址比较）。
+
+        未初始化帧槽防护：`lower_struct_lit` / `lower_enum_lit` 会把未给出的
+        字段 / 未用载荷字显式清零（C 后端复合字面量本来就是零填充），否则
+        整块 memcmp 会读到上一帧的垃圾。
+        """
+        if op not in ("==", "!="):
+            return None
+        size = None
+        sa = self._struct_of(fn, a)
+        sb = self._struct_of(fn, b)
+        if sa is not None or sb is not None:
+            if sa is None or sb is None or sa != sb:
+                return None
+            if sa not in self.structs and sa not in self.enums:
+                return None
+            size = self.agg_size(sa) * 8
+        else:
+            na = self._arr_of(fn, a)
+            nb = self._arr_of(fn, b)
+            if na is not None or nb is not None:
+                if na is None or nb is None or na != nb or na <= 0:
+                    return None
+                if self.arr_elem.get(a) != self.arr_elem.get(b):
+                    return None
+                if self.arr_narrow.get(a) != self.arr_narrow.get(b):
+                    return None
+                size = na * 8
+            elif self._is_slice(fn, a) and self._is_slice(fn, b):
+                size = SLICE_WORDS * 8
+            else:
+                return None
+        diff = fn.new_v()
+        # 运行时 __memcmp 的发射由 resolve() 按 IR 实扫 `call __memcmp` 自动
+        # 置 uses_memcmp（见 resolve 里 v5.42 的"按事实兜底"），这里不用手置。
+        fn.emit("call", diff, "__memcmp", [a, b, ("imm", size)])
+        d = fn.new_v()
+        fn.emit("cmpset", "e" if op == "==" else "ne", d, diff, ("imm", 0))
+        return self._mark_bool(fn, d)
+
     def arith(self, op, a, b, fn, env):
         # v4.307：**整数**常量除零编译期拒绝（与 qlmc 同口径；消息体逐字节一致）。
         # f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C 同口径），不套整数规则。
@@ -2535,6 +2607,10 @@ class Lower:
             d = fn.new_v()
             fn.emit("fbin", w, fop, d, a, b)
             return self._mark_float(fn, d, w)
+        # 聚合 == / != 走结构比较（qlmc v3.78 同口径；收 07-gaps §7.6 stage-0 侧）
+        agg = self._agg_eq(fn, a, b, op)
+        if agg is not None:
+            return agg
         # 常量折叠（整数截断语义，与 C 一致）
         if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == "imm" and b[0] == "imm":
             x, y = a[1], b[1]
@@ -6202,6 +6278,14 @@ class Lower:
                 eq = fn.new_v()
                 fn.emit("call", eq, "__str_eq", [a, b])
                 fn.emit("jnz" if e[1] == "==" else "jz", eq, l_true)
+                fn.emit("jmp", l_false)
+                return
+            # 聚合 == / !=：与表达式路径同口径的结构比较。历史上 str/f64 都
+            # 出过"只修 arith 不修 branch"的双路径坑（v1.19/v1.66/v5.42），
+            # 聚合这里一次接全：`if p1 == p2` / `while p1 == p3` / assert 条件。
+            agg = self._agg_eq(fn, a, b, e[1])
+            if agg is not None:
+                fn.emit("jnz", agg, l_true)
                 fn.emit("jmp", l_false)
                 return
             # str 有序比较（v1.66）：条件路径同样要走 __str_cmp——表达式路径

@@ -262,12 +262,12 @@ def case_selfcheck_to(name, src, seconds):
 
 
 def case_qlmc_aggeq():
-    """聚合 `==` / `!=` 的结构比较（v3.78，收 §7.6）。
+    """聚合 `==` / `!=` 的结构比较（v3.78 qlmc / 2026-12-15 stage-0，收 §7.6）。
 
-    **这条只验 qlmc 侧**：stage-0 的聚合判等比的是帧槽地址（`p1 == p2`
-    在两个不同栈槽上恒 false），拿它当基准等于把缺陷固化成契约。夹具
-    `tests/selfhost/s42_aggeq.qma` 用 `assert` 正向钉住语言定义
-    （`02-language.md`：聚合按字段/变体逐项比较）。
+    qlmc 自 v3.78 起按字段/变体结构比较；stage-0 侧本轮收口后同口径
+    （`_agg_eq` → `__memcmp`，struct/enum/定长数组/切片）。夹具
+    `tests/selfhost/s42_aggeq.qma` 已升级为**真差分用例**（`tests/qlmc_test.py`
+    CASES 2 元组），这里保留 Windows 侧的 qlmc 单侧执行冒烟。
     """
     qlmc = os.path.join(ROOT, "build", "qlmc.exe")
     if not os.path.isfile(qlmc):
