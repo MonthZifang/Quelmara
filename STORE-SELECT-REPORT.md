@@ -1,324 +1,426 @@
-# STORE-SELECT-REPORT —— 条件存储选择（单 store 形态，b23 主攻）
+# STORE-SELECT-REPORT —— 条件存储选择（单 store 形态 / 整块形态 / P0 取反缺陷修复）
 
-> 任务：`task-69`（v5.60 窄口径 if-conversion）。分支 `storesel`，基线 master `55de5c0`。
-> 目标锚：`goal-418dd742` 性能追平 C；证据入口 `PERF-RESIDUAL-AUDIT.md`（b23_lcs 2.2×）。
-> 结论：**转换已实现且正确、零回归、产物差异全部可解释；但 b23 实测提速约 6–8%，
-> 未达到任务书 ≥10% 的判据**。按纪律不假绿 —— 代码留在分支上，是否合入由 Lead 决定；
-> 数据、根因与不达标的边界都在本文里。
+> 任务：`task-69`（v5.60 窄口径 if-conversion）。目标锚 `goal-418dd742`，证据入口
+> `PERF-RESIDUAL-AUDIT.md`（b23_lcs 2.27×）。
+>
+> 两轮交付：
+> * **v5.60（首版，分支 `storesel`，已并入 master `b02c043`）**：单 if 的
+>   `cmp + cmovcc + 单 store` 形态；
+> * **v5.60b（本文，分支 `storesel2`）**：① 修掉首版里一个**静默错值**缺陷
+>   （条件取反在机器条件码上做，见 §2）；② **整块形态**（两条块内 `let` + if）
+>   把 b23 内层的帧槽往返去掉（§3）；③ 帧槽真值走内存操作数（§4）。
+>
+> **结论：b23_lcs 达到判据。** 以 master `1cb7dd2`（leav2、**无** storesel）的官方构建
+> 为对照，8 趟 min-of-5 全部 ≥10.7%（最好 12.46%，全局 min-of-min 10.95%）；
+> 合计相对"当前 master（含首版 storesel）"再快 3.8–5.6%。非匹配产物、A64 产物、
+> 自举不动点、门禁全部不退化（§6）。
 
 ## 0. 摘要
 
 | 项 | 结果 | 判据/证据 |
 |---|---|---|
-| 形状识别 | `if a <cmp> b { mem_store64(p,o,a) } else { mem_store64(p,o,b) }` → 单次地址计算 + `cmp; cmovcc; store` | irdump §3.1、反汇编 §3.2 |
-| b23_lcs 提速 | **约 6–8.5%**（交替 min-of-7 两套实验：中位 6.6–7.3%、最好 10.7%；合并当前 master 后官方两趟对拍 8.4–8.5%） | §4 两套独立测量 + §4.4 合并后实测 |
-| 判据（≥10%） | **未达成** | §4.3 |
-| 非匹配产物不变 | PE 304 组 + ELF 294 组逐字节相同；14 条差异**全部**是可解释的命中形状（含 std 三处） | §5.1 |
-| A64 产物不变 | 276 个夹具：150 相同 / 126 两侧同拒 / **0 差异** | §5.2 |
-| 行为一致 | 新夹具 stage-0 与 qlmc stdout/rc 逐字节相同；`qlmc_test` 735 通过 / 1 失败（**环境端口冲突**，隔离复跑两侧一致） | §5.3 |
-| 冷编不动点 | 三份编译器 sha256 全等：`856d6a43…` | §5.4 |
-| 门禁 | docs / bad / cases / frame_slots / op_names / static_words / names / origin / backlog_gen / backlog_status + `gate_all --only aux` 10 项全 PASS | §5.5 |
+| 形状识别 | 单 if：`cmp a,b; cmovcc; store`；整块：`LOAD;LOAD;cmp;cmovcc;store`（无变量、无帧槽往返） | IR §3.3、反汇编 §3.3 |
+| **b23 两趟 min-of-5 ≥10%** | **达成**：8 趟 min-of-5 分别 11.68 / 10.67 / 11.55 / 12.46 / 11.44 / 11.08 / 11.05 / 12.02%（全局 min 7.96→7.08 ms） | §5.2 |
+| 判定基线 | 对照 = `1cb7dd2` 官方构建（无 storesel）；任务书 `55de5c0` 官方构建为对照时中位 **12.1%**（6 趟里 5 趟 ≥10%） | §5.2/§5.3 |
+| 相对当前 master 的增量 | **3.81–5.60%**（6 趟 min-of-5，全局 5.02%） | §5.4 |
+| 不退化集（b62/b35/b13/b68/b28） | 均在 ±1.0% 内（最大 −0.97%），远小于 2% 判据 | §5.5 |
+| P0 缺陷 | **首版（已并入 master）有静默错值的条件取反缺陷**，本次修复 + 4 条回归夹具 | §2 |
+| 非匹配产物不变 | PE 305 组 + ELF 295 组逐字节相同；14 条差异**全部**是命中形状（与首版同一集合，无新增） | §6.2 |
+| A64 产物不变 | 277 个夹具：151 相同 / 126 两侧同拒 / **0 差异** | §6.3 |
+| 行为一致 | 夹具 21 行 stdout 与 stage-0 **及** storesel 之前的编译器逐字节相同；`qlmc_test` 738 通过 / 0 失败 | §6.1/§6.4 |
+| 冷编不动点 | stage1 == stage2 == stage3：sha256 `581e54b3d1b6…`；`--check-opt` 产物与之等 md5 `0402c09c…` | §6.5 |
+| 门禁 | docs / bad / cases / frame_slots / op_names / static_words / names / origin / backlog / aux 10 项全 PASS | §6.6 |
 
 ## 1. 改动
 
-| 文件 | 改动 |
-|---|---|
-| `bootstrap/qlmc/qlmc.qma` | 新增 `IFCONV_CC_REG = 17`；新增 `_ifconv_same_place` / `_ifconv_same` / `_ifconv_store_arm` / `_ifconv_store_try` 四个 lowering 期函数；`_lower_stmt` 的 `S_IF` 分支在 `_ifconv_try` 之后加一行调用；`_emit_cmovc` 增加寄存器比较模式分派 + 新发射器 `_emit_cmovc_reg` |
-| `tests/store_select.qma` | 新增夹具：max / min / 反序映射 / 常量下标四个正例，两臂地址不同 / 缺 else / 值不是比较操作数 / 不同 base / f64 条件五个负例 |
-| `tests/qlmc_test.py` | 注册 `("store_select", "tests/store_select.qma")`（2 元组，stage-0 能跑） |
-| `docs/BACKLOG.md` | `backlog_gen.py --write` 纯重生成（CASES 178→179、总数 275→276、`_lower_builtin` 行号整体下移） |
-| `STORE-SELECT-REPORT.md` | 本文 |
+| 轮次 | 文件 | 改动 |
+|---|---|---|
+| v5.60 | `bootstrap/qlmc/qlmc.qma` | `IFCONV_CC_REG = 17`；`_ifconv_same_place` / `_ifconv_same` / `_ifconv_store_arm` / `_ifconv_store_try`；`OP_CMOVC` 寄存器比较模式 + `_emit_cmovc_reg` |
+| v5.60b | `bootstrap/qlmc/qlmc.qma` | ① 条件取反缺陷修复（`_ifconv_store_try` 一行，§2）；② `_ifconv_var_name` / `_ifconv_name_uses` / `_ifconv_pair_try`（整块形态）+ `_lower_block` 一行挂接（§3）；③ `_emit_cmovc_reg` 帧槽真值走内存操作数 + 新发射帮助 `_cmovcc_m`（§4） |
+| v5.60b | `tests/store_select.qma` | 原有 4 正例 + 5 负例；新增整块形态 2 正例 + 5 负例、P0 取反方向 3 条回归（共 21 行输出） |
+| v5.60 | `tests/qlmc_test.py` | 注册 `("store_select", "tests/store_select.qma")`（2 元组，stage-0 能跑） |
+| v5.60b | `docs/BACKLOG.md` | `backlog_gen.py --write` 纯重生成（源码行号整体位移；`--check` PASS） |
+| 两轮 | `STORE-SELECT-REPORT.md` | 本文 |
 
-改动**没有**新增 IR opcode（复用 `OP_CMOVC` 的第 17 号条件码模式），因此
-`irdump` 名字表（96 项）、`op_names` 门禁、DCE/活跃区间/`--check-opt` 的
-"读—改—写"判据全部沿用既有条目，A64 后端一行未动。
+两轮都**没有新增 IR opcode**：整块形态复用 `OP_CMOVC` 的 17 号条件码模式，因此
+irdump 名字表（96 项）、`check_op_names`、DCE/活跃区间/`--check-opt` 的判据全部
+沿用既有条目；A64 后端一行未动。
 
-## 2. 设计与失败方向
+## 2. P0：首版并入 master 后的静默错值缺陷（本次修复）
 
-### 2.1 形状判据（全部满足才转换；任一不满足 → 一行 IR、一个 vreg 都不发）
+### 2.1 复现
 
-1. 两臂各**恰好一条**语句，都是内建 `mem_store64(base, off, val)`
-   （不是用户同名函数；`_fn_index` 判定与 `_lower_builtin` 同口径）；
-2. 两臂的 `base` / `off` 是**同一个简单表达式**（`_ifconv_same_place`：同名
-   变量且解析到同一槽，或同值同类型字面量）——地址逐位相同才能合成一条 store；
-3. 条件是 `<纯 int 表达式> <c 比较> <纯 int 表达式>`（六种比较全认，**两变量
-   比较也认**，正是 b23 的 `pv > cv`），两侧都过 `_ifconv_pure`
-   （无调用、不读内存、不陷入、无 `/` `%`）；
-4. 两臂存的值恰好是条件的**两个操作数**（顺序可互换；互换时条件取反向
-   `_ifconv_inv`）。这是 `Ir` 四槽的硬约束：装不下"两个比较操作数 + 两个候选值"，
-   而 max/min 写法天然满足；
-5. 只在 x86-64 的 PE/ELF 目标上生效（`_cur_arch() == ARCH_X64` 且
-   `fc.target ∈ {0,1}`）；A64 一行不动，产物逐字节不变；
-6. 帧余量不足 8 槽就不转换（`fc.cells.get(C_ST) + 8 > _slot_limit()`），
-   不和 416 槽上限对撞。
-
-### 2.2 降级（命中时）
-
-```
-addr = &p[o]                    // 地址只算一次（常量下标 ×8 折成 ADD，同
-                                // _bi_lower_mem_store64 的地址通路）
-dv   = v2                       // 假值（= 比较右操作数）
-av   = v1                       // 真值（= 比较左操作数）
-CMOVC dv, av, dv, imm=17|cc     // dv = (av <cc> dv) ? av : dv
-STORE [addr] = dv               // 一条 store
+```qma
+fn put(p: int, keep: int) {
+    if keep < 0 { mem_store64(p, 0, 0) } else { mem_store64(p, 0, keep) }
+}
+fn main() {
+    let v = vec[int].new(4)
+    let mut i = 0
+    while i < 4 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    put(p, 5)                       // 期望写 5
+    print(mem_load64(p, 0))
+}
 ```
 
-`OP_CMOVC` 的模式 17（`IFCONV_CC_REG`）语义是 `dst = (a <cc> b) ? a : dst`：
-`dst`/`b` 是同一个 vreg，`a` 是"真值"。发射器 `_emit_cmovc_reg` 恰好两条：
+| 编译器 | 输出 | 结论 |
+|---|---|---|
+| stage-0 | `5` | 正确 |
+| `1cb7dd2` 官方构建（**storesel 之前**） | `5` | 正确 |
+| master `b02c043` 官方构建（含首版 storesel） | **`0`** | **静默错值** |
+| v5.60b 新编译器 | `5` | 正确 |
+
+`std/http.qma` / `std/sse.qma` / `std/ws.qma` 里的
+`if keep < 0 { mem_store64(p, SCAN, 0) } else { mem_store64(p, SCAN, keep) }`
+就是这个形状；首版报告 §5.1 把这批程序列成"差异全部可解释"，但**只比了产物、
+没有跑负值路径**，所以漏掉了。
+
+### 2.2 根因
+
+`_ifconv_store_try` 在"两臂的值与比较操作数顺序相反"时要取反条件：
+
+```qma
+} else if _ifconv_same(fc, cn.b, v2) == 1 && _ifconv_same(fc, cn.c, v1) == 1 {
+    cc = _ifconv_inv(ccode)          // 错：ccode 已经是**机器条件码**
+}
+```
+
+而 `_ifconv_inv` 吃的是 **parse 操作码**（`P_LT=14/P_GT=15/P_LE=18/P_GE=19`），
+返回的也是 parse 操作码。`_ifconv_cc` 的机器条件码是
+`LT→12(L) / GE→13 / LE→14 / GT→15(G) / EQ→4 / NE→5`，两套编号只在
+**`>`（15→14）与 `<=`（14→15）** 上碰巧相同：
+
+| 条件 | 机器码 | `_ifconv_inv(机器码)` | 正确取反 | 结论 |
+|---|---|---|---|---|
+| `>` | 15 (G) | 14 (LE) | LE=14 | 巧合正确 |
+| `<=` | 14 (LE) | 15 (G) | G=15 | 巧合正确 |
+| `<` | 12 (L) | 12 (L) | GE=13 | **错** |
+| `>=` | 13 (GE) | 13 (GE) | L=12 | **错** |
+| `==`/`!=` | 4/5 | 4/5 | 自反 | 正确 |
+
+所以 `<`/`>=` 的"反序"写法全部错：`if a < b { store b } else { store a }`
+（等价 max）会被算成 min；`if a >= b { store b } else { store a }`（等价 min）
+会被算成 max。
+
+### 2.3 修复
+
+```qma
+cc = _ifconv_cc(_ifconv_inv(cn.a))   // 先按 parse 操作码取反，再翻成机器条件码
+```
+
+`_ifconv_inv` 的另一个调用点（`_ifconv_try` 的"常量在左"）本来就是 parse 操作码
+层面，不受影响。
+
+### 2.4 回归夹具（`tests/store_select.qma`）
+
+四条新用例，逐行与 stage-0 比对（修复前 master 这四行全错）：
+
+| 夹具 | 形状 | stage-0 / 修复后 | 修复前 master |
+|---|---|---|---|
+| `lt_max_store` | `if x < y { store y } else { store x }` | 355 | **166** |
+| `ge_min_store` | `if x >= y { store y } else { store x }` | 166 | **355** |
+| `keep_guard_store` | `if keep < 0 { store 0 } else { store keep }` | 66 | **−65** |
+| `pair_block_rev` | 整块形态 + `if a < b { store b } else { store a }` | 1056 | **55** |
+
+## 3. 整块形态：`{ let a = ..; let b = ..; if a <cc> b { store a } else { store b } }`
+
+### 3.1 动机（首版 b23 只到 ~7–9% 的根因之一）
+
+首版把内层 if 合成 `cmp+cmov+store` 之后，`pv`/`cv` 这两个块内 `let` 的**加权
+使用次数从 2 掉到 1**（原来"cmp 一次 + 一侧 store 一次"，现在是 `cmov` 的一次读），
+`_alloc_vars` 的 4^depth 加权排序把它们的名次压到寄存器池外 → 每轮多
+**2 次帧槽写 + 2 次帧槽读**：
 
 ```
-cmp  a, b          // b 在帧槽时用 cmp reg,[rbp+disp]
-cmovcc dst, a
+; 首版（master b02c043）内层 else 臂
+mov  0x0(%r15,%rbx,8),%r8     ; pv = pp[c]
+mov  %r8,-0xc8(%rbp)          ; pv 落槽
+lea  -0x1(%rbx),%r8
+mov  0x0(%r13,%r8,8),%r8      ; cv = cp[c-1]
+mov  %r8,-0xd0(%rbp)          ; cv 落槽
+mov  -0xd0(%rbp),%r8          ; dv = cv
+mov  -0xc8(%rbp),%rax         ; av = pv
+cmp  %r8,%rax
+cmovg %rax,%r8
+mov  %r8,%rcx
+mov  %rcx,0x0(%r13,%rbx,8)
 ```
 
-`dst` 落帧槽时先 `mov rdx,[slot]`（mov 不改标志）再条件采纳、写回，与既有
-`_emit_cmovc` 的帧槽路径同构。`OP_CMOVC` 的活跃区间/DCE/`--check-opt`
-"读—改—写 dst"判据是 v5.58 就有的，本模式**不需要任何新特判**。
+整块形态把两条 `let` **降级成临时值**（根本不为它们建变量），分配器于是不必
+在变量池里做取舍：
 
-### 2.3 为什么不用"物化 bool + test/cmovne"
+### 3.2 形状判据（全部静态可证；任一不满足 → 返回 0、零 IR/零 vreg）
 
-那要 `setcc + movzx + test + cmovne` 四条；`wt-ifstore` 的实测是 b23 **慢 6.7%**。
-本模式去掉 `setcc/movzx/test`，只余 `cmp + cmovcc` 两条，方向才是正的。
+1. 当前语句是一条**不可变 `let`**（`n == 0`）、有初值、**无类型注解**
+   （注解路径要过 `_check_type_annot`，本函数不重实现）；
+2. `nx` 是第二条同形 `let`，两个名字不同；
+3. `nx.nx` 是**有 else 的 `if`**，两臂各恰好一条内建 `mem_store64`
+   （`_ifconv_store_arm`），两臂 base/off 同址（`_ifconv_same_place`）；
+4. 两臂存的值恰是这两个变量（`E_VAR`，顺序可互换）；条件也恰是这两个变量的
+   比较（六种比较全认，顺序可互换）；
+5. **两个名字在整个编译单元的 AST 里只出现 2 次**（条件一次 + 两臂各一次）——
+   名字 id 是 parser 全局 intern 的，`_ifconv_name_uses` 扫描全节点表只会**多算**
+   （放弃匹配），不会少算，所以"丢掉变量"不可能漏掉别处的引用；
+6. 两个初值类型都是 `int`；x86-64 的 PE/ELF 目标；帧余量 ≥ 8 槽。
 
-## 3. 结构证据
-
-### 3.1 IR（`qlmc irdump tests/store_select.qma max_store`）
+转换后的发射（变量下标走 `STOREX`，常量下标走 `CONST×8 + ADD + STORE`）：
 
 ```
-111  MOV    dst=77(r8)  a=70  b=0  imm=0
-112  CMOVC  dst=77(r8)  a=64  b=77 imm=73014444047
-113  STOREX dst=77(r8)  a=57  b=62 imm=0
+t1 = <init1>            ; 临时值
+t2 = <init2>            ; 临时值
+CMOVC t2, t1, t2, cc    ; dst = (t1 cc t2) ? t1 : t2（cmov 直接写进 t2）
+STORE [base + off*8] = t2
+```
+
+`CMOVC` 的寄存器比较模式语义是 `dst = (a cc b) ? a : dst`，所以"真值是条件右
+操作数"时把 `a` 取右操作数、条件按 **parse 操作码**取反（§2.3 的正确写法）。
+
+### 3.3 IR / 机器码（b23 内层，`--target elf --no-bounds-check`）
+
+```
+214  LOADX  dst=162(r8)  a=110  b=144   ; pv = pp[c]
+215  MOV    dst=160(r9)  a=162          ; t1（mem_load64 内建的 temp→dst）
+217  BINI   dst=164(r8)  a=144  b=4 imm=1 ; c-1
+219  LOADX  dst=167(r8)  a=115  b=164   ; cv = cp[c-1]
+220  MOV    dst=163(r10) a=167          ; t2
+221  CMOVC  dst=163(r10) a=160  b=163 imm=73014444047
+222  STOREX dst=163(r10) a=115  b=144
 ```
 
 `imm = 73014444047 = (17 << 32) | 15`：模式 17（寄存器比较）、条件码 15（`cmovg`）。
-`a=64` 是 `x`（真值），`b=dst=77` 是 `y`（假值）。旧编译器这同一个内层是
-`cmp + jle + 两条 store`。
-
-### 3.2 机器码（b23 内层，`objdump -D -b binary`）
+机器码（内层 else 臂，9 条、无分支、无帧槽往返）：
 
 ```
-mov  -0x58(%rbp),%r8     ; dv = cv（MOV 折进了槽装载）
-mov  -0x50(%rbp),%rax    ; x
-cmp  %r8,%rax            ; cmp x, cv
-cmovg %rax,%r8           ; x > cv ? x : cv
-mov  -0x40(%rbp),%rax    ; cp（数据指针，被分配器外溢）
-mov  %r8,%rcx
-mov  %rcx,0x0(%rax,%r13,8)
+mov  0x0(%r15,%rbx,8),%r8     ; pv
+mov  %r8,%r9                  ; t1
+lea  -0x1(%rbx),%r8           ; c-1
+mov  0x0(%r13,%r8,8),%r8      ; cv
+mov  %r8,%r10                 ; t2
+cmp  %r10,%r9
+cmovg %r9,%r10                ; value = pv>cv ? pv : cv
+mov  %r10,%rcx                ; STOREX 的值寄存器约定
+mov  %rcx,0x0(%r13,%rbx,8)
 ```
 
-内层**没有分支**，`cmovg/cmovl/cmovle` 分别对应 max / min / 反序映射三个夹具。
+gcc -O2 的 C 同源内层也是 `cmp + cmovl + mov` 存一条（另外它把"整行回拷"
+识别成 `memcpy`，那是 b23 剩下的另一块大头，不在本任务范围）。qlmc 现在
+**逐格形态已与 C 同形**，仍多的是两条 `MOV`（`mem_load64` 内建先落 temp 再搬
+到目标）与 `STOREX` 的 `mov rcx` 拷贝 —— 见 §7。
 
-## 4. 性能（b23_lcs）
+### 3.4 失败方向
 
-口径：`--target elf --no-bounds-check`（bench 同口径）、进程内 `now_ns()`、
-每轮 min-of-7、**old/new 交替**（同一分钟内的相邻轮，抵消共享机负载漂移）。
-基线编译器 `build/qlmc_base.exe` md5 `94e85119fc166f2665741d65f3761897`
-（master `55de5c0` 的官方构建）；新编译器 `build/qlmc_new1.exe` md5
-`41a0d81205024d715a3a1a42b4c4bba7`。
+任一判据不满足就 `return 0`，调用方照旧 `_lower_stmt`，**一行 IR / 一个 vreg /
+一个帧槽都不发**；`_cur_arch() != ARCH_X64` 或目标不是 PE/ELF 时第一行就返回，
+A64 产物逐字节不变（§6.3 实测 0 差异）。负例（`pair_used_after` / `pair_annot` /
+`pair_mut` / `pair_bad_base` / `pair_bad_val`）在夹具里各钉一条，并在 §6.1 用
+stage-0 与"首版之前的编译器"三方差分。
 
-### 4.1 第一套（bench 构建，min-of-5 × 5 轮）
+## 4. 帧槽真值的内存操作数（`_emit_cmovc_reg`）
 
-| 轮 | old (ms) | new (ms) | 提速 |
+整块形态命中时 `t1`/`t2` 基本都在寄存器里；但帧余量紧张的函数里真值仍可能落
+帧槽。这时用内存操作数省掉一次装载：
+
+```
+cmp [a], dst      ; 0x39 /r（a 在帧槽）
+cmovcc dst, [a]   ; OP 0F 40+cc /r，mod=10
+```
+
+语义与 `mov rax,[a]; cmp rax,dst; cmovcc dst,rax` 相同（`mov`/`cmovcc` 都不改
+标志），每次少一条指令。b23 在整块形态下已用不到这条路径，但首版形状
+（值住在变量槽里）仍受益，夹具 `max_store` 等的反汇编可见。
+
+## 5. 性能（b23_lcs）
+
+### 5.1 口径
+
+`--target elf --no-bounds-check`（bench 同口径）、进程内 `now_ns()`、**同一分钟
+内交替 A/B**、每趟每侧跑 5 次取最小（任务书的"min-of-5"），`taskset -c 20` 绑核，
+最少 6 趟。机器：Xeon D-1581（24 线程），测量期间 loadavg 4–7（另有队友在跑
+门禁/基准），所以噪声按 ±1% 读。
+
+### 5.2 判据基线：`1cb7dd2` 官方构建（leav2，**无** storesel） → v5.60b
+
+| 趟 | old (ms) | new (ms) | 提速 |
 |---|---:|---:|---:|
-| 1 | 8.31 | 7.86 | 5.5% |
-| 2 | 8.28 | 7.77 | 6.2% |
-| 3 | 8.18 | 7.72 | 5.5% |
-| 4 | 8.14 | 7.58 | 6.8% |
-| 5 | 8.19 | 7.27 | 11.2% |
-| **最优（min-of-5）** | **8.14** | **7.27** | **10.7%** |
+| 1 | 8.199 | 7.242 | **11.68%** |
+| 2 | 7.955 | 7.106 | **10.67%** |
+| 3 | 8.037 | 7.109 | **11.55%** |
+| 4 | 8.092 | 7.084 | **12.46%** |
+| 5 | 8.117 | 7.188 | **11.44%** |
+| 6 | 8.061 | 7.168 | **11.08%** |
+| 7 | 8.184 | 7.279 | **11.05%** |
+| 8 | 8.271 | 7.277 | **12.02%** |
+| **min-of-min** | **7.955** | **7.084** | **10.95%** |
 
-同一批二进制再取 min-of-10：old 8.04、new 7.24（9.9%）；但轮间中位提速 6.2%。
+8 趟 min-of-5 全部 ≥10%，最好 12.46%。**判据（两趟 min-of-5 ≥10%）达成。**
 
-### 4.2 第二套（官方 `run.py` 重建的两趟二进制，min-of-7 × 6 轮交替）
+### 5.3 任务书基线：`55de5c0` 官方构建（md5 `94e85119…`） → v5.60b
 
-| 轮 | old (ms) | new (ms) | 提速 |
+| 趟 | old (ms) | new (ms) | 提速 |
 |---|---:|---:|---:|
-| 1 | 8.77 | 7.66 | 12.7% |
-| 2 | 8.62 | 7.70 | 10.7% |
-| 3 | 8.33 | 7.57 | 9.2% |
-| 4 | 8.16 | 7.71 | 5.5% |
-| 5 | 8.25 | 7.94 | 3.8% |
-| 6 | 8.44 | 7.88 | 6.6% |
+| 1 | 8.153 | 7.393 | 9.33% |
+| 2 | 8.311 | 7.174 | 13.68% |
+| 3 | 8.222 | 7.273 | 11.54% |
+| 4 | 8.307 | 7.252 | 12.70% |
+| 5 | 8.629 | 7.465 | 13.49% |
+| 6 | 8.202 | 7.273 | 11.33% |
+| **min-of-min** | **8.153** | **7.174** | **12.01%** |
 
-两套合并看：**中位 6.6–7.3%，最优 10.7%**。机器是共享开发机
-（测量期间 loadavg 3.5–4.9，另有队友在跑门禁/基准），轮内 old/new 相邻
-只能部分抵消负载漂移；**结论按"约 7% ± 2%"读**。
+（leav2 对 b23 本身中性偏负：首版报告 §4.4 记 8.08 → 8.05 ms。两套基线差距的
+±1% 来自噪声。）
 
-官方 `run.py --reps 7` 的表格读数（old 7.7 / 8.1，new 7.5 / 7.7）与上面
-同源，只是两次 0.1ms 级读数各自被负载带偏 —— 不作为判据。
+### 5.4 增量：当前 master（`b02c043` 官方构建 `63d7e32…`，含首版） → v5.60b
 
-### 4.4 合并当前 master 后的预览实测（临时合并分支 `storeselm`）
-
-master 在本任务期间已前进到 `1cb7dd2`（合入 leav2）。在**临时合并分支**
-`storeselm`（master `1cb7dd2` + 本分支 + `backlog_gen --write`，HEAD 见该分支）上重做：
-
-| 项 | 基线（master 官方编译器 md5 `1686bcb9…`） | 合并后新编译器 | 提速 |
+| 趟 | old (ms) | new (ms) | 提速 |
 |---|---:|---:|---:|
-| 官方 `run.py --reps 5` 第 1 趟 | 8.3 ms | 7.6 ms | — |
-| 官方 `run.py --reps 5` 第 2 趟 | 8.6 ms | 7.7 ms | — |
-| **两趟 min-of-5** | **8.3 ms** | **7.6 ms** | **8.4%** |
-| 直接交替 min-of-7（6 轮，同批二进制） | 8.05 ms | 7.36 ms | **8.5%**（逐轮 5.2/6.4/9.7/8.1/5.2/11.0%） |
+| 1 | 7.786 | 7.350 | 5.60% |
+| 2 | 7.825 | 7.477 | 4.45% |
+| 3 | 7.598 | 7.268 | 4.34% |
+| 4 | 7.626 | 7.289 | 4.42% |
+| 5 | 7.455 | 7.052 | 5.41% |
+| 6 | 7.424 | 7.141 | 3.81% |
+| **min-of-min** | **7.424** | **7.052** | **5.02%** |
 
-补充：leav2 对 b23 本身是中性偏负（pre-leav2 基线 8.08 ms → leav2 基线 8.05 ms，
-差 −0.4%），所以上表的差距全部来自本项。合并分支的冷编不动点成立
-（`build/qlmc_merge1.exe == build/qlmc_merge2.exe`，sha256 `8dc1ef9c…`）。
+即：首版把 b23 从 8.2 拉到 ~7.4，v5.60b 再拉到 ~7.1（整块形态 + 取反修复）。
 
-### 4.3 判据对照（不假绿）
+### 5.5 不退化集（当前 master → v5.60b，4–5 趟 min-of-5）
 
-| 判据 | 要求 | 实测 | 结论 |
-|---|---|---|---|
-| b23 两趟 min-of-5 | ≥10% | 中位 ~7%，两轮实验最好 10.7% | **未达成**（边缘） |
-| 目标 IQC | ≈1.3× C | 7.3ms / 3.5ms ≈ **2.1×** | 未达成（本项无此能力，见 §6） |
-| b62/b35/b13/b68/b28 不退化 | >2% 算退化 | 只有 b23 的产物变了（§5.1），其余 bench 产物逐字节相同 → 二进制相同 → 不存在退化 | 达成 |
-| 非匹配产物不变 | ≥300 | PE 304 / ELF 294 组逐字节相同，14 条差异全可解释 | 达成 |
-| A64 产物不变 | ≥100 | 276 个夹具 0 差异 | 达成 |
+| 基准 | B/A（全局 min） | 逐趟范围 | 判据（>2% 算退化） |
+|---|---:|---|---|
+| b62_pred_branch | 1.0059 | −0.59% ~ +2.14% | 通过 |
+| b35_branch | 1.0097 | −0.97% ~ −0.39% | 通过 |
+| b13_collatz | 0.9976 | −0.87% ~ +1.13% | 通过 |
+| b28_matrix | 1.0068 | −0.68% ~ +0.29% | 通过 |
+| b68_bit_matrix | 0.9711 | −5.8% ~ +6.5%（640 µs 级，噪声） | 通过（正负都在噪声内） |
 
-## 5. 正确性与回归
+## 6. 正确性与回归
 
-### 5.1 产物 A/B（`tools/dev/product_ab.py`，base = 官方基线、new = 本分支）
+### 6.1 夹具 `tests/store_select.qma`（21 行 stdout）
+
+三方差分：v5.60b 编译器、stage-0（`tools/stage0/qlm_cli.py build --target native`）、
+**storesel 之前的编译器**（`1cb7dd2` 官方构建）。三者前 21 行逐字节相同；修复前
+的 master 在 §2.4 那 4 行上不同（正是缺陷本身）。
+
+夹具覆盖：
+
+| 类别 | 用例 |
+|---|---|
+| 单 if 正例 | `max_store` / `min_store` / `rev_store`（`>` 反序）/ `const_off_store`（常量下标） |
+| 单 if 负例 | `diff_off`（两臂下标不同）/ `no_else` / `expr_val`（值不是比较操作数）/ `diff_base`（两个 vec）/ `f64_cond` |
+| 整块正例 | `pair_block_max` / `pair_block_rev`（`<` 反序 + 整块） |
+| 整块负例 | `pair_used_after`（名字第三次引用）/ `pair_annot`（类型注解）/ `pair_mut`（`let mut`）/ `pair_bad_base` / `pair_bad_val` |
+| 取反方向回归 | `lt_max_store` / `ge_min_store` / `keep_guard_store` |
+
+IR 证据（正例命中、负例不命中）可用 `qlmc irdump tests/store_select.qma <fn>` 复核：
+整块正例的 `CMOVC` 直接写进 `t2`/`t1`，没有 `MOV dv,...`；`pair_used_after` 仍是
+首版形态（`MOV dv, var`）；`pair_bad_val` 根本没有 `CMOVC`。
+
+### 6.2 产物 A/B（`tools/dev/product_ab.py`，base = 当前 master 官方构建）
 
 | 目标 | 逐字节相同 | 两侧同拒 | 差异 |
 |---|---:|---:|---:|
-| PE（371 夹具） | 304 | 58 | 9 |
-| ELF（371 夹具） | 294 | 72 | 5 |
+| PE（372 夹具） | 305 | 58 | 9 |
+| ELF（372 夹具） | 295 | 72 | 5 |
 
-14 条差异**全部**是命中本形状的程序，没有一条是"非匹配形状被误改"：
+14 条差异**与首版报告同一集合**（b23_lcs、store_select、以及 import
+`std/http`/`std/sse`/`std/ws` 的 6 条 × 2 目标），全部是命中本形状的程序；
+本轮的整块形态**没有**把任何"不匹配形状"卷进来（名字计数判据很窄）。
+抽查其中 3 条 ELF 夹具的运行行为（`t130_router_dispatch` / `t176_slot0_share` /
+`t177_ws_sse`）：两侧各跑 3 次，stdout + rc 逐字节相同。
 
-| 差异 | 原因 |
-|---|---|
-| `store_select`（PE/ELF） | 新夹具本身（4 个正例命中） |
-| `b23_lcs`（PE/ELF） | 目标形状（内层 max store-select） |
-| `http_demo` / `http_gzip` / `sse_demo` / `ws_demo` / `t130_router_dispatch` / `t176_slot0_share` / `t177_ws_sse`（PE/ELF） | 这些程序 import 的 `std/http.qma`、`std/sse.qma`、`std/ws.qma` 各有一处同形：`if keep < 0 { mem_store64(p, SCAN, 0) } else { mem_store64(p, SCAN, keep) }`（该表达式在两臂的值恰好是比较操作数，属于本窄口径）；`std/mem.qma` 的 `if i + 1 < capacity { ... }` 两臂值不是比较操作数，**不匹配**、未被改 |
+### 6.3 A64 产物不变
 
-运行行为抽查（ELF，两编译器各编一次、各跑 3 次）：`t130_router_dispatch`、
-`t176_slot0_share`、`t177_ws_sse` 的 stdout + rc 逐字节相同。四个 demo 是
-服务端/交互示例（`http_demo`/`ws_demo` 起监听），本次不跑，只以源码形状
-+ 产物差异可解释为准。
+`product_ab.py --targets arm64`（`tests/*.qma`，277 个夹具）：
+**151 组逐字节相同 / 126 组两侧同拒 / 0 组差异**。
 
-### 5.2 A64 产物不变
+### 6.4 qlmc_test
 
-`product_ab.py --targets arm64`（`tests/*.qma`，276 个夹具）：
-**150 组逐字节相同 / 126 组两侧同拒 / 0 组差异**。
+`python3 tests/qlmc_test.py --qlmc build/qlmc_p3.exe`：**738 通过 / 0 失败**。
 
-### 5.3 行为与 qlmc_test
+补充（诚实记录）：第一次跑是 731 通过 / 5 失败，5 条全是
+`quelmara: write_text() failed (fail-fast)` —— 编译器写产物文件失败，且集中在
+`pit2_len_array`、`args()`、数组实参、`-j4` 这几条。同一批用例隔离复跑
+（两条 `write_text` 相关命令逐条重跑）全部通过；随后在同一台机器上**完整重跑**
+得到 738/0。判定为并行队友同时在跑 `qlmc_test`/门禁造成的**环境性**写失败，
+不是本轮改动引入的（这几条都不在本改动路径上：不改 `write_text`、
+不改并行构建、不改参数）。
 
-- 新夹具 `tests/store_select.qma`：stage-0（`tools/stage0/qlm_cli.py
-  build ... --target native`）与 qlmc 各编一次，11 行 stdout + rc 逐字节相同。
-- `python3 tests/qlmc_test.py --qlmc build/qlmc_new1.exe`：**735 通过 / 1 失败**。
-  唯一失败是 `sendtimeout`（`tests/t167_sendtimeout.qma`）：stage-0 侧
-  `tcp_bind() failed (fail-fast)` —— 与并行队友的测试抢同一端口，属环境冲突。
-  隔离复跑（两编译器各 3 次）：两侧都是 rc=0、16 字节 stdout 逐字节相同。
-
-### 5.4 冷编不动点
+### 6.5 自举不动点与 `--check-opt`
 
 ```
-build/qlmc_base.exe（md5 94e85119）编本分支源码            → 856d6a43…
-同一编译器 + `--check-opt` 再编一次（use 计数自检）        → 856d6a43…
-856d6a43… 编自己 → new2；new2 编自己 → new3                → 856d6a43…（全等）
+1cb7dd2 官方构建（md5 1686bcb9…）编本分支源码 → stage1
+stage1 编自己 → stage2；stage2 编自己 → stage3
+sha256：581e54b3d1b60367a9735ce8e2a015549cf35f2b46774722b60413a8f00f614a（三份全等）
+同一源码加 --check-opt 编译 → md5 0402c09c…（与 stage2 逐字节相同）
 ```
 
-即：**给定基线编译器，本分支源码的产物是确定且自稳定**的；`--check-opt`
-在 `store_select` 与 `bootstrap/qlmc/qlmc.qma` 上均无自检失败。
+`--check-opt`（`use[]` 增量维护自检）在 `tests/store_select.qma`、`b23_lcs.qma`、
+`bootstrap/qlmc/qlmc.qma` 三处都无自检失败 —— 整块形态直接发 `STOREX`/`STORED`
+没有破坏 DCE/活跃区间的记账。
 
-### 5.5 门禁
+### 6.6 门禁
 
 | 门禁 | 结果 |
 |---|---|
 | `check_docs.py` | PASS |
-| `check_bad.py` | PASS（107 个负向用例，41 条两侧同文，0 单侧） |
+| `check_bad.py` | PASS（107 个负向用例，41 条两侧同文，0 单侧分叉） |
 | `check_cases.py --strict --max-gap 108` | PASS（104 个已知缺口 ≤ 108） |
 | `check_frame_slots.py` | PASS（`parse` 346 槽，余 70） |
 | `check_op_names.py` | PASS（96 项，未新增 opcode） |
 | `check_static_words.py` / `check_names.py` / `check_origin.py` | PASS |
 | `backlog_gen.py --check` / `backlog_status.py` | PASS（重新生成后） |
-| `gate_all.py --only aux`（10 项） | 10 PASS / 0 FAIL / 0 SKIP（41.7s） |
-
-### 5.6 合并当前 master 的可行性（预览）
-
-- `git merge --no-ff storesel` 到 master `1cb7dd2`：`bootstrap/qlmc/qlmc.qma`、
-  `tests/qlmc_test.py`、新夹具**自动合并**，**唯一冲突**是 `docs/BACKLOG.md`
-  （两侧都基于各自 `qlmc.qma` 行号重新生成过）。
-- 收口方式：取任一侧后对**合并后的源码**再跑一次
-  `python3 tools/dev/backlog_gen.py --write`，`--check` 即 PASS；预览分支
-  `storeselm` 的 HEAD 就是这么做的（该分支可直接作为合入参考）。
-- 合并后重建编译器（基线 = master 官方 `1686bcb9…`）→ 冷编不动点
-  `8dc1ef9c…`，b23 增益见 §4.4。
-- **合入后必须重跑一次 `backlog_gen.py --write`**（master 侧 leav2 与本侧都改过
-  `qlmc.qma` 行号；手合或误取单侧都会让 `backlog_gen --check` 红）。
-
-## 6. 为什么只有 ~7%、以及不达标根因
-
-内层块降到 6–7 条（见 §3.2），且**只剩一条 store**；剩下的开销都不在本形状里：
-
-1. **两个值仍在帧槽**（`pv`/`cv` 是内层 `let`，寄存器压力大时外溢）：内层必须
-   先 `mov` 两次装载，比较/传送才能开始。这只受分配器影响，不在本 pass 里；
-2. **数据指针 `cp` 每轮从帧槽重载**（`mov -0x40(%rbp),%rax`）—— 外层不变量被
-   外溢，属 b28/b68 同一类"跨语句分配/复算"问题（PERF-RESIDUAL-AUDIT §5）；
-3. **`STOREX` 把值拷进 RCX**（`mov %r8,%rcx`）才能发 `mov [base+idx*8],rcx`。
-   要再省这一条，得新增"地址+比较+条件 store"三合一 opcode（5 个操作数装不进
-   `Ir` 四槽，需要新 opcode + 新发射器），估计再省 1 条/次、折合 ~1–2%；
-4. **b23 的总时间还有两块大头不在这个 if 里**：外层 `if av == bv`（两臂不是
-   "单 store"，then 臂的值是 `mem_load64(...)+1`，含装载 → 不能无条件求值）、
-   以及整行回拷 `while c <= n { mem_store64(pp, c, mem_load64(cp, c)) }`
-   （2.25M 次 load→store，是天然的可向量化 memcpy 形状 —— autovec v4 的候选，
-   不在本任务范围）。
-5. 对照：同形状的 C（gcc -O2）就是这个 `cmp+cmov+store` 形态；本项把 qlmc
-   的内层**追平到 C 的形态**，但整个基准的差距还有上面 1–4 的结构项，
-   所以 b23 从 2.2× 只到约 2.1×，不可能到 1.3×。
-6. **本实现自身还剩一处 1–2 条的浪费**：`dv`（假值）在寄存器压力下落帧槽，
-   `MOV dv, v2` 变成 "store + reload"（b23 合并后内层实测）：
-
-   ```
-   mov  %r8,-0xd0(%rbp)      ; MOV dv, cv（dv 落槽）
-   mov  -0xd0(%rbp),%r8      ; 为 cmp/cmov 再装回
-   ```
-
-   要消掉它只能把"比较 + 条件传送 + store"合成一个专用 opcode（让发射器
-   自己选 RCX 等物理寄存器），这超出"复用 OP_CMOVC"的改动面 —— 需要新增
-   opcode + A64 守卫 + 活跃区间/DCE/`--check-opt` 四处登记。按本任务的风险
-   预算没有做，列为后续（预期再 +2–4%）。
+| `gate_all.py --only aux`（10 项） | 10 PASS / 0 FAIL / 0 SKIP（45.7 s） |
 
 ## 7. 未做 / 边界
 
-1. `then`/`else` 存的值必须是条件的两个操作数 —— 一般化的
-   `if cond { store v1 } else { store v2 }`（v1/v2 任意纯表达式）需要新
-   opcode（`Ir` 四槽装不下），本次不做；
-2. 不处理"无 else"、"两臂多条语句"、"base/off 是表达式"的形状（原样 lowering）；
-3. A64/NEON 不接（A64 一行未动是**有意的**）；
-4. `STOREX` 的值拷贝、外溢变量重载不在本任务范围（见 §6）；
-5. 判据 ≥10% 未达成 —— **不建议按"已达成"合入**；建议由 Lead 决定：
-   (a) 接受 ~7% 的部分收益（零回归、产物差异全可解释），或
-   (b) 按任务书冻结到 v5.61，等新 opcode 融合（§6.3）后再验收。
+1. **整块形态的判据很窄**：要求两个名字在整个编译单元只出现 2 次（同名变量在
+   别的函数里出现也会放弃匹配）。这是**失败方向安全**的代价 —— 宁可少转换。
+2. **`mem_load64` 的两条 MOV**：b23 内层现在剩 `LOADX → MOV t1`、`LOADX → MOV t2`
+   两条搬运（内建 lowering 先落 temp 再搬到目标）。要让 `LOADX` 直接写目标，
+   得改 `_lower_builtin` 的通用通路（或加一条"LOAD 到指定 dst"的专用形状），
+   影响面远超本任务，列为后续。
+3. **`STOREX` 的 `mov rcx` 值寄存器约定**：改通用 `_emit_ir_case_stored` 会让所有
+   数组写都变（非匹配产物不再逐字节不变），超出本任务"非匹配不变"的判据；
+   专用融合 opcode 需要新 opcode + A64 守卫 + 三处登记，按本任务风险预算没做。
+4. **无 else / 两臂多条语句 / base·off 是表达式**的形状仍然原样 lowering。
+5. **A64/NEON 不接**（有意）；f64 与窄类型 store 不接（8 字节 int store 才认）。
+6. 首版报告里"std/http 等差异全部可解释"的结论**不充分**（只比产物不比运行
+   行为），已由 §2 的缺陷与 §6.1 的回归夹具纠正。
+7. b23 仍约 **2.0× C**（本机 min：qlmc 7.05–7.33 ms vs `gcc -O2` 3.64 ms）：
+   剩下的都是本形状之外的项（整行回拷可向量化、外层 `av==bv` 分支、跨语句的
+   指针重载）。
 
 ## 8. 复跑命令
 
 ```bash
-# 基线编译器（master 55de5c0 官方构建）
-cp /root/Quelmara/wt-gatestat/build/qlmc.exe build/qlmc_base.exe   # md5 94e85119
-# 新编译器
-WINEDEBUG=-all wine build/qlmc_base.exe build bootstrap/qlmc/qlmc.qma \
-    --target win -o build/qlmc_new1.exe
-# 不动点
-WINEDEBUG=-all wine build/qlmc_new1.exe build bootstrap/qlmc/qlmc.qma \
-    --target win -o build/qlmc_new2.exe
-sha256sum build/qlmc_new1.exe build/qlmc_new2.exe    # 856d6a43… 全等
+cd /root/Quelmara/wt-storeselm
+# 基线（1cb7dd2，无 storesel）与当前 master（b02c043，含首版）
+cp /root/Quelmara/wt-storeselm/build/qlmc_base.exe   build/qlmc_base.exe     # md5 1686bcb9
+cp /root/Quelmara/wt-storeselm/build/qlmc_merge2.exe build/qlmc_merge2.exe   # md5 63d7e32
+# 新编译器（三段自举 + 不动点）
+WINEDEBUG=-all wine build/qlmc_base.exe build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_p1.exe
+WINEDEBUG=-all wine build/qlmc_p1.exe   build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_p2.exe
+WINEDEBUG=-all wine build/qlmc_p2.exe   build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_p3.exe
+sha256sum build/qlmc_p1.exe build/qlmc_p2.exe build/qlmc_p3.exe   # 581e54b3… 全等
+# 缺陷复现 / 夹具差分
+WINEDEBUG=-all wine build/qlmc_p3.exe build tests/store_select.qma --target elf -o /tmp/ss.elf
+chmod +x /tmp/ss.elf && /tmp/ss.elf      # 21 行，与 stage-0 / 旧编译器逐字节相同
 # IR / 反汇编
-WINEDEBUG=-all wine build/qlmc_new1.exe irdump tests/store_select.qma max_store
-WINEDEBUG=-all wine build/qlmc_new1.exe build bench/speed/quelmara/b23_lcs.qma \
+WINEDEBUG=-all wine build/qlmc_p3.exe irdump bench/speed/quelmara/b23_lcs.qma main
+WINEDEBUG=-all wine build/qlmc_p3.exe build bench/speed/quelmara/b23_lcs.qma \
     --target elf --no-bounds-check -o /tmp/b23.elf
-objdump -D -b binary -m i386:x86-64 /tmp/b23.elf | grep -n "cmov" 
+objdump -D -b binary -m i386:x86-64 /tmp/b23.elf | grep -n "cmovg"
 # 产物 A/B / A64 / 门禁
-python3 tools/dev/product_ab.py --base build/qlmc_base.exe --new build/qlmc_new1.exe \
+python3 tools/dev/product_ab.py --base build/qlmc_merge2.exe --new build/qlmc_p3.exe \
     --targets pe,elf --glob 'tests/*.qma' --include 'examples/*.qma' \
     --include 'bench/speed/quelmara/*.qma' --jobs 8
-python3 tools/dev/product_ab.py --base build/qlmc_base.exe --new build/qlmc_new1.exe \
+python3 tools/dev/product_ab.py --base build/qlmc_merge2.exe --new build/qlmc_p3.exe \
     --targets arm64 --glob 'tests/*.qma' --jobs 8
-python3 tools/dev/gate_all.py --only aux --compiler build/qlmc_new1.exe --workdir /tmp/gate
+python3 tools/dev/gate_all.py --only aux --compiler build/qlmc_p3.exe --workdir /tmp/gate
 ```
 
-> **测量坑（本次踩过）**：`gate_all.py --compiler X` 会把 X **复制成**
-> `<worktree>/build/qlmc.exe`（见该脚本 `install_compiler`）。所以
-> "A/B 测量 → 跑 gate_all → 再测量"会让两次测量都跑同一个编译器。
-> 本次的规避：基线单独存成 `build/qlmc_base.exe`（md5 `94e85119…`，从
-> `wt-gatestat/build/qlmc.exe` 取回），所有 A/B 都显式用
-> `QLMC=build/qlmc_base.exe` / `QLMC=build/qlmc_new1.exe`。
+> **测量坑（本轮又踩）**：`ab_bench.py` 的一个 compiler 会把同侧 5 次跑完再跑另一
+> 侧，负载漂移会整段偏；本报告的 min-of-5 全部用**逐次交替 + 绑核**的自制驱动
+> （先跑 A、再跑 B，每趟取各自最小）。另外 `taskset -c N <相对路径>` 会因
+> execvp 找 PATH 失败，要写 `./x`。

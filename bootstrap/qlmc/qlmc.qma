@@ -6921,6 +6921,18 @@ fn _cmovcc(code: vec[int], cc: int, dst: int, src: int) {
     _modrm(code, 3, dst, src)
 }
 
+/// `cmovcc dst, [base+disp32]`（0F 40+cc /r，mod=10）：条件采纳一个**帧槽**
+/// 里的值。v5.60（task-69b）：条件存储选择里"真值"落帧槽时，`cmp [a], b` 与
+/// 本指令都直接读内存，省掉把它装进 RAX 的那条 mov。
+/// `mov` 不改标志、`cmovcc` 也不改标志，所以"先 cmp 再 cmov"的顺序成立。
+fn _cmovcc_m(code: vec[int], cc: int, dst: int, base: int, disp: int) {
+    _rex2(code, 1, dst, base)
+    _b(code, 0x0F)
+    _b(code, 0x40 + cc)
+    _modrm(code, 2, dst, base)
+    _w32(code, disp)
+}
+
 fn _imul_rr(code: vec[int], dst: int, src: int) {
     _rex2(code, 1, dst, src)
     _b(code, 0x0F)
@@ -13693,6 +13705,15 @@ fn _lower_block(fc: FnCtx, head: int, ep: int) {
     let base = fc.cells.get(C_DEF)
     let mut cur = head
     while cur >= 0 {
+        // v5.60（task-69b）：整块 store-select（两条 let + if）先试。命中时
+        // 三条语句已经全部 lower 完，直接跳到 if 的下一条；否则原样走
+        // `_lower_stmt`（一行 IR 都不变）。
+        if _ifconv_pair_try(fc, cur) == 1 {
+            let s1 = fc.nodes.get(cur)
+            let s2 = fc.nodes.get(s1.nx)
+            cur = fc.nodes.get(s2.nx).nx
+            continue
+        }
         _lower_stmt(fc, cur, ep)
         cur = fc.nodes.get(cur).nx
     }
@@ -14555,7 +14576,15 @@ fn _ifconv_store_try(fc: FnCtx, nd: Node) -> int {
     if _ifconv_same(fc, cn.b, v1) == 1 && _ifconv_same(fc, cn.c, v2) == 1 {
         cc = ccode
     } else if _ifconv_same(fc, cn.b, v2) == 1 && _ifconv_same(fc, cn.c, v1) == 1 {
-        cc = _ifconv_inv(ccode)
+        // v5.60b（缺陷修复）：**必须在 parse 操作码层面取反、再翻成机器条件码**。
+        // `_ifconv_inv` 吃的是 `P_LT/P_GT/...`，而 `ccode` 已经是机器条件码
+        // （12=L / 13=GE / 14=LE / 15=G / 4=E / 5=NE）。旧代码直接
+        // `_ifconv_inv(ccode)`，只有 `>`/`<=` 两种靠 P_* 与 CC 的数值巧合对，
+        // 于是
+        //     `if keep < 0 { mem_store64(p, 0, 0) } else { mem_store64(p, 0, keep) }`
+        // 拿到的条件码还是 L（12）而不是 GE（13）—— **keep > 0 时静默写 0**。
+        // std/http.qma 的 SCAN 路径就是这个形状（夹具 `keep_guard_store`）。
+        cc = _ifconv_cc(_ifconv_inv(cn.a))
     } else {
         return 0
     }
@@ -14583,6 +14612,176 @@ fn _ifconv_store_try(fc: FnCtx, nd: Node) -> int {
     let av = _lower_expr(fc, v1)
     _ir_emit(fc, OP_CMOVC, dv, av, dv, (IFCONV_CC_REG << 32) | cc)
     _ir_emit(fc, OP_STORE, 0, a, dv, 8)
+    return 1
+}
+
+/// `nid` 是 `E_VAR` 的话返回名字 id，否则 -1。
+fn _ifconv_var_name(fc: FnCtx, nid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return -1 }
+    let nd = fc.nodes.get(nid)
+    if nd.op != E_VAR { return -1 }
+    return nd.a
+}
+
+/// 名字 id 在整个编译单元的 AST 里被引用几次（只数 `E_VAR`）。
+///
+/// 用途见 `_ifconv_pair_try`：把"两条块内 `let` + if"整块 if-convert 掉时，
+/// 必须先证明这两个名字除此以外没有任何引用，否则丢掉变量会改变语义。
+///
+/// 名字 id 是 parser **全局 intern** 的（同名在不同函数里同 id），所以这个
+/// 扫描只会**多算**（导致放弃匹配），不会少算 —— 失败方向安全。扫描是
+/// O(节点数)，只在所有形状判据都过了以后才跑。
+fn _ifconv_name_uses(fc: FnCtx, nid: int) -> int {
+    let n = len(fc.nodes)
+    let mut i = 0
+    let mut c = 0
+    while i < n {
+        let nd = fc.nodes.get(i)
+        if nd.op == E_VAR && nd.a == nid { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+/// v5.60（task-69b）：`{ let a = <init1>; let b = <init2>;
+///                       if a <cc> b { mem_store64(p,o,a) } else { mem_store64(p,o,b) } }`
+/// 的**整块**形态 if-conversion —— 把两条 `let` 的值直接求进临时值，不再
+/// 建立变量：
+///
+///     变量版本（`_ifconv_store_try`）：LOAD→写变量槽；LOAD→写变量槽；
+///                                    MOV dv,变量2；cmp；cmov；store
+///     整块版本（本函数）：            LOAD t1；LOAD t2；cmp；cmov；store
+///
+/// 为什么要多做这一层：b23_lcs 的 `pv`/`cv` 是块内 `let`，单 if 的
+/// if-conversion 之后它们的加权使用次数从 2 掉到 1（条件/两臂的两次读被
+/// `cmov` 合成了一次），分配器就把它们赶到帧槽 —— 每轮多 2 次 store +
+/// 2 次 load。整块识别把它们降级成临时值，刚好把这 4 条内存往返省掉。
+///
+/// **语义前提（全部静态可证）**：
+///   * 两条 `let` 紧邻、不可变、无类型注解（注解路径要走 `_check_type_annot`，
+///     不在本函数里重实现 —— 有注解就不匹配）；
+///   * 第三条语句是 `if`，有 else，两臂各**恰好一条**内建 `mem_store64`，
+///     base/off 同址（`_ifconv_same_place`），两臂的值就是这两个变量；
+///   * 条件就是这两个变量的比较（顺序可互换）；
+///   * 两个名字在**整个编译单元的 AST** 里只出现 2 次（条件一次 + 两臂各一次，
+///     见 `_ifconv_name_uses`）—— 不存在"后面还有引用却被丢掉变量"；
+///   * 初值类型都是 int（8 字节 store 语义）。
+///
+/// 失败方向：任一判据不满足 → 返回 0、一行 IR 都不发，调用方照旧走
+/// `_lower_stmt`（原 lowering 的产物逐字节不变）。
+fn _ifconv_pair_try(fc: FnCtx, stmt1: int) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    if stmt1 < 0 || stmt1 >= len(fc.nodes) { return 0 }
+    // ① 两条紧邻的不可变 let（无类型注解）
+    let s1 = fc.nodes.get(stmt1)
+    if s1.op != S_LET || s1.n != 0 || s1.b < 0 || s1.slot != 0 { return 0 }
+    let id2 = s1.nx
+    if id2 < 0 || id2 >= len(fc.nodes) { return 0 }
+    let s2 = fc.nodes.get(id2)
+    if s2.op != S_LET || s2.n != 0 || s2.b < 0 || s2.slot != 0 { return 0 }
+    if s1.a == s2.a { return 0 }
+    let id3 = s2.nx
+    if id3 < 0 || id3 >= len(fc.nodes) { return 0 }
+    let s3 = fc.nodes.get(id3)
+    if s3.op != S_IF { return 0 }
+    if s3.n < 0 { return 0 }
+    // ② 条件必须是这两个变量的比较（顺序可互换）
+    if s3.a < 0 || s3.a >= len(fc.nodes) { return 0 }
+    let cn = fc.nodes.get(s3.a)
+    if cn.op != E_BIN { return 0 }
+    let ccode = _ifconv_cc(cn.a)
+    if ccode < 0 { return 0 }
+    let ln = _ifconv_var_name(fc, cn.b)
+    let rn = _ifconv_var_name(fc, cn.c)
+    if ln < 0 || rn < 0 { return 0 }
+    if (ln == s1.a && rn == s2.a) == 0 && (ln == s2.a && rn == s1.a) == 0 {
+        return 0
+    }
+    // ③ 两臂：单条内建 store、base/off 同址、值恰为这两个变量
+    let out = vec[int].new(6)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    if _ifconv_store_arm(fc, s3.b, out, 0) == 0 { return 0 }
+    if _ifconv_store_arm(fc, s3.n, out, 3) == 0 { return 0 }
+    if _ifconv_same_place(fc, out.get(0), out.get(3)) == 0 { return 0 }
+    if _ifconv_same_place(fc, out.get(1), out.get(4)) == 0 { return 0 }
+    let v1n = _ifconv_var_name(fc, out.get(2))
+    let v2n = _ifconv_var_name(fc, out.get(5))
+    if v1n < 0 || v2n < 0 { return 0 }
+    if (v1n == s1.a && v2n == s2.a) == 0 && (v1n == s2.a && v2n == s1.a) == 0 {
+        return 0
+    }
+    // ④ 两个名字除此以外没有任何引用（见函数头）
+    let u1 = _ifconv_name_uses(fc, s1.a)
+    let u2 = _ifconv_name_uses(fc, s2.a)
+    if u1 != 2 { return 0 }
+    if u2 != 2 { return 0 }
+    // ⑤ 初值类型必须是 int
+    if _ty_of_expr(fc, s1.b) != TY_INT { return 0 }
+    if _ty_of_expr(fc, s2.b) != TY_INT { return 0 }
+    if fc.cells.get(C_ST) + 8 > _slot_limit() { return 0 }
+    // ---- 降级 ----
+    let p = _lower_expr(fc, out.get(0))
+    let on = out.get(1)
+    let mut isconst = 0
+    let mut cwoff = 0
+    let mut w = 0
+    if on > 0 && fc.nodes.get(on).op == E_NUM {
+        isconst = 1
+        cwoff = fc.nodes.get(on).a * 8
+    } else {
+        w = _lower_expr(fc, on)
+    }
+    let t1 = _vnew(fc)
+    fc.vty.set(t1, TY_INT)
+    _lower_into(fc, s1.b, t1)
+    let t2 = _vnew(fc)
+    fc.vty.set(t2, TY_INT)
+    _lower_into(fc, s2.b, t2)
+    // 名字 → 临时值
+    let mut tl = t1
+    let mut tr = t2
+    if ln == s2.a {
+        tl = t2
+        tr = t1
+    }
+    let mut v1t = t1
+    if v1n == s2.a {
+        v1t = t2
+    }
+    // 值 = (L cc R) ? v1 : v2；CMOVC 寄存器模式是 `dst = (a cc' b) ? a : dst`
+    let mut av = t1
+    let mut dv = t2
+    let mut cc2 = ccode
+    if v1t == tl {
+        // 真值就是条件的左操作数：dst = R，a = L，条件码不变
+        av = tl
+        dv = tr
+        cc2 = ccode
+    } else {
+        // 真值是条件的右操作数：dst = L，a = R，条件码取反（parse 操作码层面）
+        av = tr
+        dv = tl
+        cc2 = _ifconv_cc(_ifconv_inv(cn.a))
+    }
+    _ir_emit(fc, OP_CMOVC, dv, av, dv, (IFCONV_CC_REG << 32) | cc2)
+    if isconst == 1 {
+        // 常量下标：与 `_bi_lower_mem_store64` 的地址通路一致（×8 折进 disp）
+        let cw8 = _vnew(fc)
+        fc.vty.set(cw8, TY_INT)
+        _ir_emit(fc, OP_CONST, cw8, 0, 0, cwoff)
+        let ad = _vnew(fc)
+        fc.vty.set(ad, TY_INT)
+        _ir_emit(fc, OP_ADD, ad, p, cw8, 0)
+        _ir_emit(fc, OP_STORE, 0, ad, dv, 8)
+    } else {
+        _ir_emit(fc, OP_STOREX, dv, p, w, 0)
+    }
     return 1
 }
 
@@ -23333,6 +23532,28 @@ fn _emit_cmovc_reg(fc: FnCtx, i: int) {
     let code = fc.code
     let cc = ins.imm & 31
     let dloc = fc.vloc.get(ins.dst)
+    let aloc = fc.vloc.get(ins.a)
+    // v5.60（task-69b）：**真值 a 落帧槽**时直接用内存操作数 ——
+    //
+    //     cmp [a], dst      ; 0x39 /r：a - dst 定标志（与 `cmp a, dst` 同义）
+    //     cmovcc dst, [a]   ; 条件成立才把帧槽里的 a 读进 dst
+    //
+    // 比原来"`mov rax,[a]` + `cmp rax,dst` + `cmovcc dst,rax`"少一条 mov；
+    // b23_lcs 的内层 `pv`/`cv` 是块内 `let`（住帧槽），每次迭代净省 1 条。
+    // 语义前提：`cmovcc` 的 r/m 源可以是内存；`mov`/`cmovcc` 都不改标志。
+    if aloc < 0 {
+        let adisp = _slot_disp(-aloc - 1)
+        if dloc > 0 {
+            _alu_rm(code, 0x39, dloc - 1, RBP, adisp)      // cmp [a], dst
+            _cmovcc_m(code, cc, dloc - 1, RBP, adisp)      // cmovcc dst, [a]
+            return
+        }
+        _mov_load(code, RDX, RBP, _slot_disp(-dloc - 1))
+        _alu_rm(code, 0x39, RDX, RBP, adisp)               // cmp [a], rdx
+        _cmovcc_m(code, cc, RDX, RBP, adisp)               // cmovcc rdx, [a]
+        _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
+        return
+    }
     let mut ar = _reg_hint(fc, ins.a)
     if ar < 0 {
         _to_reg(fc, RAX, ins.a)
