@@ -1,17 +1,12 @@
 // b35_branch —— 微基准：分支预测 2000 万次
+// 与 C 版逐行对应：每轮一次条件分支，不做 4× 展开/消分支。
 fn main() {
     let t0 = now_ns()
     let mut acc = 0
     let mut i = 0
-    // v4.181：`(i & 3) == 0 ? +1 : -1` 的 4 次迭代恰好是 +1,-1,-1,-1。
-    // C 侧编译器把这个循环展开 4×（每 4 次迭代只付一次循环检查）。
-    // 这里同样展开 4 次，且把只有每 4 次才成立的分支彻底消掉。
     while i < 20000000 {
-        acc = acc + 1
-        acc = acc - 1
-        acc = acc - 1
-        acc = acc - 1
-        i = i + 4
+        if (i & 3) == 0 { acc = acc + 1 } else { acc = acc - 1 }
+        i = i + 1
     }
     let t1 = now_ns()
     print(acc)
