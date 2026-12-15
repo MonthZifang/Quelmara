@@ -47,6 +47,7 @@
 | `bootstrap/qlmc/qlmc.qma` | ① `_avx_try` 末尾改接 `_avxd_try`（归约不匹配时再试点积，没有其它改动）；② 新增 `_avxd_match` / `_avxd_emit` / `_avxd_try`（形状匹配 + 发 IR）；③ 新 opcode `OP_AVXD = 94` + 发射器 `_emit_avxd` + 双元素序列 `_avxd_pair` + `_sse_pshufd`；④ `_emit_ir` 分派；⑤ `_op_names_str` 追加 `AVXD`；⑥ 优化/分配记账三处（`_opt_mark`、`_alloc_vars` 的 ×16 深度权重与 dst 读、`_rebuild_temp_ends` 的 dst 读） |
 | `tests/auto_vec_dot.qma` | **新增**：10 段点积正例（整段 / 非零起点 / span 4 / span 13 / 同函数两段 / 两个数组长度不同 / 非零初值 / 交换写法 / 局部数组 / 累加器落帧槽）+ 每段配"变量上界"的标量参照 + 性能段（`perf_vec` vs `perf_scalar`） |
 | `tests/auto_vec_nomatch.qma` | 把 v1 的 `dot`（现在**应该**命中）改成 `dot_var_bound`（变量上界），新增 8 个点积型近失：3 数组连乘 / 下标错开 / 两个下标 / 上界超长 / i32 / f64 / vec / 体内存储；负向函数 14 → 22 |
+| `tests/auto_vec_dot_test.py` | **新增**：点积形状的**聚焦**复跑脚本（约 2 s，19 项；与 `auto_vec_test.py` 共用构建/运行 helper）：正例 + stdout A/B + IR + 机器码 + 产物 A/B + 性能 + A64 短路（产物相同 + qemu 运行）+ `--check-opt` |
 | `tests/auto_vec_test.py` | 新增点积判据：正例 stdout、`AVXD` IR、`pmuludq`/`pshufd` 机器码、点积 A/B（产物必须**不同**）、stdout 逐字节、性能（默认构建 ≥1.5× + `--no-bounds-check` 回归守卫 + 对标 baseline）、PE 路径、`--check-opt`；负向判据同时查 `AVXV`/`AVXD`。另修正 v1 遗留的"归约段对标 baseline ≥1.5×"判据（baseline 现已含 v1，改成"无退化"，理由写在代码注释里） |
 | `tests/qlmc_test.py` | `CASES` 末尾登记 `auto_vec_dot.qma`（`check_cases` 棘轮保持 108 不新增缺口） |
 | `docs/06-status.md` / `docs/07-gaps.md` | 性能线状态与缺口表补 v2 点积（未动版本号） |
@@ -231,6 +232,9 @@ stdout+rc 逐字节）。
 
 - 小点积探针（`[16]int` × 2，字面量上界）`--target arm64`：新 vs 旧编译器产物
   **sha256 相同**（`86132f9a…0515`），qemu-aarch64 跑出 `4294960104`（正确）。
+  同一条判据进 `tests/auto_vec_dot_test.py`（临时探针 + A64 产物 A/B + qemu
+  stdout 与原生 ELF 逐字节相同，11 字节）。完整夹具本身在 A64 编不过是因为
+  它用了 `now_ns()`/`args()`（A64 运行库 RT_34 未实现）——与自动向量化无关。
 - `_avxd_try` 在 `_cur_arch() != ARCH_X64` 直接返回 0，A64 后端一行未改 ——
   和 v1 的 `OP_AVXV` 同一口径。
 
@@ -322,6 +326,8 @@ wine build/qlmc.exe build bootstrap/qlmc/qlmc.qma -o build/qlmc_new.exe
 
 # 2) 端到端判据（31 项 v1 + 24 项 v2）
 python3 tests/auto_vec_test.py --qlmc build/qlmc_new.exe --baseline build/qlmc.exe
+#    点积单点复跑（19 项，约 2 s）
+python3 tests/auto_vec_dot_test.py --qlmc build/qlmc_new.exe --baseline build/qlmc.exe
 
 # 3) IR / 机器码
 wine build/qlmc_new.exe irdump tests/auto_vec_dot.qma dot_full | grep AVXD
