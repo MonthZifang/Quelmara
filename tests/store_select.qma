@@ -1,0 +1,197 @@
+// tests/store_select.qma —— 条件存储选择（store-select）if-conversion 夹具
+//
+// 形状（v5.60 task-69）：
+//     if <a> <比较> <b> { mem_store64(p, k, a) } else { mem_store64(p, k, b) }
+//   → 地址算一次；`dv = b`；`CMOVC 寄存器比较模式`（cmp+cmov）；`store [p]=dv`
+//
+// 判据（tests/qlmc_test.py + STORE-SELECT-REPORT.md）：
+//   * 本夹具 stdout/rc 与 stage-0 逐字节相同；
+//   * 命中段在 qlmc 的内层里是 `cmp + cmov`，不再是 `cmp + jcc + 两条 store`；
+//   * 负例（不同地址 / 缺 else / 值不是比较操作数 / f64 条件）保持原分支
+//     lowering，行为逐字不变。
+//
+// 只用子集 S1：vec/int/while/if/mem_load64/mem_store64/print。
+
+fn max_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, x) } else { mem_store64(p, k, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+fn min_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x < y { mem_store64(p, k, x) } else { mem_store64(p, k, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// 值顺序与比较顺序相反：`if x > y { store y } else { store x }`（等价 min）。
+fn rev_store(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, y) } else { mem_store64(p, k, x) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// 常量下标：地址通路走 `CONST(off*8) + ADD`（`_bi_lower_mem_store64` 的常量分支）。
+fn const_off_store(n: int) -> int {
+    let v = vec[int].new(8)
+    let mut i = 0
+    while i < 8 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 3 + 2) % 7
+        let y = (k * 9 + 4) % 11
+        if x > y { mem_store64(p, 3, x) } else { mem_store64(p, 3, y) }
+        k = k + 1
+    }
+    return mem_load64(p, 3)
+}
+
+// 负例 1：两臂下标不同（k 与 k+1）→ 不转换，按原语义两个位置各写一次。
+fn diff_off(n: int) -> int {
+    let v = vec[int].new(n + 4)
+    let mut i = 0
+    while i <= n + 3 { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, x) } else { mem_store64(p, k + 1, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k <= n + 3 { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// 负例 2：没有 else → 不转换。
+fn no_else(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, x) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// 负例 3：真值不是比较操作数（x+1）→ 不转换。
+fn expr_val(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, x + 1) } else { mem_store64(p, k, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+// 负例 4：两臂 base 不同（两个 vec）→ 不转换。
+fn diff_base(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let w = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  w.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let q = mem_load64(w, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        if x > y { mem_store64(p, k, x) } else { mem_store64(q, k, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k) + mem_load64(q, k)  k = k + 1 }
+    return s
+}
+
+// 负例 5：f64 比较（比较操作数不是 int）→ 不转换，条件照旧。
+fn f64_cond(n: int) -> int {
+    let v = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n { v.push(0)  i = i + 1 }
+    let p = mem_load64(v, 0)
+    let mut k = 0
+    while k < n {
+        let x = (k * 7 + 3) % 11
+        let y = (k * 5 + 1) % 13
+        let fa = to_float(k) * 0.5
+        let fb = 7.5
+        if fa > fb { mem_store64(p, k, x) } else { mem_store64(p, k, y) }
+        k = k + 1
+    }
+    let mut s = 0
+    k = 0
+    while k < n { s = s + mem_load64(p, k)  k = k + 1 }
+    return s
+}
+
+fn main() {
+    print(42)
+    print(max_store(64))
+    print(min_store(64))
+    print(rev_store(64))
+    print(const_off_store(20))
+    print(diff_off(20))
+    print(no_else(20))
+    print(expr_val(20))
+    print(diff_base(20))
+    print(f64_cond(20))
+    print(43)
+}
