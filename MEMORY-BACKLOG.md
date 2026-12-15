@@ -455,3 +455,13 @@ python3 tools/dev/check_docs.py             # 文档门禁（本文件不写 PAS
 | `scalaropt`（`a8ee4b6`） | 模归纳 + 常量除数零守卫草稿（b62） | 上一轮 qlmc_test 714/0（build/qE.exe） | 不动点、两趟性能、非匹配 A/B、报告 |
 
 下一轮建议顺序：callopt 复验收合并 → scalaropt → inline（b57 最大单点收益）→ vec3（最大 SIMD 缺口）。
+
+## 9. v5.60 backlog（v5.59 收口时冻结，均有实测数据/报告）
+
+| 项 | 结论/数据 | 证据入口 |
+|---|---|---|
+| b13/b74 LEA 强度削减（常量左置 + ADD/SUB→lea + MUL 2/3/4/5/8/9→lea） | `3*n+1` 现为 `mov+imul+mov+add`（4 条，imul 在串行链）；C 一条 lea。b13 122ms vs C 84（1.45×）；b74 内层 9 条 vs C 5 条 | `PERF-RESIDUAL-AUDIT.md` §b74/b13；task-57 描述含施工图 |
+| 单实参 var±const 折叠进实参寄存器（b3/b77） | 实现后静态 3 条→1 条 lea、动态指令 −10.8%，但 b3/b77 墙钟 **+7.6%/+7.2%**（指令更少反而更慢，疑布局/BTB 或 VM 计时效应）→ 未采用 | `wt-callarg`（分支 callarglea，commit 13612e2，未合并）、`/var/tmp/callarglea/` |
+| 条件存储选择（store-select cmov，b23） | b23 2.27× 是真实 codegen 差距：qlmc 保留 `cmp+jle` 双路径，C 同源写法 gcc -O2 也 if-convert；补丁已在 `wt-ifstore`（未验证） | `wt-ifstore`、task-61 记录 |
+| 递归重写/内联（b3/b77 3.0×） | 3.0× = ×2.14（每调用 codegen vs C -fno-inline）× ×1.42（gcc 递归内联）；需 M20 递归内联，非调用约定 | `PERF-V559-FINAL.md` 附录 E、`PERF-RESIDUAL-AUDIT.md` |
+| gate_all aux tier（backlog_gen/backlog_status/check_names 进第 9 项） | 两条台账红曾因不在 8 项里漏到发布 HEAD；已人工清零（ledgerred） | `LEDGER-RED-REPORT.md`、task-63 |
