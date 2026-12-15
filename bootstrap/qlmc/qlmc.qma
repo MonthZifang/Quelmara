@@ -25730,6 +25730,13 @@ fn _emit_ir(fc: FnCtx, i: int) {
             // （例如 15）就退化成"永远对齐"，b78 那种病态落位会重现。
             let mut pad = ins.imm - (len(code) % ins.imm)
             if pad >= ins.imm { pad = 0 }
+            // B9-ALIGN 实验 A：16 对齐超 max-skip 时退到 8 字节边界，
+            // 而不是完全不对齐（8 的对齐成本恒 ≤7 字节，永远付得起）。
+            if ins.imm == 16 && pad > 8 {
+                let mut pad8 = 8 - (len(code) % 8)
+                if pad8 >= 8 { pad8 = 0 }
+                pad = pad8
+            }
             if pad <= 8 {
                 let mut k = 0
                 while k < pad {
@@ -47462,8 +47469,21 @@ _gen_memcmp(ctx)
         // **要求自然对齐**（x86 的 ELF bss 历来非对齐、x86 也容忍）。
         // 只在真的发射了 `__alloc` 时补到 8 字节：纯 print/算术程序的
         // bss 偏移不变，A64 产物继续与基线逐字节相同。
-        if _cur_arch() == ARCH_A64 && _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
-            real_bss = _align_up(rdata_rva + len(rdata), 8)
+        if _cur_arch() == ARCH_A64 {
+            if _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
+                real_bss = _align_up(rdata_rva + len(rdata), 8)
+            }
+        } else {
+            // v5.61：x86-64 ELF 的 bss 布局是 [bss+0] 堆游标 / [bss+8] 自旋锁
+            // （`__alloc`/`__free` 用 `xchg` 锁）。x86 容忍**非对齐**原子，但
+            // **跨 64B 缓存行**的 locked RMW 是 split lock：实测 b5_string 在
+            // 某个布局下 [bss+8] 落在 `...3b`（跨行），500k 次分配的自旋
+            // 每次都触发 split-lock 串行化，45ms → 2.5s（55×，指令数只差 13%）。
+            // 判据放在编译期：只有真会跨行时才把 bss 起点补到 8 字节边界
+            // （0..7 字节）；bss 不跨行的程序产物逐字节不变。
+            if (real_bss + 8) % 64 > 56 {
+                real_bss = _align_up(real_bss, 8)
+            }
         }
     } else {
         real_bss = rdata_rva + _align_up(len(rdata), SECT_ALIGN)
