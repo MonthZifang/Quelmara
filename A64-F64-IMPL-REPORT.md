@@ -352,7 +352,7 @@ check_op_names.py                       PASS（92 项）
 ```
 
 `check_names.py` 有 **2 处红，均为宿主机既有、与本块无关**（HEAD 上就有）：
-`GFX-PRESENT-REPORT.md:255` 的"无旧名残留"行本身含旧名 `rosoto`、
+`GFX-PRESENT-REPORT.md:255` 的"无旧名残留"行本身含旧名 `rosoto`、  <!-- legacy-ok: 历史报告对旧名门禁结果的引用，非代码残留 -->
 `GFX-WINTITLE-REPORT.md:258` 引用了它。块 7 未新增任何旧名/路径/符号。
 
 ### 7.3 x86-64 零变化（红线）

@@ -307,7 +307,7 @@ $ python3 tools/dev/diff_sweep.py --dir tests --only t23_float --only t148_f64_x
 | `check_static_words.py` | **PASS** | std 66 槽 + qlmc 19 个 SW_* 无冲突 |
 | `check_origin.py` | **PASS** | 仅依赖标准库 |
 | `check_status_doc.py` | **PASS** | 06-status 机器生成区块无漂移（WARN：采集 commit 121f404 ≠ HEAD，既有） |
-| `check_names.py` | **FAIL（既有红，非本轮）** | 4 处旧名 `rosoto` 残留，全在 `GFX-PRESENT-REPORT.md:255` 等 master 上就有的报告文本里（这些文件本轮未改）；与 task-51 无关 |
+| `check_names.py` | **FAIL（既有红，非本轮）** | 4 处旧名 `rosoto` 残留，全在 `GFX-PRESENT-REPORT.md:255` 等 master 上就有的报告文本里（这些文件本轮未改）；与 task-51 无关 |  <!-- legacy-ok: 历史报告对旧名门禁结果的引用，非代码残留 -->
 
 ### 6.2 `qlmc_test`（CASES 差分，PE 侧）—— 732 通过 / 0 失败
 
