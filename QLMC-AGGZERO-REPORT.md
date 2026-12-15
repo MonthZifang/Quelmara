@@ -5,6 +5,8 @@
 > 帧槽不保证为零 → PE 上缺省字段读回栈垃圾、v3.78 起的聚合结构比较（`RT_MEMCMP`）
 > 可能为 false。**不是 task-90 引入的**：task-90（stage-0 聚合判等收口）只是用 `==`
 > 把它暴露出来（`STAGE0-AGGEQ-REPORT.md` §6）。
+> 基线：合并后的 master（`38b2ce0f`，含 task-83 b66fix 与 task-91 CSE P1 修复）；
+> 本轮在**合并后的源码树**上重建编译器并重跑全部证据。
 > 纪律：不改 `VERSION`、不碰他人写域、每步 commit、不假绿。
 
 ## 0. 结论摘要
@@ -12,18 +14,18 @@
 | 验收项 | 结果 | 关键证据 |
 |---|---|---|
 | 最小复现（PE，修前） | **复现** | `Q { a: 7 }` 两副本的 `b` 读到 `8064` / `639`，`q1 == q2` = `false`（§1.2） |
-| 最小复现（ELF，修前） | 干净栈**不显形** | 读回 `0 0 0 0 true`（同报告 §1.2；这是缺陷长期没被发现的直接原因） |
-| 修后最小复现（PE + ELF） | **通过** | `0 0 0 0 true`，`s42_aggeq ok`；`tests/aggeq_defaults.qma` 两侧逐字节相同（§4） |
-| 失败方向安全 | **成立** | 字段全给满的字面量**零额外 IR / 零额外 vreg**：`irdump` 修前修后逐字节相同（§3.3） |
-| 自举不动点 | **成立** | stage-0 冷编 `s1 → s2 → s3`：`s2 == s3 == build/qlmc.exe`（新 md5 `53b87e04…`）；ELF 链 `e1 == e2 == e3`（§5） |
-| 76 项 bench ELF 产物 | **76/76 逐字节相同** | 无命中 → 性能门禁结论沿用，**不需要重测**（§6.1） |
-| 三端产物 A/B（420 夹具） | PE 347 同 / ELF 331 同 / A64 245 同，**变化全部归因** | 8 个变化夹具 = 本缺陷的目标形态；qemu/wine/ELF 行为逐字节相同（§6.2） |
-| A64 产物红线（vs v5.59 基线 `94e85119`） | **changed = 0** | THREE-END-GATE §4 口径的 23 个现存夹具：same 22 / both-rejected 1 / **changed 0**（§6.3） |
-| 全量门禁 | **零新增红** | `gate_all` 18 项、`check_docs` / `check_cases` / `check_bad` / `backlog_gen` / `gen_status_doc --check --run --tier fast` 全 PASS（§7） |
-| 特性套件 | **不退化** | `test_qlmc_tail` PASS；`auto_vec_test` PASS=82/0/5；`auto_vec_dot_test` PASS=14/0/1（§8） |
+| 最小复现（ELF，修前） | 干净栈**不显形** | 读回 `0 0 0 0 true`（§1.2；这是缺陷长期没被发现的直接原因） |
+| 修后最小复现（PE + ELF） | **通过** | `0 0 0 0 true`、`s42_aggeq ok`；`tests/aggeq_defaults.qma` 两侧逐字节相同（§3） |
+| 失败方向安全 | **成立** | 字段给满的字面量**零额外 IR / 零额外 vreg**：`irdump` 修前修后逐字节相同（§2.3） |
+| 自举不动点（合并后源码树） | **成立** | 冻结编译器 md5 `0cadf0b8…`（1,780,224 B）；`mm3 == mm4`；stage-0 冷编 `t2 == t3 == build/qlmc.exe`；ELF 链 `ee1 == ee2 == ee3`（§4） |
+| 76 项 bench ELF 产物 | **76/76 逐字节相同**（vs master 编译器） | 无命中 → 性能门禁结论沿用，**不需要重测**（§5.1） |
+| 三端产物 A/B（422 夹具，vs master 编译器） | PE 349 同 / ELF 333 同 / A64 247 同；**变化全部归因** | 8 个变化夹具 = 本缺陷的目标形态；wine/ELF/qemu 行为逐字节相同（§5.2） |
+| A64 产物红线（vs v5.59 基线 `94e85119`） | **changed = 0** | THREE-END-GATE §4 口径的 23 个现存夹具：same 22 / both-rejected 1 / **changed 0**；master 编译器同一组亦为 changed 0（§5.3） |
+| 全量门禁（合并后重跑） | **18 项通过 / 0 失败 / 0 跳过** | `gate_all`（qlmc_test 762 通过 / 0 失败、elf_diff 301 通过 / 4 跳过 / 0 失败、gfx 25/0/1、std_elf_lib 65/65）；静态门禁全 PASS（§6） |
+| 特性套件 | **不退化** | `test_qlmc_tail` PASS；`auto_vec` 82 通过 / 0 失败 / 5 跳过；`auto_vec_dot` 14/0/1；`run_a64_gates` 8 项全过（§6.3） |
 
 一句话：**修复只影响"部分字段 struct 字面量 / 无载荷 enum 构造"这两类哑形态；
-其余 412 个双侧可编夹具的三端产物逐字节不变，76 项基准零变化，自举与全部门禁成立。**
+其余 414 个双侧可编夹具的三端产物逐字节不变，76 项基准零变化，自举与全部门禁成立。**
 
 ## 1. 缺陷与修前证据
 
@@ -124,18 +126,18 @@ rc=1   stderr: assert failed: Q{q1}.b 缺省字段必须为 0
 任务书预计"编译 qlmc.qma 时零命中"——**实测不是零**，是 **4 处**
 （`struct P` 17 字段的 3 个缺省字段：`letty` / `f64fnname` / `f64fnmod`）：
 
-| 位置（`bootstrap/qlmc/qlmc.qma`） | 函数 |
+| 位置（合并后 `bootstrap/qlmc/qlmc.qma`） | 函数 |
 |---|---|
 | L5588 | `_prescan_imports` |
 | L5653 | `_prescan_consts` |
 | L6011 | `parse` |
-| L46434 | `_chk_all_bound_bodies` |
+| L46474 | `_chk_all_bound_bodies` |
 
 后果：**"旧编译器编新源"与"修后编译器编新源"的产物不同**（旧编译器不补这 3 个
 零、修后的编译器补）——这是**预期**：旧编译器编出的编译器自身仍带未初始化字段，
 必须用修后编译器再编一轮拿到干净产物。于是冻结编译器取**不动点后**的产物
-（§5 的 n3），不是 n2。这 4 处字段在这几个 prescan/driver 上下文里本就不读，
-旧编译器产物工作正常（qlmc 自举链在本轮修前一直成立），所以不是新回归。
+（§4 的 `mm3`），不是第一轮产物。这 4 处字段在这几个 prescan/driver 上下文里本就
+不读，旧编译器产物工作正常（qlmc 自举链在本轮修前一直成立），所以不是新回归。
 
 ## 3. 夹具
 
@@ -168,40 +170,71 @@ task-90 的版本把"部分字段字面量"从差分夹具里排除（避免已�
 | `aggeq_defaults` | PE | rc=1（缺省字段非 0） | 全 PASS | 相同 |
 | `aggeq_defaults` | ELF | rc=0（干净栈） | 全 PASS | 相同 |
 
-## 4. 自举链（冷编 s1 → s2 → s3 + 冻结编译器）
+## 4. 自举链（合并 master 后重建）
 
-### 4.1 冷启动链（stage-0 Python → qlmc）
+> 合并 master `60d5dc51`（task-83 b66fix + task-91 CSE P1 + winwine）后，源码树与
+> 编译器的 md5 都变了；以下数字全部是**合并后树**上重测的。合并前分支内的
+> 中间值（`53b87e04…`）只在 §4.5 作过程记录。
 
-```text
-$ python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o s1.exe
-  [qlm] … 11,809,792 字节；重编 752,290 ms（冷编，缓存 miss）
-$ wine s1.exe build bootstrap/qlmc/qlmc.qma --target win -o s2.exe
-$ wine s2.exe build bootstrap/qlmc/qlmc.qma --target win -o s3.exe
-```
+### 4.1 master 基线的冻结编译器（对照）
 
-| 产物 | 说明 | 大小 | md5 | sha256 |
-|---|---|---:|---|---|
-| 旧冻结编译器 | 修前 master 的 `build/qlmc.exe`（= 源码不动点） | 1,777,664 | `3d4f1fba…` | `0414e00e…` |
-| n2 | 旧编译器编**新源** | 1,779,712 | `390ba541…` | `453f913e…` |
-| **n3** | n2 编新源 | 1,779,712 | **`53b87e04…`** | **`fc03ee37…`** |
-| n4 | n3 编新源 | 1,779,712 | `53b87e04…` | `fc03ee37…`（== n3，**不动点**） |
-| s1 | stage-0 冷编新源（naive 种子） | 11,809,792 | `f7bd58ef…` | `59b32b5f…` |
-| **s2** | s1 编新源 | 1,779,712 | **`53b87e04…`** | **`fc03ee37…`** |
-| s3 | s2 编新源 | 1,779,712 | `53b87e04…` | == s2 |
-
-**判据**：`s2 == s3 == build/qlmc.exe`（新 md5 `53b87e04129028bd758e6a0346e9a42c`，
-1,779,712 B），且 `n3 == n4`。冷启动链与冻结链在同一个产物上会合；
-`n2 != n3` 的唯一原因是 §2.4 的 4 处 qlmc 源码自身部分字面量（预期，已解释）。
-
-### 4.2 ELF 链（额外旁证）
+用「任一正确编译器 → 两轮收敛」得到 master 源码的冻结产物：
 
 ```text
-e1 = wine build/qlmc.exe build qlmc.qma --target elf   md5 73ea4b06…  1,811,083 B
-e2 = ./e1 build qlmc.qma --target elf                  md5 73ea4b06…  == e1
-e3 = ./e2 build qlmc.qma --target elf                  md5 73ea4b06…  == e2
+M1 = n3(master 源码)          md5 2c4fc2af…  1,777,664 B（第一轮，非不动点）
+M2 = M1(master 源码)          md5 90fd904b…  1,778,176 B
+M3 = M2(master 源码)          md5 90fd904b…  1,778,176 B   == M2
 ```
 
-### 4.3 帧槽预算
+`M2 == M3 == 主仓 build/qlmc.exe`（`90fd904b…`）——master 源码的不动点。
+
+### 4.2 合并后源码树的冻结编译器
+
+```text
+mm  = M2(合并后源码)          md5 f4fa5c82…  1,780,224 B（第一轮：旧编译器不给源码自身
+                                                4 处 P 字面量补零，mm 自身带残值）
+mm3 = mm(合并后源码)          md5 0cadf0b8…  1,780,224 B
+mm4 = mm3(合并后源码)         md5 0cadf0b8…  == mm3   ← 不动点
+```
+
+**`mm3 == mm4 == build/qlmc.exe`**（新冻结编译器：md5
+`0cadf0b848520317cfe031dad69ae267`，sha256
+`a826baa2…`，1,780,224 B）。第一轮 `mm != mm3` 是 §2.4 的预期现象
+（"旧编译器编新源"与"修后编译器编新源"不同），第二轮起收敛。
+
+### 4.3 stage-0 冷启动链（独立种子）
+
+```text
+$ python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o t1.exe
+  [qlm] … 11,810,304 字节；重编 608,685 ms（冷编，缓存 miss）
+$ wine t1.exe build bootstrap/qlmc/qlmc.qma --target win -o t2.exe
+$ wine t2.exe build bootstrap/qlmc/qlmc.qma --target win -o t3.exe
+```
+
+| 产物 | 说明 | 大小 | md5 |
+|---|---|---:|---|
+| t1 | stage-0 冷编合并后源码（naive 种子） | 11,810,304 | `3a5f9178…` |
+| **t2** | t1 编源码 | 1,780,224 | **`0cadf0b8…`** |
+| t3 | t2 编源码 | 1,780,224 | `0cadf0b8…` == t2 |
+
+**判据**：`t2 == t3 == build/qlmc.exe`（`0cadf0b8…`）。即：Python 引导层冷编 →
+自举产物 → 再自举，与冻结编译器在同一个 md5 上会合。
+
+### 4.4 ELF 链（额外旁证）
+
+```text
+ee1 = wine build/qlmc.exe build qlmc.qma --target elf   md5 4ad2b3fe…  1,811,579 B
+ee2 = ./ee1 build qlmc.qma --target elf                  md5 4ad2b3fe…  == ee1
+ee3 = ./ee2 build qlmc.qma --target elf                  md5 4ad2b3fe…  == ee2
+```
+
+### 4.5 过程记录（合并前分支，已被上面的合并态取代）
+
+分支内（基于 `17e54cd2`，未含 b66fix/CSE）的中间链：旧冻结 `3d4f1fba` → n2
+`390ba541`（旧编译器编新源）→ n3 `53b87e04` → n4 == n3；stage-0 冷编 s1 `f7bd58ef`
+（11,809,792 B）→ s2 == n3。合并 master 后源码变化，故最终交付以 §4.1–4.4 为准。
+
+### 4.6 帧槽预算
 
 `python3 tools/dev/check_frame_slots.py --qlmc build/qlmc.exe` → **PASS**：
 `_lower_builtin` 69 / `_emit_ir` 271 / `lex` 74 / `parse` 346 槽（上限 416），
@@ -213,27 +246,28 @@ e3 = ./e2 build qlmc.qma --target elf                  md5 73ea4b06…  == e2
 ### 5.1 76 项 bench ELF 产物（性能门禁沿用）
 
 ```text
-$ python3 tools/dev/product_ab.py --base <旧编译器> --new build/qlmc.exe \
+$ python3 tools/dev/product_ab.py --base M2.exe --new build/qlmc.exe \
       --targets elf --glob 'bench/speed/quelmara/*.qma'
 [elf] 逐字节相同 76 组、两侧同拒 0 组、差异 0 组
 product_ab: PASS（x86 产物逐字节不变）
 ```
 
-**76/76 相同**：bench 夹具里没有部分字段字面量 / 无载荷 enum 构造 → 本修法不产生
-任何 bench 产物变化，v5.60 的性能门禁结论（`PERF-V560-GATE.md` /
-`PERF-V560-RECFIX-VERIFY.md`）**直接沿用，无需重测**。
+**76/76 相同**（对照组 = master 冻结编译器 `90fd904b…`）：bench 夹具里没有部分字段
+字面量 / 无载荷 enum 构造 → 本修法不产生任何 bench 产物变化，v5.60 的性能门禁结论
+（`PERF-V560-GATE.md` / `PERF-V560-RECFIX-VERIFY.md`，含 task-83 的 b66 修复）
+**直接沿用，无需重测**。
 
-### 5.2 三端产物 A/B（419 个既有夹具 + 1 个新夹具）
+### 5.2 三端产物 A/B（422 个夹具，对照组 = master 编译器）
 
-`tests/*.qma` + `tests/selfhost/*.qma` + `examples/*.qma`，旧编译器 vs 新编译器：
+`tests/*.qma` + `tests/selfhost/*.qma` + `examples/*.qma`
 
 | 目标 | 逐字节相同 | 两侧同拒 | 差异 |
 |---|---:|---:|---:|
-| pe | 347 | 65 | 8 |
-| elf | 331 | 81 | 8 |
-| arm64 | 245 | 167 | 8 |
+| pe | 349 | 65 | 8 |
+| elf | 333 | 81 | 8 |
+| arm64 | 247 | 167 | 8 |
 
-8 个变化夹具（三端同一批）：
+8 个变化夹具（三端同一批，与合并前完全一致）：
 
 | 夹具 | 变化原因 | 行为（旧 vs 新，三端） |
 |---|---|---|
@@ -246,7 +280,7 @@ product_ab: PASS（x86 产物逐字节不变）
 | `tests/selfhost/s90_enum_ret.qma` | enum 返回（无载荷） | 相同 |
 | `examples/traffic_light.qma` | 无载荷 enum 状态机 | 相同 |
 
-即：**412 个非目标形态夹具三端产物逐字节不变**；8 个变化的夹具里 6 个是
+即：**414 个非目标形态夹具的三端产物逐字节不变**；8 个变化夹具里 6 个是
 "无载荷 enum 载荷字清零"（行为逐字节相同，PE/ELF/qemu 三端实跑均验证），
 2 个正是本缺陷的修复对象。
 
@@ -261,57 +295,58 @@ product_ab: PASS（x86 产物逐字节不变）
 changed = 0 / 单侧失败 = 0        ← 红线 PASS
 ```
 
-扩展对照（诚实披露，同一基线）：对 `tests/*.qma` 全量 283 个夹具做 A64 A/B，
+同一组夹具用 **master 冻结编译器**对照也是 `same 22 / both-rejected 1 / changed 0`，
+即本修法没有改变红线夹具的 A64 产物。
+
+扩展对照（诚实披露）：对 `tests/*.qma` 全量夹具做 A64 A/B（基线 v5.59），
 `same=153 / both-rejected=127 / changed=3`——3 个 changed = 新增夹具
 `aggeq_defaults` + `t14` + `t156_interp_enum`，全部是**本修法的目标形态**，
 qemu-aarch64 实跑行为逐字节相同（§5.2）。红线夹具集不含这些形状，故红线仍
 `changed=0`；除此之外 A64 产物零变化。
 
-## 6. 全量门禁
+## 6. 全量门禁（合并后源码树重跑）
 
-### 6.1 `tools/dev/gate_all.py`（18 项，编译器 md5 `53b87e04…`）
+### 6.1 `tools/dev/gate_all.py`（18 项，编译器 md5 `0cadf0b8…`）
 
 ```text
 $ python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir <dir>
-compiler: build/qlmc.exe (md5 53b87e04129028bd758e6a0346e9a42c)
+compiler: build/qlmc.exe (md5 0cadf0b848520317cfe031dad69ae267)
 … 18 项逐项 PASS …
-== 汇总：18 PASS / 0 FAIL / 0 SKIP ==（总耗时 11m43.8s）
-== [main] 8 PASS / 0 FAIL / 0 SKIP ==
-== [aux] 10 PASS / 0 FAIL / 0 SKIP ==
+== 汇总：18 PASS / 0 FAIL / 0 SKIP ==
 ```
 
-| # | 门禁 | 结果 | 耗时 |
-|---|---|---|---|
-| 1 | docs | PASS | 2.19s |
-| 2 | cases（`--strict --max-gap 108`） | PASS：**103 个已知缺口 ≤ 108**（无新增；新夹具注册后 104→103） | 5.73s |
-| 3 | static_words | PASS | 1.06s |
-| 4 | bad | PASS：**107 个负向用例全部两侧按预期拒绝**（41 个两侧正文逐字相同） | 5.93s |
-| 5 | **qlmc_test** | **PASS=758 / FAIL=0 / SKIP=0** | 3m44.6s |
-| 6 | **bootstrap** | PASS：`q1 == q2`（md5 均 `53b87e04…`） | 11.62s |
-| 7 | **elf_diff** | **PASS=299 / SKIP=4 / KNOWN-RED=0 / FAIL=0**（用例 303/303） | 6m17.2s |
-| 8 | gfx_test（三端图形） | **PASS=25 / FAIL=0 / SKIP=1** | 32.22s |
-| 9 | names | PASS | 1.86s |
-| 10 | origin | PASS | 4.05s |
-| 11 | ledger（`backlog_gen --check`） | PASS | 5.79s |
-| 12 | ledger_status | PASS | 0.10s |
-| 13 | stdlib_doc | PASS | 0.22s |
-| 14 | builtin_arity | PASS | 0.12s |
-| 15 | op_names | PASS | 0.14s |
-| 16 | status_doc（`check_status_doc` 结构档） | PASS | 0.38s |
-| 17 | std_import | PASS | 17.77s |
-| 18 | std_elf_lib | **PASS**：必过 **65/65**、已声明缺口 13 ≤ 13（本轮无环境 FAIL；`selftest` 不参与） | 12.74s |
+| # | 门禁 | 结果 |
+|---|---|---|
+| 1 | docs | PASS（775 个 Markdown 文件；无过期断言/索引完整/版本目录完整/数字单一来源/版本号同源） |
+| 2 | cases（`--strict --max-gap 108`） | PASS：**103 个已知缺口 ≤ 108**（没有新增） |
+| 3 | static_words | PASS |
+| 4 | bad | PASS：**107 个负向用例全部两侧按预期拒绝**（其中 41 个两侧正文逐字相同） |
+| 5 | **qlmc_test** | **762 通过 / 0 失败 / 0 跳过**（含 `aggeq_defaults` / `s42_aggeq` 差分行） |
+| 6 | **bootstrap** | PASS：`q1 == q2`（md5 均 `0cadf0b8…`） |
+| 7 | **elf_diff** | **301 通过 / 4 跳过 / 0 失败**（用例 305/305，0 已知红） |
+| 8 | gfx_test（三端图形） | **25 通过 / 0 失败 / 1 跳过** |
+| 9 | names | PASS |
+| 10 | origin | PASS |
+| 11 | ledger（`backlog_gen --check`） | PASS |
+| 12 | ledger_status | PASS |
+| 13 | stdlib_doc | PASS |
+| 14 | builtin_arity | PASS |
+| 15 | op_names | PASS |
+| 16 | status_doc（`check_status_doc` 结构档） | PASS |
+| 17 | std_import | PASS |
+| 18 | std_elf_lib | PASS：必过 **65/65**、已声明缺口 13 ≤ 13（本轮无环境 FAIL） |
 
-原始日志：`/root/Quelmara/aggzero-work/gate/logs/`（`gate.json` 为机器摘要）。
+原始日志：`/root/Quelmara/aggzero-work/gate2/logs/`（`gate2.json` 为机器摘要）。
 
 ### 6.2 其余显式门禁
 
 | 门禁 | 结果 |
 |---|---|
-| `python3 tools/dev/check_docs.py` | PASS：检查 772 个 Markdown 文件；无过期断言、索引完整、版本目录完整、数字单一来源、版本号同源 |
+| `python3 tools/dev/check_docs.py` | PASS：无过期断言、索引完整、版本目录完整、数字单一来源、版本号同源 |
 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | RATCHET PASS：103 个已知缺口 ≤ 108 |
 | `python3 tools/dev/check_bad.py` | PASS：107 负向用例全部两侧拒绝 |
-| `python3 tools/dev/backlog_gen.py --check` | PASS（qlmc.qma 行号位移后已 `--write` 重生成 `docs/BACKLOG.md`） |
-| `python3 tools/dev/gen_status_doc.py --check --run --tier fast` | PASS：3 个机器生成区块与 `status-results.json` 一致（真跑 fast 档；字节数随之刷新：qlmc.qma 47,361 行、核心 52,182 行） |
+| `python3 tools/dev/backlog_gen.py --check` | PASS（行号位移后已 `--write` 重生成 `docs/BACKLOG.md`） |
+| `python3 tools/dev/gen_status_doc.py --check --run --tier fast` | PASS：3 个机器生成区块与 `status-results.json` 一致（真跑 fast 档） |
 | `python3 tools/dev/check_status_doc.py` | PASS（gate_all #16） |
 | `python3 tools/dev/check_frame_slots.py --qlmc build/qlmc.exe` | PASS（`_emit_ir` 271 / `parse` 346 / 上限 416；`_lower_into_agg` 128） |
 | `python3 tools/dev/check_static_words.py` | PASS：std 66 个 + qlmc 19 个 SW_* 槽位无冲突 |
@@ -321,11 +356,11 @@ compiler: build/qlmc.exe (md5 53b87e04129028bd758e6a0346e9a42c)
 | 套件 | 结果 |
 |---|---|
 | `python3 tests/test_qlmc_tail.py` | PASS（全部 tail 回归检查；stage0 RET0 按既有口径 SKIP） |
-| `python3 tests/auto_vec_test.py` | **PASS=82 / FAIL=0 / SKIP=5**（首次在 gate 负载下 `--no-bounds-check` 点积比值 0.82x 触发回归守卫；复跑 1.36–1.40x、全套 82/0/5。该夹具新旧编译器产物**逐字节相同**——见 §6.3 注） |
-| `python3 tests/auto_vec_dot_test.py` | **PASS=14 / FAIL=0 / SKIP=1** |
-| `tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe` | **8 PASS / 0 FAIL / 0 SKIP**（a64_mem 41/0、a64_arch 22/0、a64_prologue 5/0、gfx 25/0/1、ucore_parity 10/0、a64_str2int 48/0、toml_serial 64/0、a64_f64 44/0） |
+| `python3 tests/auto_vec_test.py` | **82 通过 / 0 失败 / 5 跳过**（首次在 gate 负载下 `--no-bounds-check` 点积比值 0.82x 触发回归守卫；复跑 1.36–1.40x、全套绿。该夹具新旧编译器产物**逐字节相同**——见下注） |
+| `python3 tests/auto_vec_dot_test.py` | **14 通过 / 0 失败 / 1 跳过** |
+| `tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe` | **8 项通过 / 0 失败 / 0 跳过**（a64_mem 41/0、a64_arch 22/0、a64_prologue 5/0、gfx 25/0/1、ucore_parity 10/0、a64_str2int 48/0、toml_serial 64/0、a64_f64 44/0） |
 
-> §6.3 注：`auto_vec_test` 首次失败的 `点积（--no-bounds-check）` 性能守卫是**同一
+> 注：`auto_vec_test` 首次失败的 `点积（--no-bounds-check）` 性能守卫是**同一
 > 二进制的自比值**（向量段 vs 标量段）；`tests/auto_vec_dot.qma` 用旧/新编译器
 > 编出的 ELF 与 PE 产物 sha256 均**完全相同**（`445365be…` / `9e94f1d6…`），
 > 所以失败只可能是并发负载下的测量噪声（实测复跑 5 次 1.36–1.40x，阈值 1.2x）。
@@ -345,16 +380,16 @@ chmod +x /tmp/ad.elf && /tmp/ad.elf      # 修后：aggeq_defaults ok
 python3 tests/qlmc_test.py --qlmc build/qlmc.exe
 python3 tests/elf_diff.py
 
-# 3) 自举冷编链
-python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o s1.exe
-wine s1.exe build bootstrap/qlmc/qlmc.qma --target win -o s2.exe
-wine s2.exe build bootstrap/qlmc/qlmc.qma --target win -o s3.exe
-cmp s2.exe s3.exe && md5sum s2.exe s3.exe build/qlmc.exe
+# 3) 自举（合并后源码树）
+python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o t1.exe
+wine t1.exe build bootstrap/qlmc/qlmc.qma --target win -o t2.exe
+wine t2.exe build bootstrap/qlmc/qlmc.qma --target win -o t3.exe
+cmp t2.exe t3.exe && md5sum t2.exe t3.exe build/qlmc.exe
 
 # 4) 产物 A/B / bench / A64 红线
-python3 tools/dev/product_ab.py --base <旧编译器> --new build/qlmc.exe \
+python3 tools/dev/product_ab.py --base <master 冻结编译器> --new build/qlmc.exe \
         --targets elf --glob 'bench/speed/quelmara/*.qma'
-python3 tools/dev/product_ab.py --base <旧编译器> --new build/qlmc.exe \
+python3 tools/dev/product_ab.py --base <master 冻结编译器> --new build/qlmc.exe \
         --targets pe,elf,arm64 --glob 'tests/*.qma' --glob 'tests/selfhost/*.qma' \
         --include 'examples/*.qma'
 python3 tools/dev/product_ab.py --base /var/tmp/calls2/qlmc_base.exe --new build/qlmc.exe \
@@ -370,7 +405,7 @@ python3 tools/dev/gen_status_doc.py --check --run --tier fast
 python3 tools/dev/check_frame_slots.py --qlmc build/qlmc.exe
 python3 tests/test_qlmc_tail.py
 python3 tests/auto_vec_test.py
-python3 tools/dev/run_a64_gates.sh
+python3 tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe
 ```
 
 ## 8. 边界与未覆盖
@@ -383,8 +418,8 @@ python3 tools/dev/run_a64_gates.sh
    §7.6 的边界）；聚合的 `<` / `>` 仍无定义。
 3. 缺省字段的"读回"只覆盖本仓夹具能构造的字段类型（int/bool/str/f64/窄整数、
    1 字字段）；嵌套聚合字段在 qlmc 侧本来就不支持（`_die(2)`）。
-4. 自举链的"n2 != n3"是设计事实（§2.4），不是回归；报告同时给出 stage-0 冷启动
-   链（s2 == build/qlmc.exe）作为"源码 ↔ 冻结编译器"的密闭证据。
+4. 自举链的"第一轮 != 不动点"是设计事实（§2.4/§4.2），不是回归；报告同时给出
+   stage-0 冷启动链（t2 == build/qlmc.exe）作为"源码 ↔ 冻结编译器"的密闭证据。
 5. 三端 A/B 的 A64 侧"行为相同"用 qemu-aarch64 实跑 8 个变化夹具验证；未做 A64
    原生硬件验证（本环境无 AArch64 主机，与既有 A64 门禁同边界）。
 6. 性能只做了"产物同一性"判定：76 项 ELF 产物 76/76 相同，故不重测墙钟；
