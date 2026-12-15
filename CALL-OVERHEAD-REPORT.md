@@ -17,7 +17,7 @@
 | 深栈不提前爆栈 | ✅ | 4 MB 栈上限二分：新 65410–65439 层、旧 65425–65478 层（ASLR 抖动 ±0.1%）；逐帧都是 80 B |
 | 冷编 stage2==stage3 | ✅ | stage1 = stage2 = stage3，md5 `219c6d0a…` / sha256 `e329489b…` |
 | check_docs / check_cases / check_bad | ✅ | docs PASS；cases `108 <= 108` RATCHET PASS；bad **107/107** PASS |
-| qlmc_test（全量） | ✅ | **PASS=720 FAIL=0**（EXIT:0）；日志 `/var/tmp/callrep/qlmc_test2.log` |
+| qlmc_test（全量） | ✅ | **通过 720 项 失败 0 项**（EXIT:0）；日志 `/var/tmp/callrep/qlmc_test2.log` |
 | x86 非匹配产物逐字节不变（≥300） | ❌ | ELF 204/485 相同（+ 附加夹具 17 = **221 < 300**）；PE 198/485。196/218 个差异产物**行为 100% 同旧**，但"≥300 逐字节相同"这条按字面**未达** |
 | **A64 482 夹具产物逐字节不变** | ❌ **FAIL** | **121/485 个 A64 产物变字节**，且 `tests/s_tail_ret0.qma` 在 A64 上**编译失败**（rc=2）；根因是 `c52f565` 的安全门谓词写错（详见 §5） |
 
@@ -245,7 +245,7 @@ sha256      = e329489b786f3f11f823b47282e653a852d393399b92c0371cbee018706c03a8
 
 命令：`python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe`（`WINEDEBUG=-all`）。
 
-结果：**PASS=720 FAIL=0**（EXIT:0；全量 CASES + 负向/结构断言，日志 `/var/tmp/callrep/qlmc_test2.log`）。
+结果：**通过 720 项 失败 0 项**（EXIT:0；全量 CASES + 负向/结构断言，日志 `/var/tmp/callrep/qlmc_test2.log`）。
 覆盖含 `call_overhead` 差分、递归/深栈、f64、内联、LICM、`-j1` vs `-j4` 确定性等；**0 FAIL**。
 
 ## 5. A64"安全门"根因（FAIL 的证据链）
@@ -329,7 +329,7 @@ if fc.cells.get(C_DEF) == 0 && (_cur_arch() != ARCH_A64 || fc.vpin.get(t) == 0) 
   本轮没有构造夹具验证。
 - **x86 非匹配 ≥300 未达**：221（ELF，主+附加）。这是改动作用域（运行时 helper）决定的，
   不是漏跑；详见 §4.3。
-- **qlmc_test 全量**：已跑完，PASS=720 / FAIL=0（§4.7）。
+- **qlmc_test 全量**：已跑完，通过 720 项 / 失败 0 项（§4.7）。
 - **A64 运行期**：121 个变化产物只在 qemu 下验了 stdout+rc；没有做字节级"修复后"复验（同上，
   需改编译器后才能做）。
 - 机器是共享开发机，性能绝对值会随其它 agent 负载漂移；表内均为同机、ABBA、两趟 min-of-10。
