@@ -10791,3 +10791,19 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 > 与 8 条 qlmc_test 的 `write_text() failed`；清掉 /tmp 里 agent 遗留的 4G 中间产物
 > 后按同一命令复跑，`elf_diff` 263/263 全过、`qlmc_test` 只剩 8 条 wine 噪声 ——
 > 归类为环境噪声（/tmp 空间 + wine 并发），不是源码回归。
+
+## v5.58 性能线状态更新
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| Quelmara vs C 基线 | ✅ 可复跑 | `tools/dev/perf_vs_c.py`；归一化前中位 1.13×/几何 1.08×，**夹具归一化后中位 1.25×/几何 1.22×**（此前虚低来自源码层手写优化） |
+| **自动向量化 v1（SSE2）** | ✅ | `for i in LO..HI { acc = acc + a[i] }` / `acc += a[i]*k` → `OP_AVXV`：8 元素/轮（4×movdqu+4×paddq）+ 标量尾；向量段 **2.93–3.09×** 于标量；既有 290/290 产物逐字节不变；`elf_diff` 268/268；`auto_vec_test` 31/31 |
+| **M19 计数循环展开器** | ✅ | 4× 展开 + 标量尾（字面量界、纯算术/局部赋值形状）；`b35_branch` 21.1→**10.5 ms（2.01×）**，C 10.6 ms ⇒ **0.99× C**；`qlmc_test` 675/675；`elf_diff` 268/268 |
+| **M21 LICM 插入机制** | ✅（基础设施，零收益/零回归） | `_licm_one` 每次一条并立即重扫（冻结 (h,e)）、回边区间、全部 vreg 区间重算 + 断言；四夹具 0 候选、76/76 bench 产物逐字节不变 |
+| **if-conversion v1（cmov）** | ✅ | `if c { x = a } else { x = b }` / 保护增量 → `cmp+cmovcc`；`b65_random_walk` **−16.7%**；非匹配产物逐字节不变 |
+| **XMM6-15 保存槽** | ✅ | 修前 stage-0 43 / qlmc 46 → 修后 PE/ELF/stage-0 均 **43** |
+| **M29 wine 噪声归一化** | ✅ | 8 条环境假红转 PASS；`qlmc_test` 全量 **678/0** |
+| **M31 时间戳归一化** | ✅ 复核 | t62 连跑十次 PASS；`elf_diff` 264/264 |
+| **U01/U02 探针** | ✅ 未复现 | vreg 移位 / 三个自编静默错形状均未复现，探针已进 CASES 作永久防护 |
+| **M44 vec 内联** | ❌ 无安全收益 | bounds-off 下 `v.get` 与 gcc 同形、三项基准计时区无 vec 操作；不改编译器，新增 `tests/vec_inline_test.qma` 作未来靶 |
+| 仍缺 | — | 自动向量化只覆盖一种整数归约（vec[int]/点积/f64/A64-NEON 未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6× |
