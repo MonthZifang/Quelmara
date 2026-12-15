@@ -29475,10 +29475,530 @@ fn _gen_ftoi(ctx: Ctx) {
     _ret(code)
 }
 
+// ---------------------------------------------------------------------------
+// v5.59（task-50）：字符串运行时快路径（int↔str 的格式化与解析 + 短串拼接）
+//
+// 三条快路径遵守同一条纪律：**发射期按 AST 用量择一** —— 用不到的产物与
+// 基线逐字节相同（判据见本文件下方的 `_ast_uses_method` / `_ast_uses_str_cat`）。
+// 快路径本身只覆盖**可证明等价**的范围，超出范围一律回退原实现：
+//
+//   * `__i64_fmt`：|v| < 2^32 走"两位一组 + 32 位乘倒数除法"（无 idiv）；
+//     更大的值（含 INT64_MIN）跳原 div 循环 —— 边界口径一字不改。
+//   * `__str_to_int`：每轮吃 4 位数（SWAR 校验 + 一次乘 10000）；`acc` 超过
+//     (INT64_MAX-9999)/10000 时落回原逐位循环（含原溢出前置检查），所以
+//     溢出的判定点与 stage-0 完全一致。
+//   * `__str_cat`：总长 <= 32 用内联"精确拷贝"（不调用 memcpy），否则跳原
+//     实现（仍走 __memcpy）。
+//
+// 依据与实测见 `STR-RUNTIME-REPORT.md`。
+// ---------------------------------------------------------------------------
+
+/// `mov byte [base+disp32], src`（取 src 的低 8 位；src>=8 用 REX.R 选 r8b…）
+fn _m8st(code: vec[int], base: int, disp: int, src: int) {
+    _rex2(code, 0, src, base)
+    _b(code, 0x88)
+    _modrm_mem(code, 2, src, base)
+    _w32(code, disp)
+}
+
+/// `mov byte [base+disp32], imm8`
+fn _m8sti(code: vec[int], base: int, disp: int, v: int) {
+    _rex2(code, 0, 0, base)
+    _b(code, 0xC6)
+    _modrm_mem(code, 2, 0, base)
+    _w32(code, disp)
+    _b(code, v)
+}
+
+/// `movzx dst32, byte [base+disp32]`
+fn _mzx8(code: vec[int], dst: int, base: int, disp: int) {
+    _rex2(code, 0, dst, base)
+    _b(code, 0x0F)
+    _b(code, 0xB6)
+    _modrm_mem(code, 2, dst, base)
+    _w32(code, disp)
+}
+
+/// `mov dword [base+disp32], src32`
+fn _st32(code: vec[int], base: int, disp: int, src: int) {
+    _rex2(code, 0, src, base)
+    _b(code, 0x89)
+    _modrm_mem(code, 2, src, base)
+    _w32(code, disp)
+}
+
+/// `not r64`（F7 /2）
+fn _not64(code: vec[int], r: int) {
+    _rex2(code, 1, 0, r)
+    _b(code, 0xF7)
+    _modrm(code, 3, 2, r)
+}
+
+/// 精确拷贝 n 字节（**不越界读、不越界写**，重叠分块）。
+///
+/// 约定：dst=R8、src=R9、n=RCX；clobber RAX/R10/R11；保留 R8/R9/RCX。
+///
+/// 分块策略（每块都保证 off+宽 <= n，所以读写都在 [0,n) 内）：
+///   n >= 8：拷 [0,8)；中段 8 字节步进；尾部补 [n-8,n)（与中段尾部可能重叠，
+///           但读源、写目的都合法，重叠写的是同一份数据）。
+///   4..7  ：两个 dword —— [0,4) + [n-4,n)。
+///   < 4   ：逐字节（最多 3 个）。
+///
+/// 不用 SSE 整块搬：那会读/写超过 n（源可能在 rdata 末尾、目的块没有余量），
+/// 违背上面"精确"的约定。
+fn _emit_copy_fast(ctx: Ctx, cont: int) {
+    let code = ctx.code
+    let labs = ctx.labs
+    let llt8 = _newlab(labs)
+    let lqloop = _newlab(labs)
+    let lqtail = _newlab(labs)
+    let llt4 = _newlab(labs)
+    let lbloop = _newlab(labs)
+    // if (n < 8) goto .lt8
+    _cmp_imm(code, RCX, 8)
+    let p0 = _jcc(code, 0x82)
+    _addfix(ctx.fixes, p0, llt8, FK_LAB)
+    _b(code, 0x49)                         // mov rax, [r9]
+    _b(code, 0x8B)
+    _b(code, 0x01)
+    _b(code, 0x49)                         // mov [r8], rax
+    _b(code, 0x89)
+    _b(code, 0x00)
+    _b(code, 0x41)                         // mov r10d, 8
+    _b(code, 0xBA)
+    _w32(code, 8)
+    _setlab(labs, code, lqloop)
+    _b(code, 0x4D)                         // lea r11, [r10+8]
+    _b(code, 0x8D)
+    _b(code, 0x5A)
+    _b(code, 0x08)
+    _b(code, 0x49)                         // cmp r11, rcx
+    _b(code, 0x39)
+    _b(code, 0xCB)
+    let p1 = _jcc(code, 0x87)              // ja .qtail（r10+8 > n：只剩尾巴）
+    _addfix(ctx.fixes, p1, lqtail, FK_LAB)
+    _b(code, 0x4B)                         // mov rax, [r9+r10]
+    _b(code, 0x8B)
+    _b(code, 0x04)
+    _b(code, 0x11)
+    _b(code, 0x4B)                         // mov [r8+r10], rax
+    _b(code, 0x89)
+    _b(code, 0x04)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // add r10, 8
+    _b(code, 0x83)
+    _b(code, 0xC2)
+    _b(code, 0x08)
+    let p2 = _jmp(code)
+    _addfix(ctx.fixes, p2, lqloop, FK_LAB)
+    _setlab(labs, code, lqtail)
+    _b(code, 0x49)                         // cmp r10, rcx
+    _b(code, 0x39)
+    _b(code, 0xCA)
+    let p3 = _jcc(code, 0x83)              // jae .done
+    _addfix(ctx.fixes, p3, cont, FK_LAB)
+    _b(code, 0x4C)                         // lea r11, [rcx-8]
+    _b(code, 0x8D)
+    _b(code, 0x59)
+    _b(code, 0xF8)
+    _b(code, 0x4B)                         // mov rax, [r9+r11]（REX.W|X|B）
+    _b(code, 0x8B)
+    _b(code, 0x04)
+    _b(code, 0x19)
+    _b(code, 0x4B)                         // mov [r8+r11], rax
+    _b(code, 0x89)
+    _b(code, 0x04)
+    _b(code, 0x18)
+    let p4 = _jmp(code)
+    _addfix(ctx.fixes, p4, cont, FK_LAB)
+    // ---- n < 8 ----
+    _setlab(labs, code, llt8)
+    _cmp_imm(code, RCX, 4)
+    let p5 = _jcc(code, 0x82)              // jb .lt4
+    _addfix(ctx.fixes, p5, llt4, FK_LAB)
+    _b(code, 0x41)                         // mov eax, [r9]
+    _b(code, 0x8B)
+    _b(code, 0x01)
+    _b(code, 0x41)                         // mov [r8], eax
+    _b(code, 0x89)
+    _b(code, 0x00)
+    _b(code, 0x4C)                         // lea r10, [rcx-4]
+    _b(code, 0x8D)
+    _b(code, 0x51)
+    _b(code, 0xFC)
+    _b(code, 0x43)                         // mov eax, [r9+r10]
+    _b(code, 0x8B)
+    _b(code, 0x04)
+    _b(code, 0x11)
+    _b(code, 0x43)                         // mov [r8+r10], eax
+    _b(code, 0x89)
+    _b(code, 0x04)
+    _b(code, 0x10)
+    let p6 = _jmp(code)
+    _addfix(ctx.fixes, p6, cont, FK_LAB)
+    _setlab(labs, code, llt4)
+    _test_rr(code, RCX, RCX)
+    let p7 = _jcc(code, 0x84)              // jz .done（n == 0）
+    _addfix(ctx.fixes, p7, cont, FK_LAB)
+    _b(code, 0x45)                         // xor r10d, r10d
+    _b(code, 0x31)
+    _b(code, 0xD2)
+    _setlab(labs, code, lbloop)
+    _b(code, 0x43)                         // mov al, [r9+r10]
+    _b(code, 0x8A)
+    _b(code, 0x04)
+    _b(code, 0x11)
+    _b(code, 0x43)                         // mov [r8+r10], al
+    _b(code, 0x88)
+    _b(code, 0x04)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // inc r10
+    _b(code, 0xFF)
+    _b(code, 0xC2)
+    _b(code, 0x49)                         // cmp r10, rcx
+    _b(code, 0x39)
+    _b(code, 0xCA)
+    let p8 = _jcc(code, 0x82)              // jb .bloop
+    _addfix(ctx.fixes, p8, lbloop, FK_LAB)
+    _setlab(labs, code, cont)
+}
+
+/// `__i64_fmt` 快路径头（PE/ELF 共用）：只处理 |v| < 2^32，其余跳到 slow。
+///
+/// 进入时 rcx=buf、rdx=v；**slow 标签处仍保持这两个寄存器原值**，所以
+/// 旧实现（div 循环 / wsprintfA）可以直接贴在这个标签之后。
+///
+/// 32 位乘倒数：`q = (v * 0x51EB851F) >> 37` 对一切 v < 2^32 等于 v/100
+/// （Granlund-Montgomery：l=7、m=floor(2^39/100)+1=1374389535、shift=37）。
+/// 证明与穷举证据见 STR-RUNTIME-REPORT.md §2.1。
+fn _i64_fmt_fast_hdr(ctx: Ctx) {
+    let code = ctx.code
+    let labs = ctx.labs
+    let lslow = _newlab(labs)
+    let lpos = _newlab(labs)
+    let lloop = _newlab(labs)
+    let llast = _newlab(labs)
+    let lone = _newlab(labs)
+    let lcopy = _newlab(labs)
+    let lcpdone = _newlab(labs)
+    // r8 = |rdx|（无分支：mask = v>>63）
+    _mov_rr(code, R8, RDX)
+    _mov_rr(code, R9, RDX)
+    _shift_imm(code, 7, R9, 63)            // sar r9, 63
+    _alu_rr(code, 0x31, R8, R9)            // xor r8, r9
+    _alu_rr(code, 0x29, R8, R9)            // sub r8, r9
+    _mov_imm(code, RAX, 4294967296)        // 2^32
+    _alu_rr(code, 0x39, R8, RAX)           // cmp r8, rax
+    let p0 = _jcc(code, 0x83)              // jae .slow
+    _addfix(ctx.fixes, p0, lslow, FK_LAB)
+    // ---- 快路径：栈上 32B 数字暂存 + 32 位乘倒数 ----
+    _sub_rsp(code, 48)
+    _mov_store_rsp(code, 40, RCX)          // [rsp+40] = buf 原值（算总长用）
+    _test_rr(code, RDX, RDX)
+    let p1 = _jcc(code, 0x89)              // jns .pos
+    _addfix(ctx.fixes, p1, lpos, FK_LAB)
+    _m8sti(code, RCX, 0, 45)               // [buf] = '-'
+    _alu_imm(code, 0, RCX, 1)
+    _setlab(labs, code, lpos)
+    _mov_rr(code, R10, R8)                 // r10 = v
+    _lea_rsp(code, R9, 32)                 // r9 = 暂存区末端
+    _cmp_imm(code, R10, 100)
+    let p2 = _jcc(code, 0x82)              // jb .last
+    _addfix(ctx.fixes, p2, llast, FK_LAB)
+    _setlab(labs, code, lloop)
+    _imul_imm(code, RDX, R10, 1374389535)  // q = v*M
+    _shift_imm(code, 5, RDX, 37)           // q >>= 37
+    _imul_imm(code, RAX, RDX, 100)
+    _alu_rr(code, 0x29, R10, RAX)          // r10 = v - q*100（两位）
+    _imul_imm(code, RAX, R10, 205)
+    _shift_imm(code, 5, RAX, 11)           // tens
+    _imul_imm(code, R8, RAX, 10)
+    _alu_rr(code, 0x29, R10, R8)           // ones
+    _alu_imm(code, 0, RAX, 48)
+    _alu_imm(code, 0, R10, 48)
+    _alu_imm(code, 5, R9, 2)
+    _m8st(code, R9, 0, RAX)                // [--p] = tens
+    _m8st(code, R9, 1, R10)                // [p+1] = ones
+    _mov_rr(code, R10, RDX)                // v = q
+    _cmp_imm(code, R10, 100)
+    let p3 = _jcc(code, 0x83)              // jae .loop
+    _addfix(ctx.fixes, p3, lloop, FK_LAB)
+    _setlab(labs, code, llast)
+    _cmp_imm(code, R10, 10)
+    let p4 = _jcc(code, 0x82)              // jb .one
+    _addfix(ctx.fixes, p4, lone, FK_LAB)
+    _imul_imm(code, RAX, R10, 205)
+    _shift_imm(code, 5, RAX, 11)           // tens
+    _imul_imm(code, RDX, RAX, 10)
+    _alu_rr(code, 0x29, R10, RDX)          // ones
+    _alu_imm(code, 0, RAX, 48)
+    _alu_imm(code, 0, R10, 48)
+    _alu_imm(code, 5, R9, 2)
+    _m8st(code, R9, 0, RAX)
+    _m8st(code, R9, 1, R10)
+    let p5 = _jmp(code)
+    _addfix(ctx.fixes, p5, lcopy, FK_LAB)
+    _setlab(labs, code, lone)
+    _alu_imm(code, 0, R10, 48)
+    _alu_imm(code, 5, R9, 1)
+    _m8st(code, R9, 0, R10)
+    _setlab(labs, code, lcopy)
+    _mov_rr(code, R8, RCX)                 // dst
+    _lea_rsp(code, RCX, 32)
+    _alu_rr(code, 0x29, RCX, R9)           // n = 末端 - 数字起点
+    _emit_copy_fast(ctx, lcpdone)
+    _setlab(labs, code, lcpdone)
+    _mov_rr(code, RAX, R8)
+    _mov_rsp_load(code, RDX, 40)
+    _alu_rr(code, 0x29, RAX, RDX)          // dst - buf 原值（0 或 1，符号位）
+    _alu_rr(code, 0x01, RAX, RCX)          // + 数字位数
+    _add_rsp(code, 48)
+    _ret(code)
+    _setlab(labs, code, lslow)
+}
+
+/// `__str_to_int` 快路径（整条替换）。语义与旧实现逐字节同口径，见文件头。
+fn _gen_str_to_int_fast(ctx: Ctx) {
+    let code = ctx.code
+    let labs = ctx.labs
+    ctx.rt_pos.set(RT_STR2INT, len(code))
+    let lplus = _newlab(labs)
+    let lloop = _newlab(labs)
+    let ltail = _newlab(labs)
+    let ltloop = _newlab(labs)
+    let ldone = _newlab(labs)
+    let lret = _newlab(labs)
+    let lfail = _newlab(labs)
+    _push_rbp(code)
+    _mov_rbp_rsp(code)
+    _sub_rsp(code, 32)
+    // [rsp+0]=neg、[rsp+8]=T4、[rsp+16]=INT64_MAX/10
+    _mov_imm(code, RAX, 0)
+    _mov_store_rsp(code, 0, RAX)
+    _mov_imm(code, RAX, 922337203685476)       // (INT64_MAX-9999)/10000
+    _mov_store_rsp(code, 8, RAX)
+    _mov_imm(code, RAX, 922337203685477580)    // INT64_MAX/10
+    _mov_store_rsp(code, 16, RAX)
+    _mov_load(code, RDX, RCX, -8)              // rdx = len
+    _mov_imm(code, R9, 0)                      // acc
+    _mov_imm(code, R10, 0)                     // digits
+    _mzx8(code, RAX, RCX, 0)
+    _cmp_imm(code, RAX, 45)                    // '-'
+    let p0 = _jcc(code, 0x85)                  // jne .plus
+    _addfix(ctx.fixes, p0, lplus, FK_LAB)
+    _mov_imm(code, RAX, 1)
+    _mov_store_rsp(code, 0, RAX)
+    _alu_imm(code, 0, RCX, 1)
+    _alu_imm(code, 5, RDX, 1)
+    let p1 = _jmp(code)
+    _addfix(ctx.fixes, p1, lloop, FK_LAB)
+    _setlab(labs, code, lplus)
+    _cmp_imm(code, RAX, 43)                    // '+'
+    let p2 = _jcc(code, 0x85)                  // jne .loop
+    _addfix(ctx.fixes, p2, lloop, FK_LAB)
+    _alu_imm(code, 0, RCX, 1)
+    _alu_imm(code, 5, RDX, 1)
+    _setlab(labs, code, lloop)
+    _cmp_imm(code, RDX, 4)
+    let p3 = _jcc(code, 0x82)                  // jb .tail
+    _addfix(ctx.fixes, p3, ltail, FK_LAB)
+    // ---- 4 位一块：SWAR 校验 + 一次乘 10000 ----
+    _mov_load32(code, RAX, RCX, 0)             // eax = 4 字节
+    _mov_rr(code, R8, RAX)                     // haszero: (x-0x01010101) & ~x
+    _alu_imm(code, 5, R8, 0x01010101)
+    _mov_rr(code, R11, RAX)
+    _not64(code, R11)
+    _alu_rr(code, 0x21, R8, R11)
+    _test_imm(code, R8, 0x80808080)            // 高 32 位恒 0（x 零扩展），符号扩展无影响
+    let p4 = _jcc(code, 0x85)                  // jnz .tail（含 NUL → 回逐位）
+    _addfix(ctx.fixes, p4, ltail, FK_LAB)
+    _mov_rr(code, R11, RAX)
+    _alu_imm(code, 5, R11, 0x30303030)         // y = 每位数字 0..9
+    _mov_rr(code, R8, R11)
+    _alu_imm(code, 0, R8, 0x76767676)
+    _alu_rr(code, 0x09, R8, R11)               // (y+0x76) | y
+    _test_imm(code, R8, 0x80808080)
+    let p5 = _jcc(code, 0x85)                  // jnz .fail（非数字）
+    _addfix(ctx.fixes, p5, lfail, FK_LAB)
+    // t = y*10 + (y>>8) → 字节 0 = 10d0+d1、字节 2 = 10d2+d3
+    _imul_imm(code, R8, R11, 10)
+    _mov_rr(code, RAX, R11)
+    _shift_imm(code, 5, RAX, 8)
+    _alu_rr(code, 0x01, R8, RAX)
+    _mov_rr(code, RAX, R8)
+    _shift_imm(code, 5, RAX, 16)
+    _alu_imm(code, 4, RAX, 0xFF)
+    _alu_imm(code, 4, R8, 0xFF)
+    _imul_imm(code, R8, R8, 100)
+    _alu_rr(code, 0x01, R8, RAX)               // val
+    _mov_rsp_load(code, RAX, 8)                // T4
+    _alu_rr(code, 0x39, R9, RAX)               // cmp acc, T4
+    let p6 = _jcc(code, 0x8F)                  // jg .tail（超出安全范围 → 逐位）
+    _addfix(ctx.fixes, p6, ltail, FK_LAB)
+    _imul_imm(code, R9, R9, 10000)
+    _alu_rr(code, 0x01, R9, R8)
+    _alu_imm(code, 0, RCX, 4)
+    _alu_imm(code, 5, RDX, 4)
+    _alu_imm(code, 0, R10, 4)
+    let p7 = _jmp(code)
+    _addfix(ctx.fixes, p7, lloop, FK_LAB)
+    // ---- 逐位尾段（与原实现同口径：含 NUL 终止/前置溢出检查/回绕判断）----
+    _setlab(labs, code, ltail)
+    _setlab(labs, code, ltloop)
+    _test_rr(code, RDX, RDX)
+    let p8 = _jcc(code, 0x84)                  // jz .done
+    _addfix(ctx.fixes, p8, ldone, FK_LAB)
+    _mzx8(code, RAX, RCX, 0)
+    _test_rr(code, RAX, RAX)
+    let p9 = _jcc(code, 0x84)                  // jz .done（NUL）
+    _addfix(ctx.fixes, p9, ldone, FK_LAB)
+    _cmp_imm(code, RAX, 48)
+    let p10 = _jcc(code, 0x8C)                 // jl .fail
+    _addfix(ctx.fixes, p10, lfail, FK_LAB)
+    _cmp_imm(code, RAX, 57)
+    let p11 = _jcc(code, 0x8F)                 // jg .fail
+    _addfix(ctx.fixes, p11, lfail, FK_LAB)
+    _mov_rsp_load(code, R11, 16)
+    _alu_rr(code, 0x39, R9, R11)               // cmp acc, INT64_MAX/10
+    let p12 = _jcc(code, 0x8F)                 // jg .fail
+    _addfix(ctx.fixes, p12, lfail, FK_LAB)
+    _imul_imm(code, R9, R9, 10)
+    _alu_imm(code, 5, RAX, 48)
+    _alu_rr(code, 0x01, R9, RAX)
+    _test_rr(code, R9, R9)
+    let p13 = _jcc(code, 0x88)                 // js .fail（回绕成负）
+    _addfix(ctx.fixes, p13, lfail, FK_LAB)
+    _alu_imm(code, 0, RCX, 1)
+    _alu_imm(code, 5, RDX, 1)
+    _alu_imm(code, 0, R10, 1)
+    let p14 = _jmp(code)
+    _addfix(ctx.fixes, p14, ltloop, FK_LAB)
+    _setlab(labs, code, ldone)
+    _test_rr(code, R10, R10)
+    let p15 = _jcc(code, 0x84)                 // je .fail（一位数字都没有）
+    _addfix(ctx.fixes, p15, lfail, FK_LAB)
+    _mov_rr(code, RAX, R9)
+    _mov_rsp_load(code, RDX, 0)
+    _test_rr(code, RDX, RDX)
+    let p16 = _jcc(code, 0x84)                 // jz .ret
+    _addfix(ctx.fixes, p16, lret, FK_LAB)
+    _b(code, 0x48)                             // neg rax
+    _b(code, 0xF7)
+    _b(code, 0xD8)
+    _setlab(labs, code, lret)
+    _mov_rsp_rbp(code)
+    _pop_rbp(code)
+    _ret(code)
+    _setlab(labs, code, lfail)
+    // 失败路径与旧实现**逐字节相同**（消息、rc、走 syscall/ExitProcess）
+    if ctx.target == 1 {
+        let at = len(code) + 3
+        _lea_rip(code, RCX, 0)
+        _addfix(ctx.fixes, at, SID_STR2INT_FAIL, FK_STR)
+        _call_rt(ctx, RT_EPRINT)
+        _mov_imm(code, RAX, SYS_EXIT_GROUP)
+        _mov_imm(code, RDI, 1)
+        _syscall(code)
+        _ret(code)
+        return
+    }
+    let at2 = len(code) + 3
+    _lea_rip(code, RCX, 0)
+    _addfix(ctx.fixes, at2, SID_STR2INT_FAIL, FK_STR)
+    _call_rt(ctx, RT_EPRINT)
+    _b(code, 0xB9)
+    _w32(code, 1)
+    let p17 = _call_rip(code)
+    _addfix(ctx.fixes, p17, I_EXIT, 3)
+    _ret(code)
+}
+
+/// `__str_cat` 快路径头：总长 <= 32 时原地内联拷贝，否则跳 slow（原实现）。
+///
+/// 语义与旧实现完全一致（分配 la+lb+9、写长度前缀、拷两段、补 NUL、返回
+/// data 指针）；差别只是短串不再走 memcpy 调用与 0x68 帧。
+///
+/// 寄存器纪律（`__memcpy` 的实参约定不适用于这里，所以自己划清楚）：
+///   * `__alloc` 的契约只有"破坏 RAX/R8/RCX"，`_emit_copy_fast` 只破坏
+///     RAX/R10/R11（保留 R8/R9/RCX）。所以 R10=a、RSI=b、RDI=data、RDX=lb
+///     可以跨 `__alloc` 与两次拷贝存活，只有 la 落一个栈槽。
+///   * RSI/RDI 是 callee-saved 变量寄存器：入口 push / 出口 pop。
+fn _str_cat_fast_hdr(ctx: Ctx) {
+    let code = ctx.code
+    let labs = ctx.labs
+    let lslow = _newlab(labs)
+    let lca = _newlab(labs)
+    let lcb = _newlab(labs)
+    // 入口只读长度，rcx/rdx 保持原值给 slow
+    _mov_load(code, R11, RCX, -8)          // la
+    _mov_load(code, RAX, RDX, -8)          // lb
+    _alu_rr(code, 0x01, R11, RAX)
+    _cmp_imm(code, R11, 32)
+    let p0 = _jcc(code, 0x87)              // ja .slow
+    _addfix(ctx.fixes, p0, lslow, FK_LAB)
+    // 寄存器方案（不落 5 个栈槽）：`__alloc` 的契约是**只破坏 RAX/R8/RCX**
+    // （`_gen_alloc` 的两个快路径都只用这三个），而 `_emit_copy_fast` 只破坏
+    // RAX/R10/R11、显式保留 R8/R9/RCX，所以：
+    //   R10=a、RSI=b、RDI=data、RDX=lb 跨 __alloc 与两次拷贝存活；
+    //   la 只在拷 b 前要用，放 [rsp] 一个槽（顺带把 16B 栈对齐补齐）。
+    // 这样每条拼接省掉 5 次 store + 8 次 load（b46 形状实测见报告）。
+    // rsp：入口 ≡8，push rdi/push rsi 后 ≡8，sub 8 后 ≡0（call 前对齐）。
+    _push_r(code, RDI)
+    _push_r(code, RSI)
+    _sub_rsp(code, 8)
+    _mov_rr(code, R10, RCX)                // a
+    _mov_rr(code, RSI, RDX)                // b
+    _mov_load(code, R9, RCX, -8)           // la
+    _mov_store_rsp(code, 0, R9)
+    _mov_load(code, RDX, RSI, -8)          // lb
+    _mov_rr(code, RCX, R9)
+    _alu_rr(code, 0x01, RCX, RDX)
+    _alu_imm(code, 0, RCX, 9)              // n = la+lb+9
+    _call_rt(ctx, RT_ALLOC)                // rax = 块首
+    _mov_rr(code, R8, R9)
+    _alu_rr(code, 0x01, R8, RDX)           // total = la + lb
+    _mov_store(code, RAX, 0, R8)           // [块首] = total
+    _mov_rr(code, RDI, RAX)                // rdi = 块首
+    _alu_imm(code, 0, RDI, 8)              // data = 块首 + 8
+    // 拷 a：dst=data, src=a, n=la
+    _mov_rr(code, R8, RDI)
+    _mov_rr(code, R9, R10)
+    _mov_rsp_load(code, RCX, 0)
+    _emit_copy_fast(ctx, lca)
+    _setlab(labs, code, lca)
+    // 拷 b：dst=data+la, src=b, n=lb（RDX 跨 copy a 存活）
+    _mov_rr(code, R8, RDI)
+    _mov_rsp_load(code, R11, 0)
+    _alu_rr(code, 0x01, R8, R11)
+    _mov_rr(code, R9, RSI)
+    _mov_rr(code, RCX, RDX)
+    _emit_copy_fast(ctx, lcb)
+    _setlab(labs, code, lcb)
+    // data[la+lb] = 0
+    _mov_rr(code, RAX, RDI)
+    _mov_rsp_load(code, R11, 0)
+    _alu_rr(code, 0x01, RAX, R11)
+    _alu_rr(code, 0x01, RAX, RDX)
+    _m8sti(code, RAX, 0, 0)
+    _mov_rr(code, RAX, RDI)                // 返回值 = data
+    _add_rsp(code, 8)
+    _pop_r(code, RSI)
+    _pop_r(code, RDI)
+    _ret(code)
+    _setlab(labs, code, lslow)
+}
+
 /// __str_to_int(rcx = str) -> rax = 值。十进制解析，语义对齐 stage-0：
 /// 可选 '+'/'-' 号、随后必须全是数字、遇 NUL 结束；非法字符或溢出直接 exit(1)。
 /// 溢出用**前置检查**（acc > INT64_MAX/10 就必溢），不去算溢出后的值。
-fn _gen_str_to_int(ctx: Ctx) {
+///
+/// v5.59：`fast == 1` 时换用 4 位一块的快路径（`_gen_str_to_int_fast`），
+/// 否则发射原实现（逐字节不变）。
+fn _gen_str_to_int(ctx: Ctx, fast: int) {
+    if fast == 1 {
+        _gen_str_to_int_fast(ctx)
+        return
+    }
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_STR2INT, len(code))
@@ -29663,11 +30183,22 @@ fn _gen_str_to_int(ctx: Ctx) {
 }
 
 /// __i64_fmt(rcx = buf, rdx = v) -> rax = 写入的字节数。
-/// 用 wsprintfA("%I64d") 而不是自己写除法循环：INT64_MIN 取绝对值会溢出
-/// （§7.19 那个 bug 的根源），交给 CRT 省心。
-fn _gen_i64_fmt(ctx: Ctx) {
+///
+/// v5.59：`fast == 1` 时先发快路径头（|v| < 2^32 走乘倒数除法），慢路径仍
+/// 落在下方原实现（wsprintfA）上 —— 用不到的产物逐字节不变。
+fn _gen_i64_fmt(ctx: Ctx, fast: int) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_I64FMT, len(code))
+    if fast == 1 {
+        _i64_fmt_fast_hdr(ctx)
+    }
+    _gen_i64_fmt_body(ctx)
+}
+
+/// 原实现：用 wsprintfA("%I64d") 而不是自己写除法循环 —— INT64_MIN 取
+/// 绝对值会溢出（§7.19 那个 bug 的根源），交给 CRT 省心。
+fn _gen_i64_fmt_body(ctx: Ctx) {
+    let code: vec[int] = ctx.code
     _b(code, 0x55)                             // push rbp
     _b(code, 0x48)                             // mov rbp, rsp
     _b(code, 0x89)
@@ -40774,10 +41305,20 @@ fn _gen_syscall_elf(ctx: Ctx) {
 ///
 /// 约定与 PE 版的 `RT_I64FMT` 完全一致（rcx=buf, rdx=v → rax=长度），
 /// 所以 `__print_i64` 和所有 `to_str()` 调用点都不用改。
-fn _gen_i64_fmt_elf(ctx: Ctx) {
+fn _gen_i64_fmt_elf(ctx: Ctx, fast: int) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_I64FMT, len(code))
+    if fast == 1 {
+        _i64_fmt_fast_hdr(ctx)
+    }
+    _gen_i64_fmt_elf_body(ctx)
+}
+
+/// ELF 原实现（fast=0 时产物逐字节不变）
+fn _gen_i64_fmt_elf_body(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
     _push_rbp(code)
     _mov_rbp_rsp(code)
     // **保存 RSI/RDI**（v4.13）：函数内部用 RDI 做计算。
@@ -41317,9 +41858,21 @@ fn _gen_memmove(ctx: Ctx) {
 }
 
 /// __str_cat(rcx = a, rdx = b) -> rax：新分配 [len][bytes][NUL]
-fn _gen_str_cat(ctx: Ctx) {
+///
+/// v5.59：`fast == 1` 时先发短串快路径头（总长 <= 32 内联精确拷贝），
+/// 超过阈值的仍跳下方原实现。
+fn _gen_str_cat(ctx: Ctx, fast: int) {
     let code: vec[int] = ctx.code
     ctx.rt_pos.set(RT_CAT, len(code))
+    if fast == 1 {
+        _str_cat_fast_hdr(ctx)
+    }
+    _gen_str_cat_body(ctx)
+}
+
+/// 原实现（fast=0 时产物逐字节不变）
+fn _gen_str_cat_body(ctx: Ctx) {
+    let code: vec[int] = ctx.code
     // v2.51：rsi/rdi 现在是变量寄存器（callee-saved），本例程内部拿它们当临时
     // 寄存器用，必须自己保存。**两个 push 是 16 字节，`sub rsp,0x68` 之后 rsp
     // 仍 ≡ 0 (mod 16)**，后面调 __alloc/__memcpy 的对齐不受影响。
@@ -41752,6 +42305,72 @@ fn _ast_uses_thread_start(nodes: vec[Node], names: vec[str]) -> bool {
         i = i + 1
     }
     return false
+}
+
+/// v5.59（task-50）：AST 里有没有调用名为 `m` 的方法（`.to_str()` / `.to_int()`）。
+///
+/// 用途只有一条：**发射运行库之前**决定要不要发字符串运行时的快路径
+/// （运行库在 lowering 之前发射，见 v4.295 §二）。判据与 `_ast_uses_free`
+/// 同一手法：E_METHOD 的 `b` 是方法名 id，线性扫一遍 nodes。
+///
+/// **只会多判、不会漏判出错**：多判的后果是"该产物多了一段没走到的快路径
+/// 代码"（产物字节变化，语义不变）；漏判的后果是仍走原实现（只是不加速）。
+/// 这条"失败方向安全"的取舍是本任务验收条款 5 的实现方式。
+fn _ast_uses_method(nodes: vec[Node], names: vec[str], m: str) -> int {
+    let mut i = 0
+    while i < len(nodes) {
+        let nd = nodes.get(i)
+        if nd.op == E_METHOD && nd.b >= 0 && nd.b < len(names) &&
+           names.get(nd.b) == m {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+/// 表达式子树里有没有字符串字面量（用于判"可能发生字符串拼接"）。
+///
+/// 只看 E_STR 叶子；深度上限 8 防止异常链导致编译器自己递归爆栈。
+fn _node_has_str(nodes: vec[Node], i: int, d: int) -> int {
+    if i < 0 || i >= len(nodes) || d > 8 {
+        return 0
+    }
+    let nd = nodes.get(i)
+    if nd.op == E_STR {
+        return 1
+    }
+    if nd.op == E_BIN {
+        if _node_has_str(nodes, nd.b, d + 1) == 1 {
+            return 1
+        }
+        return _node_has_str(nodes, nd.c, d + 1)
+    }
+    if nd.op == E_UN {
+        return _node_has_str(nodes, nd.b, d + 1)
+    }
+    if nd.op == E_METHOD {
+        return _node_has_str(nodes, nd.a, d + 1)
+    }
+    return 0
+}
+
+/// AST 里有没有"至少一侧带字符串字面量"的 `+`（保守判据 → 发 `__str_cat`
+/// 快路径）。纯变量 + 变量（`s1 + s2`）**故意不判**：那类产物保持原字节，
+/// 只是不加速；反之若这里放宽，许多不含字面量拼接的程序产物会无谓变化。
+fn _ast_uses_str_cat(nodes: vec[Node]) -> int {
+    let mut i = 0
+    while i < len(nodes) {
+        let nd = nodes.get(i)
+        if nd.op == E_BIN && nd.a == P_PLUS {
+            if _node_has_str(nodes, nd.b, 0) == 1 ||
+               _node_has_str(nodes, nd.c, 0) == 1 {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
 }
 
 /// v4.305：lowering 期读"程序用过 mem_free"（main 在发射运行库前写好的静态字）。
@@ -45151,6 +45770,27 @@ fn main() {
     mem_store64(static_word(SW_USESFREE), 0, uses_free)
     // v4.306：堆上限观测/调参内建的使用情况（决定 OOM 诊断与 init 夹取是否发射）。
     let uses_heapcfg = _ast_uses_heapcfg(nodes, names, fns)
+    // v5.59（task-50）：字符串运行时快路径的用量判定。
+    //
+    // 口径与 v4.305 的 `uses_free` 完全一致：**用不到的产物一个字节都不变**
+    // （A64 一律 0 —— 它走 `_a64_gen_runtime`，x86 运行库对它只是死代码，
+    // 这里保持旧字节即"改 A64 才需 qemu A/B"那条验收）。判定本身只做 AST
+    // 线性扫 + 一个递归，不做类型检查，属"宁多勿漏"（多判只多几段走不到
+    // 的代码，漏判只是不加速）。
+    let mut fast_i64 = 0
+    let mut fast_s2i = 0
+    let mut fast_cat = 0
+    if _cur_arch() != ARCH_A64 {
+        if _ast_uses_method(nodes, names, "to_str") == 1 {
+            fast_i64 = 1
+        }
+        if _ast_uses_method(nodes, names, "to_int") == 1 {
+            fast_s2i = 1
+        }
+        if _ast_uses_str_cat(nodes) == 1 {
+            fast_cat = 1
+        }
+    }
     // OOM 诊断：与 stage-0 的 `gid_oom` **逐字节一致**（46 B 消息 + exit 1）。
     // 消息字节由 `_gen_oom` 直接内联进 .text（不占字符串表下标）。
     let mut with_oom = 0
@@ -45189,7 +45829,7 @@ fn main() {
             _gen_print_i64_elf(ctx)
             _gen_print_str_elf(ctx)
             _gen_print_bool_elf(ctx)
-            _gen_i64_fmt_elf(ctx)
+            _gen_i64_fmt_elf(ctx, fast_i64)
             _gen_cgt_elf(ctx)
             _gen_syscall_elf(ctx)
             _gen_ncores_elf(ctx)             // v4.99：可用 CPU 数
@@ -45199,7 +45839,7 @@ fn main() {
         _gen_print_i64(ctx)
         _gen_print_str(ctx)
         _gen_print_bool(ctx)
-        _gen_i64_fmt(ctx)
+        _gen_i64_fmt(ctx, fast_i64)
         _gen_ncores_pe(ctx)                  // v4.264：可用 CPU 数（GetActiveProcessorCount）
     }
     _gen_memcpy(ctx)
@@ -45211,7 +45851,7 @@ fn main() {
     if uses_free == 1 {
         _gen_free(ctx)                       // v4.305：尺寸类空闲链回收
     }
-    _gen_str_cat(ctx)
+    _gen_str_cat(ctx, fast_cat)
     _gen_str_eq(ctx)
     _gen_die(ctx)
     _gen_zero(ctx)
@@ -45254,7 +45894,7 @@ _gen_memxchg(ctx)
     _gen_atomic_add(ctx)
     _gen_atomic_cas(ctx)
 _gen_memcmp(ctx)
-    _gen_str_to_int(ctx)
+    _gen_str_to_int(ctx, fast_s2i)
     _gen_fparse(ctx)
     _gen_fop(ctx, RT_FADD, 0x58)     // addsd
     _gen_fop(ctx, RT_FSUB, 0x5C)     // subsd

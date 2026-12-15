@@ -1,0 +1,157 @@
+// str_runtime —— 字符串运行时快路径（v5.59 / task-50）的差分夹具
+//
+// 覆盖 int→str（`__i64_fmt` 的两位一组 + 乘倒数除法）、str→int
+// （`__str_to_int` 的 4 位一块 + SWAR 校验）与短串拼接（`__str_cat`
+// 的内联精确拷贝）三条快路径，以及它们必须回退到原实现的边界：
+//   * |v| >= 2^32 走原除法循环；INT64_MIN / INT64_MAX 逐字节同文；
+//   * 4 位数块的安全上限（(INT64_MAX-9999)/10000）附近回退逐位；
+//   * 总长 > 32 的拼接回退原 `__memcpy` 路径；
+//   * 空串 / 前导零 / '+' 号 / 大小写影响不到解析口径。
+//
+// 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（qlmc_test 的
+// CASES 判据）。错误路径（非法字符 / 溢出 / 空串）不进本夹具——那些会
+// exit(1)，由 tests/qlmc_test.py 的负向段与 `tests/a64_str2int` 覆盖。
+fn nxt(x: int) -> int {
+    let mut a = x
+    a = a ^ (a * 4096)
+    a = a ^ (a / 524288)
+    a = a ^ (a * 8192)
+    return a % 9223372036854775807
+}
+
+fn main() {
+    // ---- int → str：正常路径（|v| < 2^32，两位一组 + 乘倒数）----
+    print(0)
+    print(1)
+    print(-1)
+    print(9)
+    print(10)
+    print(99)
+    print(100)
+    print(101)
+    print(999)
+    print(1000)
+    print(-9)
+    print(-10)
+    print(-99)
+    print(-100)
+    print(-101)
+    print(-1000)
+    print(123456789)
+    print(-123456789)
+    print(2147483647)
+    print(2147483648)
+    print(4294967295)
+    // ---- 边界：2^32 起走原除法循环 ----
+    print(4294967296)
+    print(4294967297)
+    print(-2147483648)
+    print(-2147483649)
+    print(-4294967296)
+    let mx: int = 9223372036854775807
+    let mn: int = -9223372036854775807 - 1
+    print(mx)
+    print(mn)
+    // ---- to_str 的长度与内容（0/负数/边界）----
+    print(len((0).to_str()))
+    print(len((-1).to_str()))
+    print(len((100).to_str()))
+    print(len((4294967296).to_str()))
+    print(len(mx.to_str()))
+    print(len(mn.to_str()))
+    print(mx.to_str())
+    print(mn.to_str())
+    print((-123456789).to_str())
+    // ---- str → int：4 位块 / 逐位尾段 / 前导零 / '+' ----
+    print(("0").to_int())
+    print(("-0").to_int())
+    print(("+0").to_int())
+    print(("+123").to_int())
+    print(("-123").to_int())
+    print(("1234").to_int())
+    print(("12345").to_int())
+    print(("123456").to_int())
+    print(("1234567").to_int())
+    print(("12345678").to_int())
+    print(("000123").to_int())
+    print(("-000123").to_int())
+    print(("9999").to_int())
+    print(("10000").to_int())
+    print(("99999999").to_int())
+    print(("100000000").to_int())
+    print(("9223372036854775807").to_int())
+    print(("-9223372036854775807").to_int())
+    print(("4294967296").to_int())
+    print(("1234567890123456").to_int())
+    // ---- 往返：10^5 个伪随机 31 位值 + 校验和 ----
+    let mut s = 123456789
+    let mut i = 0
+    let mut bad = 0
+    let mut h = 0
+    while i < 100000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let v = s - 1073741824
+        let t = v.to_str()
+        if t.to_int() != v { bad = bad + 1 }
+        h = (h * 31 + len(t) + (v - v % 100000) % 7) % 1000003
+        i = i + 1
+    }
+    print(bad)
+    print(h)
+    // ---- 往返：64 位随机（xorshift64，避开 INT64_MIN 的既有解析边界）----
+    let mut x = 88172645463325252
+    let mut j = 0
+    let mut bad2 = 0
+    let mut h2 = 0
+    while j < 20000 {
+        x = nxt(x)
+        let v = x - 4611686018427387904
+        let t = v.to_str()
+        if t.to_int() != v { bad2 = bad2 + 1 }
+        h2 = (h2 * 131 + len(t)) % 1000000007
+        j = j + 1
+    }
+    print(bad2)
+    print(h2)
+    // ---- 字符串拼接：快路径（<=32）+ 慢路径（>32）+ 空串 ----
+    let a = "hello"
+    let b = "world"
+    print(a + " " + b)
+    print("x" + "y")
+    print(a + b)
+    print("" + "")
+    print("" + "abc")
+    print("abc" + "")
+    print(len("" + "abc"))
+    print(len("a" + "bc"))
+    print(len(a + b))
+    print(("abc" + "def").to_str())
+    let s1 = "0123456789"
+    let s2 = "abcdefghij"
+    print(s1 + s2)
+    print(len(s1 + s2))
+    let big = "0123456789012345678901234567890123456789"
+    let big2 = big + big
+    print(len(big2))
+    print(big2)
+    let mut z = ""
+    let mut k = 0
+    while k < 40 {
+        z = z + "ab"
+        k = k + 1
+    }
+    print(len(z))
+    print(z == z)
+    // ---- 往返与拼接混用：拼出来的串再解析 ----
+    let mut acc = 0
+    let mut q = 0
+    while q < 2000 {
+        let t = q.to_str()
+        let u = "k" + t
+        acc = acc + len(u)
+        acc = acc + t.to_int()
+        q = q + 1
+    }
+    print(acc)
+    print("str-runtime-ok")
+}
