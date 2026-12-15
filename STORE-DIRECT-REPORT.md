@@ -152,17 +152,21 @@
 |---|---|
 | `tests/qlmc_test.py`（基线+本改动，编译器 md5 `2dfc70d2`） | **742 通过 / 0 失败** |
 | `tests/elf_diff.py`（同上） | **298/298**：294 逐字节一致 / 4 跳过 / 0 已知红 / 0 失败 |
+| `tests/qlmc_test.py`（合入 master `845100c` 后，编译器 md5 `276b6636`） | **746 通过 / 0 失败** |
+| `tests/elf_diff.py`（合入后，同上编译器） | **300/300**：296 逐字节一致 / 4 跳过 / 0 已知红 / 0 失败（含新夹具 `store_direct`） |
 | `tools/dev/check_bad.py` | **107/107** 两侧按预期编不过（41 条两侧正文逐字相同） |
 | `tools/dev/check_cases.py --strict --max-gap 108` | 棘轮通过：104 个已知缺口 ≤ 108（新增 `store_direct` 不增缺口） |
 | `tests/auto_vec_test.py` | 78 通过 / 0 失败 / 3 跳过（含 `--check-opt` 三形状） |
 | `tests/auto_vec_dot_test.py` | 14 通过 / 0 失败 / 1 跳过 |
 | `check_frame_slots.py` / `check_docs.py` / `check_static_words.py` | 通过（不涉及帧槽/文档数字） |
 | A64 产物逐字节 A/B（`tests/*.qma` 可编的 152 项） | **152 同 / 0 异**（A64 后端一行未动） |
+| A64 产物逐字节 A/B（合入 master 后 vs master 编译器，154 项） | **154 同 / 0 异** |
 | ELF 产物 A/B（217 项可编） | 84 同 / 133 异（预期：每个 64 位 store 少一条 mov）；**0 个只在新版编不过** |
 | PE 产物 A/B（224 项可编） | 83 同 / 141 异（同上）；**0 个只在新版编不过** |
 | 冷编不动点（基线源码+本改动） | `q2 == q3`（md5 `2dfc70d2…`） |
 | 冷编不动点（合入 master `845100c` 后） | `qb == qc`（md5 `276b6636…`；`qa` 由 master 编译器 `1c2dfc36` 产出，按定义不必等于 qb） |
 | 合入后生成物门禁 | `backlog_gen.py --check` 通过、`check_status_doc.py --run-fast` 通过（真漂移档）、`check_docs.py` 通过 |
+| 合入后台账门禁（合并树） | `check_cases.py --strict --max-gap 108` 104≤108、`backlog_status.py` 309 条全成立、`check_names.py`、`check_std_import.py` 均通过 |
 
 > ELF/PE 的 133/141 个字节差异全部来自「store 前少一条 mov」；行为一致性由
 > `qlmc_test`（742 例 PE）与 `elf_diff`（298 例 ELF vs PE）覆盖，另有
@@ -266,6 +270,11 @@ perf stat -e instructions /tmp/b23.elf
 - 合入后编译器：`qb == qc`（md5 `276b6636…`，1,758,720 B）；
   生成物门禁 `backlog_gen --check` / `check_status_doc --run-fast` / `check_docs` 全部通过。
 - 本报告提交在 `storedirect` 分支；主树未动。
+- **合并点注意**：本分支合入的是 master `845100c`；之后主树又前进到
+  `b7b0a40`（`fix(recinline): P0 RET0 回归`，与本改动正交、不碰
+  `_emit_ir_case_stored`）。Lead 如果直接 merge 本分支，`b7b0a40` 及其后续
+  会保留；若要求分支自身对齐最新 master，再 merge 一次 master 即可
+  （`qlmc.qma` 预期仍无冲突，生成物按 §8 的生成器命令重跑）。
 
 ## 边界（诚实记录）
 
