@@ -13495,7 +13495,7 @@ fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
 ///     if iv >= hi goto Lend        ; 0 次迭代（也把 hi<=0 挡在 hi-4 之前）
 ///     lim = hi - 4
 ///     if iv > lim goto Ltail
-///   Ltop:  <body>×4（每份后 iv += 1）
+///   Ltop:  <body>×4（body 读 i 时每份后 iv += 1；不读时整块后 iv += 4）
 ///     if iv <= lim goto Ltop
 ///   Ltail: if iv >= hi goto Lend
 ///     <body>; iv += 1; goto Ltail  ; 尾部标量循环，最多 3 次
@@ -13504,7 +13504,8 @@ fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
 /// 为什么底测 + 预计算 `lim`，而不是主循环每轮算 `i + 3 < hi`：后者每轮多
 /// 一条依赖 `i` 的加法（`i+3`），在 b53 形状上实测把 IPC 从 4.9 压到 2.9、
 /// 反而慢 35%（14.5M vs 10.3M cycles）。底测版每 4 轮只付一次 `cmp+jle`，
-/// 循环携带依赖仍只有 `i += 1`。
+/// 循环携带依赖只剩累加器链本身（`i` 的步进整块一次或每份一次，都不额外
+/// 加深关键路径）。
 ///
 /// 溢出：`lo` 是字面量且限制在 `[0, 2^40]`（与字面量界展开同一条闸）；先做
 /// `iv >= hi` 的 0 次守卫，能走到 `hi - 4` 时必有 `hi > iv >= 0`，不会下溢。
