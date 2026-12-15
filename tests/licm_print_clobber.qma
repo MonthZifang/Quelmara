@@ -1,0 +1,173 @@
+// tests/licm_print_clobber.qma —— task-101：LICM 外提值跨 print 必须溢出/不提
+//
+// 背景：`_opt_licm` 会把循环体内**单次使用的不变量算术**外提到循环头之前；
+// 外提值整段占一个临时寄存器（R8-R11）。若循环体内有 `print`，而 `_alloc` 的
+// 跨调用屏障清单 `cp[]` / `_licm_has_call` / `_load_hoist_one` 都没把
+// `OP_PRINT`（内部发 `__print_i64`/`__print_str`/`__print_bool` 运行库 call，
+// 被调方改写 R8-R11）与 `OP_SYSCALL`（`syscall` 破坏 RCX/R11）算成调用族，
+// 外提值就会留在临时池里被 print 改写 —— 第二轮起读到垃圾，**rc=0、无诊断**。
+//
+// 最小复现（旧 qlmc）：ELF `22 1 1 24`、PE `22 33 33 88`；正确 `22 22 22 66`。
+// 修法（三处清单同步补 PRINT/SYSCALL）：`_licm_has_call` 让含 print 的循环
+// 不再外提；`_alloc` 的 cp[] 把跨 print 的临时值溢出到帧槽（根修）；`_load_hoist_one`
+// 同理，失败方向安全（只少做优化，不错值）。
+//
+// 判据：本文件每条路径的返回值都用 `assert` 钉绝对值（不靠"两个编译器一起错"）；
+// stdout 另由 `tests/qlmc_test.py` 的 `licm_print_clobber` 专项按硬编码期望
+// 逐字节比对（PE + ELF 双格），所以每个 print 的字节也在判据里。
+//
+// 覆盖：只被 print 使用 / print+累加同时使用 / print(str)+print(int)+print(bool)
+//       三种运行库 / 循环内 if/else 两侧 print / 嵌套循环 / 0 次循环 /
+//       连续两个 print / 外提值参与比较（相等判断）/ 命名局部对照。
+
+// ---- 最小复现：外提 `k * 3`，活跃区间跨循环体内的 `print(t)` ----
+fn licm_min(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        print(t)
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 1：不变量只被 print 使用（没有累加，返回值是计数） ----
+fn hoist_print_only(n: int, k: int) -> int {
+    let mut i = 0
+    while i < n {
+        print(k * 3)
+        i = i + 1
+    }
+    return i
+}
+
+// ---- 变体 2：int / str / bool 三种运行库都在循环体内 ----
+fn hoist_three_prints(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        print("v")
+        print(t)
+        print(true)
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 3：循环内 if/else 两侧都 print（两个前驱块各一次调用） ----
+fn hoist_ifelse(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        if i % 2 == 0 {
+            print(t)
+        } else {
+            print(t)
+        }
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 4：嵌套循环（内层 print，外层不变量） ----
+fn hoist_nested(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        let mut j = 0
+        while j < 2 {
+            print(t)
+            j = j + 1
+        }
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 5：0 次循环（预头仍会算不变量，但体内一次都不执行） ----
+fn hoist_zero(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        print(t)
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 6：连续两个 print（同一轮里两次调用） ----
+fn hoist_double_print(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1
+        print(t)
+        print(t)
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 变体 7：外提值参与比较（`k * 2 == 14`；循环体里另有 int print） ----
+fn hoist_cmp(n: int, k: int) -> int {
+    let mut i = 0
+    let mut c = 0
+    while i < n {
+        if k * 2 == 14 {
+            print("eq")
+            c = c + 1
+        } else {
+            print("ne")
+        }
+        print(i)
+        i = i + 1
+    }
+    return c
+}
+
+// ---- 对照：不变量先落命名局部（变量住 callee-saved，旧版也正确） ----
+fn named_control(n: int, k: int) -> int {
+    let base = k * 3
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = base + 1
+        print(t)
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+fn main() {
+    print("A")
+    assert(licm_min(3, 7) == 66, "licm_min")
+    print("B")
+    assert(hoist_print_only(4, 7) == 4, "hoist_print_only")
+    print("C")
+    assert(hoist_three_prints(3, 7) == 66, "hoist_three_prints")
+    print("D")
+    assert(hoist_ifelse(4, 7) == 88, "hoist_ifelse")
+    print("E")
+    assert(hoist_nested(2, 7) == 44, "hoist_nested")
+    print("F")
+    assert(hoist_zero(0, 7) == 0, "hoist_zero")
+    print("G")
+    assert(hoist_double_print(2, 7) == 44, "hoist_double_print")
+    print("H")
+    assert(hoist_cmp(4, 7) == 4, "hoist_cmp")
+    print("I")
+    assert(named_control(3, 7) == 66, "named_control")
+    print("licm-print-clobber ok")
+}
