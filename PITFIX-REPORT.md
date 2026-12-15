@@ -14,10 +14,10 @@
 |---|---|---|---|
 | A. XMM6-15 无保存槽 | stage-0 **43** / qlmc **46**（PE+ELF） | **43 / 43**（PE+ELF） | 最小复现 `tests/pit_xmm_save.qma` 入 CASES + 精确 43 断言 |
 | B. M29 wine 噪声 | `_diag_body` 类 **0/8 PASS** | **8/8 PASS** | 8 条逐条实跑（见 §B）；`qlmc_test` 全量 0 FAIL |
-| C. M31 时间戳归一化 | **基线已修**（v5.46 `32e5b60`） | 复核 10/10 + 全量 0 FAIL | `ef_diff t62_pool_log` ×10；全量 `PASS=264 SKIP=4 FAIL=0` |
+| C. M31 时间戳归一化 | **基线已修**（v5.46 `32e5b60`） | 复核 10/10 + 全量 0 FAIL | `ef_diff t62_pool_log` ×10；全量 `通过 264 项 SKIP 4 项 失败 0 项` |
 | D. U01 / U02 探针 | 历史记录为"静默错" | U01 **未复现**、U02 三条**均未复现** | 夹具入 CASES；另做 vreg 移位实验编译器（不提交） |
 | 冷编不动点 | — | **PASS**（ELF `9cf9decd…` / PE `2e00521d…`） | stage-2 == stage-3（两目标） |
-| 全量门禁 | — | 见 §E：qlmc_test `PASS=678 FAIL=0`、elf_diff `264/4/0`、bootstrap `--strict` 全 PASS | — |
+| 全量门禁 | — | 见 §E：qlmc_test `通过 678 项 失败 0 项`、elf_diff `264/4/0`、bootstrap `--strict` 全 PASS | — |
 
 ## A. XMM6-15 无保存槽（XMM-ALLOC-REPORT.md §6）
 
@@ -108,7 +108,7 @@ substr cut-start: 修前=FAIL 修后=PASS
 substr cut-end:   修前=FAIL 修后=PASS
 lexer 列号:       修前=FAIL 修后=PASS
 to_int 边界:      修前=FAIL 修后=PASS
-=== M29 汇总：修前 PASS=0/8 修后 PASS=8/8
+=== M29 汇总：修前 通过 0 项/8 修后 通过 8 项/8
 ```
 
 ### B.2 修法
@@ -134,7 +134,7 @@ to_int 边界:      修前=FAIL 修后=PASS
   stdout 判据也用同一份归一化（`compare_stdout`）；
 - **复核实测**：`python3 tests/elf_diff.py t62_pool_log` 连跑 **10 次 =
   10/10 PASS**（3 次 `same` + 7 次 `ts_same`，0 FAIL）——"随机红"不再出现；
-- 全量 `python3 tests/elf_diff.py`：**PASS=264 SKIP=4 KNOWN-RED=0 FAIL=0**
+- 全量 `python3 tests/elf_diff.py`：**通过 264 项 SKIP 4 项 KNOWN-RED=0 失败 0 项**
   （268 条；SKIP 全是两侧编不出 ELF 的 @ffi 夹具）。
 
 本轮**不改归一化实现**（避免第二张表），只把 `docs/07-gaps.md` §7.71 从
@@ -184,8 +184,8 @@ stage-1 的 111/111 组产物逐字节相同、不动点成立），说明三个
 | `check_bad.py` | **PASS：107/107**（41 条双侧同文，0 单侧分叉） |
 | `check_docs.py` | **PASS**（724 个 Markdown，无过期断言/索引完整/版本同源） |
 | `check_cases.py --strict --max-gap 108` | **RATCHET PASS：108 ≤ 108**（新增 5 条已登记差分，缺口数不变） |
-| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **PASS=678 FAIL=0**（含 8 条 noise 修复、5 条新夹具、XMM 专项段） |
-| `tests/elf_diff.py` | **PASS=264 SKIP=4 KNOWN-RED=0 FAIL=0** |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **通过 678 项 失败 0 项**（含 8 条 noise 修复、5 条新夹具、XMM 专项段） |
+| `tests/elf_diff.py` | **通过 264 项 SKIP 4 项 KNOWN-RED=0 失败 0 项** |
 | `tests/bootstrap_test.py --strict` | **全 PASS**：`[0]` stage-1 535.2s；`[1]` stage-2 5.0s / 1563136 B；`[2]` 111/111 组逐字节相同；`[2.5]` 错误路径 rc=2；`[3]` 不动点 PASS；`[3.5]` `-j auto == -j1` PASS |
 | 冷编不动点（本任务命令） | **PASS**：`sub_c` → ELF md5 `9cf9decd025e2e33bc8f131edab68d08`（1,586,802 B）；该 ELF 再编自己 = 同 md5。PE：`2e00521dd29b071c55a907be7377677b`，自编 = 同 md5 |
 | `tests/f64_elf_test.py` | 13 PASS / **1 FAIL**（arm64 qemu 实跑）；**旧编译器同样 13/1**，非本修复引入 |
