@@ -10821,3 +10821,16 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 冷编/自举 | ✅ | `sub_c→q1→q2→q3`：**q2==q3**（stage2==stage3，md5 `bcf3a4ae…`）；PE 自举链 **pe1==pe2==pe3**（md5 `af6b8639…`）；stage-0 从当前源码重建官方编译器 md5 `89df4c86…` == `build/qlmc.exe`。 |
 | 门禁 | ✅ | `check_docs` PASS；`check_cases --strict --max-gap 108` RATCHET PASS（108/108）；`check_bad` PASS（107 负向/41 两侧同文）；`check_op_names` PASS（96 项 0..95）；`check_frame_slots` PASS（`_avxw_match` 148 / `_avxw_pre` 97 / `_emit_avxw` 91 / `_lower_stmt` 338 / `_emit_ir` 244，均 < 416）；`auto_vec_test` 100/0/0、`qlmc_test` 714/0。 |
 | 仍缺 | — | `vec[int]` 点积、f64 归约/点积、A64/NEON、AVX2 加宽；尾段不足 8 个元素全走原标量（无 4 元素单块）；只认两条语句 / 步长 1 / 单一句柄的窄形状；没有 `--no-autovec3` 回退开关。详见 `AUTOVEC3-REPORT.md` §7。 |
+
+## v5.59 性能线状态更新
+
+| 项 | 状态 | 实测 |
+|---|---|---|
+| 自动向量化 v3（vec[int]） | ✅ | `OP_AVXW` 8 元素/轮 SSE2；auto_vec_test 100/0/0；b61 1.85×/b48 1.68×/b52 1.55×（对 C 1.06/≈1.0/1.5×）；A64 234 产物全同 |
+| 标量 codegen（b62） | ✅ | 模归纳 + 常量除数零守卫；b62 16.8→8.7ms（−49%），对 C 0.95×；修负起点静默错值 |
+| 递归调用开销 | ✅ | b3 −17%、b77 −18%；A64 16/16 夹具字节同基线、s_tail_ret0 qemu rc=0 |
+| 内联 v1 + 非负归纳（b57） | ✅ | b57 118.6ms（C 115.4，1.03×）；`--no-inline` 320/322 产物同旧；76 项无 ≥5% 回归 |
+| 字符串运行时（b5/b46） | ✅ | b5 43.2 vs 48.5（0.89×）、b46 13.0 vs 10.6（1.23×）；10^5 往返零失配 |
+| 历史缺陷批次 2 | ✅ | `float`=f64 别名、`len([N]T)`、A64 死字节 5578→2581B、台账棘轮；qlmc_test 732/0 |
+| 参考基线 | ✅ | `PERF-REF-V559.md`：8/0/0、76/76 校验和全等、中位 1.28×/几何 1.21× |
+| 最终门禁 | ⏳ | 见 `FINAL-GATE.md` 附录 D（v5.59 最终 HEAD） |
