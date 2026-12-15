@@ -5638,3 +5638,75 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   修复报告：`A64-SYSCALL-FIX-REPORT.md`。
 - **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
   `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。
+
+### 7.79 ✅ 已修（v5.61，task-101）：LICM 外提值跨 `print` 未溢出 —— x86-64 ELF/PE 静默错值
+
+**症状（v5.60.1 及之前）**：循环体内有 `print`、且循环体里有一条**单次使用的
+不变量算术**时，`_opt_licm` 把它外提到循环头之前（外提值整段占临时寄存器
+R8-R11）。该值的活跃区间跨循环体内的 `OP_PRINT`，但 `_alloc` 的跨调用前缀计数
+`cp[]` 没把 `OP_PRINT`/`OP_SYSCALL` 当屏障 → `crosses == 0` 不溢出到帧槽 →
+print 运行库（`__print_i64` → `__i64_fmt`）改写 R8-R11 后，**第二轮起读到垃圾**。
+`rc=0`、无诊断、无崩溃，是纯静默错值；A64 的运行库恰好不碰 x9-x12，掩过了这个
+缺陷（所以它不是 A64 独有形状，而是 x86-64 双后端：ELF 与 PE 都中）。
+
+最小复现（`tests/licm_print_clobber.qma` 的 `licm_min`）：
+
+```quelmara
+fn licm_min(n: int, k: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        let t = k * 3 + 1     // 不变量 k*3 被外提
+        print(t)              // 运行库改写 R8-R11
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+fn main() { print(licm_min(3, 7)) }   // 期望 22 22 22 66
+```
+
+| 编译器 / 后端 | stdout | rc |
+|---|---|---|
+| stage-0 native（参考实现） | `22 22 22 66` | 0 |
+| qlmc 修前 ELF | **`22 1 1 24`** | 0 |
+| qlmc 修前 PE | **`22 33 33 88`** | 0 |
+| qlmc 修前 A64（qemu） | `22 22 22 66` | 0 |
+| qlmc 修后 ELF / PE / A64 | `22 22 22 66` | 0 |
+
+**IR 证据**（修前 `qlmc irdump`）：循环头之前第 6 条
+`BINI dst=13(r8) a=2 b=5 imm=3`（即 `k*3`，落在 R8），循环体内第 14 条
+`BINI dst=7(r15) a=13 b=3 imm=1`（`t = k*3+1`）每轮读 R8，第 15 条
+`PRINT a=7` 调运行库；下一轮第 14 条读到的 R8 已被改写。修后同函数 IR 里
+`k*3` 留在循环体内（第 12 条），不再外提。
+
+**根因**：三处"调用族"清单都只收真发 `call` 的 opcode（CALL/CALLRT/CALLIAT/
+CALLR/CALLV/ARG/STKARG/COPY/MEMCPYN/MEMMOVEN/ZERON/RETAGG），漏了
+`OP_PRINT`（内部发 print 运行库 call）与 `OP_SYSCALL`（`syscall` 破坏 RCX/R11，
+R11 在临时池里）：
+1. `_alloc` 的 `cp[]` 跨调用前缀（根修：跨 print 的临时值必须溢出到帧槽）；
+2. `_licm_has_call`（含 print 的循环不再外提不变量）；
+3. `_load_hoist_one` 的 callish 扫描（装载外提同样不得跨 print）。
+task-91 当时只在 CSE 侧收口了同一个"坑表 #20"族，把 `_alloc` cp[] 的
+PRINT/SYSCALL 缺口留给后续（见 `CSE-CALL-BARRIER-REPORT.md` §7.1/§3.1）；本节
+补上三处清单，属根修。
+
+**修法**（`bootstrap/qlmc/qlmc.qma`）：三处条件行同步补
+`ins.op == OP_PRINT || ins.op == OP_SYSCALL` / `x.op == ...`，每个入口加注释
+说明"PRINT 发 `__print_i64` 调用、SYSCALL 破坏 R11，二者都算跨调用屏障"。
+不做 per-bench 特判，失败方向安全（不匹配的指令流只多溢出，不错值）。
+
+**判据与回归**：
+- `tests/licm_print_clobber.qma`（新增，注册进 `tests/qlmc_test.py` 的 `CASES`，
+  PE + ELF 双格自动覆盖）：最小复现 + 只被 print 使用 / print+累加 /
+  int+str+bool 三种运行库 / if-else 两侧 print / 嵌套循环 / 0 次循环 /
+  连续两个 print / 外提值参与比较 + 命名局部对照；每段 `assert` 钉绝对值，
+  `qlmc_test` 另按**硬编码 156 字节 stdout** 在 PE/ELF 两格逐字节比对。
+- 自举链 stage-0 → s1 → s2 → s3：**s2 == s3**（md5 `b8d4c47b83bcacaf3c4006cc7a39f7cf`）。
+- 门禁：`qlmc_test` 770 通过 / 0 失败；`elf_diff` 304 通过 / 0 失败 /
+  4 SKIP；`check_bad` 107 通过；其余文本/帧槽/台账门禁不退化；A64 执行级扫描
+  `DIFF=0`。性能与产物爆炸半径见修复报告。
+- 完整报告：`LICM-PRINT-CLOBBER-REPORT.md`。
+- **未覆盖边界**：用户自己写的 `syscall` 循环若跨 syscall 存活临时值，修后
+  一律走溢出（保守但正确）；本版 x86 发射器对 `OP_SYSCALL` 已有 push/pop
+  保护 R8-R11，所以该条是"防御 + 与 A64 口径统一"，不是当前可复现的错值入口。
