@@ -650,14 +650,14 @@ def semantic_class(desc):
 # 字段：category / structural / effort / note
 TOP_ANNOTATIONS = {
     "b61_cache_scan": {
-        "category": "向量化（结构性）", "structural": True, "effort": "L",
-        "note": "Δ=1.89×：qlmc 6.21ms ≈ C 关向量化 6.27ms —— 差距几乎全部是 C 的 SSE2 求和向量化。"},
+        "category": "已关闭（v5.59 autovec v3）", "structural": False, "effort": "—",
+        "note": "v5.59 自动向量化 v3 已覆盖该形状（1.0–1.1× 档，Δ≈1.0）；若重新进 Top-15 视为回归，先查 autovec 命中。"},
     "b48_sum_matrix": {
-        "category": "向量化（结构性）", "structural": True, "effort": "L",
-        "note": "Δ=1.71×：qlmc 0.160ms ≈ C 关向量化 0.154ms —— 差距全在 C 的向量化行和。"},
+        "category": "已关闭（v5.59 autovec v3）", "structural": False, "effort": "—",
+        "note": "v5.59 自动向量化 v3 已覆盖（≈0.96–1.0×，快于 C）；若重新进 Top-15 视为回归。"},
     "b62_pred_branch": {
-        "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
-        "note": "Δ=1.00；C 把 if 变 cmov、i*7 用归纳变量；qlmc 每轮仍 imul+条件跳转（反汇编 0x400ce0）。"},
+        "category": "已关闭（v5.59 标量 codegen）", "structural": False, "effort": "—",
+        "note": "v5.59 归纳变量强度削减 + 常量除数零守卫消除已落地（≈1.00×）；若重新进 Top-15 视为回归。"},
     "b75_fib_matrix": {
         "category": "测量噪声（不可解释）", "structural": False, "effort": "—",
         "note": "0.59µs vs 0.33µs、5 轮离散 65% —— 低于可信尺度，不作优化依据。"},
@@ -665,14 +665,22 @@ TOP_ANNOTATIONS = {
         "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
         "note": "Δ=1.00；C 把 %2^31/%4 变 and、部分 if 用 cmov；qlmc 保留 4 条独立 if。"},
     "b52_io_scan": {
-        "category": "向量化（结构性）", "structural": True, "effort": "L",
-        "note": "Δ=1.46×：qlmc 0.745ms ≈ C 关向量化 0.698ms；两趟漂移 14%，方向可信、幅度需复测。"},
+        "category": "已关闭（v5.59 autovec v3）", "structural": False, "effort": "—",
+        "note": "v5.59 自动向量化 v3 已覆盖（≈1.0×）；μs 级、漂移大，比值不作优化依据。"},
     "b13_collatz": {
         "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
         "note": "Δ=1.04；两侧都分支（数据相关、不可预测），qlmc 每步多符号修正/指令，属分支密集 codegen。"},
+    "b3_recursion": {
+        "category": "递归：每调用 codegen + C 递归内联", "structural": True, "effort": "M",
+        "note": "Δ≈1.01 无向量化信号。实测拆分：qlmc/C(-O2) ≈ 3.1–3.2× = "
+                "约 ×2.2（qlmc 每调用比 C(-fno-inline) 多约 10 条指令）× ×1.4（gcc -O2 对 fib 的递归内联；"
+                "-fno-inline 时 fib 0x3e，默认 0x3ff）。不是 TRE，也不是单纯序言开销；证据见 PERF-V559-FINAL 附录 D。"},
+    "b77_rec_fib": {
+        "category": "递归：每调用 codegen + C 递归内联", "structural": True, "effort": "M",
+        "note": "同 b3：qlmc/C(-O2) ≈ 2.95× = 约 ×2.11（每调用 codegen，对 C(-fno-inline)）× ×1.40（C 递归内联，fib 0x3ff vs -fno-inline 0x3e）。"},
     "b5_string": {
-        "category": "运行时（字符串）", "structural": True, "effort": "M",
-        "note": "Δ=0.95；C 用 libc snprintf/strtoll，qlmc 自带 int↔str 运行时 —— 差距在运行时不在 SIMD。"},
+        "category": "已关闭（v5.59 字符串运行时）", "structural": False, "effort": "—",
+        "note": "v5.59 运行时快路径已落地（≈0.87×，快于 C）；若重新进 Top-15 视为回归。"},
     "b76_io_line": {
         "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
         "note": "Δ=0.99；顺序扫描 + %100 常量取模；标量访存/codegen 差距。"},
@@ -683,11 +691,11 @@ TOP_ANNOTATIONS = {
         "category": "访存/分支 codegen（可优化）", "structural": False, "effort": "M",
         "note": "Δ=1.01；8 万规模同 b72：内层分支+移动 + qlmc 源级的 go 标志。"},
     "b57_pow_mod": {
-        "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
-        "note": "Δ=1.00；反汇编显示 qlmc 仍有 3 处 div（mod 是函数参数、未内联/常量传播），C 内联后 1000003 变魔法乘。"},
+        "category": "已关闭（v5.59 内联 + 非负归纳）", "structural": False, "effort": "—",
+        "note": "v5.59 内联 v1 + 非负归纳已落地（≈1.01×）；若重新进 Top-15 视为回归。"},
     "b46_strcat": {
-        "category": "运行时（字符串）", "structural": True, "effort": "M",
-        "note": "Δ=0.99；C 用 snprintf 常量格式，qlmc 走字符串拼接运行时。"},
+        "category": "运行时（字符串，剩余分配）", "structural": False, "effort": "M",
+        "note": "v5.59 快路径后约 1.20×；剩余是每轮多次分配（RT_CATN 只在设计里），不是 SIMD。"},
     "b45_accumulate": {
         "category": "标量 codegen（可优化）", "structural": False, "effort": "M",
         "note": "Δ=0.98；内层 10 次循环两侧都未展开；qlmc 每轮指令更多（标量循环 codegen）。"},
@@ -712,7 +720,9 @@ def classify(rec, probe):
                 "note": "线程/同步运行时开销"}
     if sem == "recursion" and ratio >= 1.3:
         return {"category": "递归/调用约定", "structural": True, "effort": "M",
-                "note": "递归调用开销；需看调用约定/栈帧"}
+                "note": "Δ 无向量化信号；注意 C -O2 侧另有递归内联（-fno-inline 可关，"
+                        "fib 0x3ff→0x3e），qlmc 侧要按“每调用指令序列”逐条看，"
+                        "不要只归因序言/栈帧（见 PERF-V559-FINAL 附录 D）"}
     if sem == "memory" and ratio >= 1.3:
         return {"category": "内存/访存", "structural": True, "effort": "M",
                 "note": "访存/运行时例程差距"}
@@ -900,15 +910,21 @@ def render_report(args, env, passes, rows, summary, probe):
         f">2× 的 {summary['gt_200']} 项（最大 {fmt_ratio(summary['max'])}）。"
         "也就是说“大面积追平”已经成立，剩下的是**集中在少数几类**的差距。")
     add("")
-    vec_gaps = sorted(
+    micro = [r for r in valid if (r.get("c_ns") or 0) < 500_000]
+    micro_names = {r["bench"] for r in micro}
+    vec_all = sorted(
         (r for r in valid
          if (probe.get(r["bench"]) or {}).get("delta") is not None
          and (probe.get(r["bench"]) or {}).get("delta") >= args.vec_threshold),
         key=lambda r: r["ratio"], reverse=True)
+    # 微秒级项的 Δ 被计时噪声支配，不能当作“结构性向量化缺口”
+    vec_gaps = [r for r in vec_all if r["bench"] not in micro_names]
+    n_find = 1
     if vec_gaps:
-        add(f"2. **最大缺口是向量化，且是纯结构性差距**：{len(vec_gaps)} 项被"
-            f"`gcc -O2 -fno-tree-vectorize` 直接证实。关掉 C 的自动向量化后，"
-            "C 的耗时回到 qlmc 的水平：")
+        n_find += 1
+        add(f"{n_find}. **向量化缺口（结构性）**：{len(vec_gaps)} 项被"
+            f"`gcc -O2 -fno-tree-vectorize` 直接证实（μs 级项不计入，见最后一条）；"
+            "关掉 C 的自动向量化后，C 的耗时回到 qlmc 的水平：")
         add("")
         add("| 基准 | qlmc | C(-O2) | C(关向量化) | Δ | 解读 |")
         add("|---|---:|---:|---:|---:|---|")
@@ -925,12 +941,14 @@ def render_report(args, env, passes, rows, summary, probe):
             "向量化口径；若 C 侧改用 `-march=native` / AVX2，向量化差距只会更大"
             "（历史 CI 上 `b1_int` 的 AVX2 差距曾到 4.3×）。")
         add("")
-    add("3. **其余 Top-15 缺口是标量 codegen / 运行时**：向量化探测 Δ≈1.00，"
-        "差距来自 if-conversion（分支转 cmov）、归纳变量强度削减、常量除法/内联"
-        "（`b57` 反汇编仍有 `div`）、字符串运行时（`b5`/`b46`）。这类是**可优化差距**。")
+    n_find += 1
+    add(f"{n_find}. **其余 Top-15 缺口的向量化探测 Δ≈1.00（非结构性）**："
+        "属标量 codegen / 访存 / 运行时，逐项分类与“依据”见第六节。"
+        "读 `Δ` 列比读比值更能判断“该不该做 SIMD”：Δ≈1.00 的项上 SIMD 没有收益。")
     add("")
     if passive or active:
-        add(f"4. **基准夹具源级审计**：{len(SOURCE_AUDIT)} 项 qlmc 源码做过 PASSIVE "
+        n_find += 1
+        add(f"{n_find}. **基准夹具源级审计**：{len(SOURCE_AUDIT)} 项 qlmc 源码做过 PASSIVE "
             "手工补偿（操作数/访存字节数与 C 等价，只是把 gcc 免费给的指针外提/"
             "强度削减写进了源码），这类项让差距**偏保守**。"
             + (f"另有 {len(nc)} 项工作量/协议不可比。" if len(nc) else
@@ -938,9 +956,15 @@ def render_report(args, env, passes, rows, summary, probe):
             + " 逐项审计、修改前后校验和与归一化前后对照见 "
             "`BENCH-NORMALIZE-REPORT.md`。")
         add("")
-    add("5. **微秒级项目不要读比值**：`b75_fib_matrix`（0.3–0.6 µs）、"
-        "`b10_ackermann`、`b86_matrix_diag` 这类负载受计时/调度噪声支配；"
-        "表中用“可信度”列标出来，Top-15 里唯一的 `b75` 不应作为优化依据。")
+    n_find += 1
+    if micro:
+        names = "、".join(f"`{r['bench']}`" for r in sorted(micro, key=lambda x: x["c_ns"]))
+        add(f"{n_find}. **微秒级项目（C < 0.5 ms，共 {len(micro)} 项）不要读比值**："
+            f"{names}。这类负载受计时器/调度噪声支配，单独列在第四节，"
+            "不用于下结论；Top-15 中的微秒级项不应作为优化依据。")
+    else:
+        add(f"{n_find}. **本表没有 C < 0.5 ms 的微秒级项**，全部比值都可看方向"
+            "（仍需结合第四节的两趟漂移判断）。")
     add("")
     ranked = sorted(valid, key=lambda r: r["ratio"], reverse=True)[:15]
 
