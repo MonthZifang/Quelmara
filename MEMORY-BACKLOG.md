@@ -412,7 +412,7 @@ python3 tools/dev/check_docs.py             # 文档门禁（本文件不写 PAS
 |---|---|---|
 | M01 | S2 残差：f64 聚合初值静默错值 | ✅ v5.57 已修（容器来源解析期同文拒绝，check_bad 107/107） |
 | M02 | A64 块 7：f64 | ✅ v5.57 已修（14 编码器 + 6 opcode + F64FMT，a64_f64 44/44） |
-| M19 | 编译器循环展开器 | ✅ v5.58（4× 展开；b35 2.01×，0.99× C） |
+| M19 | 编译器循环展开器 | ✅ v5.58（4× 展开；b35 在 unroll-only 上 21.1→10.5 ms、0.99× C；**final 上被 ifconv 回归到约 2.0×，task-44 修复中**） |
 | M21 | LICM / 循环分析 + 插入机制 | ✅ v5.58（机制重写、零候选零回归；LOAD 外提仍等别名分析） |
 | M29 | qlmc_test 的 XDG 噪声归一化 | ✅ v5.58（8 条环境假红转 PASS，678/0） |
 | M30 | ELF 运行时 strtod（s22_f64print） | ✅ v5.57（fparse_elf，elf_diff 0 已知红） |
