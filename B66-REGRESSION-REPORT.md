@@ -239,6 +239,20 @@ min-of-2；当时 loadavg≈6，只作方向性证据）：
 | `qlmc build bootstrap/qlmc/qlmc.qma --check-opt` | rc=0（use 计数自检通过） |
 | `tests/elf_diff.py`（修后编译器） | 两次实跑均被共享机 wine 争用拖超时（见 §7 边界；单发复跑 `s102_parfor_nested` 72 ms 编过）；最近一次全量 301/301 见 `THREE-END-GATE.md` |
 
+### 5.5 生成文档同步（超出任务声明的写域，但门禁必需）
+
+本任务在 `qlmc.qma` 的 `_opt_strength_swap` 增加 17 行、`CASES` 加 1 项，会同时
+让两个机器生成门禁漂移，因此按生成器重生成（不手改生成区块）：
+
+| 生成器 | 变化 |
+|---|---|
+| `tools/dev/backlog_gen.py --write` | C-builtin 表行号 +17；CASES 185→186；合计 282→283 |
+| `tools/dev/gen_status_doc.py --run --tier fast` | 06-status 三个 GENERATED 区块 + `status-results.json`：`qlmc.qma` 47294→47311 行；lexdiff 572→573、parsediff 447→448（新夹具成为新源文件） |
+
+验证：`backlog_gen --check` rc=0；`gen_status_doc --check --run --tier fast` rc=0；
+`check_status_doc --run-fast` rc=0；`check_docs` PASS。合并时若与其它分支的
+生成区块冲突，以**合并后再跑一次生成器**为准（生成物不做手工合并）。
+
 新夹具 `tests/b66_regression.qma`（注册进 CASES）：b66 同形积分循环（acc=999992）、
 常量左置 vs 右置在 0/±1/±2/INT32/INT64 边界上的逐位等价、`add_n` 标量参照、
 归纳变量 `3*i` 形状、仍允许交换的 ADD/AND/OR/XOR、乘法结果参与比较/分支；
