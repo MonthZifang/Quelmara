@@ -5638,3 +5638,68 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   修复报告：`A64-SYSCALL-FIX-REPORT.md`。
 - **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
   `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。
+
+### 7.79 ✅ 已修（v5.61，task-103）：qlmc 没有块作用域 —— 遮蔽后静默错值 + 循环变量泄漏（M12 根修）
+
+**症状（v5.61 之前；v5.6–v5.60 全中）**：规范（`docs/02-language.md`「作用域」）
+写的是"作用域 = 语句所在的块（函数体 / if / while / for / match 分支体）"，
+`for`/`foreach` 的循环变量属于**循环语句自己**。但 qlmc 的 lowering 里
+`vmap`/`vval` 只压不弹（唯一例外是内联体），块内 `let` 会覆盖外层同名变量直到
+函数结束 —— **不崩、无诊断、静默错值**：
+
+| 探针 | stage-0（正确） | qlmc v5.60 |
+|---|---|---|
+| `let x=1; if true { let x=2 print(x) }; print(x)` | `2 1` | `2 2` |
+| `let x=10; while n<2 { let x=20 print(x) }; print(x)` | `20 20 10` | `20 20 20` |
+| `let k=100; for i in 0..2 { let k=i+1 ... }; print(k)` | `100 3` | `2 3` |
+| `let x=1; if true { let x=2 } else { let x=3 }; print(x)` | `1` | `0`（读到未定义槽） |
+| `let mut i=99; for i in 0..3 {}; print(i)` | `99` | `3` |
+| `for i in 0..3 { for i in 0..2 {} print(i) }` | `0 1 2` | `2 2 2` |
+| `if true { let x=7 }; print(x)` / `while ... { let y=5 ... }; print(y)` | 编译错误"未定义变量" | **编过并打印**（接受非法程序） |
+| `let x=1; let x=x+1; print(x)`（初值顺序，独立缺陷） | `2` | `1` |
+
+**根因**：
+1. `_new_var` 只 `vmap.push(nid); vval.push(v)`；`_lower_block` 收尾只跑 defer，
+   qlmc 没有块作用域栈。
+2. `S_LET` 先 `_new_var` 再 `_lower_into(初值)`，`let x = x + 1` 的 RHS 解析到
+   刚分配、尚未赋值的自己。
+3. stage-0 的 `_ImmutCheck`（v5.6）为"两侧同口径"**照抄**了函数级绑定语义，
+   把 `tests/bad/let_rebind_shadow.qma` 钉成"内层 let 覆盖外层 let mut → 块后
+   赋值必须拒绝"—— 那其实是给旧 bug 背书。
+
+**修法（v5.61，`bootstrap/qlmc/qlmc.qma` + `tools/stage0/qlm.py`）**：
+
+- `_scope_pop(fc, base)`：把 `vmap`/`vval` 截回。
+- `_lower_block`：进入记 `vbase`，**在 `_emit_defers` 之后**截回（defer 体在块
+  退出点执行，必须仍能解析块内变量）。
+- `_lower_for_range`：三条路径（运行期上界展开 / 字面量展开 / 普通循环）出口都
+  截回；`S_FOREACH` 的 map/vec 两条路径同。循环变量与 -2/-3 内部变量不再泄漏。
+- `S_LET`：`_new_var_pre`（只分配）+ `_var_bind`（初值降完才登记）→ `let x = x+1`
+  看到前一个绑定；其余程序的初始值降级顺序不变。
+- v4.119 通用内联：内联体顶层 `let` 会进调用方 `vmap` —— 内联前后也 `_scope_pop`，
+  调用方后续语句看不到被内联函数的同名局部。
+- stage-0 `_ImmutCheck`：`func_decls` → `decl_scopes`（块栈，`push_block`/
+  `pop_block` 与 defer 队列同栈深）；`_parse_loop_block` 给循环变量压独立作用域。
+- 夹具/门禁：`tests/scope_blocks.qma`（21 段 assert 钉死，进 `CASES`）；
+  `tests/bad/scope_leak_{if,while,forvar}.qma`；`let_rebind_shadow.qma` 换成反例
+  （外层 `let x` / 块内 `let mut x` / 块后 `x = 7` → 两侧拒绝且同文，行号 16）。
+
+**判据（修复后编译器 s2==s3=`99f0fde1`，官方冷编链 stage-0→s1→s2→s3）**：
+`tests/qlmc_test.py` **768 通过 / 0 失败**；`tests/elf_diff.py` **PASS=304 /
+0 FAIL / 0 KNOWN-RED**；`check_bad` **110/110**（新增 3 条负向）；`check_cases
+--strict --max-gap 108` **103 缺口无新增**；`check_docs` / `check_frame_slots` /
+`backlog_gen --check` / `check_status_doc` PASS；冷编不动点 s2==s3。
+
+**产物红线**：425 个夹具 ELF A/B = 同 321 / 变 22 / 两侧同拒 81 / 单侧 1（恰好是
+本夹具：旧编译器在 `line 192: 不可变绑定 x` 处误拒）;A64 = 同 232 / 变 13 /
+两侧同拒 179 / 单侧 1。变化的 22 个逐条归因到**通用内联判据变准**（旧判据把
+"调用方已泄漏的块内名字"当成碰撞而误拒内联，块作用域收口后同一个调用点被接受），
+22 个夹具 4 格差分（stage-0/qlmc × PE/ELF）**23/23 全一致、0 分叉**。76 项 bench
+产物 **75/76 逐字节相同**；唯一变化 `b13_collatz` 是同一条内联判据（`let c =
+clen(i)` 的初值顺序修正后不再误碰撞 `clen` 的局部 `c`），同 stdout/同 checksum，
+min-of-13 交替 A/B 中位 **127.95 → 125.85 ms（快 1.6%）**。
+
+**未覆盖边界**：`let x = <含 match / 闭包 / 聚合字面量的初值>` 的同名遮蔽没有逐
+形状探针（这些形状在解析期走独立结构；`_new_var_pre` 的登记时机对它们同样成立，
+但没有差分夹具钉）。M12 的其它项（函数级 `@serial` 等）与本条无关。修复报告：
+`SCOPE-BLOCKS-REPORT.md`。

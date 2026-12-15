@@ -10062,7 +10062,12 @@ fn _st_slot(fc: FnCtx) -> int {
     return _st_units(fc, 1)
 }
 
-fn _new_var(fc: FnCtx, nid: int, ty: int) -> int {
+/// 分配一个变量 vreg（寄存器或帧槽），但**不登记名字**。
+///
+/// v5.61：`let x = x + 1` 的初值必须看到**外层/前一个** `x`（stage-0 的
+/// 同口径：RHS 在绑定生效之前求值）。因此 `S_LET` 先分配 vreg、降完初值，
+/// 最后才用 `_var_bind` 登记名字；其余调用方仍用 `_new_var`（分配 + 登记）。
+fn _new_var_pre(fc: FnCtx, ty: int) -> int {
     let v = _vnew(fc)
     fc.vpin.set(v, 1)
     fc.vty.set(v, ty)
@@ -10072,8 +10077,6 @@ fn _new_var(fc: FnCtx, nid: int, ty: int) -> int {
         let units = _ty_size(fc, ty) / 8
         let u = _st_units(fc, units)
         fc.vloc.set(v, -(u + units))
-        fc.vmap.push(nid)
-        fc.vval.push(v)
         return v
     }
     // v2.55：f64 变量进 XMM6..XMM15（Win64 的非易失 XMM），用完才落帧槽
@@ -10085,8 +10088,6 @@ fn _new_var(fc: FnCtx, nid: int, ty: int) -> int {
         } else {
             fc.vloc.set(v, -(_st_slot(fc)) - 1)
         }
-        fc.vmap.push(nid)
-        fc.vval.push(v)
         return v
     }
     // v4.86：ELF 下仍是 5 个（RSI/RDI 不入池，原因见 `_cs_index` 的注释）。
@@ -10099,8 +10100,18 @@ fn _new_var(fc: FnCtx, nid: int, ty: int) -> int {
     } else {
         fc.vloc.set(v, -(_st_slot(fc)) - 1)
     }
+    return v
+}
+
+/// 把名字 `nid` 绑定到已分配的变量 vreg `v`（`_new_var` 的后半步）。
+fn _var_bind(fc: FnCtx, nid: int, v: int) {
     fc.vmap.push(nid)
     fc.vval.push(v)
+}
+
+fn _new_var(fc: FnCtx, nid: int, ty: int) -> int {
+    let v = _new_var_pre(fc, ty)
+    _var_bind(fc, nid, v)
     return v
 }
 
@@ -10126,6 +10137,28 @@ fn _bind_push(fc: FnCtx, nid: int, v: int) {
 
 fn _bind_pop(fc: FnCtx) {
     fc.cells.set(C_BD, fc.cells.get(C_BD) - 1)
+}
+
+/// 块作用域收尾：把 `vmap`/`vval` 截回 `base`（`_new_var` 只压不弹）。
+///
+/// 为什么需要（v5.61，P0 静默错值）：名字解析是"最后压入者胜"（见
+/// `_try_var`），而 `_new_var` **从不弹栈**。没有收尾时，`if`/`while`/`for`/
+/// `match` 分支体里声明的名字会泄漏到块外：
+///   · `let x = 1; if true { let x = 2 }; print(x)` → 块外 `x` 命中块内 vreg
+///     （规范要求打印 1，实测打印 2）；
+///   · `let mut i = 99; for i in 0..3 { }; print(i)` → 循环变量覆盖外层
+///     （规范要求 99，实测打印 3）；
+///   · 负向方向：块内 `let` 在块外被接受（stage-0 报"未定义变量"）。
+/// 规范见 `docs/02-language.md`「作用域 = 语句所在的块（函数体 / if /
+/// while / for / match 分支体）」。
+///
+/// **调用顺序**：块退出时先 `_emit_defers`（defer 体在块退出点执行，必须
+/// 仍能解析块内变量），再调本函数截断。
+fn _scope_pop(fc: FnCtx, base: int) {
+    while len(fc.vmap) > base {
+        fc.vmap.pop()
+        fc.vval.pop()
+    }
 }
 
 /// 找变量，找不到返回 -1（`_var_id` 是 fail-fast 版）
@@ -12836,6 +12869,12 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         // v4.119：通用内联（含局部/循环/分支，末尾单 return 叶子）。
         if sret == 0 && _inline_candidate_gen(fc, fi) == 1 {
             let inf = fc.fns.get(fi)
+            // v5.61（P0 块作用域）：内联体是**独立作用域**。内联体的顶层
+            // `let` 会进调用方 vmap；不截回去就会在调用方后续语句里继续
+            // 可见（典型后果：`let n = f(1)` 之后调用方写 `let n = n + 5`
+            // 时，RHS 的 `n` 命中被内联函数的同名局部）。形参走 `bind` 栈
+            // 已有 `_bind_pop`，这里只收 vmap/vval。
+            let vbase = len(fc.vmap)
             let mut bk = 0
             while bk < inf.np {
                 _bind_push(fc, _param_name(fc, inf, bk), vals.get(bk))
@@ -12870,6 +12909,7 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
                 _bind_pop(fc)
                 bk = bk - 1
             }
+            _scope_pop(fc, vbase)
             return r
         }
         // v5.59（task-49）：内联 v1 —— v4.117 / v4.119 都不匹配时再试。
@@ -13977,6 +14017,10 @@ fn _lower_loop_exit(fc: FnCtx, want_cont: int, ep: int) -> int {
 
 fn _lower_block(fc: FnCtx, head: int, ep: int) {
     let base = fc.cells.get(C_DEF)
+    // v5.61（P0 块作用域）：本块声明的名字在块退出后必须不可见。记下进入
+    // 时的 vmap 长度，**在 `_emit_defers` 之后**截回（defer 体在块退出点
+    // 执行，要能解析块内变量；顺序反了会把 defer 打破）。
+    let vbase = len(fc.vmap)
     let mut cur = head
     while cur >= 0 {
         // v5.60（task-69b）：整块 store-select（两条 let + if）先试。命中时
@@ -13993,6 +14037,7 @@ fn _lower_block(fc: FnCtx, head: int, ep: int) {
     }
     // 块退出：本块登记的 defer 逆序执行（LIFO）
     _emit_defers(fc, base, ep)
+    _scope_pop(fc, vbase)
 }
 
 // ---------------------------------------------------------------------------
@@ -14522,11 +14567,16 @@ fn _unroll_try_varhi(fc: FnCtx, nd: Node, ep: int) -> int {
 /// 这里逐条复刻旧分支的 IR 序列，保证非匹配循环产物逐字节不变。
 fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
     let nd = fc.nodes.get(id)
+    // v5.61：循环变量与 -2 内部变量属于**循环语句自己的作用域** ——
+    // `for` 结束后不可见，且不得覆盖外层同名变量（stage-0 同口径）。
+    let vbase = len(fc.vmap)
     // v5.58（M19b）：运行期上界（字面量 lo..变量 hi）走第二种形状。
     if _unroll_try_varhi(fc, nd, ep) == 1 {
+        _scope_pop(fc, vbase)
         return
     }
     if _unroll_try(fc, nd, ep) == 1 {
+        _scope_pop(fc, vbase)
         return
     }
     // 与 stage-0 同口径：上下界各求值**一次**，循环变量是隐藏的 int 变量
@@ -14559,6 +14609,7 @@ fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
     _ir_emit(fc, OP_ADD, iv, iv, one, 0)
     _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+    _scope_pop(fc, vbase)
 }
 
 /// 无 else 的形状只认"**保护增量**"：`if c { x = x + K }` / `x = x - K`。
@@ -15072,7 +15123,11 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         if nd.b >= 0 && nd.slot == 1 {
             _check_type_annot(fc, id, _node_line(fc, id))
         }
-        let d = _new_var(fc, nd.a, ty)
+        // v5.61（P0 同名遮蔽初值）：**先分配 vreg、后登记名字**。
+        // `let x = x + 1` 的初值里的 `x` 必须解析到外层/前一个绑定
+        // （stage-0 同口径；修前 qlmc 把初值里的 x 解析成刚分配、尚未
+        // 赋值的自己 —— 实测 `let x=1; let x=x+1; print(x)` 打 1，应打 2）。
+        let d = _new_var_pre(fc, ty)
         // v5.0：`let` = 不可变绑定（`Node.n` 在 parse 期存了 mut 位：
         // 0 = `let`，1 = `let mut`）。`_vnew` 已经把 vmut 配平成 0，
         // 所以只有 `let` 需要置 1（trap #3 / #4：只有变量的 vreg 进 vmut）。
@@ -15093,6 +15148,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             _ir_emit(fc, OP_CONST, z, 0, 0, 0)
             _ir_emit(fc, OP_MOV, d, z, 0, 0)
         }
+        _var_bind(fc, nd.a, d)
         return
     }
     if nd.op == S_ASG_FIELD {
@@ -15437,6 +15493,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_FOREACH {
+        // v5.61（P0 块作用域）：`for k in v` 的循环变量（以及 -2/-3 内部
+        // 变量）是循环语句自己的作用域，结束后不可见、也不得覆盖外层同名
+        // 变量。两条路径（map / vec）都在返回前截回。
+        let vbase = len(fc.vmap)
         // `for k in v`：遍历 vec。形状照 `_bi_vec_foreach` 的既有约定 ——
         // vec 句柄布局是 [0]=data、[8]=len、[16]=cap。
         //
@@ -15501,6 +15561,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
             _ir_emit(fc, OP_ADD, idx2, idx2, one2, 0)
             _ir_emit(fc, OP_JMP, 0, 0, 0, mtop)
             _ir_emit(fc, OP_LAB, 0, 0, 0, mend)
+            _scope_pop(fc, vbase)
             return
         }
         let elem = _vtypes_elem(fc.stt, hty)
@@ -15549,6 +15610,7 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         _ir_emit(fc, OP_ADD, idx, idx, one, 0)
         _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
         _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+        _scope_pop(fc, vbase)
         return
     }
     if nd.op == S_BREAK || nd.op == S_CONTINUE {
