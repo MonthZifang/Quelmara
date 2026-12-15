@@ -1,7 +1,10 @@
 # B66-REGRESSION-REPORT —— `b66_integrate` +10.5% 回归：定位、机器码根因、窄修
 
-任务锚：task-83（goal-418dd742）；分支 `b66fix`（基于 master `d6a5569`）。
+任务锚：task-83（goal-418dd742）；分支 `b66fix`（报告基于 master `d6a5569` 的验证；代码提交
+`5993fcb3` 已由 Lead 合入 master `42c9bb82`，生成文档随后在 master `17926a70` 重生成）。
 回归来源：task-75 全量性能门禁（`PERF-V560-GATE.md` §3.2）；本报告给出**逐指令证据**与修法。
+合并态复核：当前 master（`60d5dc51`，编译器 `90fd904b`）编出的 b66 仍是 **6229 B /
+`49035cad`（与 v5.59 逐字节相同）**，说明 CSE call barrier 等后续合入未回退该修复。
 
 ---
 
