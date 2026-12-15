@@ -148,7 +148,7 @@ LICM 两次撤回（v4.86 / v4.174，见 `docs/07-gaps.md` §5）的根因都是
 ### 3.2 `elf_diff`（stage-0 native vs qlmc ELF，268 例）
 
 ```
-PASS=264 SKIP=4 KNOWN-RED=0 FAIL=0（用例 268/268）
+264 PASS / 4 SKIP / 0 KNOWN-RED / 0 FAIL（用例 268/268）
   [PASS] unroll_basic: 逐字节一致（37 字节, rc=0）
   [PASS] unroll_order: 逐字节一致（37 字节, rc=0）
   [PASS] unroll_probe: 逐字节一致（10 字节, rc=0）
@@ -302,10 +302,10 @@ test $3,%r14 ; jne L1 ; add $1,%r12 ; jmp L2 ; sub $1,%r12 ; add $1,%r14 ; cmp $
 ### 5.4 `qlmc_test`（PE 侧差分）
 
 ```
-首跑：PASS=674 FAIL=1
+首跑：674 PASS / 1 FAIL
   [FAIL] 常量除零 / 0：qlmc 侧 stderr 首行是
          'error: XDG_RUNTIME_DIR is invalid or not set in the environment.'
-复跑：PASS=675 FAIL=0   QLMCTESTRC=0
+复跑：675 PASS / 0 FAIL   QLMCTESTRC=0
 ```
 
 首跑那条是 MEMORY-BACKLOG **M29** 记的 wine 噪声：`wine` 偶尔把
