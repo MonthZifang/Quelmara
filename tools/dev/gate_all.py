@@ -30,12 +30,40 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
  18. std_elf_lib   python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13
                                                                    （需编译器/wine）
 
+特性专项门禁（feat 层，默认同跑；--no-feat 关闭）：
+ 19. irdump        python3 tests/irdump_test.py                    （wine；IR 抓取工具）
+ 20. bench_gate    python3 tests/bench_gate_test.py                 （性能门禁自测）
+ 21. qlmc_tail     python3 tests/test_qlmc_tail.py --compiler <编译器>
+                                                                    （wine；尾递归/RET0）
+ 22. autovec_dot   python3 tests/auto_vec_dot_test.py --qlmc <编译器>（wine）
+ 23. autovec       python3 tests/auto_vec_test.py --qlmc <编译器>    （wine）
+ 24. ucore         python3 tests/unified_core_test.py --qlmc <编译器>（wine/strace）
+
 为什么有 aux 层：v5.59 集成时才暴露的两条红（`backlog_gen --check` 与
 `check_names`）都不在上面 8 项里，前者连 CI 也没接（CI 只跑 backlog_status）。
 于是出现"gate_all 8/8 PASS、台账/静态一致性却是红的"，只能靠人肉发现。
 aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不改上面的判据，
-`--no-aux` 可回退到旧口径（只看 8 项）。历史文档里的"8 项门禁"是 v5.59
-快照口径，不是本脚本现在的默认项数。
+`--no-aux` 跳过本层（默认仍跑 feat，即 8 main + 6 feat）；`--no-aux
+--no-feat` 才是旧 8 项口径。历史文档里的"8 项门禁"是 v5.59 快照口径，
+不是本脚本现在的默认项数。
+
+为什么有 feat 层：这 6 项是 v5.58–v5.60 交付的优化特性（SSE2 自动向量化
+v1/v2/v3、尾递归改写、统一核心单核/多核）与门禁自测的**唯一**可观察判据，
+却一直只由各自任务手工跑；18 项全绿、特性已坏，正是本轮两条 P0 的类型
+（V560-FEATURE-GATES-VERIFY.md §5）。feat 层把它们并进同一条命令，空载
+实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 18 项
+（8 main + 10 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
+超时按数量级留足，不因慢机器误判。
+
+特性专项口径：
+  * auto_vec / auto_vec_dot 的 `--baseline` 是**版本相对**的字节 A/B：拿历史
+    基线跑必然出现陈旧假红（V560-FEATURE-GATES-VERIFY.md §3 已逐字节归因）。
+    feat 层不传 --baseline，并把子进程环境里的 QLMC_BASELINE 剥掉；要跑 A/B
+    请直接调用那两个脚本。
+  * qlmc_tail 用 `--compiler <本次编译器>`（test_qlmc_tail 自身要求 wine）；
+    bench_gate 走 stage-0 编译 + 本机执行，不需要 qlmc.exe/wine。
+  * 缺 wine / strace 按既有约定记 SKIP（不算 PASS，摘要单独计数）；
+    ucore 只在 Linux 下可执行，Windows 上同样记 SKIP（不硬跑出假红）。
 
 判据约定（与仓内其它门禁一致）：
   * 退出码 0 = PASS，非 0 = FAIL，超时 = FAIL（标 TIMEOUT）。
@@ -47,9 +75,10 @@ aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不�
 编译器口径：
   * `--compiler` 指定本次门禁的 qlmc PE（Linux 上经 wine 跑）。
   * qlmc_test 直接 `--qlmc <compiler>`；check_bad / elf_diff / gfx_test /
-    check_std_elf_lib
-    硬编码 `<worktree>/build/qlmc.exe`，所以脚本会把 --compiler 装到该
-    路径（同一 md5 时不动）。build/ 已被 .gitignore 忽略，产物不进库。
+    check_std_elf_lib 硬编码 `<worktree>/build/qlmc.exe`（feat 层的
+    irdump_test 也是），所以脚本会把 --compiler 装到该路径（同一 md5 时
+    不动）；test_qlmc_tail / auto_vec* / unified_core_test 显式收
+    --compiler / --qlmc。build/ 已被 .gitignore 忽略，产物不进库。
   * 不给 --compiler 时用 <worktree>/build/qlmc.exe（必须先构建好）。
 
 产物：默认写 /tmp/gate/logs/<id>.log（--workdir 可改），失败项把
@@ -61,7 +90,10 @@ stderr），--json-out 另存一份。
     python3 tools/dev/gate_all.py --compiler build/qlmc.exe --json
     python3 tools/dev/gate_all.py --only docs,cases,static_words
     python3 tools/dev/gate_all.py --only aux            # 只跑 10 项辅助一致性门禁
-    python3 tools/dev/gate_all.py --no-aux              # 旧口径：只跑 8 项主门禁
+    python3 tools/dev/gate_all.py --only feat           # 只跑 6 项特性专项门禁
+    python3 tools/dev/gate_all.py --only docs,feat      # 层级/单项可自由组合
+    python3 tools/dev/gate_all.py --no-feat             # 回退 18 项（main + aux）
+    python3 tools/dev/gate_all.py --no-aux --no-feat    # 旧口径：只跑 8 项主门禁
     python3 tools/dev/gate_all.py --list
 """
 from __future__ import annotations
@@ -88,17 +120,38 @@ BASELINE_COMPILER = "/root/Quelmara/wt-mx/build/qlmc.exe"
 BASE_ENV = dict(os.environ, WINEDEBUG="-all", PYTHONUNBUFFERED="1")
 
 # 需要 qlmc PE 的项：check_bad / qlmc_test / bootstrap / elf_diff / gfx_test
-# 以及 aux 层里要用 build/qlmc.exe 编 ELF 的 check_std_elf_lib。
+# 以及 aux 层里要用 build/qlmc.exe 编 ELF 的 check_std_elf_lib；feat 层里
+# irdump_test 硬编码 build/qlmc.exe，其余四项显式收 --qlmc / --compiler。
+# bench_gate_test 走 stage-0 编译 + 本机执行，不需要 qlmc.exe/wine，故不在此列。
 COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test",
-                  "std_elf_lib"}
+                  "std_elf_lib",
+                  "irdump", "qlmc_tail", "autovec_dot", "autovec", "ucore"}
 
 # aux 层：台账/静态一致性门禁（默认同跑；--no-aux 回退旧口径）。
 # 选材判据：① 曾有"集成后才红"或长期红的历史；② 秒级、无副作用；
-# ③ 不需要 Xvfb/qemu。重项（run_a64_gates / auto_vec / win 套件 /
-# check_frame_slots / bench_gate）仍按各自命令跑，不塞进这里。
+# ③ 不需要 Xvfb/qemu。重项（run_a64_gates / win 套件 / check_frame_slots）
+# 仍按各自命令跑；auto_vec / 尾递归 / 统一核心 / bench_gate / irdump 进了
+# feat 层（见 FEAT_IDS）。
 AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
            "builtin_arity", "op_names", "status_doc", "std_import",
            "std_elf_lib")
+
+# feat 层：优化特性专项判据（默认同跑；--no-feat 回退 18 项）。
+# 为什么单列一层：它们是 autovec v1/v2/v3、尾递归改写、统一核心提升这些
+# 性能特性**唯一**的端到端判据，历史上只由各自任务手工跑 —— 于是 codegen
+# 改动可以悄悄破坏它们而 18 项门禁仍然全绿（V560-FEATURE-GATES-VERIFY.md
+# §5）。feat 层不改判据，只把"漏跑"补成同一条命令。
+FEAT_IDS = ("irdump", "bench_gate", "qlmc_tail", "autovec_dot", "autovec",
+            "ucore")
+
+# 跨版本字节 A/B 会假红的套件：feat 层固定不传 --baseline，并剥掉环境里的
+# QLMC_BASELINE（理由见文件头"特性专项口径"）。
+AUTO_VEC_GATES = {"autovec", "autovec_dot"}
+
+# 只在 Linux（wine + strace）下有意义的项：Windows 上不硬跑（否则必假红），
+# 直接记 SKIP —— unified_core_test.py 硬编码 `wine` 跑 target=win 产物并
+# strace 数 clone，脚本本身声明 Linux x86-64。
+LINUX_ONLY = {"ucore"}
 
 # qlmc_test 的完整用例集是"可能较久"的重项，超时给足；其余按经验值。
 TIMEOUTS = {
@@ -121,6 +174,14 @@ TIMEOUTS = {
     "status_doc": 120,
     "std_import": 600,
     "std_elf_lib": 900,
+    # feat 层（空载实测合计约 50s；共享机高负载时 autovec 可到分钟级，
+    # 另见 GATE-FEAT-REPORT.md §4 的 9m53s 负载实测）
+    "irdump": 600,
+    "bench_gate": 1800,
+    "qlmc_tail": 1800,
+    "autovec_dot": 1200,
+    "autovec": 2400,
+    "ucore": 1200,
 }
 
 
@@ -174,12 +235,27 @@ def _have(tool: str) -> bool:
     return shutil.which(tool) is not None
 
 
+def _tier(gate_id: str) -> str:
+    """门禁项所属层：main / aux / feat（--list 与 JSON 摘要用）。"""
+    if gate_id in FEAT_IDS:
+        return "feat"
+    if gate_id in AUX_IDS:
+        return "aux"
+    return "main"
+
+
 # ---------------------------------------------------------------------------
 # 子项汇总解析（各脚本的现有格式，不新造口径）
 # ---------------------------------------------------------------------------
 RE_QLMC = re.compile(r"PASS=(\d+)\s+FAIL=(\d+)")
 RE_ELF = re.compile(r"PASS=(\d+)\s+SKIP=(\d+)\s+KNOWN-RED=(\d+)\s+FAIL=(\d+)")
 RE_GFX = re.compile(r"==\s*汇总：(\d+)\s*PASS\s*/\s*(\d+)\s*FAIL\s*/\s*(\d+)\s*SKIP\s*==")
+RE_IRDUMP = re.compile(r"IRDUMP: PASS=(\d+) FAIL=(\d+)")
+RE_BENCH_GATE = re.compile(r"BENCH_GATE: PASS=(\d+) FAIL=(\d+)")
+RE_AUTO_VEC = re.compile(r"auto_vec_test: PASS=(\d+) FAIL=(\d+) SKIP=(\d+)")
+RE_AUTO_VEC_DOT = re.compile(
+    r"auto_vec_dot_test: PASS=(\d+) FAIL=(\d+) SKIP=(\d+)")
+RE_UCORE = re.compile(r"(\d+)/(\d+) failed")
 
 
 def parse_counts(gate_id: str, text: str):
@@ -198,6 +274,27 @@ def parse_counts(gate_id: str, text: str):
         if m:
             return {"pass": int(m.group(1)), "fail": int(m.group(2)),
                     "skip": int(m.group(3))}
+    elif gate_id == "irdump":
+        m = RE_IRDUMP.search(text)
+        if m:
+            return {"pass": int(m.group(1)), "fail": int(m.group(2)),
+                    "skip": 0}
+    elif gate_id == "bench_gate":
+        m = RE_BENCH_GATE.search(text)
+        if m:
+            return {"pass": int(m.group(1)), "fail": int(m.group(2)),
+                    "skip": 0}
+    elif gate_id in ("autovec", "autovec_dot"):
+        pat = RE_AUTO_VEC if gate_id == "autovec" else RE_AUTO_VEC_DOT
+        m = pat.search(text)
+        if m:
+            return {"pass": int(m.group(1)), "fail": int(m.group(2)),
+                    "skip": int(m.group(3))}
+    elif gate_id == "ucore":
+        m = RE_UCORE.search(text)
+        if m:
+            fail, total = int(m.group(1)), int(m.group(2))
+            return {"pass": max(0, total - fail), "fail": fail, "skip": 0}
     return None
 
 
@@ -353,6 +450,23 @@ def gate_specs(compiler: str):
         ("std_elf_lib", "std ELF 库覆盖棘轮（65 必过 / 13 已声明）", "cmd",
          [PY, "tools/dev/check_std_elf_lib.py", "--strict", "--max-gap", "13"],
          TIMEOUTS["std_elf_lib"], ("wine",)),
+        # ---- feat 层：优化特性专项（默认同跑；--no-feat 关闭） ----
+        ("irdump", "IR 抓取工具回归（autovec/尾递归判据的共同依赖）", "cmd",
+         [PY, "tests/irdump_test.py"], TIMEOUTS["irdump"], ("wine",)),
+        ("bench_gate", "性能门禁自测（假绿必须被抓）", "cmd",
+         [PY, "tests/bench_gate_test.py"], TIMEOUTS["bench_gate"], ()),
+        ("qlmc_tail", "尾递归/RET0/百万深递归（recfix 判据）", "cmd",
+         [PY, "tests/test_qlmc_tail.py", "--compiler", compiler],
+         TIMEOUTS["qlmc_tail"], ("wine",)),
+        ("autovec_dot", "自动向量化 v2（SSE2 点积）聚焦判据", "cmd",
+         [PY, "tests/auto_vec_dot_test.py", "--qlmc", compiler],
+         TIMEOUTS["autovec_dot"], ("wine",)),
+        ("autovec", "自动向量化 v1/v2/v3 全套端到端判据", "cmd",
+         [PY, "tests/auto_vec_test.py", "--qlmc", compiler],
+         TIMEOUTS["autovec"], ("wine",)),
+        ("ucore", "统一核心（default/--serial × elf/win 20 组合）", "cmd",
+         [PY, "tests/unified_core_test.py", "--qlmc", compiler],
+         TIMEOUTS["ucore"], ("wine", "strace")),
     ]
 
 
@@ -398,35 +512,49 @@ def main():
                     help="失败项打印 stderr 尾部行数（默认 20）")
     ap.add_argument("--only", default=None,
                     help="只跑指定项（逗号分隔 id，便于单点复跑；"
-                         "'aux' = 全部辅助一致性门禁）")
+                         "'aux' = 全部辅助一致性门禁，"
+                         "'feat' = 全部特性专项门禁）")
     ap.add_argument("--no-aux", action="store_true",
-                    help="只跑 8 项主门禁（旧口径；跳过 aux 层）")
-    ap.add_argument("--list", action="store_true", help="列出清单后退出")
+                    help="跳过 aux 层（配 --no-feat 才是旧 8 项口径）")
+    ap.add_argument("--no-feat", action="store_true",
+                    help="回退 18 项（main + aux；跳过 feat 特性专项层）")
+    ap.add_argument("--list", action="store_true",
+                    help="按当前 --no-aux/--no-feat/--only 过滤后列出清单并退出")
     args = ap.parse_args()
 
     compiler_path = (os.path.abspath(args.compiler) if args.compiler
                      else BUILD_COMPILER)
     specs_all = gate_specs(compiler_path)
-    if args.list:
-        for i, s in enumerate(specs_all, 1):
-            tier = "aux " if s[0] in AUX_IDS else "main"
-            print("%2d. [%s] %-12s %s" % (i, tier, s[0], s[1]))
-        return 0
 
     specs = [s for s in specs_all
-             if not (args.no_aux and s[0] in AUX_IDS)]
+             if not (args.no_aux and s[0] in AUX_IDS)
+             and not (args.no_feat and s[0] in FEAT_IDS)]
     ids = [s[0] for s in specs]
     selected = ids
     if args.only:
         want = [x.strip() for x in args.only.split(",") if x.strip()]
-        if "aux" in want:
-            want = [x for x in want if x != "aux"] + list(AUX_IDS)
+        for layer, layer_ids, disabled, flag in (
+                ("aux", AUX_IDS, args.no_aux, "--no-aux"),
+                ("feat", FEAT_IDS, args.no_feat, "--no-feat")):
+            if layer not in want:
+                continue
+            if disabled:
+                sys.stderr.write("FAIL：--only %s 与 %s 冲突（该层已关闭）\n"
+                                 % (layer, flag))
+                return 2
+            want = [x for x in want if x != layer] + list(layer_ids)
         unknown = [x for x in want if x not in ids]
         if unknown:
             sys.stderr.write("FAIL：--only 里有未知项：%s（可用：%s）\n"
                              % (", ".join(unknown), ", ".join(ids)))
             return 2
         selected = [i for i in ids if i in want]
+    if args.list:
+        for i, gate_id in enumerate(selected, 1):
+            title = next(s[1] for s in specs if s[0] == gate_id)
+            label = {"main": "main", "aux": "aux ", "feat": "feat"}[_tier(gate_id)]
+            print("%2d. [%s] %-12s %s" % (i, label, gate_id, title))
+        return 0
 
     def progress(msg):
         if args.json:
@@ -491,15 +619,20 @@ def main():
         missing = [t for t in requires
                    if not (os.name == "nt" and t == "wine") and not _have(t)]
         item = {"id": gate_id, "title": title, "kind": kind,
-                "tier": "aux" if gate_id in AUX_IDS else "main",
+                "tier": _tier(gate_id),
                 "log": log_path, "cmd": None, "verdict": None,
                 "exit_code": None, "duration_s": 0.0, "timed_out": False,
                 "counts": None, "meta": None,
                 "stderr_tail": [], "stdout_tail": []}
 
-        if missing:
+        skip_reason = ""
+        if gate_id in LINUX_ONLY and os.name == "nt":
+            skip_reason = "仅在 Linux（wine + strace）下可执行"
+        elif missing:
+            skip_reason = "缺工具：%s" % ", ".join(missing)
+        if skip_reason:
             item["verdict"] = "SKIP"
-            item["skip_reason"] = "缺工具：%s" % ", ".join(missing)
+            item["skip_reason"] = skip_reason
             with open(log_path, "w", encoding="utf-8") as f:
                 f.write("# gate: %s\n# verdict: SKIP\n# reason: %s\n"
                         % (gate_id, item["skip_reason"]))
@@ -508,6 +641,10 @@ def main():
             continue
 
         env = dict(BASE_ENV)
+        if gate_id in AUTO_VEC_GATES:
+            # --baseline 是版本相对的字节 A/B（V560-FEATURE-GATES-VERIFY §3）：
+            # 环境里残留 QLMC_BASELINE 会让 feat 门禁假红，固定剥掉。
+            env.pop("QLMC_BASELINE", None)
         t0 = time.monotonic()
         if kind == "bootstrap":
             cmd_display = ("wine %s build bootstrap/qlmc/qlmc.qma --target win "
@@ -630,7 +767,7 @@ def main():
         print()
         print("== 汇总：%d PASS / %d FAIL / %d SKIP ==（总耗时 %s）"
               % (npass, nfail, nskip, _fmt_dur(total)))
-        for tier in ("main", "aux"):
+        for tier in ("main", "aux", "feat"):
             if tier in tiers:
                 d = tiers[tier]
                 print("== [%s] %d PASS / %d FAIL / %d SKIP =="

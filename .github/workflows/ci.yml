@@ -2,6 +2,8 @@
 #
 # Linux：门禁（改名/原创性）+ 自举对拍四件套 + 五套回归（gcc / 自研 ELF / io_uring）
 # a64gates：v5.55/v5.56 的 A64 运行/指令/图形/统一核心门禁（qemu-aarch64 + Xvfb + wine）
+# featgates：v5.60.1 的优化特性专项门禁（自动向量化 v1/v2/v3、尾递归、统一核心、
+#            IR 工具、性能门禁自测；`gate_all.py --only feat` 同一条命令 6 项）
 # Windows：门禁 + Windows PE 回归 + 词法/声明级对拍
 # perf：性能回归门禁（同机 A/B：base 分支 vs 本次改动；独立 job 免得抢 CPU）
 #
@@ -390,6 +392,83 @@ jobs:
         with:
           name: a64-gates-logs
           path: /tmp/ci/logs/
+          if-no-files-found: ignore
+
+  # v5.60.1（门禁补位）：优化特性专项门禁。
+  #
+  # 为什么单列一个 job：
+  #   * 这 6 项（irdump / bench_gate / qlmc_tail / auto_vec_dot / auto_vec /
+  #     unified_core）是 v5.58–v5.60 性能特性的唯一端到端判据，此前只在各自
+  #     任务里手工跑 —— codegen 改动能悄悄破坏 autovec/尾递归而 18 项门禁仍
+  #     全绿（V560-FEATURE-GATES-VERIFY.md §5；本轮两条 P0 即此类）；
+  #   * 它们要 **同一份新构建的 build/qlmc.exe + wine + strace**（unified_core
+  #     用 strace 数 clone；auto_vec 用 wine 跑 PE 路径），工具链与 a64gates
+  #     重叠但失败归因必须独立：featgates 红 = 特性判据坏了，不是图形/A64；
+  #   * 预算：qlmc 冷编（本地 ~5 min，2 核 runner 约 8–12 min）+ 6 项
+  #     （空载本地约 50 s；wine 调用多，共享 runner 上会慢一个数量级）→
+  #     给 40 分钟。
+  featgates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 与 `elfdiff` / `a64gates` 同一套 wine 回退链；strace 是 unified_core
+      # 数 clone 的硬依赖。本 job 不降级：缺工具就红，不静默 SKIP。
+      - name: 安装门禁环境（wine + strace）
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends strace || true
+          sudo apt-get install -y -qq --no-install-recommends wine64 || \
+            sudo apt-get install -y -qq --no-install-recommends wine || \
+            sudo apt-get install -y -qq --no-install-recommends wine-stable || true
+          WINE=$(command -v wine || command -v wine64 || true)
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine64/wine ] && WINE=/usr/lib/wine/wine64/wine
+          [ -z "$WINE" ] && [ -x /usr/lib/wine/wine ] && WINE=/usr/lib/wine/wine
+          [ -n "$WINE" ] && { command -v wine >/dev/null || sudo ln -sf "$WINE" /usr/local/bin/wine; }
+          missing=""
+          for t in wine strace; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "ok: $t -> $(command -v "$t")"
+            else
+              missing="$missing $t"
+              echo "::error title=缺 $t::$t 装不上，特性专项门禁无法执行（不允许静默跳过）"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            {
+              echo "### ❌ 特性专项门禁环境不完整"
+              echo ""
+              echo "缺：\`$missing\`。本 job 不降级、不 SKIP —— 缺工具时门禁等于没有。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          timeout 120 wine wineboot --init || true
+          wine --version
+
+      - name: 构建 qlmc（六项特性判据共用这一份）
+        run: |
+          python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
+            --target win -o build/qlmc.exe
+
+      # 一条命令跑 6 项（清单/口径见 tools/dev/gate_all.py 的 feat 层与
+      # GATE-FEAT-REPORT.md）。feat 层**不传 --baseline**：autovec 的字节
+      # A/B 是版本相对的，拿历史基线跑会假红（V560-FEATURE-GATES-VERIFY §3）。
+      - name: 特性专项门禁（gate_all --only feat：自动向量化/尾递归/统一核心/IR/性能门禁自测）
+        run: |
+          python tools/dev/gate_all.py --compiler build/qlmc.exe \
+            --only feat --workdir /tmp/feat
+
+      - name: 失败归档门禁日志（每项完整 stdout/stderr）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: feat-gates-logs
+          path: /tmp/feat/logs/
           if-no-files-found: ignore
 
   windows:
