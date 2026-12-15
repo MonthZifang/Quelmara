@@ -763,3 +763,22 @@ bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe --workdir /tmp/finalgate55
 python3 tests/auto_vec_test.py     --qlmc build/qlmc.exe --baseline /tmp/refbase/qlmc.exe
 python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline /tmp/refbase/qlmc.exe
 ```
+
+## 附录 E：v5.60 发布 HEAD 实测（2026-12-15，编译器 md5 `3d4f1fba…`）
+
+`gate_all`（默认 18 项：8 main + 10 aux）在 HEAD 上跑出 **17 PASS / 1 FAIL**，
+唯一 FAIL 是 `std_elf_lib` 的 `std/serialize.qma` 在并发负载下 >60s 超时；
+**单跑 `check_std_elf_lib --strict --max-gap 13` = 65/65 PASS、rc=0**，属环境假红。
+
+| 项 | 结果 |
+|---|---|
+| docs / cases / static_words / bad | PASS（cases 104≤108；bad 107/107，41 条两侧同文） |
+| qlmc_test | **754 通过 / 0 失败** |
+| bootstrap | PASS（build == s2 == s3，`3d4f1fba…`） |
+| elf_diff | **297 通过 / 4 跳过 / 0 失败**（301 例，0 已知红） |
+| gfx_test | **25 通过 / 0 失败 / 1 跳过** |
+| aux 10 项 | 9 PASS + std_elf_lib 单跑 PASS（见上） |
+| A64 聚合 A/B | 252/252 逐字节相同、0 变化；run_a64_gates 8/8 PASS |
+
+性能与归因见 `PERF-V560-GATE.md`、`V560-MERGE-VERIFY.md`、
+`POST-MERGE-EVIDENCE.md` 与 `docs/versions/v5.60/CHANGELOG.md`。
