@@ -10798,7 +10798,8 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 |---|---|---|
 | Quelmara vs C 基线 | ✅ 可复跑 | `tools/dev/perf_vs_c.py`；归一化前中位 1.13×/几何 1.08×（PERF-BASELINE 历史快照），**夹具归一化后中位 1.25×/几何 1.22×**（BENCH-NORMALIZE 同编译器复跑，前后不横比；此前虚低来自源码层手写优化） |
 | **自动向量化 v1（SSE2）** | ✅ | `for i in LO..HI { acc += a[i] }` / `acc += a[i]*k` / `k*a[i]`（字面量界）→ `OP_AVXV`：8 元素/轮（4×movdqu+4×paddq）+ 4 元素块 + 标量尾；向量段 **2.93–3.09×** 于标量；既有 290/290 产物逐字节不变；`elf_diff` 268/268；`auto_vec_test` 31/31 |
-| **M19 计数循环展开器** | ✅（final 上被 ifconv 回归，task-44 修复中） | 4× 展开 + 标量尾（字面量界、纯算术/局部赋值形状）；unroll-only 编译器上 `b35_branch` 21.1→**10.5 ms（2.01×）**、**0.99× C**；**final（含 ifconv）上实测 2.01×/2.00×**（21.2 vs C 10.6 ms），task-44 修复中/待复测；`qlmc_test` 675/675（当时点）；`elf_diff` 268/268 |
+| **自动向量化 v2（SSE2 点积）** | ✅ | `for i in LO..HI { acc = acc + a[i]*b[i] }`（两个字面量界定长 `[N]int`，`HI <= min(len(a),len(b))`）→ `OP_AVXD`：8 元素/轮（4 对 × `movdqu×2 + pshufd×2 + pmuludq×3 + paddq×3`）+ 4 元素块 + 标量尾；**3×`pmuludq` 拼 64×64 低 64（`xh*yh` 项 mod 2^64 恒 0），与标量 `imul` 逐位等价**；默认构建向量段 **2.83–2.86×** 于标量（纯 SIMD、关越界检查 **1.50–1.52×**，SSE2 的 p0 天花板 ≈1.5×）；453 夹具 A/B **382 相同 / 1 差异（恰为新夹具）**、0 单侧失败；`auto_vec_test` **55/0/0**（v1 的 31 项全在）；A64 短路产物逐字节相同；冷编不动点 `q2==q3`（PE 侧 `qlmc_new==pe2==pe3`）。详见 `AUTOVEC2-REPORT.md` |
+| **M19 计数循环展开器** | ✅ | 4× 展开 + 标量尾（字面量界、纯算术/局部赋值形状）；unroll-only 编译器上 `b35_branch` 21.1→**10.5 ms（2.01×）**、**0.99× C**；final 上 ifconv 曾把循环携带 acc 转 cmov 造成 2.0× 回归，**task-44 已修**（两臂且读目标不转换），修复后实测 **10.5 ms ≈ C 10.7（0.98×）**；`qlmc_test` 675/675（当时点）、`elf_diff` 268/268 |
 | **M21 LICM 插入机制** | ✅（基础设施，零收益/零回归） | `_licm_one` 每次一条并立即重扫（冻结 (h,e)）、回边区间、全部 vreg 区间重算 + 断言；四夹具 0 候选、76/76 bench 产物逐字节不变 |
 | **if-conversion v1（cmov）** | ✅（副作用：b35 回归，task-44） | `if c { x = a } else { x = b }` / 保护增量 → `cmp+cmovcc`；`b65_random_walk` 时间 **−12.8%（快 14.6%；IFCONV 原测 −14.3%/快 16.7%）**；非匹配产物逐字节不变（114/118 相同 + 4 命中形状）；**b35 的循环携带 `acc` 被转成 `CMOVC`，final 上约 2.0× 回归** |
 | **XMM6-15 保存槽** | ✅ | 修前 stage-0 43 / qlmc 46 → 修后 PE/ELF/stage-0 均 **43** |
@@ -10806,5 +10807,5 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | **M31 时间戳归一化** | ✅ 复核 | t62 连跑十次 PASS；`elf_diff` 268/268（264 通过 + 4 SKIP + 0 FAIL） |
 | **U01/U02 探针** | ✅ 未复现 | vreg 移位 / 三个自编静默错形状均未复现，探针已进 CASES 作永久防护 |
 | **M44 vec 内联** | ❌ 无安全收益 | bounds-off 下 `v.get` 与 gcc 同形、三项基准计时区无 vec 操作；不改编译器，新增 `tests/vec_inline_test.qma` 作未来靶 |
-| **合并后全套门禁（2026-12-15）** | 7 PASS / 1 FAIL | docs（734 个 Markdown）/ cases（棘轮 108，CASES 280）/ static_words / bad（107 个负向）PASS；`qlmc_test` 706 通过 / 0 失败；bootstrap q1==q2（md5 `0fe26360…`）；`elf_diff` 280 例：276 通过 + 4 SKIP + 0 失败；`gfx_test` 17 PASS / **8 FAIL** / 1 SKIP —— 8 条 FAIL 全是 arm64/qemu SIGSEGV 回归（task-39 修复中）。逐项见 `FINAL-GATE.md` 附录 B |
-| 仍缺 | — | 自动向量化只覆盖整数归约/乘加（vec[int]/点积/f64/A64-NEON 未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6×；b61/b48/b52 向量化缺口约 1.6–2.1×；b35 待 task-44 复测 |
+| **合并后全套门禁（2026-12-15）** | 7 PASS / 1 FAIL（gfx arm64 回归已修，待最终重跑） | docs（734 个 Markdown）/ cases（棘轮 108，CASES 280）/ static_words / bad（107 个负向）PASS；`qlmc_test` 706 通过 / 0 失败；bootstrap q1==q2（md5 `0fe26360…`）；`elf_diff` 280 例：276 通过 + 4 SKIP + 0 失败；`gfx_test` 17 PASS / **8 FAIL** / 1 SKIP —— 8 条 FAIL 全是 arm64/qemu SIGSEGV，根因 `_emit_ir_a64_store8i` scratch x9 撞临时池（task-39 已修，gfx_test 25/0/1）；b35 回归 task-44 已修 |
+| 仍缺 | — | 自动向量化只覆盖整数归约 + 整数点积（vec[int]/f64/A64-NEON/AVX2 加宽未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6×；b61/b48/b52 向量化缺口约 1.6–2.1× |

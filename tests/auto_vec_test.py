@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""auto_vec_test.py —— **自动向量化 v1**（SSE2 int64 归约）的端到端判据。
+"""auto_vec_test.py —— **自动向量化 v1/v2**（SSE2 int64 归约 + 点积）的端到端判据。
 
 被测特性：编译器自己认出
     for i in LO..HI { acc = acc + a[i] }          // a 是局部/形参 [N]int
     for i in LO..HI { acc = acc + a[i] * k }      // k 是整型字面量
+    for i in LO..HI { acc = acc + a[i] * b[i] }   // v2：两个字面量界 [N]int 点积
 （不依赖 `@simd`），在 x86-64 PE/ELF 上生成 SSE2 `movdqu`+`paddq` 的
-8 元素/轮主循环 + 4 元素单块 + 尾部标量，A64 / Mach-O 一字不发。
+8 元素/轮主循环 + 4 元素单块 + 尾部标量；点积另外用 `pshufd`×2 + `pmuludq`×3
+把每个 64×64 产品拆成 32×32（SSE2 没有 64 位整数乘法），A64 / Mach-O 一字不发。
 
 判据（逐条都有实测输出，不是"编过就算"）：
-  1. 正向夹具 `tests/auto_vec_sum.qma` / `auto_vec_mul.qma` / `auto_vec_xmm.qma`
-     编出的 ELF 运行 rc=0、以 `AUTOVEC_*_OK` 收尾；夹具里每段归约都与
+  1. 正向夹具 `tests/auto_vec_sum.qma` / `auto_vec_mul.qma` / `auto_vec_xmm.qma` /
+     `auto_vec_dot.qma` 编出的 ELF 运行 rc=0、以 `AUTOVEC_*_OK` 收尾；夹具里每段都与
      "变量上界"的标量参照逐位比较（assert）。
-  2. IR 层：`qlmc irdump` 里这些函数必须出现 `AVXV`（自动向量化块）；
-     负向夹具 `auto_vec_nomatch.qma` 的 14 个函数一个都不许有。
+  2. IR 层：`qlmc irdump` 里这些函数必须出现 `AVXV`（归约块）或 `AVXD`（点积块）；
+     负向夹具 `auto_vec_nomatch.qma` 的函数一个都不许有。
   3. 机器码层：正向产物的 .text 里必须能找到 SSE2 编码
-     （`F3 0F 6F` movdqu 装载 / `0F D4` paddq / `0F 7F` movdqu 存储）。
+     （`F3 0F 6F` movdqu 装载 / `0F D4` paddq / `0F 7F` movdqu 存储；
+     点积夹具还要有 `0F F4` pmuludq 与 `0F 70` pshufd）。
   4. **非匹配产物逐字节不变**：给了 `--baseline`（改动前的 qlmc）时，
      `auto_vec_nomatch.qma` 与 3 个既有夹具的 ELF 产物 sha256 必须与
      baseline 完全相同。
@@ -24,6 +27,10 @@
   6. 性能：`auto_vec_perf.qma` 同一个二进制里"向量段 vs 变量上界标量段"
      取 5 轮最小值，要求 `TS/TV >= 1.5`；给 baseline 时还要求
      `baseline_TV / new_TV >= 1.5`（同源、同编译参数）。
+     `auto_vec_dot.qma` 同口径：**默认构建（带越界检查）**要求 `TS/TV >= 1.5`；
+     另外用 `--no-bounds-check` 再测一次比值（纯 SIMD 增益，打印 + 低阈值回归守卫）——
+     点积的 SSE2 64 位乘法每对元素要 3 条 `pmuludq`，p0 吞吐把天花板压在
+     1.5 拍/元素（`AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
   7. PE 路径：正向夹具编 `--target win` 跑 wine，stdout 与 ELF 逐字节相同
      （缺 wine 时按项目惯例 SKIP，不算 PASS）。
   8. `--check-opt` 编一次正向夹具：`OP_AVXV` 的读—改—写计数必须与
@@ -135,18 +142,39 @@ def irdump(compiler, src, fn):
     return r.stdout.decode("utf-8", "replace")
 
 
+def parse_tv_ts(r):
+    """从产物 stdout 里解析 `TV` / `TS`（值各在下一行）；失败返回 (None, None)。
+
+    口径与 `auto_vec_perf.qma` / `auto_vec_dot.qma` 的 `bench` 分支一致：
+    不带参数运行时**不打**这两行，所以 stdout 的稳定部分（校验和）可以拿去做
+    逐字节差分。
+    """
+    if r is None or r.returncode != 0:
+        return None, None
+    lines = r.stdout.decode("utf-8", "replace").splitlines()
+    tv = ts = None
+    for i, ln in enumerate(lines):
+        if ln == "TV" and i + 1 < len(lines):
+            tv = int(lines[i + 1])
+        if ln == "TS" and i + 1 < len(lines):
+            ts = int(lines[i + 1])
+    return tv, ts
+
+
 def sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
 
 
 def has_sse_bytes(path):
-    """粗判：产物里有没有 SSE2 的 movdqu 装载 / paddq / movdqu 存储编码。
+    """粗判：产物里有没有 SSE2 的 movdqu 装载 / paddq / movdqu 存储 / 点积编码。
 
     不反汇编（capstone 是可选依赖）：只按操作码字节找。
       movdqu xmm, [m128] = F3 0F 6F
       paddq  xmm, xmm   = 66 0F D4
       movdqu [m128], xmm = F3 0F 7F
+      pmuludq xmm, xmm/m128 = 66 0F F4     （v2 点积）
+      pshufd xmm, xmm/m128, imm8 = 66 0F 70 （v2 点积取高 32 位）
     中间可能夹一个 REX 前缀（0x40-0x4F），所以用正则允许 0 或 1 个。
     """
     with open(path, "rb") as f:
@@ -155,6 +183,8 @@ def has_sse_bytes(path):
         "movdqu_load": re.compile(b"\xf3[\x40-\x4f]?\x0f\x6f"),
         "paddq": re.compile(b"\x66[\x40-\x4f]?\x0f\xd4"),
         "movdqu_store": re.compile(b"\xf3[\x40-\x4f]?\x0f\x7f"),
+        "pmuludq": re.compile(b"\x66[\x40-\x4f]?\x0f\xf4"),
+        "pshufd": re.compile(b"\x66[\x40-\x4f]?\x0f\x70"),
     }
     return {k: (p.search(d) is not None) for k, p in pats.items()}
 
@@ -192,7 +222,7 @@ def main():
     ap.add_argument("--perf-min-ratio", type=float, default=1.5)
     args = ap.parse_args()
 
-    print("auto_vec_test：自动向量化 v1（SSE2 int64 归约）")
+    print("auto_vec_test：自动向量化 v1/v2（SSE2 int64 归约 + 点积）")
     print("  qlmc     = " + args.qlmc)
     print("  baseline = " + (args.baseline or "（未给，A/B 项 SKIP）"))
     if not os.path.exists(args.qlmc):
@@ -211,14 +241,16 @@ def main():
     src_xmm = "tests/auto_vec_xmm.qma"
     src_nm = "tests/auto_vec_nomatch.qma"
     src_perf = "tests/auto_vec_perf.qma"
+    src_dot = "tests/auto_vec_dot.qma"
 
     # ---- 1) 正向夹具：结果正确 + 标量参照全等 ----
     out_sum = check_positive(args.qlmc, "auto_vec_sum", src_sum)
     out_mul = check_positive(args.qlmc, "auto_vec_mul", src_mul)
     out_xmm = check_positive(args.qlmc, "auto_vec_xmm", src_xmm)
+    out_dot = check_positive(args.qlmc, "auto_vec_dot", src_dot)
 
-    # ---- 2) IR 层：AVXV 出现 / 不出现 ----
-    print("== IR 层：AVXV 出现（正向）/ 不出现（负向）==")
+    # ---- 2) IR 层：AVXV/AVXD 出现 / 不出现 ----
+    print("== IR 层：AVXV/AVXD 出现（正向）/ 不出现（负向）==")
     fn_checks = [
         (src_sum, "sum_full"), (src_sum, "sum_range"), (src_sum, "sum_small"),
         (src_sum, "sum_odd"), (src_sum, "sum_twice"), (src_sum, "sum_param"),
@@ -235,30 +267,66 @@ def main():
             bad(f"IR：{fn} 没有 AVXV（自动向量化没命中）")
         else:
             ok(f"IR {fn}：有 AVXV")
+    # v2 点积：这些函数必须出现 `AVXD`（归约的 `AVXV` 在点积段不出现）。
+    dot_checks = [
+        "dot_full", "dot_range", "dot_small", "dot_odd", "dot_twice",
+        "dot_mixed_len", "dot_seed", "dot_swap", "dot_local", "spill_dot",
+        "perf_vec",
+    ]
+    for fn in dot_checks:
+        txt = irdump(args.qlmc, src_dot, fn)
+        if txt is None:
+            bad(f"irdump {fn} 失败")
+        elif "AVXD" not in txt:
+            bad(f"IR：{fn} 没有 AVXD（点积自动向量化没命中）")
+        elif "AVXV" in txt:
+            bad(f"IR：{fn} 里出现了归约块 AVXV（点积只该发 AVXD）")
+        else:
+            ok(f"IR {fn}：有 AVXD")
+    txt = irdump(args.qlmc, src_dot, "perf_scalar")
+    if txt is None:
+        bad("irdump perf_scalar 失败")
+    elif "AVXD" in txt or "AVXV" in txt:
+        bad("IR：perf_scalar（变量上界）被向量化了 —— 标量参照必须保持标量")
+    else:
+        ok("IR perf_scalar：无 AVXD（变量上界的标量参照）")
     nm_ok = True
-    for fn in ("var_bound", "span3", "two_stmts", "reversed", "sub",
-               "via_vec", "via_while", "not_loop_var", "dot", "store_in_body",
-               "narrow", "floats", "var_factor", "over_bound"):
+    nm_fns = ("var_bound", "span3", "two_stmts", "reversed", "sub",
+              "via_vec", "via_while", "not_loop_var",
+              "dot_var_bound", "dot_three", "dot_offset", "dot_two_index",
+              "dot_over_bound", "dot_narrow", "dot_floats", "dot_via_vec",
+              "dot_store", "store_in_body",
+              "narrow", "floats", "var_factor", "over_bound")
+    for fn in nm_fns:
         txt = irdump(args.qlmc, src_nm, fn)
         if txt is None:
             bad(f"irdump {fn} 失败")
             nm_ok = False
-        elif "AVXV" in txt:
+        elif "AVXV" in txt or "AVXD" in txt:
             bad(f"IR：{fn} 命中了自动向量化（负向夹具）")
             nm_ok = False
     if nm_ok:
-        ok("IR：14 个非匹配形状全都没有 AVXV")
+        ok(f"IR：{len(nm_fns)} 个非匹配形状全都没有 AVXV/AVXD")
 
     # ---- 3) 机器码层：SSE2 编码 ----
     print("== 机器码层（ELF 字节）==")
     elf_sum = os.path.join(BUILD, "auto_vec_sum.elf")
     if os.path.exists(elf_sum):
         got = has_sse_bytes(elf_sum)
-        for k, v in got.items():
-            if v:
+        for k in ("movdqu_load", "paddq", "movdqu_store"):
+            if got[k]:
                 ok(f"ELF 里有 {k}")
             else:
                 bad(f"ELF 里找不到 {k}")
+    # v2 点积：`pmuludq` / `pshufd` 必须在点积产物的主循环里出现
+    elf_dot = os.path.join(BUILD, "auto_vec_dot.elf")
+    if os.path.exists(elf_dot):
+        gotd = has_sse_bytes(elf_dot)
+        for k in ("pmuludq", "pshufd", "paddq", "movdqu_load"):
+            if gotd[k]:
+                ok(f"点积 ELF 里有 {k}")
+            else:
+                bad(f"点积 ELF 里找不到 {k}")
 
     # ---- 4) 非匹配产物逐字节不变（需要 baseline）----
     print("== 非匹配产物逐字节不变（baseline A/B）==")
@@ -289,6 +357,18 @@ def main():
                 ok(f"{rel}: 产物逐字节相同")
             else:
                 bad(f"{rel}: 产物不同（非匹配代码被改动）")
+        # 反向证据：点积夹具**必须**与标量版产物不同（向量段确实发出去了；
+        # 只比 stdout 的话，"两边都没向量化"也能绿）。
+        d_new = os.path.join(BUILD, "auto_vec_dot_ab_new.elf")
+        d_base = os.path.join(BUILD, "auto_vec_dot_ab_base.elf")
+        okd, _, _ = build(args.qlmc, src_dot, d_new)
+        okd2, _, _ = build(args.baseline, src_dot, d_base)
+        if not (okd and okd2):
+            bad("auto_vec_dot: A/B 构建失败")
+        elif sha256(d_new) != sha256(d_base):
+            ok("点积夹具：新编译器产物与标量版不同（向量段确实生成）")
+        else:
+            bad("点积夹具：新旧产物逐字节相同 —— 向量段根本没生成")
 
     # ---- 5) stdout 与标量版逐字节相同（需要 baseline）----
     print("== stdout 与标量版逐字节相同（baseline A/B）==")
@@ -297,7 +377,8 @@ def main():
     else:
         for name, src, extra in (("auto_vec_sum", src_sum, None),
                                  ("auto_vec_mul", src_mul, None),
-                                 ("auto_vec_xmm", src_xmm, None)):
+                                 ("auto_vec_xmm", src_xmm, None),
+                                 ("auto_vec_dot", src_dot, None)):
             e_new = os.path.join(BUILD, name + "_snew.elf")
             e_base = os.path.join(BUILD, name + "_sbase.elf")
             okn, _, _ = build(args.qlmc, src, e_new, "elf", extra)
@@ -365,14 +446,82 @@ def main():
                         if tb is None or tb <= 0:
                             bad("perf baseline 运行/解析失败")
                         else:
+                            # v5.58 口径修正：`--baseline` 现在的语义是"改动前的编译器"，
+                            # 而 master（v5.58）**已经带自动向量化 v1** —— 归约段在
+                            # baseline 里也是 `AVXV`，所以这里不能再要求 ≥1.5×
+                            # （那是 v1 任务里"baseline 还是标量"时的判据）。
+                            # 归约形状本版一行未改，正确的判据是**不许退化**：
+                            # 新 TV 不超过 baseline TV 的 1.10×（含测量抖动）。
+                            # 点积的"对标 baseline ≥1.5×"由下面的 v2 段承担。
                             ratio2 = tb / tv
-                            if ratio2 >= args.perf_min_ratio:
-                                ok(f"对标改动前编译器：{ratio2:.2f}x（base TV={tb} ns，new TV={tv} ns）")
+                            if ratio2 >= 0.9:
+                                ok(f"归约段对标改动前编译器无退化：{ratio2:.2f}x"
+                                   f"（base TV={tb} ns，new TV={tv} ns；baseline 已含 v1）")
                             else:
-                                bad(f"只比改动前编译器快 {ratio2:.2f}x（< {args.perf_min_ratio}x）："
-                                    f"base TV={tb} new TV={tv}")
+                                bad(f"归约段比改动前编译器慢了 {ratio2:.2f}x"
+                                    f"（< 0.9x）：base TV={tb} new TV={tv}")
                 else:
                     skip("未给 --baseline：与改动前编译器的性能 A/B 未验证")
+
+        # ---- v2 点积 ----
+        # 判据口径：**默认构建（带越界检查）**。点积的向量段同时省掉了两个
+        # 数组的逐元素越界检查（LO..HI 是编译期字面量、`HI <= 两个数组长度`
+        # 已证），这是可证的收益；纯 SIMD 增益（`--no-bounds-check`）另有
+        # 硬件天花板：每对元素 3 条 `pmuludq` 打满 p0 = 1.5 拍/元素
+        # （AUTOVEC2-REPORT.md §3 有端口论证与实测），这里只当回归守卫。
+        dot_de = os.path.join(BUILD, "auto_vec_dot_perf.elf")
+        okdp, _, sedp = build(args.qlmc, src_dot, dot_de)
+        if not okdp:
+            bad(f"dot perf 构建失败 {sedp[-200:]!r}")
+        else:
+            os.chmod(dot_de, 0o755)
+            tv, ts = parse_tv_ts(run_product(dot_de, ["bench"]))
+            if tv is None or ts is None or tv <= 0:
+                bad("dot perf 运行/解析失败")
+            else:
+                dratio = ts / tv
+                if dratio >= args.perf_min_ratio:
+                    ok(f"点积（默认构建）向量段/标量段 = {dratio:.2f}x"
+                       f"（TV={tv} TS={ts} ns，阈值 {args.perf_min_ratio}x）")
+                else:
+                    bad(f"点积（默认构建）只快 {dratio:.2f}x（< {args.perf_min_ratio}x）："
+                        f"TV={tv} TS={ts} ns")
+                # 纯 SIMD（关掉越界检查）：只做回归守卫，阈值 1.2x。
+                dot_ne = os.path.join(BUILD, "auto_vec_dot_nobc.elf")
+                oknb, _, senb = build(args.qlmc, src_dot, dot_ne, "elf",
+                                      ["--no-bounds-check"])
+                if not oknb:
+                    bad(f"dot perf（--no-bounds-check）构建失败 {senb[-200:]!r}")
+                else:
+                    os.chmod(dot_ne, 0o755)
+                    tv2, ts2 = parse_tv_ts(run_product(dot_ne, ["bench"]))
+                    if tv2 is None or ts2 is None or tv2 <= 0:
+                        bad("dot perf（--no-bounds-check）运行/解析失败")
+                    elif ts2 / tv2 >= 1.2:
+                        ok(f"点积（--no-bounds-check，纯 SIMD）= {ts2 / tv2:.2f}x"
+                           f"（TV={tv2} TS={ts2} ns；天花板 ≈1.5x，见报告 §3）")
+                    else:
+                        bad(f"点积（--no-bounds-check）只有 {ts2 / tv2:.2f}x（< 1.2x 回归守卫）")
+                if args.baseline:
+                    dot_be = os.path.join(BUILD, "auto_vec_dot_perf_base.elf")
+                    okdb, _, _ = build(args.baseline, src_dot, dot_be)
+                    if not okdb:
+                        bad("dot perf baseline 构建失败")
+                    else:
+                        os.chmod(dot_be, 0o755)
+                        tb, _tbs = parse_tv_ts(run_product(dot_be, ["bench"]))
+                        if tb is None or tb <= 0:
+                            bad("dot perf baseline 运行/解析失败")
+                        else:
+                            ratio2 = tb / tv
+                            if ratio2 >= args.perf_min_ratio:
+                                ok(f"点积对标改动前编译器：{ratio2:.2f}x"
+                                   f"（base TV={tb} ns，new TV={tv} ns）")
+                            else:
+                                bad(f"点积只比改动前编译器快 {ratio2:.2f}x"
+                                    f"（< {args.perf_min_ratio}x）：base TV={tb} new TV={tv}")
+                else:
+                    skip("未给 --baseline：点积与改动前编译器的性能 A/B 未验证")
 
     # ---- 7) PE 路径 ----
     print("== PE 路径（--target win，wine）==")
@@ -391,8 +540,23 @@ def main():
             ok("PE stdout 与 ELF 逐字节相同")
         else:
             bad("PE stdout 与 ELF 不同")
+    # 点积的 PE 半边：单靠 SSE2 编码，PE 也必须与 ELF 逐字节同输出
+    e_wdot = os.path.join(BUILD, "auto_vec_dot.exe")
+    okwd, _, sew2 = build(args.qlmc, src_dot, e_wdot, "win")
+    if not okwd:
+        bad(f"点积 PE 构建失败 {sew2[-200:]!r}")
+    else:
+        rwd = run_product(e_wdot)
+        if rwd is None:
+            skip("wine 不可用，点积 PE 运行段跳过")
+        elif rwd.returncode != 0:
+            bad(f"点积 PE 运行 rc={rwd.returncode}")
+        elif out_dot is not None and rwd.stdout.decode("utf-8", "replace") == out_dot:
+            ok("点积 PE stdout 与 ELF 逐字节相同")
+        else:
+            bad("点积 PE stdout 与 ELF 不同")
 
-    # ---- 8) --check-opt：OP_AVXV 的 use[] 计数自检 ----
+    # ---- 8) --check-opt：OP_AVXV/OP_AVXD 的 use[] 计数自检 ----
     print("== --check-opt（优化期 use[] 自检）==")
     e_co = os.path.join(BUILD, "auto_vec_perf_co.elf")
     okc, _, sec = build(args.qlmc, src_perf, e_co, "elf", ["--check-opt"])
@@ -400,6 +564,12 @@ def main():
         bad(f"--check-opt 构建失败：{sec[-300:]!r}")
     else:
         ok("--check-opt 构建通过（OP_AVXV 的读—改—写计数与 _opt_mark 一致）")
+    e_cod = os.path.join(BUILD, "auto_vec_dot_co.elf")
+    okcd, _, secd = build(args.qlmc, src_dot, e_cod, "elf", ["--check-opt"])
+    if not okcd:
+        bad(f"点积 --check-opt 构建失败：{secd[-300:]!r}")
+    else:
+        ok("点积 --check-opt 构建通过（OP_AVXD 的读—改—写计数与 _opt_mark 一致）")
 
     print("-" * 56)
     print(f"auto_vec_test: PASS={PASS} FAIL={FAIL} SKIP={SKIP}")

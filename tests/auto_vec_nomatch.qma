@@ -1,7 +1,7 @@
 // tests/auto_vec_nomatch.qma —— **自动向量化的负向判据**：这些循环一个都不许命中
 //
 // 判据两条：
-//   1) `qlmc irdump` 里这些函数**没有 AVXV**；
+//   1) `qlmc irdump` 里这些函数**没有 AVXV / AVXD**（归约 / 点积两种向量块）；
 //   2) 用改动前的编译器编同一份源码，产物**逐字节相同**（`auto_vec_test.py
 //      --baseline <旧 qlmc>` 时自动比对）—— 自动向量化只许改"命中形状"的产物。
 //
@@ -14,7 +14,12 @@
 //   * `vec[int]`（长度运行期，编译期证明不了 i 在界内）；
 //   * `while` 循环；
 //   * 下标不是循环变量；
-//   * 点积 `a[i] * b[i]`（两个数组，v1 不做）；
+//   * 点积但**上界是变量**（v2 新增；整段覆盖的全范围才会命中）；
+//   * 点积三个数组 `a[i]*b[i]*c[i]`（不是两个下标之积）；
+//   * 点积下标错开 `a[i]*b[i+1]`（两个下标必须是同一个循环变量）；
+//   * 点积两个下标不同 `a[i]*b[j]`；
+//   * 点积上界超过数组长度（编译期常量越界，不认）；
+//   * 点积 `[N]i32` / `[N]f64` / `vec[int]`；
 //   * 循环体里带存储（`o[i] = s`）；
 //   * `[N]i32` / `[N]f64`（元素不是 64 位 int；f64 加法不可结合，绝不能向量化）；
 //   * 乘法因子是变量（`a[i] * k` 的 k 不是字面量）；
@@ -70,9 +75,72 @@ fn not_loop_var(a: [8]int, j: int) -> int {
     return s
 }
 
-fn dot(a: [8]int, b: [8]int) -> int {
+// v5.58：点积形状的负向 —— 上界是变量（与 `var_bound` 同一理由）。
+fn dot_var_bound(a: [8]int, b: [8]int, n: int) -> int {
     let mut s = 0
-    for i in 0..8 { s = s + a[i] * b[i] }
+    for i in 0..n { s = s + a[i] * b[i] }
+    return s
+}
+
+// v5.58：三个数组连乘 —— `*` 的左右不是两个下标，不做（会溢出/次序都不同）。
+fn dot_three(a: [8]int, b: [8]int, c: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * b[i] * c[i] }
+    return s
+}
+
+// v5.58：两个下标错开 —— 不是同一个循环变量。
+fn dot_offset(a: [8]int, b: [8]int) -> int {
+    let mut s = 0
+    for i in 0..7 { s = s + a[i] * b[i + 1] }
+    return s
+}
+
+// v5.58：两个下标是不同的变量。
+fn dot_two_index(a: [8]int, b: [8]int, j: int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * b[j] }
+    return s
+}
+
+// v5.58：上界 9 超过两个数组的长度 8 —— 编译期就能看出越界，不认。
+fn dot_over_bound(a: [8]int, b: [8]int) -> int {
+    let mut s = 0
+    for i in 0..9 { s = s + a[i] * b[i] }
+    return s
+}
+
+// v5.58：元素不是 64 位 int（i32 槽仍是 8 字节，但乘积语义不同）。
+fn dot_narrow(a: [8]i32, b: [8]i32) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + to_int(a[i]) * to_int(b[i]) }
+    return s
+}
+
+// v5.58：f64 点积 —— 浮点乘加不满足结合律，逐位不变做不到，不认。
+//
+// **只编译、不在 main 里调用**：stage-0 对"两个 f64 数组形参"的函数调用有一个
+// 既存缺陷（调用之后，同一模块里**后续**函数的数组形参读到全 0 —— 与本次
+// 自动向量化无关，是 stage-0 自己的形参/帧处理问题；最小复现：把本函数
+// 在 main 里调一次，`store_in_body` 与 `var_factor` 的输出就变 0）。
+// 本夹具是编译期判据（irdump 里不许出现 AVXD），不调用不影响判据。
+fn dot_floats(a: [8]f64, b: [8]f64) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + to_int(a[i] * b[i]) }
+    return s
+}
+
+// v5.58：`vec[int]` 点积 —— 长度运行期，证明不了 i 在界内。
+fn dot_via_vec(v: vec[int], w: vec[int]) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + v[i] * w[i] }
+    return s
+}
+
+// v5.58：点积 + 循环体内存储 —— 体内不只有一条赋值。
+fn dot_store(a: [8]int, b: [8]int, o: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * b[i]  o[i] = s }
     return s
 }
 
@@ -109,6 +177,7 @@ fn over_bound(a: [8]int) -> int {
 fn main() {
     let a = [1, 2, 3, 4, 5, 6, 7, 8]
     let b = [8, 7, 6, 5, 4, 3, 2, 1]
+    let c = [2, -3, 4, -5, 6, -7, 8, -9]
     let o = [0, 0, 0, 0, 0, 0, 0, 0]
     let n8 = [1, 2, 3, 4, 5, 6, 7, 8]
     let f8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
@@ -123,7 +192,13 @@ fn main() {
     print(via_vec(v))
     print(via_while(a))
     print(not_loop_var(a, 3))
-    print(dot(a, b))
+    print(dot_var_bound(a, b, 8))
+    print(dot_three(a, b, c))
+    print(dot_offset(a, b))
+    print(dot_two_index(a, b, 3))
+    print(dot_narrow(n8, n8))
+    print(dot_via_vec(v, v))
+    print(dot_store(a, b, o))
     print(store_in_body(a, o))
     print(narrow(n8))
     print(floats(f8))

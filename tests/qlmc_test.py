@@ -1111,6 +1111,10 @@ CASES = [
     ("auto_vec_xmm", "tests/auto_vec_xmm.qma"),
     ("auto_vec_nomatch", "tests/auto_vec_nomatch.qma"),
     ("auto_vec_perf", "tests/auto_vec_perf.qma"),
+    # v5.58（task-40）：**自动向量化 v2**（SSE2 int64 点积）。
+    # 夹具内每段点积都与"变量上界的标量参照"逐位比较；这里的差分支
+    # （stage-0 是标量 imul）是"stdout 与标量版逐字节相同"的另一半证据。
+    ("auto_vec_dot", "tests/auto_vec_dot.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
     # 三条都是**真差分**（2 元组）：stage-0 没有展开器，qlmc 对匹配形状做
     # 4 倍展开 + 标量尾；两侧 stdout/rc（归一化 stderr）必须逐字节相同。
