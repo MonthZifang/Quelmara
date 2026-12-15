@@ -744,6 +744,11 @@ CASES = [
     # stage-0 **按设计**拒绝它（v5.27 CHANGELOG §二(c)：stage-0 侧按
     # `test_qlmc_tail` 的预期拒绝）。差分门禁要求两侧都能编，所以它不属于
     # CASES；qlmc 侧覆盖由 `tests/test_qlmc_tail.py` 承担（`RET0_OUTPUT`）。
+    # v5.60.1（task-78/80）：CASES 的 3 元组档也要求 stage-0 **编得过**（只跳过
+    # 执行），这个夹具 stage-0 直接 rc=1，所以仍不能登记。改在 main() 里加
+    # qlmc-only 专段（“== RET0：自递归内联不得破坏隐式零返回与尾递归循环 ==”），
+    # 随 qlmc_test 一起跑：既锁 RET0 隐式零返回（s_tail_ret0），也锁 1e6 深
+    # 尾递归不得爆栈（recinline 曾同时破坏 `_tail_self` 的循环改写）。
     # 这里保留注释而不是悄悄删行：bl3 注册时（v5.24）stage-0 还放行裸 return，
     # v5.27 改变的是**判据**，不是夹具。
     # B009：std/log 的通道分流。stdout 里带**墙钟 ISO 时间戳**，逐字节判据
@@ -3454,6 +3459,77 @@ def main():
     else:
         bad(f"LICM 负控编译失败：stage0 rc={r0.returncode} / qlmc rc={rcn} "
             f"stderr={errn!r}")
+
+    # ---- RET0 / 尾递归：自递归内联不得破坏 qlmc 独有的 RET0 与循环改写（task-78/80 P0） ----
+    # 背景：v5.60 M20 自递归内联在 `_lower_block` 期间就展开自递归 CALL，
+    # 这会毁掉 `_tail_plan`/`_tail_self` 依赖的 IR 形状：
+    #   · 可能掉出末尾的 RET0 候选 → 误报"函数结尾缺少 return"（s_tail_ret0）；
+    #   · 单自调用的尾部累加 → 循环改写失效，1e6 深递归直接爆栈（rc=139）。
+    # stage-0 按设计拒绝这些形状（v5.27），所以它们不在 CASES；本段是
+    # qlmc-only 回归位。修法是这两类形状**根本不进内联**，因此默认产物必须
+    # 与 `--no-rec-inline` 产物逐字节相同。
+    print("== RET0：自递归内联不得破坏隐式零返回与尾递归循环（task-78/80 P0） ==")
+    ret0_src = os.path.join(ROOT, "tests", "s_tail_ret0.qma")
+    ret0_on = os.path.join(BUILD, "ret0_recinline_on.exe")
+    ret0_off = os.path.join(BUILD, "ret0_recinline_off.exe")
+    want_ret0 = b"tail-ret0-ok\n"
+
+    def _ret0_once(src, on, off, want, label):
+        """编译默认/--no-rec-inline，跑默认产物，比字节。"""
+        try:
+            build_with(_exe_runner(QLMC) + ["build", src, "-o", on], on)
+            ok(f"{label}：默认（自递归内联开）编译 rc=0（P0 不回潮）")
+        except RuntimeError as ex:
+            bad(f"{label}：默认编译失败（自递归内联回归？）：{ex}")
+            return
+        try:
+            os.chmod(on, 0o755)
+        except OSError:
+            pass
+        rr = subprocess.run(_exe_runner(on), capture_output=True,
+                            env=_RUN_ENV, timeout=180)
+        if rr.returncode == 0 and rr.stdout == want:
+            ok(f"{label}：产物可执行且 stdout={want!r}（rc=0）")
+        else:
+            bad(f"{label}：期望 stdout={want!r} rc=0；实得 "
+                f"rc={rr.returncode} stdout={rr.stdout[:120]!r} "
+                f"stderr={rr.stderr[-160:]!r}")
+        try:
+            build_with(_exe_runner(QLMC) + ["build", src, "--no-rec-inline",
+                                            "-o", off], off)
+            same = open(on, "rb").read() == open(off, "rb").read()
+            if same:
+                ok(f"{label}：默认与 --no-rec-inline 产物逐字节相同"
+                   "（该形状不参与自递归内联）")
+            else:
+                bad(f"{label}：默认与 --no-rec-inline 产物不同 —— "
+                    "该形状仍在被内联，RET0/循环改写有回归风险")
+        except RuntimeError as ex:
+            bad(f"{label}：--no-rec-inline 编译失败：{ex}")
+
+    # ① 隐式零返回的 RET0 自递归（s_tail_ret0.qma）
+    _ret0_once(ret0_src, ret0_on, ret0_off, want_ret0, "RET0 候选（s_tail_ret0）")
+
+    # ② 尾部累加自递归：必须走 `_tail_self` 循环改写，1e6 深不得爆栈。
+    deep_src = os.path.join(BUILD, "ret0_deep.qma")
+    with open(deep_src, "w", encoding="utf-8") as f:
+        f.write(
+            "fn rec_sum(n: int) -> int {\n"
+            "    if n <= 0 { return 0 }\n"
+            "    return n + rec_sum(n - 1)\n"
+            "}\n"
+            "fn tail_direct(n: int) -> int {\n"
+            "    if n <= 0 { return 71 }\n"
+            "    return tail_direct(n - 1)\n"
+            "}\n"
+            "fn main() {\n"
+            "    assert(rec_sum(1000000) == 500000500000, \"million-deep sum\")\n"
+            "    assert(tail_direct(1000000) == 71, \"million-deep direct\")\n"
+            "    print(\"tail-deep-ok\")\n"
+            "}\n")
+    _ret0_once(deep_src, os.path.join(BUILD, "ret0_deep_on.exe"),
+               os.path.join(BUILD, "ret0_deep_off.exe"), b"tail-deep-ok\n",
+               "尾递归循环改写（deep 1e6）")
 
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")

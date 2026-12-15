@@ -11271,6 +11271,24 @@ fn _il_block_walk(fc: FnCtx, head: int, mode: int, out: vec[int]) -> int {
     return 1
 }
 
+/// v5.60.1（P0，task-80）：函数体里**直接自调用**的次数（调用图模式遍历）。
+/// 返回 -1 = 体不可遍历（形状闸已拒，调用方按"不内联"处理）。
+/// 用途：尾部自递归/RET0 候选（`_tail_body` + 单自调用）随后要由
+/// `_tail_plan` / `_tail_self` 改写成循环，自递归内联必须让路（见
+/// `_inline_v1_self_try` 的注释）。
+fn _il_self_calls(fc: FnCtx, fi: int) -> int {
+    let f = fc.fns.get(fi)
+    let calls = vec[int].new(16)
+    if _il_block_walk(fc, f.body, IL_M_CALLS, calls) == 0 { return -1 }
+    let mut n = 0
+    let mut i = 0
+    while i < len(calls) {
+        if calls.get(i) == fi { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
 /// 内联返回：`MOV 结果, v; JMP 合并标签`。返回 1 = 已在某层内联体里处理。
 ///
 /// 单独成函数：`_lower_stmt` 的帧贴着 416 槽上限（§4.1），那里只留一行
@@ -11527,6 +11545,17 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     // return 的函数不受影响（收益保留）。
     let f0 = fc.fns.get(fi)
     if _ret_terminates(fc, f0.body) == 0 { return 0 }
+    // v5.60.1（P0，task-80）：**尾部自递归**候选同样不内联。
+    // 单自调用的 `_tail_body` 形状（`return n + f(n-1)`、`return f(n-1)`）本应
+    // 由 `_tail_self`（04-compiler.md §6.6）改写成**循环**；自递归内联在
+    // `_lower_block` 期间就把 CALL 展开，`_tail_plan` 认不出 → 循环改写失效
+    // → 深层递归爆栈（`tests/test_qlmc_tail.py` 的 1e6 深夹具 rc=139），
+    // b58_rec_sum 退化为真递归（6.4× 回归）。
+    // fib / ackermann 这类**两处**自调用的函数不是尾部候选，照旧展开，
+    // M20 在 b3/b77 的收益保留。
+    let selfc = _il_self_calls(fc, fi)
+    if selfc < 0 { return 0 }
+    if _tail_body(fc, f0.body) != 0 && selfc == 1 { return 0 }
     // 先记预算再展开：展开体降级期间遇到的递归调用不会再进来
     // （那一层由 `C_ILDEP != 0` 拒掉，预算只数"根函数体里"的展开次数）。
     _cell_set(fc, C_RECIL, _cell_get(fc, C_RECIL) + 1)
