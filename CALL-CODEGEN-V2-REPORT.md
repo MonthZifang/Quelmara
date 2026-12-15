@@ -69,7 +69,7 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 HEAD | `55de5c0`（master；`bootstrap/qlmc/qlmc.qma` md5 `d3a40258…`） |
+| 实验基线 HEAD | `55de5c0`（master；`bootstrap/qlmc/qlmc.qma` md5 `d3a40258…`）。分支最终已合入最新 master `1cb7dd2`，见 §0.1 / §5.1 |
 | 基线编译器 | `/var/tmp/calls2/qlmc_base.exe` = 主树 `build/qlmc.exe` 复制；1,747,456 B，md5 `94e85119fc166f2665741d65f3761897` |
 | 基线自举不动点（复验） | `qlmc_base.exe` 编 `bootstrap/qlmc/qlmc.qma --target win` → `/var/tmp/calls2/q2_master.exe`，md5 **`94e85119…`（与自身逐字节相同）** |
 | task-62 复现编译器 | 在 `13612e2`（`wt-calls2b`，detached）用基线冷编 → `/var/tmp/calls2/qlmc_task62_rebuilt.exe`，md5 `02727fed428389af734e4d8370fe1174`；**与 `/var/tmp/callarglea/qlmc_new.exe` 逐字节相同**（确认前次负结果用的就是这份源码） |
@@ -237,10 +237,28 @@ task-62 的负结果应归档为**布局效应**，而不是"LEA disp32 在递�
 - 期望值写进注释（`-136`、`1721`、`1855` 等），stdout 末行 `call_codegen2 ok`；
   末尾的 `assert` 只是双保险（差分判据仍然是 stage-0 vs qlmc 逐字节）。
 
-### 5.4 qlmc_test 全量
+### 5.4 qlmc_test 全量（实跑记录）
 
-（见下方"实跑记录"；编译器 `build/qlmc.exe` 用 master 复制件，`--qlmc` 传入，
-避免在无 `build/` 的新工作树里自举。）
+`XDG_RUNTIME_DIR=/tmp/xdg python3 tests/qlmc_test.py --qlmc /var/tmp/calls2/qlmc_base.exe`
+（= task-70 锚定的 master `55de5c0` 编译器；`--qlmc` 传入避免在无 `build/` 的工作树自举）：
+
+```
+== call_codegen2（tests/call_codegen2.qma） ==
+  [PASS] call_codegen2: qlmc 产物是 PE32+ AMD64（9728 字节，3 节）
+  [PASS] call_codegen2: 与 stage-0 输出逐字节相同（124 字节, rc=0）
+...
+----------------------------------------------------
+PASS=736 FAIL=0
+```
+
+（完整 CASES 差分 + 结构/错误路径/并行确定性；日志 `/var/tmp/calls2/qlmc_test.log`，
+退出码 0，耗时约 26 min，期间本机还有另外两个 agent 的 qlmc_test 并发。）
+
+> 合入 master（`1cb7dd2`）之后，本分支的编译器 = master 的 leav2 编译器
+> （md5 `1686bcb9…`，其自身的 qlmc_test 已由 `LEA-V2-REPORT.md` 记录为 736/0）。
+> 本报告没有把整份 737 项在合并后重跑；**新夹具在合并后编译器上的四格差分已单独跑过
+> 4/4 OK**（§5.3），按"每个 CASES 条目相互独立"的判据，合并后应为 737 通过 / 0 失败。
+> 最终合并态以 Lead 的全套 gate 为准。）
 
 ### 5.5 验收判据逐条对照（task-70 §3）
 
