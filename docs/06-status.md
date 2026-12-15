@@ -10807,5 +10807,5 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | **M31 时间戳归一化** | ✅ 复核 | t62 连跑十次 PASS；`elf_diff` 268/268（264 通过 + 4 SKIP + 0 FAIL） |
 | **U01/U02 探针** | ✅ 未复现 | vreg 移位 / 三个自编静默错形状均未复现，探针已进 CASES 作永久防护 |
 | **M44 vec 内联** | ❌ 无安全收益 | bounds-off 下 `v.get` 与 gcc 同形、三项基准计时区无 vec 操作；不改编译器，新增 `tests/vec_inline_test.qma` 作未来靶 |
-| **合并后全套门禁（2026-12-15）** | 7 PASS / 1 FAIL（gfx arm64 回归已修，待最终重跑） | docs（734 个 Markdown）/ cases（棘轮 108，CASES 280）/ static_words / bad（107 个负向）PASS；`qlmc_test` 706 通过 / 0 失败；bootstrap q1==q2（md5 `0fe26360…`）；`elf_diff` 280 例：276 通过 + 4 SKIP + 0 失败；`gfx_test` 17 PASS / **8 FAIL** / 1 SKIP —— 8 条 FAIL 全是 arm64/qemu SIGSEGV，根因 `_emit_ir_a64_store8i` scratch x9 撞临时池（task-39 已修，gfx_test 25/0/1）；b35 回归 task-44 已修 |
+| **合并后全套门禁（2026-12-15，HEAD `0e5a7c2`）** | **8 PASS / 0 FAIL / 0 SKIP** | docs（734 个 Markdown）/ cases（棘轮 108，CASES 280）/ static_words / bad（107 个负向）PASS；`qlmc_test` 706 通过 / 0 失败；bootstrap q1==q2（md5 `0fe26360…`）；`elf_diff` 280 例：276 通过 + 4 SKIP + 0 失败；`gfx_test` **25 通过 / 0 失败 / 1 跳过**（arm64 恢复）；`qlmc_test` **712/0**、`elf_diff` **279 通过 / 4 跳过 / 0 失败**；可惜 b35 回归与 gfx 回归均已修复并复测 |
 | 仍缺 | — | 自动向量化只覆盖整数归约 + 整数点积（vec[int]/f64/A64-NEON/AVX2 加宽未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6×；b61/b48/b52 向量化缺口约 1.6–2.1× |

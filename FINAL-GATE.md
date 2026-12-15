@@ -465,3 +465,22 @@ python3 tests/qlmc_test.py --qlmc "$PWD/build/qlmc.exe"    # 约 20 分钟（缓
 python3 tests/elf_diff.py                                 # 约 13 分钟
 python3 tests/gfx_test.py                                 # 约 1 分钟，arm64 需 qemu-aarch64
 ```
+
+## 附录 C：v5.58 最终 HEAD 实测（2026-12-15，HEAD `0e5a7c2`，编译器 md5 `8b5bf64e…`）
+
+`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/final-gate5/run`：
+
+| # | 门禁 | 结果 | 计数 |
+|---|---|---|---|
+| 1 | docs | PASS | 735 个 Markdown |
+| 2 | cases | PASS | 棘轮 108 ≤ 108（CASES 285） |
+| 3 | static_words | PASS | — |
+| 4 | bad | PASS | 107 个负向用例（41 条两侧同文） |
+| 5 | qlmc_test | PASS | **712 通过 / 0 失败 / 0 跳过**（32m14s） |
+| 6 | bootstrap | PASS | q1 == q2（不动点） |
+| 7 | elf_diff | PASS | **279 通过 / 4 跳过 / 0 失败**（283 例） |
+| 8 | gfx_test | PASS | **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复） |
+
+**汇总：8 PASS / 0 FAIL / 0 SKIP**。v5.58 期间唯一一次门禁红（gfx arm64 SIGSEGV）
+已由 `A64-GFX-REGRESSION-REPORT.md` 修复（`_emit_ir_a64_store8i` 的 x9 scratch
+撞临时池；LICM 首次暴露），b35 的 ifconv 回归由 `IFCONV-FIX-REPORT.md` 修复。
