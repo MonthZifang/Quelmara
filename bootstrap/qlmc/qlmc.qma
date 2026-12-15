@@ -14930,7 +14930,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
                 // `_a64_emit_prologue` 的"保存全集"策略（x19-x28 固定 96B），
                 // 少一个 pin 并不会少一条保存；而本次是 x86-64 调用开销专项，
                 // A64 侧没有性能主张，也就不该让 A64 产物无谓变字节。
-                if fc.cells.get(C_DEF) == 0 && _cur_arch() != ARCH_A64 {
+                // v5.59 修复：A64 走原判据 `vpin(t)==0`（临时值不 pin、变量 pin），
+                // 否则 A64 的临时值也会被 pin → 寄存器分配变化（121/485 夹具产物变、
+                // s_tail_ret0 rc=2）。x86-64 走新判据（变量也不 pin）。
+                if fc.cells.get(C_DEF) == 0 && (_cur_arch() != ARCH_A64 || fc.vpin.get(t) == 0) {
                     v = t
                 } else {
                     v = _pin(fc, t)
