@@ -78,10 +78,10 @@ wine q2.exe build bootstrap/qlmc/qlmc.qma --target win -o q3.exe
 
 ### qlmc_test 与门禁
 
-- `845100c`：`PASS=740 FAIL=2`。两条 FAIL 均为 **Wine 读文件瞬时失败**，且发生在 8 路 A/B 编译并发期间：
+- `845100c`：`通过 740 项 失败 2 项`。两条 FAIL 均为 **Wine 读文件瞬时失败**，且发生在 8 路 A/B 编译并发期间：
   - `pit_u02_parallel_push_order 构建失败：quelmara: read_text() failed (fail-fast)`
   - `t23_float 构建失败：qlmc: 打不开 Quelmara.toml（文件存在但读取失败）`
-  - 降载后在最新 master `b7b0a40` 重跑：**`PASS=744 FAIL=0`**（`/tmp/v560verify/logs/qlmc_test_master.log`）。
+  - 降载后在最新 master `b7b0a40` 重跑：**`通过 744 项 失败 0 项`**（`/tmp/v560verify/logs/qlmc_test_master.log`）。
 - `845100c` 上 `check_cases --strict --max-gap 108`：RATCHET PASS（104 ≤ 108）；`check_frame_slots` PASS；aux 结构项（docs/names/origin/ledger/status_doc）在并发重生成状态下未作为本报告依据，`recfix` 分支上重跑为 10/10 PASS。
 
 ## 4. `recfix` `f0c1a55`（task-80）复核证据
