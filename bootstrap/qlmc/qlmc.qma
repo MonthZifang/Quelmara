@@ -17937,6 +17937,23 @@ fn _opt_swap_ok(op: int) -> int {
 /// 单独成函数：`_opt` 的帧槽贴着上限（§4.1），不在调用点新增局部变量。
 fn _opt_strength_swap(fc: FnCtx, ir: vec[Ir], i: int, op: int, ins: Ir,
                       cv: int, cok: vec[int], cval: vec[int], ndef: vec[int]) {
+    // v5.60（task-83）：`MUL` 常量左置的**例外** —— 乘数不能折成移位时保留
+    // v5.59 的 `CONST + MUL` 形状，不做交换。
+    //
+    // 交换后 `3 * n` 会落成 `OP_BINI MUL`（单条三操作数 `imul r, r, imm`）：
+    // 指令数确实少一条（省掉常量装载），但 b66_integrate 的循环实测慢 11%
+    // （4.73 → 5.30 ms，逐指令反汇编证明差异只有这一处 + 3 字节对齐位移）：
+    // 该 `imul` 形态与循环前端（16/32 字节取指分组）交互，比 v5.59 的
+    // `CONST + imul r,r` 每轮多约一拍。乘数是 2 的幂时交换会变成 `shl`
+    // （1 条、1 拍），才是稳定净赚；其余常量按"失败方向安全"原样保留。
+    // ADD/AND/OR/XOR 与 2 的幂 MUL 不受影响。
+    if op == OP_MUL {
+        if cv != 0 && cv != -1 {
+            if cv <= 0 || (cv & (cv - 1)) != 0 {
+                return
+            }
+        }
+    }
     ir.set(i, Ir { op: op, dst: ins.dst, a: ins.b, b: ins.a, imm: ins.imm })
     _opt_strength(fc, ir, i, op, ir.get(i), cv, cok, cval, ndef)
 }

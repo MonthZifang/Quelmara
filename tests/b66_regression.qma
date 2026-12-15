@@ -1,0 +1,180 @@
+// tests/b66_regression.qma —— 常量左置 MUL 的 codegen 形状回归（v5.60 / task-83）
+//
+// 背景：v5.60 的 leav2（13b957d）把常量**左**置的交换律形状（`3 * n`）交换成
+// `OP_BINI MUL`（单条三操作数 `imul r, r, imm`）。b66_integrate 的循环因此
+// 实测慢 +10.5%（4.73 ms → 5.23 ms，逐指令反汇编证明机器码差异只有这一处
+// + 3 字节对齐位移）。task-83 把规则收窄成：
+//
+//   * `MUL` 只在乘数能折成**移位**（2 的幂、0、-1）时才交换；
+//   * 其余常量保留 v5.59 的 `CONST + MUL` 形状（失败方向安全）；
+//   * ADD/AND/OR/XOR 的交换与发射期 add/sub→lea peephole 不变。
+//
+// 本夹具锁住收窄后的**语义两侧**（codegen 形状本身由 B66-REGRESSION-REPORT.md
+// 的逐指令/性能判据负责，本文件只保证"换与不换算出来的补码结果逐位相同"）：
+//
+//   A. b66_integrate 同形积分循环：acc = (acc + f(i)) % 1000003，100 万步，
+//      期望 acc = 999992（与 bench/speed/quelmara/b66_integrate.qma 相同）。
+//   B. 常量左置 MUL 的逐位语义：3/5/7/9/11/16/0/±1/负常量，覆盖
+//      0、±1、±2、INT32 边界、INT64_MAX/MIN 与普通值；左置与右置（走
+//      `OP_BINI` 路径）必须给出同一补码结果，并与"重复加法"标量参照一致。
+//   C. 循环归纳变量上的 `3 * i`（b66 真正命中的寄存器分配形状）。
+//   D. 仍然允许交换的 ADD/AND/OR/XOR 左常量形状：行为不变。
+//   E. 结果参与比较/分支（`imul`/`lea` 的标志位口径不同，比较必须正确）。
+//
+// 判据：`bad == 0`；`tests/qlmc_test.py` 的 CASES 再拿整份 stdout 与 stage-0
+// 逐字节比（所以这里只打印确定性的整数，不打印耗时/指针）。
+
+fn k0() -> int { return 0 }
+fn k1() -> int { return 1 }
+fn k2() -> int { return 2 }
+fn k3() -> int { return 3 }
+fn k5() -> int { return 5 }
+fn k7() -> int { return 7 }
+fn k9() -> int { return 9 }
+fn k11() -> int { return 11 }
+fn k16() -> int { return 16 }
+fn km1() -> int { return 0 - 1 }
+fn km3() -> int { return 0 - 3 }
+fn km7() -> int { return 0 - 7 }
+fn k2e9() -> int { return 2147483647 }
+fn k1e6() -> int { return 1000000 }
+fn imax() -> int { return 9223372036854775807 }
+fn imin() -> int { return 0 - 9223372036854775807 - 1 }
+
+fn add_n(x: int, k: int) -> int {
+    // 标量参照：k >= 0 时 x 加 k 次，k < 0 时 x 减 |k| 次（不走乘法路径）
+    let mut v = 0
+    if k >= 0 {
+        let mut t = 0
+        while t < k {
+            v = v + x
+            t = t + 1
+        }
+    } else {
+        let mut t = 0
+        while t < 0 - k {
+            v = v - x
+            t = t + 1
+        }
+    }
+    return v
+}
+
+fn mul_left_bad(x: int) -> int {
+    let mut bad = 0
+    // 左置 vs 右置：两条不同的 codegen 路径，结果必须逐位相同
+    if k3() * x != x * k3() { bad = bad + 1 }
+    if k5() * x != x * k5() { bad = bad + 1 }
+    if k7() * x != x * k7() { bad = bad + 1 }
+    if k9() * x != x * k9() { bad = bad + 1 }
+    if k11() * x != x * k11() { bad = bad + 1 }
+    if k16() * x != x * k16() { bad = bad + 1 }
+    // 与"重复加法"参照比（3/5/7 次），确认交换没有改变补码语义
+    if k3() * x != add_n(x, k3()) { bad = bad + 1 }
+    if k5() * x != add_n(x, k5()) { bad = bad + 1 }
+    if k7() * x != add_n(x, k7()) { bad = bad + 1 }
+    // 负常量在左（0 - 3 这类表达式会被常量传播成 -3）
+    if km3() * x != x * km3() { bad = bad + 1 }
+    if km7() * x != x * km7() { bad = bad + 1 }
+    if km3() * x != add_n(x, km3()) { bad = bad + 1 }
+    // 0 / ±1 / 2 的幂：这些形状本来就会被折成 CONST / MOV / NEG / SHL
+    if k0() * x != 0 { bad = bad + 1 }
+    if k1() * x != x { bad = bad + 1 }
+    if km1() * x != 0 - x { bad = bad + 1 }
+    if k2() * x != x + x { bad = bad + 1 }
+    if k16() * x != x * 16 { bad = bad + 1 }
+    // 原地（dst == src）形态
+    let mut a = x
+    a = k3() * a
+    if a != k3() * x { bad = bad + 1 }
+    let mut b = x
+    b = k9() * b
+    if b != k9() * x { bad = bad + 1 }
+    return bad
+}
+
+fn add_left_bad(x: int) -> int {
+    // D：ADD/AND/OR/XOR 的左常量交换与 add/sub→lea peephole 仍在，行为必须不变
+    let mut bad = 0
+    if k1() + x != x + k1() { bad = bad + 1 }
+    if k16() + x != x + k16() { bad = bad + 1 }
+    if km1() + x != x - k1() { bad = bad + 1 }
+    if k7() - x != 0 - (x - k7()) { bad = bad + 1 }
+    if (k3() & x) != (x & k3()) { bad = bad + 1 }
+    if (k5() | x) != (x | k5()) { bad = bad + 1 }
+    if (k9() ^ x) != (x ^ k9()) { bad = bad + 1 }
+    return bad
+}
+
+fn cond_flags_bad(x: int) -> int {
+    // E：乘法结果参与比较/分支（imul 写标志位、lea 不写；比较自带 cmp）
+    let mut bad = 0
+    let a = k3() * x
+    if a > x { bad = bad + 0 } else { if x > 0 { bad = bad + 1 } }
+    let b = km3() * x
+    if b < 0 - x { bad = bad + 0 } else { if x > 0 { bad = bad + 1 } }
+    if k5() * x == x * k5() { bad = bad + 0 } else { bad = bad + 1 }
+    if k16() * x >= k16() * x { bad = bad + 0 } else { bad = bad + 1 }
+    return bad
+}
+
+fn loop_induct_bad(n: int) -> int {
+    // C：b66 真正命中的形状 —— 归纳变量上的 3 * i 喂给取模累加器
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        let v = k3() * i
+        acc = (acc + v) % 1000003
+        i = i + 1
+    }
+    // 标量参照：3*i 用三次加法算
+    let mut ref = 0
+    let mut j = 0
+    while j < n {
+        let v = add_n(j, k3())
+        ref = (ref + v) % 1000003
+        j = j + 1
+    }
+    if acc != ref { return 1 }
+    return 0
+}
+
+fn b66_f(x: int) -> int {
+    return (x * x + 3 * x + 5) % 1000003
+}
+
+fn b66_loop(n: int) -> int {
+    // A：与 bench/speed/quelmara/b66_integrate.qma 的循环同形
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = (acc + b66_f(i)) % 1000003
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() {
+    let mut bad = 0
+    bad = bad + mul_left_bad(0)
+    bad = bad + mul_left_bad(k1())
+    bad = bad + mul_left_bad(km1())
+    bad = bad + mul_left_bad(k2())
+    bad = bad + mul_left_bad(k3())
+    bad = bad + mul_left_bad(123456789)
+    bad = bad + mul_left_bad(k1e6())
+    bad = bad + mul_left_bad(k2e9())
+    bad = bad + mul_left_bad(0 - k2e9() - 1)
+    bad = bad + mul_left_bad(imax())
+    bad = bad + mul_left_bad(imin())
+    bad = bad + add_left_bad(12345)
+    bad = bad + add_left_bad(0 - 12345)
+    bad = bad + cond_flags_bad(7)
+    bad = bad + cond_flags_bad(0 - 7)
+    bad = bad + loop_induct_bad(1000)
+    let acc = b66_loop(k1e6())
+    if acc != 999992 { bad = bad + 1 }
+    print("bad")
+    print(bad)
+    print("B66_REGRESSION")
+}
