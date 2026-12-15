@@ -6883,6 +6883,15 @@ fn _cmovns(code: vec[int], dst: int, src: int) {
     _modrm(code, 3, dst, src)
 }
 
+/// `cmovcc dst, src`（0F 40+cc /r）：条件码与 `_jcc` 同一套（0..15）。
+/// v5.60 的 if-conversion 用 `cmp a, C` 定标志后这里条件采纳真值。
+fn _cmovcc(code: vec[int], cc: int, dst: int, src: int) {
+    _rex2(code, 1, dst, src)
+    _b(code, 0x0F)
+    _b(code, 0x40 + cc)
+    _modrm(code, 3, dst, src)
+}
+
 fn _imul_rr(code: vec[int], dst: int, src: int) {
     _rex2(code, 1, dst, src)
     _b(code, 0x0F)
@@ -8617,6 +8626,34 @@ const OP_SYSARG = 91
 /// **11 条指令/8 元素**（≈3.0×）。
 /// 语义等价性由 IR 层保证（与标量同为 mod 2^64 加法）。
 const OP_AVXV = 92
+
+/// v5.60：**标量 if-conversion 的条件传送**（x86-64 专用）。
+///
+/// 语义：`dst = (a <cc> C) ? b : dst`，其中：
+///   * `a` = 比较左操作数（int vreg，已在 lowering 期求值）；
+///   * `b` = 条件成立时写进 dst 的值（"真分支"的值）；
+///   * `imm` = `(cc << 32) | (C & 0xFFFFFFFF)`：`cc` 是 `cmovcc` 条件码
+///     （0..15，与 `_jcc` 同一套编码），`C` 是 signed int32 常量。
+/// `dst` 是**读—改—写**：lowering 先把"假分支的值"直接降进目标变量
+/// （或对无 else 的形状保留原值），再由本条按条件覆盖。
+///
+/// 为什么把比较和选择合成一条，而不是先物化 bool 再 `test+cmov`：后者要
+/// `setcc + movzx + mov + test + cmov` 五条，实测 b62 **比原分支还慢 13%**；
+/// 这一条只发 `cmp a, C ; cmovcc dst, b` 两条，与 C/gcc 同形。
+///
+/// `Ir` 只有 `dst/a/b/imm` 四槽，装不下"两个比较操作数 + 真值 + 条件码"，
+/// 所以形状收窄到"比较右侧必须是 int32 字面量"—— 这也是真实代码里绝大多数
+/// `if` 的形态（`x < 0` / `i % 2 == 0` / `d == 3`）。
+///
+/// 由 `_ifconv_try` 在 lowering 期产生，只在 `_cur_arch() == ARCH_X64` 时
+/// 命中 —— AArch64 后端永远不会见到它。发射器是 `_emit_cmovc`：
+/// `cmp a, C ; cmovcc dst, b`（RAX/RDX 是发射器保留、不参与分配的暂存，
+/// 见 `_emit_csubns` 的注释）。
+/// `OP_CMOVC` 的 `imm` 高 32 位放条件码。16 是**特殊码**：不比较常量，
+/// 而是 `test a, a`（a 是 bool 变量，本身就是 0/1）→ `cmovne`。
+const IFCONV_CC_NZ = 16
+
+const OP_CMOVC = 93
 
 struct Ir {
     op: int
@@ -13131,6 +13168,136 @@ fn _unroll_expr_ok(fc: FnCtx, e: int) -> int {
     return 0
 }
 
+// v5.60：**标量 if-conversion（cmov）**
+//
+// 只在**极窄的形状**上生效（失败方向安全：任何一条不满足就返回 0，一行
+// IR 都不发，原 lowering 原样执行）：
+//
+//     if c { x = a } else { x = b }     →  x = c ? a : b
+//     if c { x = a }                    →  x = c ? a : x
+//
+//   * 分支体：then 体恰好**一条**对 `x` 的普通赋值（`S_ASSIGN`）；有 else 时
+//     else 体也必须恰好一条、且赋给**同一个** `x`；
+//   * 目标变量是 8 字节 `int` 标量（不是 bool/f64/聚合/窄类型/引用），且是
+//     `let mut`（不可变绑定走原路径，诊断逐字不变）；
+//   * 条件必须是 **`<纯 int 表达式> <比较> <int32 字面量>`**（常量在左也行，
+//     自动翻转比较方向）。这一条是性能关键：它让条件直接 `cmp + cmovcc`，
+//     **不物化 bool**。经验：物化 bool（setcc+movzx+mov）再 `test+cmov` 会
+//     比原分支还多 6~8 条指令 —— 首版这么写实测 b62 反而慢 13%，已整段重写。
+//     两个变量相比、`&&`/`||`、函数调用都不在这个窄形状里。
+//   * `a`/`b`/比较左操作数是**无副作用且不会陷入**的纯表达式：字面量、
+//     int 变量、`-`/`~`、`+ - * & | ^ << >> >>>`、以及**正数**字面量除数的
+//     `/`、`%`（变量除数、0、负除数一律不做 —— 见 `_ifconv_pure`）；
+//   * x86-64 目标（`_cur_arch() == ARCH_X64`）。AArch64 一行不改。
+//
+// 语义等价性：原代码只执行**一条**分支；这里把两边的值都算出来再条件传送。
+// 因为都是纯表达式、不读内存、不调用、不会陷入（除数已证明为正），所以
+// "多算另一边"既不可观察也不会增加故障面。求值顺序调整同样不可观察。
+//
+// 性能依据：`b62_pred_branch`/`b13_collatz` 的分支是数据相关、50/50 且不可
+// 预测的，一次预测失败 ≈ 15 周期，远大于多算两条纯算术；C 侧 gcc 也是
+// `cmp + cmov`。反过来，可预测的分支（如 b26 的 `cur < 0`）本来就几乎不
+// 失败，cmov 只是把"可投机执行"变成"必须等标志"—— 所以形状收窄到
+// cmp 字面量、且只在 x86-64 上开。反汇编证据与实测见 `IFCONV-REPORT.md`。
+// ---------------------------------------------------------------------------
+
+/// 比较运算符 → x86 的 `cmovcc` 条件码（0..15）。不是 6 种有符号整数比较之一
+/// 就返回 -1（调用方回退）。
+///
+/// 编码与 `_jcc` 同一套：L=12 / GE=13 / LE=14 / G=15 / E=4 / NE=5。
+/// `_cmp_imm(a, C)` 的语义是 `a - C`，所以：`a < C` → `cmovl`。
+fn _ifconv_cc(op: int) -> int {
+    if op == P_LT { return 12 }
+    if op == P_GE { return 13 }
+    if op == P_LE { return 14 }
+    if op == P_GT { return 15 }
+    if op == P_EQ { return 4 }
+    if op == P_NE { return 5 }
+    return -1
+}
+
+/// 比较两边的方向翻转：`C < x` → `x > C`。只用于"常量在左"的形状。
+fn _ifconv_inv(op: int) -> int {
+    if op == P_LT { return P_GT }
+    if op == P_GT { return P_LT }
+    if op == P_LE { return P_GE }
+    if op == P_GE { return P_LE }
+    return op
+}
+
+/// `nid` 是能装进 **signed int32** 的整数字面量吗？（`E_NUM` 或 `-E_NUM`）
+///
+/// 只认字面量、不做常量表达式求值：条件里的 `n % 5 < 2` 的 `2` 是字面量，
+/// 而 `x < SOME_CONST` 走另一条路径（不加常量传播，宁可不匹配）。
+fn _ifconv_lit32(fc: FnCtx, nid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(nid)
+    let mut v = 0
+    let mut ok = 0
+    if nd.op == E_NUM && nd.ty != TY_BOOL {
+        v = nd.a
+        ok = 1
+    } else if nd.op == E_UN && nd.a == P_MINUS {
+        let k = fc.nodes.get(nd.b)
+        if k.op == E_NUM && k.ty != TY_BOOL {
+            v = 0 - k.a
+            ok = 1
+        }
+    }
+    if ok == 0 { return 0 }
+    if v < -2147483648 || v > 2147483647 { return 0 }
+    return 1
+}
+
+/// 取字面量的值（**只在 `_ifconv_lit32` 返回 1 后调用**）。
+fn _ifconv_lit_val(fc: FnCtx, nid: int) -> int {
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM { return nd.a }
+    let k = fc.nodes.get(nd.b)
+    return 0 - k.a
+}
+
+/// `nid` 是"无副作用、不会陷入、不读内存"的 int 纯表达式吗？
+///
+/// 白名单式判据，认不出就返回 0。刻意**不含**：调用（可能有副作用/陷入）、
+/// 索引/字段/解引用（可能 AV）、`&&`/`||`（虽纯但会发分支，不值得）、
+/// 三元（同上）、f64/bool/窄类型、变量除数（可能为 0）。
+fn _ifconv_pure(fc: FnCtx, nid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(nid)
+    if nd.op == E_NUM {
+        if nd.ty == TY_BOOL { return 0 }
+        return 1
+    }
+    if nd.op == E_VAR {
+        let v = _try_var(fc, nd.a)
+        if v < 0 || v >= len(fc.vty) { return 0 }
+        if fc.vty.get(v) != TY_INT { return 0 }
+        return 1
+    }
+    if nd.op == E_UN {
+        if nd.a == P_MINUS || nd.a == P_TILDE {
+            return _ifconv_pure(fc, nd.b)
+        }
+        return 0
+    }
+    if nd.op == E_BIN {
+        if nd.a == P_PLUS || nd.a == P_MINUS || nd.a == P_STAR ||
+           nd.a == P_AMP || nd.a == P_PIPE || nd.a == P_CARET ||
+           nd.a == P_SHL || nd.a == P_SHR || nd.a == P_USHR {
+            if _ifconv_pure(fc, nd.b) == 1 && _ifconv_pure(fc, nd.c) == 1 {
+                return 1
+            }
+            return 0
+        }
+        // `/`、`%` **刻意不做**：它们本身要发"除数零守卫"分支，且无条件
+        // 求值会让两边各算一次除法。实测 b13_collatz（`n%2==0 ? n/2 : 3n+1`）
+        // 这样改**慢 61%**（多算一条除法 + 条件值溢出到帧槽）。宁可不匹配。
+        return 0
+    }
+    return 0
+}
+
 /// 走语句链（含 if/else 子块），白名单：S_ASSIGN / S_IF / S_NOP。
 /// `iv` = 循环变量名 id（对它写一律拒绝；它由发射器用 vreg 承载）。
 /// `cnt` = 语句计数（越界即拒绝，避免 4 份副本把代码撑爆）。
@@ -13295,6 +13462,136 @@ fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
     _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
 }
 
+/// 无 else 的形状只认"**保护增量**"：`if c { x = x + K }` / `x = x - K`。
+///
+/// 为什么单独加这条限制：`if cur < 0 { cur = 0 }`（b26_maxsub）这类"偶尔
+/// 清零"的形态，原分支几乎从不失败、几乎零代价；改成"无条件算 + cmov"
+/// 反而每轮多一条常量装载/条件传送，实测 b26 **慢 14%**。而
+/// `x = x + 1`（b65 的随机游走）两边同形、无额外常量，实测快 7.5%。
+fn _ifconv_guard_inc(fc: FnCtx, nid: int, name: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(nid)
+    if nd.op != E_BIN { return 0 }
+    if nd.a != P_PLUS && nd.a != P_MINUS { return 0 }
+    let l = fc.nodes.get(nd.b)
+    if l.op != E_VAR || l.a != name { return 0 }
+    if _ifconv_lit32(fc, nd.c) == 0 { return 0 }
+    return 1
+}
+
+/// 尝试把窄形状的 `if` 降成 `CMOVC`（条件直接吃 `cmp` 的标志）。
+/// 返回 1 = 已处理，0 = 不匹配（调用方走原路径）。
+///
+/// **独立成函数**：`_lower_stmt` 的帧贴着 416 槽上限（§4.1），钩子在那里
+/// 只能占一行调用、0 个新局部变量（同 `_check_immutable` 的理由）。
+fn _ifconv_try(fc: FnCtx, nd: Node) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    // ---- 分支体形状 ----
+    let th = nd.b
+    if th < 0 { return 0 }
+    let tn = fc.nodes.get(th)
+    if tn.op != S_ASSIGN || tn.nx != -1 { return 0 }
+    let mut has_else = 0
+    let mut ev = -1
+    if nd.n >= 0 {
+        let en = fc.nodes.get(nd.n)
+        if en.op != S_ASSIGN || en.nx != -1 { return 0 }
+        if en.a != tn.a { return 0 }
+        has_else = 1
+        ev = en.b
+    }
+    // ---- 条件形状（两种都零成本：条件直接吃标志，不物化 bool）----
+    //   ① `<纯 int 表达式> <比较> <int32 字面量>`（常量在左自动翻转）
+    //      → `cmp a, C ; cmovcc`
+    //   ② `<bool 变量>`（`if flag { x = a } else { x = b }` 这种最典型的
+    //      形状）→ `test a, a ; cmovne`。bool 本身就是 0/1，不需要 setcc。
+    //   其它（`&&`/`||`、两变量比较、调用）一律不转换。
+    let cn = fc.nodes.get(nd.a)
+    let mut cmpform = 0
+    let mut nzform = 0
+    let mut cc = 0
+    let mut cval = 0
+    let mut lex = -1
+    if cn.op == E_BIN && _ifconv_cc(cn.a) >= 0 {
+        let mut cop = cn.a
+        let mut lx = cn.b
+        let mut rx = cn.c
+        let mut ok = 0
+        if _ifconv_lit32(fc, rx) == 1 {
+            ok = 1
+        } else if _ifconv_lit32(fc, lx) == 1 {
+            // 常量在左：`C op x` ≡ `x inv(op) C`
+            cop = _ifconv_inv(cop)
+            let swap = lx
+            lx = rx
+            rx = swap
+            ok = 1
+        }
+        if ok == 1 && _ifconv_pure(fc, lx) == 1 {
+            cmpform = 1
+            cc = _ifconv_cc(cop)
+            cval = _ifconv_lit_val(fc, rx)
+            lex = lx
+        }
+    }
+    if cmpform == 0 {
+        if cn.op != E_VAR { return 0 }
+        let cv0 = _try_var(fc, cn.a)
+        if cv0 < 0 || cv0 >= len(fc.vty) { return 0 }
+        if fc.vty.get(cv0) != TY_BOOL { return 0 }
+        nzform = 1
+        cc = IFCONV_CC_NZ
+    }
+    // ---- 目标变量：可重绑定的 8 字节 int，非窄类型 ----
+    let d = _try_var(fc, tn.a)
+    if d < 0 || d >= len(fc.vty) || d >= len(fc.vmut) { return 0 }
+    if fc.vty.get(d) != TY_INT { return 0 }
+    if fc.vmut.get(d) != 0 { return 0 }
+    if _ty_narrow_bits(fc.vdecl.get(d)) != 0 { return 0 }
+    // ---- 分支值：纯表达式 ----
+    if _ifconv_pure(fc, tn.b) == 0 { return 0 }
+    if has_else == 1 {
+        if _ifconv_pure(fc, ev) == 0 { return 0 }
+    } else {
+        // 无 else 只认"保护增量"（见 `_ifconv_guard_inc` 的反例 b26）
+        if _ifconv_guard_inc(fc, tn.b, tn.a) == 0 { return 0 }
+    }
+    // ---- 降级 ----
+    //
+    // 顺序（对纯表达式不可观察）：
+    //   ① 真值（读旧 x）→ ② 比较左操作数（读旧 x）→ ③ 假值直接**写进** x
+    //   → ④ `CMOVC x, av, tv`：条件成立才覆盖成真值。
+    // ③ 用 `_lower_into` 直接写目标，省掉"先算到临时值再 MOV"的一条指令。
+    //
+    // **① 也必须走 `_lower_into`，不能走 `_lower_expr`**：后者对 `/`、`%`
+    // 会先发"除数零守卫"（`_lower_divmod`），而正常的赋值路径
+    // （`_lower_into_raw` → `_emit_bin`）不发。原代码里真值只在**被选中的
+    // 分支**里赋值，走的就是赋值路径；这里照抄它，免得给 b13 的 `n/2`
+    // 凭空多一条 `test/je/jmp` 守卫（首版实测 b13 慢 57%，主因之一）。
+    let tv = _vnew(fc)
+    fc.vty.set(tv, TY_INT)
+    _lower_into(fc, tn.b, tv)
+    let mut av = -1
+    if nzform == 1 {
+        av = _lower_expr(fc, nd.a)
+    } else {
+        av = _lower_expr(fc, lex)
+    }
+    if av == d {
+        // 比较左操作数就是目标变量：③ 之后 x 已变，先拷旧值
+        av = _vnew(fc)
+        fc.vty.set(av, TY_INT)
+        _ir_emit(fc, OP_MOV, av, d, 0, 0)
+    }
+    if has_else == 1 {
+        _lower_into(fc, ev, d)
+    }
+    // imm = (cc << 32) | (cval 的低 32 位)；负常量按补码存低 32 位。
+    let immv = (cc << 32) | (cval & 4294967295)
+    _ir_emit(fc, OP_CMOVC, d, av, tv, immv)
+    return 1
+}
+
 fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
     let nd = fc.nodes.get(id)
     if nd.op == S_LET {
@@ -13394,6 +13691,8 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_IF {
+        // v5.60：窄形状 if-conversion（cmov）。不匹配就返回 0，下面原样执行。
+        if _ifconv_try(fc, nd) == 1 { return }
         let lelse = _newlab(fc.labs)
         let lend = _newlab(fc.labs)
         _lower_cond(fc, nd.a, lelse, 1)
@@ -15371,6 +15670,8 @@ fn _opt_pure(op: int) -> int {
     if op == OP_CSUBNS { return 1 }
     // v3.91：窄整数截断也是纯运算
     if op == OP_TRUNC { return 1 }
+    // v5.60：条件传送只算 dst，不碰内存/不跳转/不调用
+    if op == OP_CMOVC { return 1 }
     return 0
 }
 
@@ -15417,6 +15718,13 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     }
     // v5.58：OP_AVXV 的 dst 是**读—改—写**（`dst += 向量和`），必须算一次读。
     if ins.op == OP_AVXV && ins.dst > 0 && ins.dst < len(use) {
+        use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    // v5.60：OP_CMOVC 的 dst 同样是**读—改—写**（`dst = cond ? b : dst`）。
+    // 漏了这条会静默错值：DCE 可能把前置的 `MOV dst, fv` 当死代码删掉、
+    // 分配器可能把 dst 的寄存器在条件传送前复用 —— 两者都让"假分支的值"
+    // 读成垃圾。
+    if ins.op == OP_CMOVC && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
     // STORE* 系列把"值"放在 dst 槽 —— 那是被读的。
@@ -18515,7 +18823,7 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
             if ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
                ins.op == OP_STORED || ins.op == OP_STOREX ||
                ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I ||
-               ins.op == OP_AVXV {
+               ins.op == OP_AVXV || ins.op == OP_CMOVC {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
         }
@@ -18603,7 +18911,7 @@ fn _end_local(fc: FnCtx, ins: Ir) -> int {
        op == OP_STORED || op == OP_STOREX || op == OP_LOAD8D ||
        op == OP_LOAD8X || op == OP_LOAD8I || op == OP_STORE8D ||
        op == OP_STORE8X || op == OP_STORE8I || op == OP_DIVC ||
-       op == OP_CSUBNS || op == OP_TRUNC {
+       op == OP_CSUBNS || op == OP_TRUNC || op == OP_CMOVC {
         return 1
     }
     return 0
@@ -18653,7 +18961,7 @@ fn _rebuild_temp_ends(fc: FnCtx) {
             if op == OP_MEMCPYN || op == OP_MEMMOVEN ||
                op == OP_STORED || op == OP_STOREX ||
                op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
-               op == OP_AVXV {
+               op == OP_AVXV || op == OP_CMOVC {
                 _end_read(ins.dst, i, bb, last, block)
             } else if ins.dst > 0 && ins.dst < nv &&
                       op != OP_XMMLD && op != OP_XMMST && op != OP_STORE8 &&
@@ -20993,6 +21301,49 @@ fn _emit_csubns(fc: FnCtx, i: int) {
     _mov_store(code, RBP, _slot_disp(-dloc - 1), RDX)
 }
 
+/// `OP_CMOVC` 的发射器（v5.60，标量 if-conversion）。
+///
+/// 语义：`dst = (a <cc> C) ? b : dst`（dst 读—改—写；lowering 已先把假分支
+/// 的值放进 dst，无 else 时 dst 就是原值）。
+///
+///     to_reg/直接 cmp  rax|reg, C ; cmovcc dst, b
+///
+/// 比较左操作数已经在寄存器里就直接 `cmp reg, C`（省一条 mov）；不在就装
+/// 进保留暂存 RAX。真值装 RDX（同样保留、不参与分配）。`mov`/`cmovcc` 都不
+/// 改标志，所以"帧槽 dst 先装回现值再 cmov"是安全的。
+fn _emit_cmovc(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    let dloc = fc.vloc.get(ins.dst)
+    let cc0 = (ins.imm >>> 32) & 31
+    let mut cval = ins.imm & 4294967295
+    if cc0 != IFCONV_CC_NZ && cval > 2147483647 {
+        cval = cval - 4294967296          // 还原 signed int32
+    }
+    let mut ar = _reg_hint(fc, ins.a)
+    if ar < 0 {
+        _to_reg(fc, RAX, ins.a)
+        ar = RAX
+    }
+    let mut cc = cc0
+    if cc0 == IFCONV_CC_NZ {
+        // bool 变量条件：0/1 已经是布尔值，直接 test
+        _test_rr(code, ar, ar)
+        cc = 5                            // cmovne
+    } else {
+        _cmp_imm(code, ar, cval)
+    }
+    _to_reg(fc, RDX, ins.b)               // 真值（mov 不动标志）
+    if dloc > 0 {
+        _cmovcc(code, cc, dloc - 1, RDX)
+        return
+    }
+    // dst 落帧槽：标志已定，装回现值（mov 不动标志）→ 条件采纳 → 写回
+    _mov_load(code, RAX, RBP, _slot_disp(-dloc - 1))
+    _cmovcc(code, cc, RAX, RDX)
+    _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+}
+
 /// f64 相关的发射（v2.55 / v2.56）。
 ///
 /// **单独成函数**不是为了整洁，是为了不给 `_emit_ir` 加局部变量 —— 那个函数
@@ -21921,6 +22272,12 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _emit_avxv(fc, i)
         return
     }
+    // v5.60：标量 if-conversion 的条件传送（x86-64 专用），同理独立成函数
+    // —— `_emit_ir` 的帧贴着 416 槽上限，加局部变量会编不过自己。
+    if op == OP_CMOVC {
+        _emit_cmovc(fc, i)
+        return
+    }
     if op == OP_XMMLD || op == OP_XMMST || op == OP_XMMRR ||
        op == OP_XMMRI || op == OP_XMMSH {
         _emit_xmm(fc, ins)
@@ -22710,7 +23067,7 @@ fn _iat_name(n: int) -> str {
 /// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
 /// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。

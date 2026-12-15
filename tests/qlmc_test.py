@@ -1123,6 +1123,15 @@ CASES = [
     # 计时行只在带参数时打印 —— 所以是**真差分**（2 元组）。同机 A/B 的
     # 复现命令与数字见 UNROLL-REPORT.md。
     ("unroll_bench", "tests/unroll_bench.qma"),
+    # v5.60（task-38）：**标量 if-conversion（cmov）**。
+    # 正夹具覆盖 if/else 两端纯表达式、无 else 的保护增量、常量在左、
+    # 条件读目标自身、目标溢出到帧槽；CASES 的判据是 stage-0 与 qlmc
+    # 各编一次 PE、stdout + rc 逐字节相同 —— 这正是 cmov 不能改变语义的
+    # 直接证据（产物字节会变，所以只能比行为）。
+    # 负夹具的**产物**必须逐字节不变（新 opcode 不许在非匹配形状上出现），
+    # 由 IFCONV-REPORT.md 的 A/B 判据钉住。
+    ("ifconv_basic", "tests/ifconv_basic.qma"),
+    ("ifconv_nomatch", "tests/ifconv_nomatch.qma"),
 ]
 
 
