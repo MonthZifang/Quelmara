@@ -18,10 +18,12 @@
 | ①②③ 组合 | **+14.9% / +13.2%** | **+15.1% / +15.6%** | ❌ 退化，回退 |
 | ①（仅第 2 点）+②+③ | **+16.1% / +15.1%** | **+14.7% / +15.1%** | ❌ 退化，回退 |
 
-**最终交付：编译器改动全部回退。** 本分支的 `bootstrap/qlmc/qlmc.qma` 与 master
-`55de5c0` **逐字节相同**（文件 md5 `d3a40258fdf86056b25c59cd2a4d6ab9`，`git diff master -- bootstrap/qlmc/qlmc.qma` 为空），
+**最终交付：编译器改动全部回退。** 实验期改过的 `bootstrap/qlmc/qlmc.qma` 已按
+**`git checkout` 回退到 55de5c0 原样**（md5 `d3a40258fdf86056b25c59cd2a4d6ab9`），随后
+把最新 master（`1cb7dd2`，含 task-68 的 LEA v2）合入本分支 —— 合并后
+`git diff master -- bootstrap/qlmc/qlmc.qma` **为空**，即本任务相对 master **零编译器改动**。
 因此 ABI、寄存器分配器、VERSION、非匹配产物、A64 产物、自举不动点全部继承 master
-基线（master `build/qlmc.exe` md5 `94e85119…` 已复验是源码的不动点，见 §1）。
+基线（55de5c0 的 `build/qlmc.exe` md5 `94e85119…` 已复验是源码的不动点，见 §1）。
 分支只保留：本报告 + 新夹具 `tests/call_codegen2.qma` + 它的 CASES 登记（行为回归钉，
 见 §5.3）。
 
@@ -206,7 +208,7 @@ task-62 的负结果应归档为**布局效应**，而不是"LEA disp32 在递�
 
 | 项 | 结果 |
 |---|---|
-| `bootstrap/qlmc/qlmc.qma` | 与 master `55de5c0` **逐字节相同**（md5 `d3a40258fdf86056b25c59cd2a4d6ab9`；`git diff master -- bootstrap/qlmc/qlmc.qma` 为空） |
+| `bootstrap/qlmc/qlmc.qma` | 实验改动已 `git checkout` 回退到 55de5c0 原样（md5 `d3a40258fdf86056b25c59cd2a4d6ab9`）；合入最新 master 后 `git diff master -- bootstrap/qlmc/qlmc.qma` **为空**（本任务零编译器改动） |
 | 因此继承的判据 | ABI/分配器/VERSION 未动；x86 非匹配产物、A64 产物、冷编 q2==q3 与 master 基线完全相同（无需重跑，"改动为零"是可复算的事实） |
 | 实验编译器 | 全部在 `/var/tmp/calls2/`（`qlmc_base.exe` md5 `94e85119…`；`q_arg1/q_arg2/q_res/q_body/q_all/q_all2.exe`），源码开关与补丁见 §7 |
 

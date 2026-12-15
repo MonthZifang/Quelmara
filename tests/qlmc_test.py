@@ -1196,6 +1196,11 @@ CASES = [
     # 改动必须继续逐字节一致。覆盖 disp8 边界（-128/127/-129/128）、双实参、
     # 帧槽源、ADD/SUB/MUL/BINI/RET/ARG 六种结果消费者、非调用点函数体形态。
     ("call_codegen2", "tests/call_codegen2.qma"),
+    # v5.60（task-57）：常量左置强度削减 + BINI→LEA peephole。夹具每段都把
+    # 优化路径的结果与"运行期常量"参照对比（bad=0），并覆盖 imm32 两端、
+    # INT64 回绕、b13 同形 `3*n+1`、dst==src、非交换律不交换、lea 不写
+    # 标志位（结果参与比较）。CASES 再钉一遍与 stage-0 的 stdout 差分。
+    ("lea_peephole", "tests/lea_peephole.qma"),
 ]
 
 

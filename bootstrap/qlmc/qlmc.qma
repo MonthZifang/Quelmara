@@ -17329,6 +17329,36 @@ fn _opt_strength(fc: FnCtx, ir: vec[Ir], i: int, op: int, ins: Ir,
     }
 }
 
+/// v5.60（task-57）：交换律运算的**左**操作数是常量时，能不能交换 a/b
+/// 再交给 `_opt_strength`？
+///
+/// `_opt_strength` 只认"右操作数是常量"（调用方查 `cok.get(ins.b)`），于是
+/// 源码里 `3 * n`、`1 + n` 这类常量在左的形状一路留成 `CONST + ADD/MUL`：
+/// x86 上多一条常量装载，且 `3 * n` 仍是一条 3 拍的 `imul`。ADD/MUL/AND/
+/// OR/XOR 在 64 位补码口径下交换 a/b 逐位等价（溢出也按 mod 2^64 回绕），
+/// 交换后就能落成 `OP_BINI`：少一条常量装载，MUL 变成单条三操作数 `imul`，
+/// ADD 再由发射期 peephole 变成 `lea`（省掉 `mov`）。
+///
+/// **只在 x86-64 开**：A64 产物必须与基线逐字节相同（本版不改 A64 codegen）。
+fn _opt_swap_ok(op: int) -> int {
+    if _cur_arch() != ARCH_X64 {
+        return 0
+    }
+    if op == OP_ADD || op == OP_MUL || op == OP_AND || op == OP_OR || op == OP_XOR {
+        return 1
+    }
+    return 0
+}
+
+/// 交换 a/b 后按新形状调用 `_opt_strength`（判据见 `_opt_swap_ok`）。
+///
+/// 单独成函数：`_opt` 的帧槽贴着上限（§4.1），不在调用点新增局部变量。
+fn _opt_strength_swap(fc: FnCtx, ir: vec[Ir], i: int, op: int, ins: Ir,
+                      cv: int, cok: vec[int], cval: vec[int], ndef: vec[int]) {
+    ir.set(i, Ir { op: op, dst: ins.dst, a: ins.b, b: ins.a, imm: ins.imm })
+    _opt_strength(fc, ir, i, op, ir.get(i), cv, cok, cval, ndef)
+}
+
 /// 地址计算 + 访存能不能融合？返回融合后的操作码，0 = 不能。
 fn _fuse_op(addr_op: int, mem_op: int, imm: int) -> int {
     // `OP_ADD str, int` + 字节访存 → 带 SIB 的 [a + b*1]（字符串下标）
@@ -19616,6 +19646,10 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
             if ir.get(i).op == op && ins.a > 0 && ins.b > 0 {
                 if cok.get(ins.b) == 1 {
                     _opt_strength(fc, ir, i, op, ins, cval.get(ins.b), cok, cval, ndef)
+                } else if _opt_swap_ok(op) == 1 && cok.get(ins.a) == 1 {
+                    // v5.60（task-57）：常量在左的交换律形状（`3 * n`）——
+                    // 交换 a/b 后走同一套强度削减，落成 `OP_BINI`。
+                    _opt_strength_swap(fc, ir, i, op, ins, cval.get(ins.a), cok, cval, ndef)
                 }
             }
         } else if op == OP_CMP {
@@ -23745,7 +23779,7 @@ fn _emit_avxw(fc: FnCtx, i: int) {
 
 /// OP_BINI 的发射器级 peephole（v4.126，不动 IR / 不动点安全）。
 ///
-/// 只处理"源和目的都已在寄存器"的两种形态；其它情形返回 0，由调用方
+/// 只处理"源和目的都已在寄存器"的下列形态；其它情形返回 0，由调用方
 /// 走原来的 `_to_reg` + `_alu_imm` / `_shift_imm` 路径。
 /// 单独成函数是为了不给 `_emit_ir` 加局部变量（帧贴 416 槽上限，见 §4.1）。
 ///
@@ -23753,6 +23787,16 @@ fn _emit_avxw(fc: FnCtx, i: int) {
 ///   两者都把值截断到 [0,65535]；写 32 位自动清高 32 位。
 /// - `shl d, 3` → `lea d, [src*8]`（`8D /r` + SIB scale=8、base=none）：
 ///   mod=00 + disp32=0 规避 RBP/R13 编码陷阱，乘 8 在 mod 2^64 下等价。
+/// - `add/sub d, imm`（d != src）→ `lea d, [src ± imm]`：原路径是
+///   `mov d, src` + `add/sub d, imm` 两条，lea 一条。
+///
+/// v5.60（task-57）实测记录：同批实现的 `mul d, K`（K=2/3/4/5/8/9）→
+/// `lea d, [src + src*scale]` **已回退** —— 它把 `3*n` 的 `mov $3` + `imul`
+/// 从 10 字节缩到 4 字节，b13 的循环尾 `cmp`+`jcc` 因此跨 16 字节边界、
+/// 丢掉宏融合，实测同源 min-of-5 反而慢 10.5%（122.6 → 135.5 ms）。
+/// 数据与逐指令对照见 `LEA-PEEPHOLE-REPORT.md` §4；保留 ADD/SUB 这条
+/// （`imm8` 且 base 非 R12 时与原 `mov`+`add` 同为 7 B，`imm32` 时还短
+/// 2–3 B；b65 两轮实测 −9.5%/−10.6%）。
 fn _emit_bini_peephole(fc: FnCtx, ins: Ir, d: int) -> int {
     let code = fc.code
     let aloc = fc.vloc.get(ins.a)
@@ -23760,6 +23804,23 @@ fn _emit_bini_peephole(fc: FnCtx, ins: Ir, d: int) -> int {
         return 0
     }
     let src = aloc - 1
+    // v5.60（task-57）：ADD/SUB 立即数、dst != src → `lea d, [src ± imm]`，
+    // 省掉原路径的 `mov d, src`。dst == src 时保留 `add/sub imm`（1 拍，
+    // lea 在部分微架构上 2–3 拍）。
+    if ins.b == OP_ADD || ins.b == OP_SUB {
+        if d != src && ins.imm >= -2147483648 && ins.imm <= 2147483647 {
+            let mut off = ins.imm
+            if ins.b == OP_SUB {
+                off = 0 - off
+            }
+            // SUB 取负后可能超出 disp32（imm = INT32_MIN）：超出就退回原路径，
+            // 不做截断（截断会静默错值）。
+            if off >= -2147483648 && off <= 2147483647 {
+                _lea_rm(code, d, src, off)
+                return 1
+            }
+        }
+    }
     if ins.b == OP_AND && ins.imm == 0xFFFF {
         // REX: W=0, R=dest>=8, B=src>=8；movzx r32, r/m16 = REX 0F B7 /r
         let mut rex = 0x40

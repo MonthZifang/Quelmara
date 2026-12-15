@@ -1,0 +1,296 @@
+// tests/lea_peephole.qma —— v5.60 标量 codegen 夹具（task-57）
+//
+// 锁住两项 x86-64 改动：
+//   A. 常量**左**置的交换律形状（`3 * n`、`1 + n`、`0xFF & n`）在优化期
+//      交换 a/b，落成 `OP_BINI`（以前留 CONST + ADD/MUL，多一条常量装载、
+//      且 `3 * n` 仍是一条 3 拍的 imul）；
+//   B. 发射期 peephole：`add/sub d,imm`（d != src）→ `lea d,[src±imm]`。
+//      同批的 `mul d,K`（K=2/3/4/5/8/9）→ `lea` 变体**按实测回退**：它把
+//      b13 循环尾的 cmp+jcc 挤过 16 字节边界、丢掉宏融合，同源 min-of-5
+//      反而慢 10.5%。本夹具仍覆盖这些乘法形状（此时走单条三操作数 imul），
+//      回退数据见 `LEA-PEEPHOLE-REPORT.md`。
+//
+// 判据：每段把"优化路径结果"与"标量参照结果"对比 —— 参照用**运行期常量**
+// （helper 返回值）或等价改写，不走同一优化路径，所以任何一侧算错都会
+// 当场 `bad>0`。末尾打印 `bad=<n>`；`tests/qlmc_test.py` 的 CASES 再拿
+// 整份 stdout 与 stage-0 逐字节比。
+//
+// 覆盖清单：
+//   * 常量左置 MUL：3/5/9/2/4/8 + 负数操作数      -> sec_mul_left
+//   * 常量左置 ADD / 位运算 AND/OR/XOR           -> sec_add_left / sec_bit_left
+//   * 常量在右 / 常量在左的 SUB（含 -(-2^31)）   -> sec_sub
+//   * imm32 两头（INT32_MAX / INT32_MIN）         -> sec_boundary
+//   * 64 位回绕（INT64_MAX 附近）                 -> sec_wrap64
+//   * b13_collatz 同形 `3*n+1` 串行依赖链         -> sec_collatz
+//   * dst == src 形态（原地累加）                 -> sec_dst_src
+//   * 非交换律 DIV/MOD/SUB/SHL/SHR 不被交换      -> sec_noncomm
+//   * 结果参与比较（lea 不写标志位，cmp 自带）    -> sec_cond_flags
+
+fn k2() -> int { return 2 }
+fn k3() -> int { return 3 }
+fn k4() -> int { return 4 }
+fn k5() -> int { return 5 }
+fn k7() -> int { return 7 }
+fn k8() -> int { return 8 }
+fn k9() -> int { return 9 }
+fn k1000() -> int { return 1000 }
+fn k1e6() -> int { return 1000000 }
+fn kbig() -> int { return 2147483647 }
+fn kmax8() -> int { return 9223372036854775807 }
+fn km1() -> int { return 0 - 1 }
+fn kneg32() -> int { return 0 - 2147483648 }
+
+fn sec_mul_left(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i - 500
+        let mut a = 0
+        a = a + 3 * n
+        a = a + 5 * n
+        a = a + 9 * n
+        a = a + 2 * n
+        a = a + 4 * n
+        a = a + 8 * n
+        let mut r = 0
+        r = r + n * k3()
+        r = r + n * k5()
+        r = r + n * k9()
+        r = r + n * k2()
+        r = r + n * k4()
+        r = r + n * k8()
+        if a != r { bad = bad + 1 }
+        // `-1 * n` / `0 * n` / `1 * n` 三个退化分支
+        let b = km1() * n
+        let c = 0 * n
+        let d = 1 * n
+        if b != 0 - n { bad = bad + 1 }
+        if c != 0 { bad = bad + 1 }
+        if d != n { bad = bad + 1 }
+        i = i + 1
+    }
+    print("mul_left")
+    print(bad)
+    return bad
+}
+
+fn sec_add_left(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i - 500
+        let a = 1 + n
+        let b = 1000 + n
+        let c = 2147483647 + n
+        let d = n + 1
+        let e = n + 1000
+        if a != n + 1 { bad = bad + 1 }
+        if b != n + k1000() { bad = bad + 1 }
+        if c != n + kbig() { bad = bad + 1 }
+        if d != n + 1 { bad = bad + 1 }
+        if e != n + k1000() { bad = bad + 1 }
+        i = i + 1
+    }
+    print("add_left")
+    print(bad)
+    return bad
+}
+
+fn sec_bit_left(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i * 1234567 - 777
+        let a = 0x00FF & n
+        let b = 0x100 | n
+        let c = 0x55 ^ n
+        let d = 0xFFFF & n
+        if a != (n & 255) { bad = bad + 1 }
+        if b != (n | 256) { bad = bad + 1 }
+        if c != (n ^ 85) { bad = bad + 1 }
+        if d != (n & 65535) { bad = bad + 1 }
+        i = i + 1
+    }
+    print("bit_left")
+    print(bad)
+    return bad
+}
+
+fn sec_sub(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i - 500
+        let a = n - 1000
+        let b = 1000 - n
+        let c = n - (-1000)
+        let d = n + (-1000)
+        let e = (-1000) + n
+        if a != n - k1000() { bad = bad + 1 }
+        if b != k1000() - n { bad = bad + 1 }
+        if c != n + k1000() { bad = bad + 1 }
+        if d != n - k1000() { bad = bad + 1 }
+        if e != n - k1000() { bad = bad + 1 }
+        i = i + 1
+    }
+    print("sub")
+    print(bad)
+    return bad
+}
+
+fn sec_boundary(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i - 500
+        let a = n + 2147483647
+        let b = n - 2147483647
+        // SUB 的 imm = INT32_MIN：取负后 +2^31 超出 disp32，必须退回原路径
+        // （若直接截断成 disp32 = INT32_MIN 就是静默错值）。
+        let c = n - (-2147483648)
+        let d = n + (-2147483648)
+        let e = 2147483647 + n
+        // 2147483648 超出 imm32：两侧都保持原路径。
+        let f = n + 2147483648
+        if a != n + kbig() { bad = bad + 1 }
+        if b != n - kbig() { bad = bad + 1 }
+        if c != n - kneg32() { bad = bad + 1 }
+        if d != n + kneg32() { bad = bad + 1 }
+        if e != kbig() + n { bad = bad + 1 }
+        if f != n + 2147483648 { bad = bad + 1 }
+        i = i + 1
+    }
+    print("boundary")
+    print(bad)
+    return bad
+}
+
+fn sec_wrap64() -> int {
+    let mut bad = 0
+    let mut i = 0
+    while i < 64 {
+        let x = kmax8() - i * 1000000007
+        let a = 3 * x
+        let b = 9 * x
+        let c = x - (-2147483648)
+        let d = 2147483647 + x
+        let e = x + 5
+        if a != k3() * x { bad = bad + 1 }
+        if b != k9() * x { bad = bad + 1 }
+        if c != x - kneg32() { bad = bad + 1 }
+        if d != kbig() + x { bad = bad + 1 }
+        if e != x + k5() { bad = bad + 1 }
+        if a != x + x + x { bad = bad + 1 }
+        i = i + 1
+    }
+    print("wrap64")
+    print(bad)
+    return bad
+}
+
+fn sec_collatz() -> int {
+    let mut bad = 0
+    let mut start = 1
+    while start < 40 {
+        let mut n = start
+        let mut r = start
+        while n != 1 {
+            if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        }
+        while r != 1 {
+            if r % 2 == 0 { r = r / 2 } else { r = k3() * r + 1 }
+        }
+        if n != 1 { bad = bad + 1 }
+        if n != r { bad = bad + 1 }
+        start = start + 1
+    }
+    print("collatz")
+    print(bad)
+    return bad
+}
+
+fn sec_dst_src(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let mut n = i
+        let mut r = i
+        n = n + 7
+        n = 3 * n
+        n = n - 5
+        n = n * 3
+        r = r + 7
+        r = k3() * r
+        r = r - 5
+        r = r * k3()
+        if n != r { bad = bad + 1 }
+        i = i + 1
+    }
+    print("dst_src")
+    print(bad)
+    return bad
+}
+
+fn sec_noncomm(lo: int, hi: int) -> int {
+    let mut bad = 0
+    let mut i = lo
+    while i < hi {
+        let n = i - 500
+        let den = n + 1234567
+        let a = 1000000 / den
+        let b = 1000000 % den
+        let c = 1000 - n
+        let d = 1 << (i & 15)
+        let e = 1000000 >> (i & 7)
+        let f = (-1000) / den
+        if a != k1e6() / (n + 1234567) { bad = bad + 1 }
+        if b != k1e6() % (n + 1234567) { bad = bad + 1 }
+        if c != k1000() - n { bad = bad + 1 }
+        if d != 1 << (i & 15) { bad = bad + 1 }
+        if e != k1e6() >> (i & 7) { bad = bad + 1 }
+        if f != (0 - k1000()) / den { bad = bad + 1 }
+        i = i + 1
+    }
+    print("noncomm")
+    print(bad)
+    return bad
+}
+
+fn sec_cond_flags() -> int {
+    let mut bad = 0
+    let mut i = -100
+    while i < 100 {
+        let mut h = 0
+        let mut hr = 0
+        if 3 * i + 1 < 0 { h = h + 1 }
+        if k3() * i + 1 < 0 { hr = hr + 1 }
+        if i + 7 == 14 { h = h + 2 }
+        if i + k7() == 14 { hr = hr + 2 }
+        if 7 - i > 50 { h = h + 4 }
+        if k7() - i > 50 { hr = hr + 4 }
+        if i + 5 < 100 { h = h + 8 }
+        if i + k5() < 100 { hr = hr + 8 }
+        if h != hr { bad = bad + 1 }
+        i = i + 1
+    }
+    print("cond_flags")
+    print(bad)
+    return bad
+}
+
+fn main() {
+    let mut bad = 0
+    bad = bad + sec_mul_left(0, 1000)
+    bad = bad + sec_add_left(0, 1000)
+    bad = bad + sec_bit_left(0, 500)
+    bad = bad + sec_sub(0, 1000)
+    bad = bad + sec_boundary(0, 1000)
+    bad = bad + sec_wrap64()
+    bad = bad + sec_collatz()
+    bad = bad + sec_dst_src(-500, 500)
+    bad = bad + sec_noncomm(0, 500)
+    bad = bad + sec_cond_flags()
+    print("bad")
+    print(bad)
+    print("LEA_PEEPHOLE")
+}
