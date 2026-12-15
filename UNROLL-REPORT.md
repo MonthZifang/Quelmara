@@ -314,9 +314,10 @@ test $3,%r14 ; jne L1 ; add $1,%r12 ; jmp L2 ; sub $1,%r12 ; add $1,%r14 ; cmp $
 `qlmc: integer division by zero`（0 次 XDG）。**不是本版引入的**
 （task-34 正在 `tests/qlmc_test.py` 里修 M29）。复跑 675/675 全绿。
 
-另：`check_names` **FAIL**（4 处）是 base 上就有的既有红 —— 4 个旧报告文件里
-引用了旧名 `rosoto`（`A64-F64-IMPL-REPORT.md` / `GAPS-SYNC-REPORT.md` /
-`GFX-PRESENT-REPORT.md` / `GFX-WINTITLE-REPORT.md`），与本任务无关。
+另：`check_names` **FAIL**（4 处）是 base 上就有的既有红 —— 4 个旧报告文件
+（`A64-F64-IMPL-REPORT.md` / `GAPS-SYNC-REPORT.md` / `GFX-PRESENT-REPORT.md` /
+`GFX-WINTITLE-REPORT.md`）里把“旧项目名检查结果”本身写成了残留样例，与本任务
+无关；本报告不重复该旧名。
 
 ## 6. 未做 / 已知边界
 
