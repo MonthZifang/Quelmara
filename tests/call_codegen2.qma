@@ -1,0 +1,211 @@
+// call_codegen2 —— v5.60（task-70）：调用 codegen 窄清理的行为钉
+//
+// 背景：`PERF-RESIDUAL-AUDIT.md` §2.4 列了 b3_recursion / b77_rec_fib 的
+// 6–7 条"可窄修"指令，task-62 试了 `lea disp32` 实参折叠（负结果），
+// task-70 换三种形态重试：
+//   ① 实参折叠 v2：只折 disp8（`t = src ± imm ; ARG k, t` → `lea argreg,[src±disp8]`）；
+//   ② 自递归调用结果直接留在 RAX 给唯一消费者（省 `mov r8,rax ; mov rax,r8`）；
+//   ③ 函数体 `mov d,src ; add/sub $imm8,d` → `lea d,[src±disp8]`。
+//
+// 性能结论见 CALL-CODEGEN-V2-REPORT.md（三项均未达成 ≥3%，已按纪律回退，
+// 本夹具**不依赖**任何一项被启用）。保留它的理由：它把这三类形状的
+// **可观察行为**钉在 CASES 差分档里，后续 rec-inline / addr-fold 等
+// 改动可以直接复用（形状都不匹配时也必须逐字节相同）。
+//
+// 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（qlmc_test
+// CASES 的标准判据）。每段注释里写着期望值；任何静默错值都会让两编译器
+// 分叉或让下面的 assert 在**两侧同时**翻红。
+//
+// ---- 形状逃逸内联的两个办法（与 task-62 夹具同口径）----
+//   · void 返回：`_inline_v1_ok` 对 ret_t == TY_VOID 不内联；
+//   · 函数体含 while：shape 判据不内联。
+
+// ---- 正例用被调：void 返回，保留真实 CALL ----
+fn emit(x: int) {
+    print(x)
+}
+
+// ---- 把常量"洗成运行期值"：含 while → 不内联 ----
+fn runtime(x: int) -> int {
+    let mut k = 0
+    while k < 1 {
+        k = k + 1
+    }
+    return x + k - 1
+}
+
+// ---- 非 void、含 while（不内联），结果参与后续计算 ----
+fn step(x: int) -> int {
+    let mut k = 0
+    while k < 1 {
+        k = k + 1
+    }
+    return x * 2 + k
+}
+
+// ---- 双实参（含 while，不内联）：第 0/1 个实参都是折叠候选 ----
+fn two(a: int, b: int) -> int {
+    let mut k = 0
+    while k < 1 {
+        k = k + 1
+    }
+    return a * 100 + b + k
+}
+
+// ---- 同形递归：与 b3_recursion 逐行一致（ADD 消费递归结果）----
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// ---- 递归结果接 SUB ----
+fn fib_sub(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) - fib(n - 2)
+}
+
+// ---- 递归结果接 MUL ----
+fn rec_mul(n: int) -> int {
+    if n <= 1 {
+        return 1
+    }
+    return rec_mul(n - 1) * 2
+}
+
+// ---- 递归结果直接经 RET 返回（CALL → RET）----
+fn rec_ret(n: int) -> int {
+    if n == 0 {
+        return 123
+    }
+    return rec_ret(n - 1)
+}
+
+// ---- 递归结果接 BINI（+ 常量；CALL → BINI）----
+fn rec_bini(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    return rec_ret(n) + 5
+}
+
+// ---- 递归结果作为实参（CALL → ARG）----
+fn rec_arg(n: int) -> int {
+    if n == 0 {
+        return 4
+    }
+    return step(rec_arg(n - 1))
+}
+
+// ---- 迭代参照：证明递归版的值没被任何形态改错 ----
+fn fib_iter(n: int) -> int {
+    let mut a = 0
+    let mut b = 1
+    let mut k = 0
+    while k < n {
+        let c = a + b
+        a = b
+        b = c
+        k = k + 1
+    }
+    return a
+}
+
+// ---- 函数体形态（非调用点）：`mov d,src; add/sub imm` 的两种方向 ----
+fn body_forms(x: int) -> int {
+    let a = x + 5          // 5  (x=0 时)
+    let b = a - 3          // 2
+    let c = b + 127        // 129（disp8 上界）
+    let d = c - 128        // 1（disp8 下界）
+    let e = d + 128        // 129（disp32：不得折叠也须同值）
+    let f = e - 200        // -71（disp32）
+    let g = f + 0          // -71（imm 0）
+    let mut acc = 0
+    let mut i = 0
+    while i < 5 {
+        acc = acc + g + 7  // 每轮 -64；5 轮 = -320
+        i = i + 1
+    }
+    return acc + a + b + c + d + e + f + g
+}
+
+fn main() {
+    let x = runtime(5)     // 5
+
+    // ================= 1) 实参折叠：var ± const 的基本形状 =================
+    emit(x - 2)                    // 3
+    emit(x + 7)                    // 12
+    emit(7 + x)                    // 12（常量左置；lowering 归成 ADD imm 也要对）
+    emit(x - 0)                    // 5（x-0 可能被优化成 MOV）
+    print(step(x - 2))             // 7
+    print(step(x + 7))             // 25
+
+    // ================= 2) 负常量 =================
+    emit(x - (-5))                 // 10
+    emit(x + (-5))                 // 0
+    emit(x - (-1))                 // 6
+
+    // ================= 3) disp8 边界：-128 / 127 / -129 / 128 =================
+    emit(x - 128)                  // -123（disp8 下界）
+    emit(x + 127)                  // 132（disp8 上界）
+    emit(x - 129)                  // -124（disp32，保留原 3 条也要对）
+    emit(x + 128)                  // 133（disp32）
+    emit(x + 1000)                 // 1005（大常量，走 CONST + ADD，不经 BINI）
+
+    // ================= 4) 双实参：第 0/1 个实参 =================
+    // two(a,b) = a*100 + b + 1
+    print(two(x - 1, x + 1))       // 4*100+6+1 = 407
+    print(two(x + 1, x - 1))       // 6*100+4+1 = 605
+    print(two(x - 2, x - 3))       // 3*100+2+1 = 303
+
+    // ================= 5) 实参源在帧槽 =================
+    // v1..v8 各用 2 次（下面那个和式），v9 只用 1 次 → 在 ELF(5 寄存器) /
+    // PE(7 寄存器) 上都必然落帧槽：覆盖"源不在寄存器"的回退路径。
+    let v1 = runtime(1)
+    let v2 = runtime(2)
+    let v3 = runtime(3)
+    let v4 = runtime(4)
+    let v5 = runtime(5)
+    let v6 = runtime(6)
+    let v7 = runtime(7)
+    let v8 = runtime(8)
+    let v9 = runtime(9)
+    emit(v9 - 3)                   // 6（源在帧槽）
+    print((v1 + v1) + (v2 + v2) + (v3 + v3) + (v4 + v4)
+          + (v5 + v5) + (v6 + v6) + (v7 + v7) + (v8 + v8))   // 72
+
+    // ================= 6) 递归 + 结果直通（CALL → ADD/SUB/MUL/BINI/RET/ARG） =================
+    print(fib(15))                 // 610
+    print(fib_sub(15))             // fib(14)-fib(13) = 377-233 = 144
+    print(rec_mul(10))             // 512
+    print(rec_ret(7))              // 123（8 层递归后直返）
+    print(rec_bini(7))             // 128（base n=0 返回 0；非 base 走 rec_ret(n)+5 = 123+5）
+    print(rec_arg(6))              // rec_arg(0)=4 → step 六次：4*2+1=9,19,39,79,159,319
+    print(fib_iter(15))            // 610（与 fib(15) 相等）
+
+    // ================= 7) 函数体形态（非调用点） =================
+    print(body_forms(x))           // x=5：a=10,b=7,c=134,d=6,e=134,f=-66,g=-66；
+                                   // acc=5*(g+7)=-295 → -295+10+7+134+6+134-66-66 = -136
+    emit(body_forms(0) - body_forms(0))   // 0（确定性；两次调用同值）
+
+    // ================= 8) 结果直接给唯一消费者后的用法：再参与计算 =================
+    // 这一段把"结果还在 RAX 就被消费"的形状连续叠起来，任何一处漏 store /
+    // 错用旧值都会让下面的校验和变化。
+    let mut total = 0
+    let mut k = 0
+    while k < 8 {
+        total = total + fib(k * 2) + rec_mul(k) + rec_ret(k)
+        k = k + 1
+    }
+    print(total)                   // Σfib(2k)=609 + Σrec_mul(0..7)=128 + 123*8=984 → 1721
+    print(fib(15) + fib_iter(15) + rec_mul(10) + rec_ret(0))   // 610+610+512+123 = 1855
+
+    // ================= 9) 硬断言（两侧同时翻红即可；不用来替代差分） =================
+    assert(fib(10) == fib_iter(10), "fib/fib_iter 分叉")
+    assert(two(x - 1, x + 1) == 407, "双实参折叠错值")
+    assert(rec_ret(5) == 123, "递归结果直返错值")
+    print("call_codegen2 ok")
+}

@@ -1189,6 +1189,13 @@ CASES = [
     ("t148_f64_xmm", "tests/t148_f64_xmm.qma"),
     ("t16_arrays", "tests/t16_arrays.qma"),
     ("t36_arrparam", "tests/t36_arrparam.qma"),
+    # v5.60（task-70）：**调用 codegen 窄清理的行为钉**。三种形态（实参装配
+    # `var±const`、自递归调用结果直通唯一消费者、函数体 `mov+add/sub imm`）
+    # 在本版都未达性能门槛/已回退（CALL-CODEGEN-V2-REPORT.md），但夹具保留：
+    # 它把这三类形状的可观察行为钉在差分档里，后续 rec-inline / addr-fold
+    # 改动必须继续逐字节一致。覆盖 disp8 边界（-128/127/-129/128）、双实参、
+    # 帧槽源、ADD/SUB/MUL/BINI/RET/ARG 六种结果消费者、非调用点函数体形态。
+    ("call_codegen2", "tests/call_codegen2.qma"),
 ]
 
 
