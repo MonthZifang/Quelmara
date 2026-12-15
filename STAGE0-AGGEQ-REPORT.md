@@ -152,7 +152,7 @@ tests/selfhost/s42_aggeq.qma  rc0  rc0  OK     rc0   rc0   OK      same
 $ python3 tests/qlmc_test.py --qlmc /root/Quelmara/Quelmara/build/qlmc.exe
   [PASS] s42_aggeq: qlmc 产物是 PE32+ AMD64（11264 字节，3 节）
   [PASS] s42_aggeq: 与 stage-0 输出逐字节相同（13 字节, rc=0）
-PASS=756 FAIL=0
+756 通过 / 0 失败
 ```
 
 （修前 754；新增 s42 的 PE 结构判据 + 差分判据两条。）
@@ -190,7 +190,7 @@ stage-0 arm64 s42     → s42_aggeq ok (rc=0)      qlmc arm64 → s42_aggeq ok (
 
 | 门禁 | 结果 |
 |---|---|
-| `tests/run_native_tests.sh`（stage-0 native/C 双后端） | **PASS=169 FAIL=0**（基线 169/0） |
+| `tests/run_native_tests.sh`（stage-0 native/C 双后端） | **169 通过 / 0 失败**（基线 169/0） |
 | `check_bad.py` | **PASS：107 个负向用例两侧按预期编不过，0 个已知单侧分叉** |
 | `check_cases.py --strict --max-gap 108` | **RATCHET PASS：103 个已知缺口 ≤ 108**（修前 104） |
 | `check_docs.py` | PASS（无过期断言/索引完整/版本目录完整/数字单一来源/版本号同源） |
