@@ -19,7 +19,7 @@
 | A64 产物 | ✅ 482 夹具 × arm64：237 相同、245 两侧同拒、**0 差异** |
 | 冷编不动点 | ✅ ELF `95abe7e7…`（stage2==stage3）；PE `a4866508…`（stage2==stage3） |
 | check_docs / check_cases / check_bad / static_words / frame_slots | ✅ PASS 740 / RATCHET 108 / PASS 107 / PASS / PASS |
-| qlmc_test | ✅ **PASS=714 FAIL=0**（含新夹具） |
+| qlmc_test | ✅ **通过 714 项 失败 0 项**（含新夹具） |
 
 ## 1. 差距与目标
 
@@ -234,7 +234,7 @@ fn f(start: int, n: int) -> int {
 
 | 门禁 | 结果 |
 |---|---|
-| `tests/qlmc_test.py --qlmc <p3_p2>` | **PASS=714 FAIL=0**（含 `scalar_opt_b62like`；PE 产物 + stage-0 差分） |
+| `tests/qlmc_test.py --qlmc <p3_p2>` | **通过 714 项 失败 0 项**（含 `scalar_opt_b62like`；PE 产物 + stage-0 差分） |
 | `tools/dev/check_docs.py` | PASS（740 个 Markdown） |
 | `tools/dev/check_cases.py --strict --max-gap 108` | RATCHET PASS（108 ≤ 108） |
 | `tools/dev/check_bad.py` | PASS（107 个负向用例，41 个两侧正文逐字相同） |
