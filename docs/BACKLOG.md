@@ -158,11 +158,11 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 | 覆盖状态 | 数量 | 判定依据 | 处置 |
 |---|---:|---|---|
-| 已注册（`CASES`） | 188 | `tests/qlmc_test.py` 的 `CASES` 精确命中 | 移出待办（已过时，§9） |
+| 已注册（`CASES`） | 190 | `tests/qlmc_test.py` 的 `CASES` 精确命中 | 移出待办（已过时，§9） |
 | 已有夹具未注册 | 44 | 有 `tests/*.qma`，但不在 `CASES`；含零引用 11 个 | 本清单 B 项（直接） |
 | 无夹具 | 0 | B-diff 的对象就是夹具 | — |
 | 需平台 | 53 | 网络/线程/文件/时钟/`@ffi`/`syscall` 标记 | 本清单 B 项（前置 PRE-B） |
-| **合计** | **285** | | |
+| **合计** | **287** | | |
 
 > 反查命令（check_cases v2）：`python3 tools/dev/check_cases.py --report -v` 现在同时覆盖 `tests/selfhost/` 与根 `tests/*.qma`，输出本表的“已注册 / 已有夹具未注册 / 零引用 / 需平台”分布；差分档只认 `CASES`，`run_win_tests.py` 的 `case_selfcheck*` 只算 stage-0 引用。零引用数的机器口径与 `enum_diff()` 的整行文本口径可能差几项（AST 能认出 `os.path.join` 拆路径，文本扫描认不出）；本表的 11 是 `enum_diff()` 口径，`check_cases` 报 14 个可执行零引用（差额来自它认得出 `os.path.join` 拆路径与裸基名）。
 
@@ -251,7 +251,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B077 | B-diff | `tests/t56_generic.qma`（82 行） | `python3 tools/dev/diff_sweep.py tests/t56_generic.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1931（case_selfcheck，仅 stage-0） | — | S | ⬜ |
 | B078 | B-diff | `tests/t58_stdmin.qma`（88 行） | `python3 tools/dev/diff_sweep.py tests/t58_stdmin.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1933（case_selfcheck，仅 stage-0）；平台标记：文件 I/O+时钟/定时器 | PRE-B | S | ⬜ |
 | B079 | B-diff | `tests/t59_simdf64.qma`（59 行） | `python3 tools/dev/diff_sweep.py tests/t59_simdf64.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1934（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
-| B080 | B-diff | `tests/t61_udp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t61_udp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1936（case_selfcheck，仅 stage-0）；平台标记：网络/socket+时钟/定时器 | PRE-B | S | ⬜ |
+| B080 | B-diff | `tests/t61_udp.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t61_udp.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1936（case_selfcheck，仅 stage-0） 等 2 处；平台标记：网络/socket+时钟/定时器 | PRE-B | S | ⬜ |
 | B081 | B-diff | `tests/t64_math.qma`（85 行） | `python3 tools/dev/diff_sweep.py tests/t64_math.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1939（case_selfcheck，仅 stage-0） 等 3 处 | — | S | ⬜ |
 | B082 | B-diff | `tests/t70_times.qma`（19 行） | `python3 tools/dev/diff_sweep.py tests/t70_times.qma --qlmc build/qlmc.exe --timeout 60` | tests/run_win_tests.py:L1952（case_selfcheck，仅 stage-0）；平台标记：时钟/定时器 | PRE-B | S | ⬜ |
 | B083 | B-diff | `tests/t77_cli.qma`（24 行） | `python3 tools/dev/diff_sweep.py tests/t77_cli.qma --qlmc build/qlmc.exe` | tests/run_win_tests.py:L1854（stage-0 build） | — | S | ⬜ |
@@ -280,26 +280,26 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | C002 | C-builtin | `_qlm_argv_at`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_argv_at.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33850（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；无专用夹具 | — | S | ⬜ |
 | C003 | C-builtin | `_qlm_die`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_die.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33869（_lower_builtin）；arity 表 L33580；无专用夹具 | — | S | ⬜ |
 | C004 | C-builtin | `_qlm_interp_str`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/_qlm_interp_str.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33840（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；无专用夹具 | — | S | ⬜ |
-| C005 | C-builtin | `aesenc`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35240（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
-| C006 | C-builtin | `aesenclast`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenclast.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35243（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C005 | C-builtin | `aesenc`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenc.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35249（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C006 | C-builtin | `aesenclast`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/aesenclast.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35252（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
 | C007 | C-builtin | `arg`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/arg.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33877（_lower_builtin）；arity 表 L33574；夹具 tests/selfhost/s67_thread_elf.qma | — | S | ⬜ |
 | C008 | C-builtin | `args`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/args.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33872（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/selfhost/s52_rtelf.qma | — | S | ⬜ |
 | C009 | C-builtin | `atomic_add`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/atomic_add.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34105（_lower_builtin）；arity 表 L33582；夹具 tests/a64_atomic.qma | — | S | ⬜ |
 | C010 | C-builtin | `atomic_cas`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/atomic_cas.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34108（_lower_builtin）；arity 表 L33587；夹具 tests/a64_atomic.qma | — | S | ⬜ |
 | C011 | C-builtin | `chr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/chr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33928（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
 | C012 | C-builtin | `cores`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/cores.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33956（_lower_builtin）；豁免（规则见 check_builtin_arity.py）；夹具 tests/selfhost/s85_cores.qma | PRE-B | S | ⬜ |
-| C013 | C-builtin | `cpu_aes`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_aes.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35276（_lower_simd_extra）；arity 表 L33564；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C014 | C-builtin | `cpu_pclmul`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_pclmul.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35279（_lower_simd_extra）；arity 表 L33565；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C013 | C-builtin | `cpu_aes`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_aes.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35285（_lower_simd_extra）；arity 表 L33564；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C014 | C-builtin | `cpu_pclmul`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/cpu_pclmul.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35288（_lower_simd_extra）；arity 表 L33565；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
 | C015 | C-builtin | `cstr`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/cstr.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33925（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
-| C016 | C-builtin | `epoll_create1`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_create1.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39784（_lower_epoll_elf）；arity 表 L33594；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C017 | C-builtin | `epoll_ctl`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ctl.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39784（_lower_epoll_elf）；arity 表 L33599；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C018 | C-builtin | `epoll_ev_data`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_data.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39785（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C019 | C-builtin | `epoll_ev_events`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_events.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39785（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C020 | C-builtin | `epoll_wait`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_wait.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39784（_lower_epoll_elf）；arity 表 L33598；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C016 | C-builtin | `epoll_create1`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_create1.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39900（_lower_epoll_elf）；arity 表 L33594；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C017 | C-builtin | `epoll_ctl`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ctl.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39900（_lower_epoll_elf）；arity 表 L33599；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C018 | C-builtin | `epoll_ev_data`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_data.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39901（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C019 | C-builtin | `epoll_ev_events`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_ev_events.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39901（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C020 | C-builtin | `epoll_wait`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/epoll_wait.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39900（_lower_epoll_elf）；arity 表 L33598；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
 | C021 | C-builtin | `eprint`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/eprint.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33794（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
-| C022 | C-builtin | `eventfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39786（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C023 | C-builtin | `eventfd_post`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_post.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39786（_lower_epoll_elf）；arity 表 L33596；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C024 | C-builtin | `eventfd_read`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_read.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39786（_lower_epoll_elf）；arity 表 L33597；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C022 | C-builtin | `eventfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39902（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C023 | C-builtin | `eventfd_post`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_post.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39902（_lower_epoll_elf）；arity 表 L33596；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C024 | C-builtin | `eventfd_read`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/eventfd_read.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39902（_lower_epoll_elf）；arity 表 L33597；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
 | C025 | C-builtin | `file_exists`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/file_exists.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33971（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s20_mem.qma | PRE-B | M | ⬜ |
 | C026 | C-builtin | `file_size`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/file_size.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34048（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s51_fs.qma | PRE-B | M | ⬜ |
 | C027 | C-builtin | `fs_mkdir`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/fs_mkdir.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34043（_lower_builtin）；arity 表 L33569；夹具 tests/selfhost/s51_fs.qma | PRE-B | M | ⬜ |
@@ -329,16 +329,16 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | C051 | C-builtin | `mem_zero`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/mem_zero.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33918（_lower_builtin）；arity 表 L33583；夹具 tests/selfhost/s20_mem.qma | — | S | ⬜ |
 | C052 | C-builtin | `net_config`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/net_config.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34062（_lower_builtin）；arity 表 L33570；无专用夹具 | PRE-B | M | ⬜ |
 | C053 | C-builtin | `now_ns`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/now_ns.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33974（_lower_builtin）；arity 表 L33564；夹具 tests/selfhost/s20_mem.qma | PRE-B | S | ⬜ |
-| C054 | C-builtin | `pand`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pand.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35231（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C055 | C-builtin | `pclmulqdq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pclmulqdq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35246（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
-| C056 | C-builtin | `por`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/por.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35234（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C057 | C-builtin | `pshufb`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pshufb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35237（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
-| C058 | C-builtin | `pslldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pslldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35269（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C059 | C-builtin | `psllq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35266（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C060 | C-builtin | `psllw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35260（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C061 | C-builtin | `psrldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35272（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C062 | C-builtin | `psrlq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35263（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
-| C063 | C-builtin | `psrlw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35257（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C054 | C-builtin | `pand`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pand.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35240（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C055 | C-builtin | `pclmulqdq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pclmulqdq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35255（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C056 | C-builtin | `por`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/por.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35243（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C057 | C-builtin | `pshufb`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pshufb.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35246（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t202_qlmc_simd.qma | PRE-B | L | ⬜ |
+| C058 | C-builtin | `pslldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/pslldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35278（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C059 | C-builtin | `psllq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35275（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C060 | C-builtin | `psllw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psllw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35269（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C061 | C-builtin | `psrldq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrldq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35281（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C062 | C-builtin | `psrlq`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlq.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35272（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
+| C063 | C-builtin | `psrlw`（`_lower_simd_extra`） | `python3 tools/dev/diff_sweep.py tests/builtin/psrlw.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L35266（_lower_simd_extra）；豁免（规则见 check_builtin_arity.py）；夹具 tests/t203_qlmc_aes.qma | PRE-B | L | ⬜ |
 | C064 | C-builtin | `read_text`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/read_text.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34044（_lower_builtin）；arity 表 L33570；夹具 tests/selfhost/s100_read_text_fail.qma | PRE-B | M | ⬜ |
 | C065 | C-builtin | `sleep_ms`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/sleep_ms.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34073（_lower_builtin）；arity 表 L33570；夹具 tests/selfhost/s52_rtelf.qma | PRE-B | S | ⬜ |
 | C066 | C-builtin | `slice_of`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/slice_of.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33772（_lower_builtin）；arity 表 L33576；夹具 tests/bad/own_alias_write.qma | — | S | ⬜ |
@@ -365,8 +365,8 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | C087 | C-builtin | `tcp_send_n_to`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/tcp_send_n_to.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34018（_lower_builtin）；arity 表 L33591；夹具 tests/selfhost/s108_tcp_loopback.qma | PRE-B | M | ⬜ |
 | C088 | C-builtin | `thread_start`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/thread_start.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L34128（_lower_builtin）；arity 表 L33584；夹具 tests/selfhost/s67_thread_elf.qma | PRE-B | S | ⬜ |
 | C089 | C-builtin | `thread_yield`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/thread_yield.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33964（_lower_builtin）；arity 表 L33564；夹具 tests/selfhost/s52_rtelf.qma | PRE-B | S | ⬜ |
-| C090 | C-builtin | `timerfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39787（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
-| C091 | C-builtin | `timerfd_settime`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_settime.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39787（_lower_epoll_elf）；arity 表 L33598；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C090 | C-builtin | `timerfd_new`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_new.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39903（_lower_epoll_elf）；arity 表 L33595；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
+| C091 | C-builtin | `timerfd_settime`（`_lower_epoll_elf`） | `python3 tools/dev/diff_sweep.py tests/builtin/timerfd_settime.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L39903（_lower_epoll_elf）；arity 表 L33598；夹具 tests/selfhost/s110_epoll_echo.qma | PRE-B | M | ⬜ |
 | C092 | C-builtin | `to_f64`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_f64.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33939（_lower_builtin）；arity 表 L33572；无专用夹具 | — | S | ⬜ |
 | C093 | C-builtin | `to_float`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_float.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33939（_lower_builtin）；arity 表 L33572；夹具 tests/selfhost/s21_f64.qma | — | S | ⬜ |
 | C094 | C-builtin | `to_int`（`_lower_builtin`） | `python3 tools/dev/diff_sweep.py tests/builtin/to_int.qma --qlmc build/qlmc.exe`（先建五格夹具） | bootstrap/qlmc/qlmc.qma:L33942（_lower_builtin）；arity 表 L33572；夹具 tests/selfhost/s103_f64_field_cmp.qma | — | S | ⬜ |
@@ -388,7 +388,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 ## 6. D-gaps（8 项：7 直接 + 1 前置）
 
-只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 65 节、明确不修的 2 节、太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”；7.73 在 v5.59 逐条复核后同样改判“已过时”（三条风险分别由块 2-a 门禁、A64 死字节修复、注释标签修正收口）。
+只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 66 节、明确不修的 2 节、太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”；7.73 在 v5.59 逐条复核后同样改判“已过时”（三条风险分别由块 2-a 门禁、A64 死字节修复、注释标签修正收口）。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -478,7 +478,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 不可执行（模板） | H-audit | 546–800 | 255 | “第 N 批”没有定义；8 目标 × 32 批是循环生成，`std/kv` 缺第 32 批正好暴露了填充本质。 |
 | 不可执行（不修） | D-gaps 7.68 | 373 | 1 | 07-gaps 明确“登记，不修”。 |
 | 已过时（已注册） | B-diff | 86、87、89、90、91、92、93、94、96、97、98、99、100、140、174、206、207、208、209、211 | 20 | 已在 `tests/qlmc_test.py` 的 `CASES`，差分门禁已覆盖。 |
-| 已过时（已修/已定档） | D-gaps | 65 节（明细见 §9.1，不压缩成假区间） | 59 | 07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |
+| 已过时（已修/已定档） | D-gaps | 66 节（明细见 §9.1，不压缩成假区间） | 59 | 07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |
 | 已过时（已有自测） | E-gate | 382、383 | 2 | `check_builtin_arity` / `check_op_names` 已有 `--self-test`。 |
 | 太大（需拆分） | D-gaps 7.31 | 333 | 1 | `bench/speed` 三个独立瓶颈方向，拆成可独立验收的子项后才允许重入。 |
 | **合计** | | | **489** | |
@@ -499,7 +499,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 `t201_qlmc_mapnew.qma`、`t202_qlmc_simd.qma`、`t203_qlmc_aes.qma`、`t27_str.qma`、`t34_vec.qma`、`t40_mem.qma`、`t44_str.qma`、`t46_json.qma`、`t49_width.qma`、`t75_utf8.qma`、`t85_narrowstore.qma`
 
-**D-gaps 已过时/不修/太大（68 节，含旧清单之后新增的 7.70）**：
+**D-gaps 已过时/不修/太大（69 节，含旧清单之后新增的 7.70）**：
 
 | 节 | 行 | 处置 | 理由 |
 |---|---:|---|---|
@@ -571,6 +571,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 7.75 | 5548 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 | 7.76 | 5580 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 | 7.77 | 5598 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.78 | 5613 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 
 **E-gate 382 / 383**：两个门禁都已有 `--self-test`，旧项“加一条它能抓的假想回归”已经完成，移出。
 

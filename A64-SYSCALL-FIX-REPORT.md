@@ -1,7 +1,7 @@
 # A64-SYSCALL-FIX-REPORT —— A64 内部系统调用号分叉（task-96）
 
 - 任务：task-96（`helper-goal-418dd742-39`）；目标锚：`goal-418dd742`「所有 bug/漏洞/缺陷全部修复」+「三端完整测试」。
-- 分支：`a64sysnum`（基于 master `eb6915fa`（已 rebase；aggzero 已合入））；worktree `/root/Quelmara/wt-a64sys`。
+- 分支：`a64sysnum`（基于 master `57e06112`（已 rebase；aggzero 已合入；master 在 `eb6915fa` 之后的增量只有 docs 与 `tests/run_win_tests.py`/`tests/t115_derive.qma`，**`bootstrap/qlmc/qlmc.qma` 逐字节未变**，故本报告中针对编译器源码的验证仍然有效））；worktree `/root/Quelmara/wt-a64sys`。
 - 修复后编译器（官方自举链）：s2 = s3 = md5 **`f678bbb47ccef017a59a39280a478529`**，1,784,320 B
   （s1 = stage-0 产物 `350d07bb…`，11,828,224 B；s2 由 s1 编、s3 由 s2 编 → **不动点成立**）。
 - 前置侦察：`A64-EXEC-SWEEP.md`（task-94，420 夹具执行级扫描，暴露本缺陷族）。
@@ -44,7 +44,7 @@
 
 ## 2. 修法
 
-### 2.1 第 1 步（commit `7e4e4672`）：网络/epoll 族 → 编译期点名拒绝
+### 2.1 第 1 步（commit `3c71a372`）：网络/epoll 族 → 编译期点名拒绝
 
 `_elf_syscall*` 入口新增 `_a64_syscall_gate(num)`：A64 上命中"尚未分叉"表
 （`_elf_syscall_purpose`：socket/bind/connect/listen/accept/sendto/recvfrom/
@@ -60,7 +60,7 @@ qlmc: --target arm64 尚未实现：网络内建（sendto）（内部系统调�
 回归：`tests/a64_syscall_gate_test.py`（7 条边界：拒绝/无产物/文案点名 A64-3 /
 x86-64 ELF 与 PE 不受影响 / 时间族不受误伤 / 用户裸 syscall 不受误伤）。
 
-### 2.2 第 2 步（commit `aafb7b01`）：时间/睡眠/让出/文件 I/O → 按 AArch64 号分叉
+### 2.2 第 2 步（commit `ffea6fcd`）：时间/睡眠/让出/文件 I/O → 按 AArch64 号分叉
 
 `_a64_sysno(x86号) -> AArch64号`，`_elf_syscall*` 在 A64 上先过闸再按映射发射：
 
