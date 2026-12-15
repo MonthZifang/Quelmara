@@ -19254,7 +19254,8 @@ fn _licm_entry_ok(ir: vec[Ir], h: int) -> int {
 }
 
 /// 循环体内有没有调用族（外提值整段占临时寄存器，调用会清 caller-saved；
-/// 被调方还可能通过别名改内存）。清单与 `_alloc` 的 cp[] 屏障一致。
+/// 被调方还可能通过别名改内存）。清单与 `_alloc` 的 cp[] 屏障一致：
+/// PRINT 发 `__print_i64` 调用、SYSCALL 破坏 R11，二者都算跨调用屏障。
 fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
     let mut m = h
     while m <= e && m < len(ir) {
@@ -19263,7 +19264,7 @@ fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
            x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
            x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
            x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
-           x.op == OP_RETAGG {
+           x.op == OP_RETAGG || x.op == OP_PRINT || x.op == OP_SYSCALL {
             return 1
         }
         m = m + 1
@@ -19518,6 +19519,9 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
         // COPY/MEMCPYN/ZERON/RETAGG 内部发 __memcpy/__memset 调用，会清
         // caller-saved —— 首版漏了它们，vec[Ir] 的聚合 COPY 把外提指针
         // 所在寄存器清掉，stage-2 编 vec 循环即栈溢出（坑表 #20 同类）。
+        // PRINT/SYSCALL 同理：PRINT 发 `__print_i64` 调用、SYSCALL 破坏
+        // R11，二者都算跨调用屏障（task-101：外提的 `k*3` 跨循环体内的
+        // PRINT，被运行库改写后静默错值）。
         let mut callish = 0
         let mut m = h
         while m <= e && m < len(ir) {
@@ -19526,7 +19530,8 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
                x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
                x.op == OP_MEMMOVEN ||
-               x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG {
+                x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG ||
+                x.op == OP_PRINT || x.op == OP_SYSCALL {
                 callish = 1
             }
             m = m + 1
@@ -21457,11 +21462,22 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
             // `tests/cse_zero_barrier.qma`：应打 23，修前 ELF 打
             // 140724365255968 / PE 打 16908008）。A64 的 OP_ZERO 是
             // `bl RT_ZERO`，同样清临时池 x9-x12。
+            // v5.61（task-101）：**PRINT/SYSCALL 也是跨调用屏障**。
+            // OP_PRINT 发射期发 `__print_i64`/`__print_str`/`__print_bool`
+            // （f64 走 `__f64_fmt`）运行库 call，被调方按调用约定可改写
+            // R8-R11（临时值池）；OP_SYSCALL 的 `syscall` 破坏 RCX/R11
+            // （R11 在临时池里，A64 侧同为调用屏障口径）。漏掉它们的后果：
+            // 跨 print 存活的临时值 `crosses==0` 不溢出到帧槽，被运行库
+            // 改写后第二轮起读到垃圾 —— 静默错值（task-101 最小复现
+            // `tests/licm_print_clobber.qma`：LICM 外提的 `k*3` 落在 R8，
+            // 活跃区间跨循环体内的 PRINT，ELF 打 `22 1 1 24`、PE 打
+            // `22 33 33 88`，正确值是 `22 22 22 66`）。
             if ins.op == OP_CALL || ins.op == OP_CALLRT || ins.op == OP_CALLIAT ||
                ins.op == OP_CALLR || ins.op == OP_CALLV ||
                ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
                ins.op == OP_ZERON || ins.op == OP_ZERO ||
-               ins.op == OP_COPY || ins.op == OP_RETAGG {
+               ins.op == OP_COPY || ins.op == OP_RETAGG ||
+               ins.op == OP_PRINT || ins.op == OP_SYSCALL {
                 c = c + 1          // 都会清 caller-saved
             }
             // v3.42：**OP_ARG 也是一道屏障**。
