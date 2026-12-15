@@ -24537,11 +24537,18 @@ fn _emit_ir_a64_store8i(fc: FnCtx, ins: Ir) {
     // 值先落 x16、下标落 x17，再把 x16 挪到 x16 以外的寄存器？——
     // `strb` 的 Rs 可以是 x16，地址基址 x17、索引 **x16** 会与值冲突，
     // 所以这里把值装进 x17、基址 x16？两者都会冲突。用三个寄存器：
-    // 值 → x9（临时池头一个，本 opcode 内不持有跨指令的 vreg）。
+    // 值 → x16、基址 → x17、下标 → x13（发射器 scratch，**不在 vloc 里**）。
+    //
+    // v5.58 回归（arm64 gfx SIGSEGV）的根因就在这里：下标曾用 x9，而
+    // x9 = `_a64_reg_of(8)` 是临时池的第一个寄存器。只要有一个在 `STORE8I`
+    // 之前定义、之后还要读的临时值被 `_alloc` 分到 x9（LICM 外提值正是
+    // 这种"跨指令"的值），这一条就会把它静默覆盖。x16/x17 与 x13..x15
+    // 都不进 `vloc`（见 `_a64_reg_of`），任意存活 vreg 都不会住在这里。
+    // 判据：tests/gfx/gfx_hello.qma 的 `x11_enc_sockaddr_un` 字节复制循环。
     _a64_to_reg(fc, A64_SCR2, ins.dst)          // 值 → x16
     _a64_to_reg(fc, A64_SCR, ins.a)             // 基址 → x17
-    _a64_to_reg(fc, 9, ins.b)                   // 下标 → x9
-    _a64_put(code, _a64_strb_reg(A64_SCR2, A64_SCR, 9))
+    _a64_to_reg(fc, 13, ins.b)                  // 下标 → x13
+    _a64_put(code, _a64_strb_reg(A64_SCR2, A64_SCR, 13))
 }
 
 /// `BSSADDR dst = &bss[imm]`：与 LEA 同构（ADRP+ADD 两字 + `FK_BSS`）。
