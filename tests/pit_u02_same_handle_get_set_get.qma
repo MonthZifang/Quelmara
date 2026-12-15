@@ -1,0 +1,34 @@
+// pit_u02_same_handle_get_set_get —— MEMORY-BACKLOG U02 / handoff/S1-BLOCKERS.md C-1 探针
+//
+// S1 自编时记录的形状：同一个 vec 句柄在**同一次语句块内** get → set → get，
+// 后续 eprint 被整行吞掉（rc=0、无诊断）。当时的触发上下文是 qlmc 编译
+// 自己（`_ap_try` 形状），没有独立最小复现。
+//
+// 本夹具把它降到最小独立程序：读一次、写一次、再读一次，两个 eprint 都要
+// 出现，且写入后读回的值正确。判据 = stdout + stderr 两侧逐字节相同。
+// 结论见 PITFIX-REPORT.md：当前编译器**不复现**（两个 eprint 都在）。
+struct Node {
+    op: int,
+    a: int,
+    b: int,
+    c: int,
+    n: int,
+    slot: int,
+    ty: int,
+    nx: int,
+}
+
+fn f(nodes: vec[Node], nid: int) {
+    let a = nodes.get(nid)
+    eprint("[probe1]")
+    nodes.set(nid, Node { op: 1, a: 0, b: 0, c: 0, n: -1, slot: 0, ty: 0, nx: -1 })
+    eprint("[probe2]")
+    print(a.op)
+}
+
+fn main() {
+    let nodes = vec[Node].new(0)
+    nodes.push(Node { op: 7, a: 1, b: 2, c: 3, n: 4, slot: 5, ty: 6, nx: 7 })
+    f(nodes, 0)
+    print(nodes.get(0).op)
+}

@@ -1,0 +1,62 @@
+// pit_u02_push_then_read —— MEMORY-BACKLOG U02 / handoff/S1-BLOCKERS.md C-2 探针
+//
+// S1 自编时记录的形状：`p.fns.push(...)` 之后**在同一个函数里继续读**同一组
+// 句柄，下一句直接 `quelmara: vec index out of bounds (fail-fast)`。
+// 当时的规避是"push 之后立即 return / 挪进独立函数"，根因未修。
+//
+// 本夹具保留原形状的关键三件：① 先 `len(fns)` 取 wfi、② 写平行表 stt、
+// ③ push 之后读 fns / names / nodes 三个句柄并 eprint。判据 = 两侧
+// stdout+stderr 逐字节相同、rc=0（当前编译器不复现越界）。
+struct Fn {
+    name: int,
+    np: int,
+    pbase: int,
+    ret_t: int,
+    body: int,
+    nbody: int,
+    nlocals: int,
+}
+
+struct P {
+    fns: vec[Fn],
+    stt: vec[int],
+    names: vec[int],
+    nodes: vec[int],
+}
+
+fn _cur_mod() -> int {
+    return 17
+}
+
+fn mk_worker(p: P) -> int {
+    let wfi = len(p.fns)
+    p.stt.set(100 + wfi, _cur_mod())
+    p.fns.push(Fn { name: 3, np: 2, pbase: 0, ret_t: 0, body: 1, nbody: 0, nlocals: -1 })
+    if true {
+        eprint("[c2] pushed len=" + len(p.fns).to_str()
+               + " name=" + p.names.get(0).to_str()
+               + " nodes=" + len(p.nodes).to_str())
+    }
+    let nid = p.names.get(0)
+    return wfi + nid
+}
+
+fn main() {
+    let stt = vec[int].new(0)
+    let mut i = 0
+    while i < 120 {
+        stt.push(0)
+        i = i + 1
+    }
+    let fns = vec[Fn].new(0)
+    let names = vec[int].new(0)
+    names.push(7)
+    let nodes = vec[int].new(0)
+    nodes.push(9)
+    let p = P { fns: fns, stt: stt, names: names, nodes: nodes }
+    let r = mk_worker(p)
+    print(r)
+    print(len(p.fns))
+    print(p.fns.get(0).name)
+    print(p.stt.get(100))
+}

@@ -1,0 +1,45 @@
+// pit_xmm_save —— XMM6-15 无保存槽的**最小复现**（task-34 A，v5.59）
+//
+// 背景：qlmc 把 f64 值直接放进 XMM。XMM6-15 在 Win64 里是 callee-saved，
+// 序言/尾声按 `_alloc` 提前分配的保存槽（C_XSAV0）统一保存恢复。
+// 缺陷（XMM-ALLOC-REPORT.md §6）：保存槽只按"分配临时值**之前**的 vloc"
+// 扫描，而跨调用的 f64 临时值是**之后**才拿到 XMM6+n 的 —— 它没有保存槽，
+// 被调函数不保存就改写调用方的 f64 变量（静默错值，PE/ELF 同病）。
+//
+// 触发形状（三项缺一不可，别"简化"）：
+//   ① `inner` 里 `let d = <f64 表达式>`，且 d 的读点在一次调用之后 ——
+//      `_opt_copy_f64` 把 d 的读点转成表达式临时值 T，T 的区间跨 `h()`；
+//   ② `inner` 自己的 f64 变量占 XMM6/XMM7，T 于是落 XMM8；
+//   ③ 调用方有 ≥3 个 f64 变量（XMM8 被第 3 个变量占住）。
+//
+// 期望值推导：
+//   inner = h() + d = 1.0 + 6.0 = 7.0
+//   caller = 1+2+3+4+5+6+7+8 + 7 = 43
+// 修前 qlmc（PE 与 ELF）= **46**：caller 的 c（3.0，XMM8）被 inner 的
+// d（6.0，XMM8）覆盖 → (36-3+6)+7 = 46。
+fn h() -> f64 {
+    return 1.0
+}
+
+fn inner() -> f64 {
+    let d = 2.0 * 3.0
+    let z = h()
+    return z + d
+}
+
+fn caller() -> int {
+    let a = 1.0
+    let b = 2.0
+    let c = 3.0
+    let e = 4.0
+    let f = 5.0
+    let g = 6.0
+    let i = 7.0
+    let j = 8.0
+    let r = inner()
+    return to_int(a + b + c + e + f + g + i + j + r)
+}
+
+fn main() {
+    print(caller())
+}

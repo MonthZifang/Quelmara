@@ -1,0 +1,50 @@
+// pit_u02_parallel_push_order —— MEMORY-BACKLOG U02 / handoff/S1-BLOCKERS.md C-3 探针
+//
+// S1 自编时记录的形状：`nodes` 与 `stmtline` 是平行表，`_node` 的唯一 push
+// 点是**先** stmtline.push 再 nodes.push。写成反序（先 nodes.push，再
+// `stmtline.push(mem_load64(static_word(SW_STMTLINE), 0))`）时，编普通程序
+// 报 `vec index out of bounds`，编 qlmc 自己时报"不支持的语句节点 40"。
+//
+// 本夹具两份平行表各跑一遍：反例（先 nodes）与正例（先 stmtline），
+// 期望两者都 rc=0、长度/行号/节点值全对。当前编译器**不复现**。
+struct Node {
+    op: int,
+    a: int,
+    b: int,
+    c: int,
+    n: int,
+    slot: int,
+    ty: int,
+    nx: int,
+}
+
+// 反例（S1 踩过）：先 nodes.push，再取 stmtline 的"当前值"并 push。
+fn node_bad(nodes: vec[Node], stmtline: vec[int]) {
+    nodes.push(Node { op: 1, a: 0, b: 0, c: 0, n: -1, slot: 0, ty: 0, nx: -1 })
+    stmtline.push(mem_load64(static_word(30), 0))
+}
+
+// 正例：与 `_node` 同序 —— 先 stmtline.push，再 nodes.push。
+fn node_good(nodes: vec[Node], stmtline: vec[int]) {
+    stmtline.push(mem_load64(static_word(30), 0))
+    nodes.push(Node { op: 2, a: 0, b: 0, c: 0, n: -1, slot: 0, ty: 0, nx: -1 })
+}
+
+fn main() {
+    mem_store64(static_word(30), 0, 12)
+    let nodes = vec[Node].new(0)
+    let stmtline = vec[int].new(0)
+    node_bad(nodes, stmtline)
+    print(len(nodes))
+    print(len(stmtline))
+    print(stmtline.get(0))
+    // 正例用一份新的平行表，避免与反例互相影响
+    let nodes2 = vec[Node].new(0)
+    let stmtline2 = vec[int].new(0)
+    mem_store64(static_word(30), 0, 13)
+    node_good(nodes2, stmtline2)
+    print(len(nodes2))
+    print(len(stmtline2))
+    print(stmtline2.get(0))
+    print(nodes2.get(0).op)
+}

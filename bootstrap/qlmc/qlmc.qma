@@ -18092,26 +18092,6 @@ fn _build_loop_mask(ir: vec[Ir], lpm: vec[int]) {
 fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[int]) {
     _rebuild_temp_ends(fc)
     _alloc_vars(fc, ucnt, baked)
-    // v2.55：给"被占用的 XMM 变量寄存器"分配保存槽。**必须在临时池之前** ——
-    // 临时池的基址是当时的 `C_ST`，之后再 `_st_slot` 就会落在池子里，互相踩。
-    let mut xk = 0
-    while xk < N_XMMVAR {
-        _cell_set(fc, C_XSAV0 + xk, -1)
-        xk = xk + 1
-    }
-    let mut xv = 1
-    while xv < len(fc.vloc) {
-        let xl = fc.vloc.get(xv)
-        if xl >= XLOC {
-            let k2 = xl - XLOC - XMM_VAR0
-            if k2 >= 0 && k2 < N_XMMVAR {
-                if fc.cells.get(C_XSAV0 + k2) < 0 {
-                    _cell_set(fc, C_XSAV0 + k2, _st_slot(fc))
-                }
-            }
-        }
-        xv = xv + 1
-    }
     let n = len(fc.ir)
     // cp[i] = 下标 < i 的调用指令条数（用来判断区间是否跨调用）
     let cp = fc.cp
@@ -18159,6 +18139,62 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
             }
         }
         i = i + 1
+    }
+    // v5.59（task-34）：**跨调用的 f64 临时值先定 XMM6-15，再分配保存槽**。
+    //
+    // 缺陷：保存槽只按"分配临时值之前的 vloc"扫描（下一段），而 f64 临时值
+    // 是**之后**才在 `crosses > 0 && TY_F64` 分支里拿到 XMM6+n 的 —— 它没有
+    // 保存槽，序言/尾声就不会保存/恢复它。XMM6-15 在 Win64 里是 callee-saved，
+    // 于是被调函数踩掉调用方的 f64 变量（静默错值）。
+    //
+    // 实测最小复现（`fn inner(){let d=2.0*3.0; let z=h(); return z+d}` +
+    // 调用方 8 个 f64 变量）：stage-0 **43** / qlmc 修前 **46** —— 调用方
+    // XMM8 里的 3.0 被 inner 的 d（6.0，XMM8）覆盖。
+    //
+    // 修法：用与下面主循环**同一份** `_temp_start_order` 和同一 `crosses`
+    // 判据，先把会占用 XMM6-15 的 f64 临时值定下来（只写 vloc/C_NXF，不占
+    // 槽），保存槽扫描就能看见它们。主循环随后跳过已放置的；没抢到 XMM 的
+    // 落临时槽池，不会出现"用了寄存器却没保存槽"的组合。
+    let order = _temp_start_order(fc)
+    let mut pre = 0
+    while pre < len(order) {
+        let pv = order.get(pre)
+        if fc.vpin.get(pv) == 0 && fc.vloc.get(pv) == 0 &&
+           fc.vty.get(pv) == TY_F64 {
+            let pst = fc.vstart.get(pv)
+            let mut pen = fc.vend.get(pv)
+            if pen < pst {
+                pen = pst
+            }
+            if cp.get(pen + 1) - cp.get(pst + 1) > 0 {
+                let pnx = _nxf_get(fc)
+                if pnx < N_XMMVAR {
+                    fc.vloc.set(pv, XLOC + XMM_VAR0 + pnx)
+                    _cell_set(fc, C_NXF, pnx + 1)
+                }
+            }
+        }
+        pre = pre + 1
+    }
+    // v2.55：给"被占用的 XMM 变量寄存器"分配保存槽。**必须在临时池之前** ——
+    // 临时池的基址是当时的 `C_ST`，之后再 `_st_slot` 就会落在池子里，互相踩。
+    let mut xk = 0
+    while xk < N_XMMVAR {
+        _cell_set(fc, C_XSAV0 + xk, -1)
+        xk = xk + 1
+    }
+    let mut xv = 1
+    while xv < len(fc.vloc) {
+        let xl = fc.vloc.get(xv)
+        if xl >= XLOC {
+            let k2 = xl - XLOC - XMM_VAR0
+            if k2 >= 0 && k2 < N_XMMVAR {
+                if fc.cells.get(C_XSAV0 + k2) < 0 {
+                    _cell_set(fc, C_XSAV0 + k2, _st_slot(fc))
+                }
+            }
+        }
+        xv = xv + 1
     }
     // v2.57：哪些指令在**循环体内**（差分数组 + 前缀和）。
     //
@@ -18216,7 +18252,6 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
         send.push(-1)
         i = i + 1
     }
-    let order = _temp_start_order(fc)
     let mut oi = 0
     while oi < len(order) {
         let v = order.get(oi)
@@ -18255,25 +18290,10 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
                     }
                 }
             }
-            // v3.75（§7.33）：**f64 且区间跨调用** → 分非易失 XMM6..15。
-            //
-            // 以前只在 `crosses == 0`（区间内无调用）时才给 f64 分 XMM，
-            // 于是 `CALL` 的返回值（区间必然包含那次调用本身，crosses > 0）
-            // 被分到**通用寄存器** —— `movq rax, xmm0` 之后一路当整数搬，
-            // 接收侧再 `movq xmm, rax` 转回来，位模式本该没错，但中途任何
-            // 一条按 int 语义处理它的指令（比较/算术/分配器 spill）都会毁掉
-            // 它。实测：七参函数的第 6 个 f64 形参读出来是 0。
-            //
-            // 分 XMM_VAR0..（XMM6-15，Win64 非易失）是安全的：它们在
-            // `_emit_fn` 的序言/尾声统一保存恢复，跨调用存活。
-            if crosses > 0 && fc.vty.get(v) == TY_F64 {
-                let mut nx2 = _nxf_get(fc)
-                if nx2 < N_XMMVAR {
-                    fc.vloc.set(v, XLOC + XMM_VAR0 + nx2)
-                    _cell_set(fc, C_NXF, nx2 + 1)
-                    placed = 1
-                }
-            }
+            // v3.75（§7.33）的"f64 且区间跨调用 → 分非易失 XMM6..15"已上移：
+            // 这类临时值现在在 `_alloc` 开头**先**定寄存器（v5.59），保存槽
+            // 才能跟着分配。走到这里还没位置的跨调用 f64 临时值只剩"XMM
+            // 用满"一种（它上面已被预演跳过），落到下面的临时槽池即可。
             if placed == 0 && crosses == 0 {
                 if fc.vty.get(v) == TY_F64 {
                     let mut rx = 0
