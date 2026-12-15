@@ -6658,6 +6658,28 @@ fn _sse_mov_reg(code: vec[int], d: int, s: int) {
     _modrm(code, 3, d, s)
 }
 
+/// `movdqu xmm, [base+disp]` —— disp 用最短编码（mod=00/01/10）。
+///
+/// 只给 `OP_AVXV` 的归约循环用：那里面 4 条装载的位移是 0/16/32/48，
+/// 全部落在 int8 内，`mod=01` 比 `_sse_mem` 的 `mod=10 + disp32` 每条省 3 字节。
+/// **base 不能是 RBP/R13**（mod=00 的 rm=101 表示 disp32 无基址）；
+/// 调用点固定用 RCX。
+fn _sse_ld_disp(code: vec[int], x: int, base: int, disp: int) {
+    _b(code, 0xF3)
+    _rex2(code, 0, x, base)
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    if disp == 0 {
+        _modrm(code, 0, x, base)
+    } else if disp >= -128 && disp <= 127 {
+        _modrm(code, 1, x, base)
+        _b(code, disp & 0xFF)
+    } else {
+        _modrm(code, 2, x, base)
+        _w32(code, disp)
+    }
+}
+
 /// `movq xmm, r64`（66 REX.W 0F 6E /r）
 fn _movq_x_from_r(code: vec[int], x: int, r: int) {
     _b(code, 0x66)
@@ -8573,6 +8595,28 @@ const OP_SYSCALL = 90
 /// rdi / rsi / rdx / r10 / r8 / r9（**x86-64 Linux 的约定**，注意第 4 个是
 /// r10 而不是 rcx —— rcx 被 `syscall` 指令本身用来存返回地址）。
 const OP_SYSARG = 91
+/// v5.59（task-33）：**自动向量化的 8 路 int64 归约块**（x86-64 专用）。
+///
+/// 由 `_avx_emit` 在 lowering 期产生，只会出现在 x86-64 的 PE/ELF 目标上
+/// （`_avx_try` 里 `_cur_arch() != ARCH_X64` 直接返回 0），A64 后端永远
+/// 不会见到它 —— 所以 `_emit_fn_a64` 不需要分支，也不会因为"没实现"而拒绝
+/// 一个合法的 A64 源程序。
+///
+/// 语义：`dst(int 变量) += [a, a+cnt*8) 的 int64 和`，用 SSE2 每轮 8 个元素
+/// （4 条 movdqu + 4 条 paddq），尾部 4 个元素用单块，横向求和走 16 字节帧槽。
+///
+/// `imm = (cnt << 16) | buf`：
+///   * `cnt` = 本块的元素个数（**编译期常量**，4 的倍数、>= 4）；
+///   * `buf` = 6 个连续帧槽的起始槽号（4 槽保存 XMM4/5 + 2 槽横向求和）。
+/// `a` = 首元素地址 vreg；`dst` = 累加变量 vreg（读—改—写）。
+///
+/// 为什么不用一串既有 IR 拼：`OP_ADDRX/ADDRF` 的发射器为了通用性要发
+/// 4–5 条（`mov/shl/add/mov`），`OP_XMMLD` 还要先 `mov rax, addr` ——
+/// 实测 4 路循环 17 条指令/4 元素，只比标量快 1.47×。专用发射器把
+/// 基址装进保留暂存 RCX、主循环里指针自增 + `movdqu [rcx+disp8]`，
+/// **11 条指令/8 元素**（≈3.0×）。
+/// 语义等价性由 IR 层保证（与标量同为 mod 2^64 加法）。
+const OP_AVXV = 92
 
 struct Ir {
     op: int
@@ -13359,6 +13403,13 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         return
     }
     if nd.op == S_FOR {
+        // v5.59（task-33）：**自动向量化 v1**（SSE2 计数归约）。
+        //
+        // 识别 `for i in 0..N { acc = acc + a[i] }` 一族并直接发向量 IR。
+        // **不匹配时返回 0 且一个 vreg / 一条 IR 都不产生** —— 下面这整段
+        // 原有 lowering 一行不动，所以非匹配循环的产物与改动前逐字节相同。
+        // 判据与发射见 `_avx_match` / `_avx_emit` 的注释。
+        if _avx_try(fc, nd) == 1 { return }
         // 与 stage-0 同口径：上下界各求值**一次**，循环变量是隐藏的 int 变量
         let lo = _lower_expr(fc, nd.b)
         let hi = _lower_expr(fc, nd.c)
@@ -14448,6 +14499,329 @@ fn _own_check_fn(fc: FnCtx, fi: int) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v5.59（task-33）：**自动向量化 v1 —— SSE2 计数归约**
+//
+// 用户要求"架构自动向量化"：不靠 `@simd` 注解、不靠手写 `xmm_*` 内建，
+// 编译器自己认出可向量化的计数归约循环并生成 SSE2。首版**刻意只有一种
+// 形状**（失败方向安全：认不出就一行 IR 都不发，原 lowering 原样执行）：
+//
+//     for i in LO..HI { acc = acc + a[i] }        // a 是局部 [N]int，
+//     for i in LO..HI { acc = acc + a[i] * k }    // LO/HI/k 都是整数字面量，
+//     for i in LO..HI { acc = acc + k * a[i] }    // 0 <= LO <= HI <= N
+//
+// 区间不要求是 0..N：只要两端是编译期常量且落在数组内，越界检查就可以
+// 整段省掉（与 `@simd` 的静态越界判据同一口径）。区间外的首尾元素不参与。
+//
+// ## 为什么是 paddq 不是 paddd（任务书的初始设想不成立，这里如实纠正）
+//
+// Quelmara 的 `int` 是 **64 位**（`_ty_size` 对数组元素固定 8 字节，
+// `OP_LOADX` 的 SIB scale 固定 ×8）。`paddd` 是 4×32 位通道：
+//   * 一条 `paddd` 会把一个 int64 拆成高低两个 32 位通道，低通道进位会
+//     丢进高通道的"另一个元素"，结果与 64 位加法**不同**；
+//   * 想用 int32 通道就必须先证明"每个元素与总和都能装进 int32"，
+//     lowering 期拿不到这种证明（数组内容是运行期的）。
+// 所以这里用 **SSE2 的 `paddq`（66 0F D4 /r，2×64 位通道）**：
+// 每轮 4 条 `movdqu`（各 16 字节 = 2 个 int64）→ **8 路**，再补一块
+// 4 元素（cnt%8==4 时），尾部 0..3 个元素走标量。`paddq` 与标量加法同为
+// mod 2^64 的结合交换运算，所以"先分组求和、再横向相加"与"逐元素累加"
+// **逐位相同**，不依赖任何取值范围假设（不是"近似"、不是"通常成立"）。
+//
+// ## 生成的指令（x86-64，`OP_AVXV` 的发射器）
+//
+//     movdqu [save4], xmm4 ; movdqu [save5], xmm5   ; 保存用户可能持有的值
+//     mov    rcx, base                              ; 首元素地址（&a[LO]）
+//     pxor   xmm4, xmm4                             ; 向量累加器
+//     mov    edx, blocks                            ; blocks = cnt/8
+//   head:
+//     movdqu xmm5, [rcx]
+//     paddq  xmm4, xmm5
+//     movdqu xmm5, [rcx+16]
+//     paddq  xmm4, xmm5
+//     movdqu xmm5, [rcx+32]
+//     paddq  xmm4, xmm5
+//     movdqu xmm5, [rcx+48]
+//     paddq  xmm4, xmm5
+//     add    rcx, 64
+//     sub    rdx, 1
+//     jnz    head
+//     [cnt%8==4] movdqu xmm5,[rcx] ; paddq ; movdqu xmm5,[rcx+16] ; paddq
+//     movdqu [sum], xmm4                            ; 横向求和：写 16B 帧槽
+//     add    dst, [sum] ; add dst, [sum+8]          ; dst += 两个 64 位 lane
+//     movdqu xmm4, [save4] ; movdqu xmm5, [save5]   ; 原样还回
+//     ... 尾部 0..3 个元素：原标量体（含数组越界检查，语义与原来一致）
+//
+// **11 条指令/8 元素**。首版试过"用既有 IR 拼"（ADDRX/ADDRF/XMMLD/XMMRR）：
+// 那套发射器为了通用性要发 `mov/shl/add/mov`，实测 17 条指令/4 元素，
+// 只比标量快 1.47×；专用发射器是 2.9–3.0×（tests/auto_vec_test.py 里
+// 5 轮取最小的判据是 >= 1.5×）。
+//
+// `k != 1` 时改成"两个 lane 先相加、乘 k、再加进 acc"：
+// Σ(a[i]*k) = k*Σa[i] 在 mod 2^64 的整数环里恒等，同样不依赖取值范围。
+// k 支持 `E_NUM` 与 `-E_NUM`（含 `-1` / `-13` / `-2^62` 这类一元负号写法）。
+//
+// ## 寄存器安全
+//
+// XMM4 / XMM5 是 f64 发射器**恒空闲的 scratch**（`XMM_SCR` / `XMM_SCR2`），
+// 不参与 f64 变量池（XMM6..XMM15）也不参与临时池（XMM0..XMM3）。
+// 向量循环体内没有调用、没有 f64 运算，所以跨语句使用它们是安全的。
+//
+// 唯一的例外是**用户显式 SIMD 内建**（`xmm_load(4, p)` 装值、循环后
+// `xmm_store` 取出）：那要求 XMM4/5 在循环前后保持原值。所以这里在向量段
+// **前后各存/取一次 XMM4/XMM5**（32 字节帧块，每段循环只付 4 条
+// movdqu + 2 条 lea，不值得为它做"本函数有没有 xmm_*"的推断）。
+// 存/取也让"同一个函数里多个归约循环"全部可向量化 —— 首版扫描 IR 里
+// 有没有 XMM 操作、见过就整函数放弃，等于一个函数只优化第一段循环。
+//
+// ## 跨循环回边的值一律用"变量"（vpin=1），不用临时值
+//
+// qlmc 的线性区间不跨回边（S_FOR 的 hiv 注释里记过这个坑）：
+// `label` 之后的临时值在下标上"最后一次使用"之后就可能被分配器复用，
+// 下一轮回到循环头再读就是垃圾。所以**寄存器只持有变量的位置**
+// （`base` / `i` / 累加器都用 `_new_var`，位置固定），向量主循环的
+// 指针与计数都在 `OP_AVXV` 的发射器内部用保留暂存（RCX/RDX）推进，
+// 不产生任何跨回边的 IR 级临时值。
+//
+// ## 边界（首版口径，写进 AUTOVEC-REPORT.md）
+//
+//   * 只在 x86-64 的 PE / ELF 上生效；`--target arm64` / Mach-O 直接返回 0，
+//     产物与改动前逐字节相同（A64 侧未做，见报告"ARM 未做"：A64 上
+//     `_cur_arch() == ARCH_A64` 直接短路，不产生 AVXV，也不需要改 A64 发射器）。
+//   * 只认**定长数组** `[N]int`：局部变量，或按值拷进帧区域的数组形参。
+//     `vec[int]` 的长度是运行期的，编译期证明不了 `i` 落在数组内，
+//     首版不认（失败方向 = 标量，见报告"未覆盖形状"）。
+//   * 只认 **字面量区间** `LO..HI` 且 `0 <= LO <= HI <= N`（N 是数组长度）。
+//     循环变量初值/上界是运行期值时不认 —— "i 落在数组内"是省掉越界检查的
+//     前提，不能猜。`LO..HI` 不要求等于 `0..N`：只要是静态可查的子区间。
+//   * 循环体**恰好一条** `S_ASSIGN`，且形如 `acc = acc + <数组元素>`
+//     （或 `acc + 元素*k` / `acc + k*元素`，k 是字面量，可带一元负号）；
+//     体内没有调用、没有存储、没有别名（这条形状本身就排除了它们）。
+//   * 累加器必须是当前作用域里已存在的、可写的 int 变量（`let mut` 或形参），
+//     且不能是循环变量本身。
+//   * 区间跨度 < 4 不认（连一个 4 元素块都没有，收益为负）。
+// ---------------------------------------------------------------------------
+
+/// SIMD 槽间运算的 imm 打包（与 `_emit_xmm` 的 OP_XMMRR 解包一一对应）：
+/// `imm = (pf << 24) | (opc << 16) | (dst_slot << 8) | src_slot`。
+fn _avx_pack(pf: int, opc: int, dst: int, src: int) -> int {
+    return (pf << 24) | ((opc & 0xFF) << 16) | (dst << 8) | src
+}
+
+/// 直接发一条 `OP_JCMPI`（`cmp a, imm; jcc lab`）。
+///
+/// 为什么不用 `_ir_emit`：它的 `b` 槽约定是 **vreg**，会做 `< len(vend)` 的
+/// 越界诊断并把 `b` 当"最后一次读"写进 `vend`；而 `OP_JCMPI` 的 `b` 是
+/// **立即数**（`_opt` 里那些 `ir.set(JMPI)` 也是直接改 `Ir`、不走 `_ir_emit`）。
+/// 这里只需要补 `a` 的 `vend`，语义与 `_ir_emit` 对普通指令做的一致。
+fn _avx_jcmpi(fc: FnCtx, cc: int, a: int, c: int, lab: int) {
+    let i = len(fc.ir)
+    fc.ir.push(Ir { op: OP_JCMPI, dst: cc, a: a, b: c, imm: lab })
+    if a > 0 && a < len(fc.vend) {
+        if fc.vend.get(a) < i {
+            fc.vend.set(a, i)
+        }
+    }
+}
+
+/// 读一个**整型字面量**（含一元负号形式 `-K`）到 `out.at`。
+///
+/// 为什么单独一个函数：`a[i] * -13` 的 AST 是 `E_BIN(*, a[i], E_UN(-, E_NUM))`，
+/// 不是 `E_NUM` —— 首版只认 `E_NUM`，于是所有负常数乘法（`*-1` / `*-13` /
+/// `*-2^62`）都静默不向量化。这里把"字面量 = E_NUM 或 -E_NUM"的判定收口。
+/// 取负按 mod 2^64（`0 - v`），与标量的补码语义一致。
+fn _avx_lit_i(fc: FnCtx, nid: int, out: vec[int], at: int) -> int {
+    let n = fc.nodes.get(nid)
+    if n.op == E_NUM {
+        out.set(at, n.a)
+        return 1
+    }
+    if n.op == E_UN && n.a == P_MINUS {
+        let b = fc.nodes.get(n.b)
+        if b.op == E_NUM {
+            out.set(at, 0 - b.a)
+            return 1
+        }
+    }
+    return 0
+}
+
+/// 形状匹配。全部命中才返回 1，并把 `[基址 E_VAR 节点 id, 累加器 vreg,
+/// N, k]` 写进 `out`；任何一条不满足返回 0 —— **本函数不产生任何 IR / vreg**，
+/// 所以"不匹配 = 产物逐字节不变"是结构性成立的，不靠事后回滚。
+fn _avx_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+    // ---- 区间：`LO..HI`，两端都是整数字面量 ----
+    //
+    // 命名注意：本函数前半段用 `lo_v` / `hi_v` 存**数值**，后面的 `lb` 才是
+    // 「RHS 左操作数节点」。首版把前半段也叫 `l`，下半段 `let l = <Node>`
+    // 把它遮蔽成结构体，`out.set(2, l)` 于是写进一个结构体句柄 ——
+    // 表现是 `i = <垃圾>`、生成程序 SIGSEGV。见 AUTOVEC-REPORT.md §踩坑。
+    let lo = fc.nodes.get(nd.b)
+    if lo.op != E_NUM { return 0 }
+    let hi = fc.nodes.get(nd.c)
+    if hi.op != E_NUM { return 0 }
+    let lo_v = lo.a
+    let hi_v = hi.a
+    if lo_v < 0 { return 0 }
+    if hi_v - lo_v < 4 { return 0 }
+    // ---- 循环体：恰好一条赋值 ----
+    if nd.n < 0 { return 0 }
+    let st = fc.nodes.get(nd.n)
+    if st.op != S_ASSIGN { return 0 }
+    if st.nx >= 0 { return 0 }
+    // ---- 累加器：已存在、可写、非聚合的 int 变量，且不是循环变量 ----
+    let acc_nid = st.a
+    if acc_nid == nd.a { return 0 }
+    let accv = _try_var(fc, acc_nid)
+    if accv < 0 { return 0 }
+    if fc.vpin.get(accv) != 1 { return 0 }
+    if fc.vty.get(accv) != TY_INT { return 0 }
+    if fc.vmut.get(accv) != 0 { return 0 }
+    // ---- 右端：`acc + X`，X = `a[i]` 或 `a[i] * k` / `k * a[i]` ----
+    let bin = fc.nodes.get(st.b)
+    if bin.op != E_BIN || bin.a != P_PLUS { return 0 }
+    let lb = fc.nodes.get(bin.b)
+    if lb.op != E_VAR || lb.a != acc_nid { return 0 }
+    let r = fc.nodes.get(bin.c)
+    let mut k = 1
+    let mut ixid = 0 - 1
+    if r.op == E_INDEX {
+        ixid = bin.c
+    } else if r.op == E_BIN && r.a == P_STAR {
+        let rl = fc.nodes.get(r.b)
+        let rr = fc.nodes.get(r.c)
+        let mut got = 0
+        if rl.op == E_INDEX && _avx_lit_i(fc, r.c, out, 4) == 1 {
+            k = out.get(4)
+            ixid = r.b
+            got = 1
+        } else if rr.op == E_INDEX && _avx_lit_i(fc, r.b, out, 4) == 1 {
+            k = out.get(4)
+            ixid = r.c
+            got = 1
+        }
+        if got == 0 { return 0 }
+    } else {
+        return 0
+    }
+    // ---- 下标：`a[i]`，基址必须是变量、下标必须是本循环的循环变量 ----
+    let ix = fc.nodes.get(ixid)
+    if ix.op != E_INDEX { return 0 }
+    let bn = fc.nodes.get(ix.a)
+    if bn.op != E_VAR { return 0 }
+    let ixn = fc.nodes.get(ix.b)
+    if ixn.op != E_VAR || ixn.a != nd.a { return 0 }
+    if bn.a == acc_nid { return 0 }
+    let arrv = _try_var(fc, bn.a)
+    if arrv < 0 { return 0 }
+    let aty = fc.vty.get(arrv)
+    if aty < TY_ARRAY { return 0 }
+    if _ty_elem(aty) != TY_INT { return 0 }
+    if hi_v > _ty_arr_len(aty) { return 0 }
+    // 定长数组是聚合，住帧区域；`_addr_of` 对 loc>=0 会 _die，先在这里挡住。
+    if fc.vloc.get(arrv) >= 0 { return 0 }
+    out.set(0, ix.a)          // E_VAR 基址节点 id：`_addr_of` 要节点 id
+    out.set(1, accv)
+    out.set(2, lo_v)
+    out.set(3, hi_v)
+    out.set(4, k)
+    return 1
+}
+
+/// 发射向量化循环。调用前 `_avx_match` 已经返回 1（形状已证明）。
+fn _avx_emit(fc: FnCtx, nd: Node, out: vec[int]) {
+    let base_nid = out.get(0)
+    let accv = out.get(1)
+    let lo = out.get(2)
+    let hi = out.get(3)
+    let k = out.get(4)
+    let span = hi - lo
+    // 向量块元素数：4 的倍数、>= 4（`_avx_match` 已保证 span >= 4）。
+    // 尾部 `span % 4` 个元素走标量循环（0..3 次）。
+    let cnt = span - (span % 4)
+    // ---- 首元素地址 &a[LO]：钉进变量（发射器要读；临时值不跨回边）----
+    let bt = _addr_of(fc, base_nid)
+    let base = _new_var(fc, -2, TY_INT)
+    if lo == 0 {
+        _ir_emit(fc, OP_MOV, base, bt, 0, 0)
+    } else {
+        let t = _vnew(fc)
+        fc.vty.set(t, TY_INT)
+        _ir_emit(fc, OP_ADDRF, t, bt, 0, lo * 8)
+        _ir_emit(fc, OP_MOV, base, t, 0, 0)
+    }
+    // ---- 6 个连续帧槽：4 槽保存 XMM4/5 + 2 槽横向求和缓冲 ----
+    //
+    // `_st_units(n)` 返回**起始**槽号，发射器自己按"末槽号"算 rbp 位移：
+    // 保存块末槽 = buf+3、求和块末槽 = buf+5。
+    let buf = _st_units(fc, 6)
+    // ---- 归约目标：k == 1 直接 `acc += 向量和`；否则先求到 part 再乘 k ----
+    //
+    // Σ(a[i]*k) = k*Σa[i] 在 mod 2^64 的整数环里恒等，与标量逐位相同。
+    let mut dstv = accv
+    let mut part = 0 - 1
+    if k != 1 {
+        part = _new_var(fc, -2, TY_INT)
+        let z0 = _vnew(fc)
+        fc.vty.set(z0, TY_INT)
+        _ir_emit(fc, OP_CONST, z0, 0, 0, 0)
+        _ir_emit(fc, OP_MOV, part, z0, 0, 0)
+        dstv = part
+    }
+    // ---- 向量归约块：一条 IR，机器码由 `_emit_avxv` 生成（8 元素/轮）----
+    _ir_emit(fc, OP_AVXV, dstv, base, 0, (cnt << 16) | buf)
+    // ---- 循环变量的终值：i = LO + cnt（与标量路径"循环结束后 i == HI"一致；
+    //      尾部循环会从 LO+cnt 继续加到 HI）----
+    let iv = _new_var(fc, nd.a, TY_INT)
+    let it = _vnew(fc)
+    fc.vty.set(it, TY_INT)
+    _ir_emit(fc, OP_CONST, it, 0, 0, lo + cnt)
+    _ir_emit(fc, OP_MOV, iv, it, 0, 0)
+    // ---- k != 1：acc += part * k ----
+    if k != 1 {
+        let kk = _vnew(fc)
+        fc.vty.set(kk, TY_INT)
+        _ir_emit(fc, OP_CONST, kk, 0, 0, k)
+        let s = _vnew(fc)
+        fc.vty.set(s, TY_INT)
+        _ir_emit(fc, OP_MUL, s, part, kk, 0)
+        _ir_emit(fc, OP_ADD, accv, accv, s, 0)
+    }
+    // ---- 尾部 0..3 个元素：原标量体（含数组越界检查，语义与标量版一致）----
+    if cnt < span {
+        let ltail = _newlab(fc.labs)
+        let lte = _newlab(fc.labs)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ltail)
+        _avx_jcmpi(fc, 0x8D, iv, hi, lte)                          // jge：i >= HI 退出
+        _lower_block(fc, nd.n, fc.cells.get(C_EP))
+        let one = _vnew(fc)
+        fc.vty.set(one, TY_INT)
+        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+        _ir_emit(fc, OP_ADD, iv, iv, one, 0)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, ltail)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lte)
+    }
+}
+
+/// 自动向量化入口：命中就发完 IR 返回 1（调用方直接 `return`），
+/// 不命中返回 0 且**不留下任何痕迹**（零 IR、零 vreg、零帧槽）。
+fn _avx_try(fc: FnCtx, nd: Node) -> int {
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    // 帧余量：base（可能落槽）+ 32B XMM 保存块 + 16B 横向求和缓冲（6 槽）。
+    // 余量不够就不做 ——
+    // 宁可标量，也不能让"本来编得过"的函数因为自动向量化撞 416 槽上限。
+    if fc.cells.get(C_ST) + 10 > _slot_limit() { return 0 }
+    let out = vec[int].new(5)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    if _avx_match(fc, nd, out) == 0 { return 0 }
+    _avx_emit(fc, nd, out)
+    return 1
+}
+
 fn _lower_fn(fc: FnCtx, fi: int) {
     let f = fc.fns.get(fi)
     fc.cells.set(C_CFI, fi)
@@ -14819,6 +15193,10 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
         }
     }
     if (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN) && ins.dst > 0 && ins.dst < len(use) {
+        use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    // v5.59：OP_AVXV 的 dst 是**读—改—写**（`dst += 向量和`），必须算一次读。
+    if ins.op == OP_AVXV && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
     // STORE* 系列把"值"放在 dst 槽 —— 那是被读的。
@@ -17625,7 +18003,14 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
                 baked.set(ins.imm, 1)
             }
         }
-        let w = _depth_weight(depth.get(i))
+        let mut w = _depth_weight(depth.get(i))
+        // v5.59：`OP_AVXV` 自带一个 8 元素/轮的向量主循环，但它在 IR 里只有
+        // 一条指令 —— 深度分析看不见，按普通指令计权会让它唯一的基址/累加器
+        // 输给外层普通循环里的变量、被赶到帧槽。按"深度 2"（×16）计权。
+        // 只影响"谁进寄存器"的排序，不改任何 IR 语义。
+        if ins.op == OP_AVXV {
+            w = w * 16
+        }
         if ins.a > 0 && ins.a < n {
             ucnt.set(ins.a, ucnt.get(ins.a) + w)
         }
@@ -17638,7 +18023,8 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
         if ins.dst > 0 && ins.dst < n {
             if ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
                ins.op == OP_STORED || ins.op == OP_STOREX ||
-               ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I {
+               ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I ||
+               ins.op == OP_AVXV {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
         }
@@ -17775,7 +18161,8 @@ fn _rebuild_temp_ends(fc: FnCtx) {
             }
             if op == OP_MEMCPYN || op == OP_MEMMOVEN ||
                op == OP_STORED || op == OP_STOREX ||
-               op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I {
+               op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
+               op == OP_AVXV {
                 _end_read(ins.dst, i, bb, last, block)
             } else if ins.dst > 0 && ins.dst < nv &&
                       op != OP_XMMLD && op != OP_XMMST && op != OP_STORE8 &&
@@ -20364,6 +20751,102 @@ fn _emit_xmm(fc: FnCtx, ins: Ir) {
     }
 }
 
+/// `OP_AVXV` 的发射器（v5.59，自动向量化 v1）。
+///
+/// 语义见 `const OP_AVXV` 的注释：`dst += sum([a, a+cnt*8))`，`dst` 是
+/// 读—改—写的 int 变量，`cnt` 是编译期常量（4 的倍数）。
+///
+/// 为什么单独成函数：`_emit_ir` 的帧历史上有上限（SLOT_TEMP=416），
+/// 新加一连串局部变量风险大；而且这段是完全独立的指令选择，放一起好审。
+///
+/// ## 寄存器约定（都不需要保存）
+///
+///   RCX = 基址指针（每次 `add rcx, 64` 前进 8 个元素）
+///   RDX = 循环计数（`sub rdx, 1` / `jnz`）
+///   RAX = 横向求和的装载/中转
+///   XMM4 = 向量累加器，XMM5 = 装载暂存 —— **进函数时保存、出函数时恢复**
+///          （用户可能用 `xmm_load(4, p)` 在循环前后持有值）。
+///
+/// RCX/RDX/RAX 是发射器保留、永不持有 vreg 的暂存（见 `_emit_csubns`
+/// 注释里的同一依据），所以这里不用 push/pop。
+///
+/// ## 帧槽（`imm` 低 16 位 = buf）
+///
+///   [buf   .. buf+3] = 32 字节：保存 XMM4/XMM5
+///   [buf+4 .. buf+5] = 16 字节：横向求和缓冲
+///
+/// 地址按 rbp 帧约定：`rbp - 8*(末槽号+1)`。
+fn _emit_avxv(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    let cnt = ins.imm >> 16
+    let buf = ins.imm & 0xFFFF
+    let save = _slot_disp(buf + 3)
+    let sum = _slot_disp(buf + 5)
+    // ---- 保存 XMM4 / XMM5 ----
+    _sse_mem(code, 2, 0x7F, 4, RBP, save)
+    _sse_mem(code, 2, 0x7F, 5, RBP, save + 16)
+    // ---- rcx = 首元素地址 ----
+    _to_reg(fc, RCX, ins.a)
+    // ---- pxor xmm4, xmm4 ----
+    _sse_rr(code, 0, 0xEF, 4, 4)
+    // ---- 8 元素/轮的主循环（0 轮时整段不发）----
+    let blocks = cnt / 8
+    if blocks > 0 {
+        _mov_imm(code, RDX, blocks)
+        let head = len(code)
+        _sse_ld_disp(code, 5, RCX, 0)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+        _sse_ld_disp(code, 5, RCX, 16)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+        _sse_ld_disp(code, 5, RCX, 32)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+        _sse_ld_disp(code, 5, RCX, 48)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+        _alu_imm(code, 0, RCX, 64)
+        _alu_imm(code, 5, RDX, 1)
+        let p = _jcc(code, 0x85)
+        _patch32(code, p, head - (p + 4))
+    }
+    // ---- 余下 4 个元素（cnt % 8 == 4 时）：单块，无分支 ----
+    if (cnt - blocks * 8) == 4 {
+        _sse_ld_disp(code, 5, RCX, 0)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+        _sse_ld_disp(code, 5, RCX, 16)
+        _sse_rr(code, 0, 0xD4, 4, 5)
+    }
+    // ---- 横向求和：xmm4 → 16B 帧槽，两个 64 位整数加进 dst ----
+    _sse_mem(code, 2, 0x7F, 4, RBP, sum)
+    let dloc = fc.vloc.get(ins.dst)
+    if dloc > 0 {
+        let d = dloc - 1
+        // add d, [rbp+sum] / add d, [rbp+sum+8]
+        _rex2(code, 1, d, RBP)
+        _b(code, 0x03)
+        _modrm(code, 2, d, RBP)
+        _w32(code, sum)
+        _rex2(code, 1, d, RBP)
+        _b(code, 0x03)
+        _modrm(code, 2, d, RBP)
+        _w32(code, sum + 8)
+    } else {
+        let slot = 0 - dloc - 1
+        _mov_load(code, RAX, RBP, _slot_disp(slot))
+        _rex2(code, 1, RAX, RBP)
+        _b(code, 0x03)
+        _modrm(code, 2, RAX, RBP)
+        _w32(code, sum)
+        _rex2(code, 1, RAX, RBP)
+        _b(code, 0x03)
+        _modrm(code, 2, RAX, RBP)
+        _w32(code, sum + 8)
+        _mov_store(code, RBP, _slot_disp(slot), RAX)
+    }
+    // ---- 恢复 XMM4 / XMM5 ----
+    _sse_mem(code, 2, 0x6F, 4, RBP, save)
+    _sse_mem(code, 2, 0x6F, 5, RBP, save + 16)
+}
+
 /// OP_BINI 的发射器级 peephole（v4.126，不动 IR / 不动点安全）。
 ///
 /// 只处理"源和目的都已在寄存器"的两种形态；其它情形返回 0，由调用方
@@ -20922,6 +21405,11 @@ fn _emit_ir(fc: FnCtx, i: int) {
     }
     // v2.55：f64 的几条指令整体交给 `_emit_f64`（见那里的注释：不能给本函数
     // 加局部变量，帧已经顶到上限）
+    // v5.59：自动向量化的归约块（x86-64 专用）交给独立发射器。
+    if op == OP_AVXV {
+        _emit_avxv(fc, i)
+        return
+    }
     if op == OP_XMMLD || op == OP_XMMST || op == OP_XMMRR ||
        op == OP_XMMRI || op == OP_XMMSH {
         _emit_xmm(fc, ins)
@@ -21711,7 +22199,7 @@ fn _iat_name(n: int) -> str {
 /// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
 /// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。

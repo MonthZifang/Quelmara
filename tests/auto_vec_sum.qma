@@ -1,0 +1,102 @@
+// tests/auto_vec_sum.qma —— **自动向量化 v1**（整数归约，SSE2 `paddq`）
+//
+// 形状（不靠 @simd 注解，编译器自己认）：
+//     for i in LO..HI { acc = acc + a[i] }     // LO/HI 字面量、a 是局部 [N]int
+//     for i in LO..HI { acc += a[i] }          // += 解析期展开成同一形状
+//
+// 覆盖：整段 / 非零起点子区间 / 小跨度（只有 4 元素单块、无 8 路主循环）/
+//       span%8 与 span%4 的尾部标量 / 同一函数里两段归约 / 非零初值 /
+//       聚合形参（按值拷进被调方帧区域，同样可向量化）。
+//
+// **与标量逐字节相同是硬判据**：每一段都配一个"变量上界"的标量参照
+// （`let n = N; for i in 0..n` —— 上界是变量，编译器不会向量化），
+// 两侧必须相等，否则 assert 直接红。
+//
+// 运行：`qlmc build tests/auto_vec_sum.qma --target elf -o /tmp/a.elf && /tmp/a.elf`
+module auto_vec_sum
+
+fn sum_full(a: [32]int, seed: int) -> int {
+    let mut acc = seed
+    for i in 0..32 { acc = acc + a[i] }
+    return acc
+}
+
+fn sum_range(a: [32]int) -> int {
+    let mut acc = 100
+    for i in 5..29 { acc += a[i] }
+    return acc
+}
+
+fn sum_small(a: [8]int) -> int {
+    let mut s = 0
+    for i in 2..6 { s = s + a[i] }
+    return s
+}
+
+fn sum_odd(a: [30]int) -> int {
+    let mut s = 0
+    for i in 0..29 { s = s + a[i] }
+    return s
+}
+
+fn sum_twice(a: [24]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] }
+    for i in 16..24 { s = s + a[i] }
+    return s
+}
+
+fn sum_param(a: [12]int) -> int {
+    let mut s = -7
+    for i in 0..12 { s = s + a[i] }
+    return s
+}
+
+fn main() {
+    let a = [-500, 261, 22, -217, -456, 305, 66, -173, -412, 349, 110, -129, -368, 393, 154, -85, -324, 437, 198, -41, -280, 481, 242, 3, -236, -475, 286, 47, -192, -431, 330, 91]
+    let b = [-94, -57, -20, 17, 54, 91, -83, -46, -9, 28, 65, 102, -72, -35, 2, 39, 76, -98, -61, -24, 13, 50, 87, -87, -50, -13, 24, 61, 98, -76]
+    let c = [-40, -23, -6, 11, 28, 45, 62, 79, 96, 113, 130, 147, 164, 181, 198, 215, 232, 249, 266, 283, 300, 317, 334, 351]
+    let a8 = [-500, 261, 22, -217, -456, 305, 66, -173]
+    let d = [7, -3, 11, 5, -13, 17, 19, -23, 29, 31, -37, 41]
+    let n32 = 32
+    let mut rf = 0
+    for i in 0..n32 { rf = rf + a[i] }
+    let n30 = 29
+    let mut ro = 0
+    for i in 0..n30 { ro = ro + b[i] }
+    let n24 = 24
+    let mut rt = 0
+    for i in 0..n24 { rt = rt + c[i] }
+    let n12 = 12
+    let mut rp = 0
+    for i in 0..n12 { rp = rp + d[i] }
+    let f0 = sum_full(a, 0)
+    let f7 = sum_full(a, 7)
+    let rg = sum_range(a)
+    let sm = sum_small(a8)
+    let od = sum_odd(b)
+    let tw = sum_twice(c)
+    let pr = sum_param(d)
+    assert(f0 == rf, "full range vs scalar")
+    assert(f7 == rf + 7, "full range + seed")
+    let mut rr = 100
+    for i in 5..29 { rr = rr + a[i] }
+    assert(rg == rr, "subrange 5..29 vs scalar")
+    let mut rs = 0
+    for i in 2..6 { rs = rs + a8[i] }
+    assert(sm == rs, "span 4 vs scalar")
+    assert(od == ro, "span 29 (tail 1) vs scalar")
+    let mut rtt = 0
+    for i in 0..8 { rtt = rtt + c[i] }
+    for i in 16..24 { rtt = rtt + c[i] }
+    assert(tw == rtt, "two reduction loops vs scalar")
+    assert(pr == rp - 7, "param array vs scalar")
+    print(f0)
+    print(f7)
+    print(rg)
+    print(sm)
+    print(od)
+    print(tw)
+    print(pr)
+    print("AUTOVEC_SUM_OK")
+}

@@ -1073,6 +1073,15 @@ CASES = [
     # v5.57（A64 块 7）：f64 差分夹具；stage-0 native 与 qlmc ELF/PE 实跑
     # stdout 逐字节相同（64 行 golden），完整 qemu 对拍见 a64_f64_test.py。
     ("a64_f64", "tests/a64_f64.qma"),
+    # v5.59（task-33）：**自动向量化 v1**（SSE2 int64 归约，不靠 @simd）。
+    # 夹具自身就把"向量段"与"变量上界的标量参照"逐位比较；这里的差分
+    # （stage-0 是标量）是"stdout 与标量版逐字节相同"的另一半证据。
+    # 负向夹具的产物逐字节不变，由 tests/auto_vec_test.py --baseline 判。
+    ("auto_vec_sum", "tests/auto_vec_sum.qma"),
+    ("auto_vec_mul", "tests/auto_vec_mul.qma"),
+    ("auto_vec_xmm", "tests/auto_vec_xmm.qma"),
+    ("auto_vec_nomatch", "tests/auto_vec_nomatch.qma"),
+    ("auto_vec_perf", "tests/auto_vec_perf.qma"),
 ]
 
 
