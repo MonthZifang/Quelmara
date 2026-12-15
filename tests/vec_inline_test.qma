@@ -1,0 +1,185 @@
+// vec_inline_test.qma —— M44「vec 内联访存」的口径探针
+//
+// 登记：2 元组差分用例（tests/qlmc_test.py 的 CASES 末尾）。默认 stdout 只有 5 行
+// checksum，stage-0 与 qlmc 必须逐字节相同；带参数运行时才多打计时行。
+//
+// 为什么需要它：
+//   `docs/handoff/VEC-INLINE-PLAN.md` 的验收用 `b28/b23/b59`，但那三个基准在
+//   v4.177/v4.194/v4.197/v4.207/v4.215/v4.228 已经把热循环改写成
+//   `mem_load64(data_ptr, i)`（data 指针提到循环外），**计时区里零个 vec 操作**；
+//   且 `bench/speed/run.py` 对这三个基准一律传 `--no-bounds-check`。
+//   于是「改 vec 降低」对那三个基准的计时是数学上的零 —— 不能当 M44 的判据。
+//
+//   这个夹具把同一个内核写成四种形态，让 vec 抽象的代价**能被直接量出来**：
+//     ① .get()/.set()   —— vec 方法（`_vec_check` + `_vec_field(h,0)` + LOADX）
+//     ② v[i] / v[i]=    —— 下标形态（v2.13 起与 .get/.set 同构）
+//     ③ mem_load64      —— 基准实际形态（data 指针外提，热循环只有 LOADX/STOREX）
+//     ④ 同址读改写       —— `c.set(i, c.get(i) + ...)`，同一个 i 两次 bounds check
+//   ①/② 与 ③ 必须给出同一校验和，④ 与 ④′ 必须给出同一校验和；
+//   时间行（`T` 前缀）只在带参数时打印，不参与差分。
+//
+// 用法（与 b59_mat_vec 同口径）：
+//   qlmc build tests/vec_inline_test.qma --target elf -o /tmp/vit --heap-mb 512 \
+//        --loop-align 16 --hoist-per-head 1 --hoist-dcnt 5 [--no-bounds-check]
+//   /tmp/vit          # 只打 checksum（差分口径，stdout 确定）
+//   /tmp/vit t        # 额外打 5 行 T（计时口径，不进差分）
+//
+// 读法：
+//   · `--no-bounds-check` 下 ①≈③（data 指针被 LOAD 外提吃掉）→ M44 已无头寸；
+//   · 打开越界检查时 ①/② 每元素多 2 条 `cmp+jcc`，④ 的重复检查还能再翻倍；
+//   · ① 与 ③ 的差 = 「把数据指针外提」的源码层收益，不是编译器内联布局的收益。
+fn kv_get(mat: vec[int], xv: vec[int], n: int) -> int {
+    let mut total = 0
+    let mut r = 0
+    while r < n {
+        let mut s = 0
+        let mut c = 0
+        while c < n {
+            s = s + mat.get(r * n + c) * xv.get(c)
+            c = c + 1
+        }
+        total = total + s
+        r = r + 1
+    }
+    return total
+}
+
+fn kv_idx(mat: vec[int], xv: vec[int], n: int) -> int {
+    let mut total = 0
+    let mut r = 0
+    while r < n {
+        let mut s = 0
+        let mut c = 0
+        while c < n {
+            s = s + mat[r * n + c] * xv[c]
+            c = c + 1
+        }
+        total = total + s
+        r = r + 1
+    }
+    return total
+}
+
+fn kv_raw(mat: vec[int], xv: vec[int], n: int) -> int {
+    let mp = mem_load64(mat, 0)
+    let vp = mem_load64(xv, 0)
+    let mut total = 0
+    let mut r = 0
+    let mut base = 0
+    while r < n {
+        let mut s = 0
+        let mut c = 0
+        let mut mi = base
+        while c < n {
+            s = s + mem_load64(mp, mi) * mem_load64(vp, c)
+            mi = mi + 1
+            c = c + 1
+        }
+        total = total + s
+        base = base + n
+        r = r + 1
+    }
+    return total
+}
+
+// ④ 同址读改写：c[i] = c[i] + a[i]*3（每元素 3 次访问、其中 2 次同址）
+fn kv_rmw(a: vec[int], c: vec[int], n: int) -> int {
+    let mut i = 0
+    while i < n {
+        c.set(i, c.get(i) + a.get(i) * 3)
+        i = i + 1
+    }
+    let mut s = 0
+    i = 0
+    while i < n { s = (s + c.get(i)) % 1000000007  i = i + 1 }
+    return s
+}
+
+fn kv_rmw_raw(a: vec[int], c: vec[int], n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let cp = mem_load64(c, 0)
+    let mut i = 0
+    while i < n {
+        mem_store64(cp, i, mem_load64(cp, i) + mem_load64(ap, i) * 3)
+        i = i + 1
+    }
+    let mut s = 0
+    i = 0
+    while i < n { s = (s + mem_load64(cp, i)) % 1000000007  i = i + 1 }
+    return s
+}
+
+fn main() {
+    let n = 500
+    let sz = n * n
+    let mat = vec[int].new(sz)
+    let xv = vec[int].new(n)
+    let mut i = 0
+    while i < sz { mat.push((i * 7 + 3) % 100)  i = i + 1 }
+    i = 0
+    while i < n { xv.push((i * 13 + 1) % 100)  i = i + 1 }
+    // ④ 的输入数组（长度 = n，与 ①②③ 的矩阵/向量无关，单独算校验和）
+    let a = vec[int].new(n)
+    let c = vec[int].new(n)
+    i = 0
+    while i < n { a.push(i % 37)  c.push(i % 11)  i = i + 1 }
+
+    // 五份内核各跑 5 遍，进程内计时（与 bench/speed 同口径：min-of-5 由调用方取）
+    let mut k = 0
+    let mut chk = 0
+    let t0 = now_ns()
+    while k < 5 {
+        chk = kv_get(mat, xv, n)
+        k = k + 1
+    }
+    let t1 = now_ns()
+    print(chk)
+    k = 0
+    chk = 0
+    let t2 = now_ns()
+    while k < 5 {
+        chk = kv_idx(mat, xv, n)
+        k = k + 1
+    }
+    let t3 = now_ns()
+    print(chk)
+    k = 0
+    chk = 0
+    let t4 = now_ns()
+    while k < 5 {
+        chk = kv_raw(mat, xv, n)
+        k = k + 1
+    }
+    let t5 = now_ns()
+    print(chk)
+
+    // ④ 同址读改写：两遍各 200 轮（500 元素 → 10 万次访问，计时才站得住）
+    let mut rsum = 0
+    k = 0
+    let t6 = now_ns()
+    while k < 200 { rsum = kv_rmw(a, c, n)  k = k + 1 }
+    let t7 = now_ns()
+    print(rsum)
+    // 复位 c（破坏性内核；不复位两遍的校验和必然不同）
+    i = 0
+    while i < n { c.set(i, i % 11)  i = i + 1 }
+    k = 0
+    rsum = 0
+    let t8 = now_ns()
+    while k < 200 { rsum = kv_rmw_raw(a, c, n)  k = k + 1 }
+    let t9 = now_ns()
+    print(rsum)
+
+    // 计时行只在带参数运行时打印：**默认 stdout 必须确定** ——
+    // 本夹具以 2 元组形式登记在 tests/qlmc_test.py 的 CASES 里
+    // （stage-0 与 qlmc 各编一次、stdout 逐字节比对），时间不能进判据。
+    let argv = args()
+    if len(argv) > 0 {
+        print("T")
+        print(t1 - t0)
+        print(t3 - t2)
+        print(t5 - t4)
+        print(t7 - t6)
+        print(t9 - t8)
+    }
+}
