@@ -1,0 +1,80 @@
+// call_overhead —— 递归调用开销专项夹具（task-48）
+//
+// 目的：把 b3_recursion / b77_rec_fib 暴露出来的"每节点序言/尾声 + 寄存器
+// 保存恢复 + 返回值搬运"单独钉住，且**不依赖计时数字**：
+//   · 同形朴素双调用递归（与 b3/b77 同形状）；
+//   · 显式调用计数与最大递归深度（走 vec 计数器，编译器无法把递归折成循环）；
+//   · 非尾递归的深栈路径（不命中 `_tail_self` 的累加器变换）；
+//   · `return <变量>` 无 defer / 有 defer 两种出口，覆盖"返回值钉住"判据。
+//
+// 判据：stage-0、旧 qlmc（master）、新 qlmc 三者 stdout 逐字节相同；
+// 期望值全部写死在注释里，任何静默错值都会让差分门禁立刻红。
+
+// 朴素 fib：与 b3_recursion 逐行同形（base 直接 return 形参）。
+fn fib_plain(n: int) -> int {
+    if n < 2 { return n }
+    return fib_plain(n - 1) + fib_plain(n - 2)
+}
+
+// 计数版 fib：s[0] = 调用次数，s[1] = 最大实参（= 递归深度）。
+// 副作用（vec 读写）让 `_tail_self` 的"纯标量自递归"判据不成立。
+fn fib_count(n: int, s: vec[int]) -> int {
+    s.set(0, s.get(0) + 1)
+    if n > s.get(1) { s.set(1, n) }
+    if n < 2 { return n }
+    return fib_count(n - 1, s) + fib_count(n - 2, s)
+}
+
+// 非尾递归的深栈路径：调用结果先过一条分支再返回，
+// 不满足 `_tail_return` 的"返回值直通"，因此真的消耗栈帧。
+fn deep_count(n: int, s: vec[int]) -> int {
+    s.set(0, s.get(0) + 1)
+    if n > s.get(1) { s.set(1, n) }
+    if n == 0 { return 0 }
+    let x = deep_count(n - 1, s)
+    if x < 0 { return -1 }
+    return x + 1
+}
+
+// 无 defer 的 `return <变量>`：两条出口都直接返回变量。
+fn tail_value(n: int) -> int {
+    let mut x = n * 3 + 1
+    if x > 100 { return x }
+    x = x + 2
+    return x
+}
+
+// 有 defer：返回值必须在 defer 改写 x 之前钉住（7，而不是 999）。
+fn ret_defer(n: int) -> int {
+    let mut x = n
+    defer x = 999
+    return x
+}
+
+fn main() {
+    let s = vec[int].new(2)
+    s.push(0)
+    s.push(0)
+
+    // fib(15) = 610；naive 调用数 T(15) = 1973；最大深度 15。
+    print(fib_plain(15))
+    print(fib_count(15, s))
+    print(s.get(0))
+    print(s.get(1))
+
+    // deep_count(2000)：调用数 2001，最大深度 2000，返回值 2000。
+    let d = vec[int].new(2)
+    d.push(0)
+    d.push(0)
+    print(deep_count(2000, d))
+    print(d.get(0))
+    print(d.get(1))
+
+    // x = 31（未过 100）→ 33；x = 301（过 100）→ 301。
+    print(tail_value(10))
+    print(tail_value(100))
+
+    // defer 先记返回值 7，再执行 x = 999（defer 不改变返回值）。
+    print(ret_defer(7))
+    print("call-overhead-ok")
+}

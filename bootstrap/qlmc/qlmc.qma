@@ -14424,7 +14424,17 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
                 // 序言 push 增多 → 调用开销大增（b3 3.45x 的主体）。
                 // RET 紧随本语句，t 不会被覆盖；有 defer 时仍 pin
                 // （defer 可能含赋值，需钉住返回值）。
-                if fc.cells.get(C_DEF) == 0 && fc.vpin.get(t) == 0 {
+                // v5.59（task-48）：**`return <变量>` 同样不 pin**。
+                // 原判据 `vpin(t)==0` 把"t 是变量"也算进要 pin 的一类，
+                // 于是 `fn fib(n){ if n<2 {return n} ... }` 的 base 分支
+                // 白占一个 callee-saved（R12）+ 一条 MOV，每层递归多
+                // push/pop 一对。无 defer 时 RET 是这条路径的最后一条指令，
+                // 变量的寄存器到此不再被读，pinning 没有必要。
+                // v5.59（task-48）：**A64 上保持原样**。A64 序言按
+                // `_a64_emit_prologue` 的"保存全集"策略（x19-x28 固定 96B），
+                // 少一个 pin 并不会少一条保存；而本次是 x86-64 调用开销专项，
+                // A64 侧没有性能主张，也就不该让 A64 产物无谓变字节。
+                if fc.cells.get(C_DEF) == 0 && _cur_arch() != ARCH_A64 {
                     v = t
                 } else {
                     v = _pin(fc, t)
@@ -21956,7 +21966,14 @@ fn _emit_binop(fc: FnCtx, i: int) {
     } else {
         _to_reg(fc, RAX, ins.a)
         _bin_into(fc, RAX, ins.b, rr, rm)
-        _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+        // v5.59（task-48）：`ADD slot; RET slot` 的 store/load 是死往返。
+        // 结果已经算在 RAX 里，RET 紧接着就要用；把 store 省掉，RET 侧
+        // 同样识别这个形状、直接落到尾声。判据是**紧邻的下一条 IR 就是
+        // 读同一个 vreg 的 RET**：中间不会有别的发射器再踩 RAX。
+        if !(i + 1 < len(fc.ir) && fc.ir.get(i + 1).op == OP_RET &&
+             fc.ir.get(i + 1).a == ins.dst) {
+            _mov_store(code, RBP, _slot_disp(-dloc - 1), RAX)
+        }
     }
 }
 
@@ -23001,10 +23018,25 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
 }
 
 fn _emit_ir_case_ret(fc: FnCtx, i: int, ins: Ir, code: vec[int], op: int) {
-    if ins.a > 0 {
-        _to_reg(fc, RAX, ins.a)
-    } else {
-        _mov_imm(code, RAX, 0)
+    // v5.59（task-48）：与 `_emit_binop` 的省 store 成对。上一条 IR 是
+    // ADD/SUB/MUL、dst 就是本 RET 的返回值、且落在帧槽 → `_emit_binop`
+    // 没有发 store，结果仍在 RAX。这里直接跳过 load。
+    // 安全性：上一条 IR 是 binop 时，RET 只能由顺序落下来到达（任何
+    // 跳转都只能落在 LAB 上，而 LAB 会插在两者之间使本判据不成立）。
+    let mut inrax = 0
+    if ins.a > 0 && i > 0 && fc.vloc.get(ins.a) < 0 {
+        let pv = fc.ir.get(i - 1)
+        if (pv.op == OP_ADD || pv.op == OP_SUB || pv.op == OP_MUL) &&
+           pv.dst == ins.a {
+            inrax = 1
+        }
+    }
+    if inrax == 0 {
+        if ins.a > 0 {
+            _to_reg(fc, RAX, ins.a)
+        } else {
+            _mov_imm(code, RAX, 0)
+        }
     }
     // v4.138：RET 如果紧邻函数尾声（后面只有 NOP/LAB，且其中出现尾声标签
     // `C_EP`），就不发这条 `jmp` —— 顺序会自然落到尾声。
