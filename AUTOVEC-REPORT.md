@@ -197,9 +197,10 @@ movdqu xmm5, [rbp+save5]
 | 对比 | 结果 |
 |---|---|
 | `auto_vec_nomatch.qma`：新 vs 旧编译器 ELF | sha256 **相同**（`153930…f1cb46`） |
-| `tests/selfhost/*.qma` + 抽 20 个 `tests/t*.qma`（共 133 个可编项） | **123/123 逐字节相同**，0 差异；10 项两侧都编不过（平台/`@ffi` 边界，rc 相同） |
+| **全量**：`tests/selfhost/*.qma` + `tests/*.qma` 共 **364** 个带 `fn main` 的夹具 | **290/290 既有产物逐字节相同**；4 处差异**恰好是**本任务新增的 4 个正夹具（命中形状，预期变化）；70 个两侧都编不过（rc 相同，`--target elf` 的 `@ffi`/chan/generic 等平台边界） |
 | `bench/speed/quelmara/*.qma` 全 76 项（`--target elf --no-bounds-check`） | **76/76 逐字节相同**（现有基准没有命中形状的循环，所以性能回归风险为零） |
 | `tests/auto_vec_test.py --baseline` 里另外抽的 `s1_basics / s4_agg / s6_vec` | 3/3 逐字节相同 |
+| **PE（`--target win`）抽样**：`auto_vec_nomatch` + `s1_basics` / `s6_vec` / `s24_varreg` / `examples/fib` | 5/5 产物逐字节相同（x86 A/B 的 PE 半边） |
 
 ### 5.4 ARM（A64）未做 —— 产物逐字节相同
 
