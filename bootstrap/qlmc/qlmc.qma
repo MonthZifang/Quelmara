@@ -42056,6 +42056,40 @@ fn _a64_rt_used(arb: int, nfunc: int, rt: int) -> int {
     return 0
 }
 
+/// A64 ELF `.bss` 起点是否必须 **8 字节对齐**（v5.61 / task-105）。
+///
+/// `.bss` 布局（`BSS_SIZE` 注释）：`[0]` 堆游标 / `[8]` 自旋锁 / `[16]` 堆基址 /
+/// `[24]` 堆上限 / `[32..]` `static_word(i)` 槽。A64 的原子原语（`__alloc`
+/// 的锁、`atomic_add`/`atomic_cas`/`mem_xchg`）全部是 `ldaxr`/`stlxr`
+/// （LL/SC），**AArch64 要求自然对齐**：非对齐的 `ldaxr` 在 qemu-aarch64
+/// 与真机上都是 **SIGBUS**（最小探针实测 `.bss` 起点 = 0xc4d、mod 8 = 5 时
+/// 必崩；另一版布局 0xb59/mod 8 = 1 同样复现，见 `A64-BSS-ALIGN-REPORT.md`）。
+///
+/// 于是判据是"程序里有没有可能把 bss 地址喂给原子原语"：
+///   * `RT_ALLOC` —— `[bss+0]` 游标 / `[bss+8]` 锁（既有口径）；
+///   * `RT_AADD`/`RT_ACAS`/`RT_MEMXCHG` —— 实参可以是 `static_word(i)`，
+///     即 `&bss[32] + i*8`（语言契约本来就要求原子操作数 8 字节对齐，
+///     是编译器的 bss 布局违反了这个契约）。
+///
+/// 只认**用户函数**的 fix 表（与 `_a64_rt_used` 同口径）：A64 产物里那批
+/// x86 共享例程是死字节，它们的 `RT_ALLOC` 引用不能让每个程序都补 pad ——
+/// "纯 print/算术程序的 A64 产物逐字节不变"是 A64 定下的产物红线。
+fn _a64_bss_needs_align8(arb: int, nfunc: int) -> int {
+    if _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
+        return 1
+    }
+    if _a64_rt_used(arb, nfunc, RT_AADD) == 1 {
+        return 1
+    }
+    if _a64_rt_used(arb, nfunc, RT_ACAS) == 1 {
+        return 1
+    }
+    if _a64_rt_used(arb, nfunc, RT_MEMXCHG) == 1 {
+        return 1
+    }
+    return 0
+}
+
 /// A64 侧**有真实例程**的 `RT_*` 集合（`rt_pos.set` 过的那些）。
 ///
 /// 这张表与 `_emit_ir_a64_callrt` 的白名单是**同一件事的两面**：
@@ -47550,12 +47584,16 @@ _gen_memcmp(ctx)
     let mut real_bss = 0
     if tgt == 1 {
         real_bss = rdata_rva + len(rdata)
-        // A64 的 `__alloc` 用 `LDAXR`/`STLXR` 操作 bss.lock/cursor，这两条
-        // **要求自然对齐**（x86 的 ELF bss 历来非对齐、x86 也容忍）。
-        // 只在真的发射了 `__alloc` 时补到 8 字节：纯 print/算术程序的
-        // bss 偏移不变，A64 产物继续与基线逐字节相同。
+        // A64 的 `ldaxr/stlxr`（`__alloc` 的锁/游标、`atomic_add`/`atomic_cas`/
+        // `mem_xchg`）**要求自然对齐**（x86 的 ELF bss 历来非对齐、x86 也容忍）。
+        // 判据从"只 `__alloc`"扩到 v5.61（task-105）的
+        // "`__alloc` **或**任一原子原语"：原子原语的实参可以是 `static_word(i)`
+        // （= `&bss[32] + i*8`），只判 alloc 会让"只用 static_word + 原子、
+        // 不做堆分配"的程序拿到非 8 对齐 bss → 非对齐 `ldaxr` → SIGBUS
+        // （实测 .bss 起点 0xc4d，mod 8 = 5；见 A64-BSS-ALIGN-REPORT.md）。
+        // 纯 print/算术/字符串程序仍然不补 pad，A64 产物逐字节不变。
         if _cur_arch() == ARCH_A64 {
-            if _a64_rt_used(arb, nfunc, RT_ALLOC) == 1 {
+            if _a64_bss_needs_align8(arb, nfunc) == 1 {
                 real_bss = _align_up(rdata_rva + len(rdata), 8)
             }
         } else {

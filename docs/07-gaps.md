@@ -5828,3 +5828,54 @@ PRINT/SYSCALL 缺口留给后续（见 `CSE-CALL-BARRIER-REPORT.md` §7.1/§3.1�
 - **未覆盖边界**：用户自己写的 `syscall` 循环若跨 syscall 存活临时值，修后
   一律走溢出（保守但正确）；本版 x86 发射器对 `OP_SYSCALL` 已有 push/pop
   保护 R8-R11，所以该条是"防御 + 与 A64 口径统一"，不是当前可复现的错值入口。
+
+### 7.82 ✅ 已修（v5.61，task-105）：A64 `.bss` 非 8 对齐时 `static_word` + 原子操作 → `ldaxr` SIGBUS
+
+**症状（qemu-aarch64 实测）**：只用 `static_word(i)` + `atomic_add` /
+`atomic_cas` / `mem_xchg`、**完全不做堆分配**的合法程序，在 `--target arm64`
+上第一条原子指令就崩：`qemu: uncaught target signal 7 (Bus error)`，
+stdout 为空、rc=135；同一份源码 `--target elf`（x86-64）正常输出 13 行。
+
+**根因**：A64 ELF 的 `.bss` 布局是 `[0]` 堆游标 / `[8]` 自旋锁 / `[16]` 基址 /
+`[24]` 上限 / `[32..]` `static_word(i)`，而 `.bss` 起点 = `0x78 + 代码 + rdata`，
+**天然没有任何对齐保证**。修复前只在程序用到 `RT_ALLOC` 时才把起点补到 8 字节
+（那是给 `__alloc` 的锁/游标补的）；`static_word(i)` = `&bss[32] + i*8`，
+而 `atomic_add`/`atomic_cas`/`mem_xchg` 的实现是 `ldaxr`/`stlxr`，
+**AArch64 要求自然对齐** → 非对齐 `ldaxr` 就是 SIGBUS。x86-64 容忍非对齐原子，
+所以同一份源码在 x86 上一直是对的 —— 这是它能静默活到今天的原因。
+
+**探针**（`tests/a64_bss_align.qma`）：`static_word(120)/(121)` + 三种原子原语 +
+1000 次原子加，零堆分配。修复前 A64 产物 `p_filesz=3149`（mod 8 = 5）→
+`.bss@0x400c4d`、`static_word(120)=0x40102d`（mod 8 = 5）→ SIGBUS；
+修复后补 3 字节 pad：`.bss@0x400c50`、槽 `0x401030`（mod 8 = 0），
+输出与 x86 逐字节相同。
+
+**修法**：`bootstrap/qlmc/qlmc.qma` 的 ELF 布局分支，A64 判据从
+"`RT_ALLOC` 被引用"换成 `_a64_bss_needs_align8()` —— `RT_ALLOC` **或**
+`RT_AADD` / `RT_ACAS` / `RT_MEMXCHG` 任一被**用户函数**引用
+（`_a64_rt_used` 同口径；A64 产物里的 x86 死字节不算）。x86 与 PE 分支一字未动；
+纯 print/算术/字符串程序不补 pad（A64 产物逐字节不变）。
+
+**验证**（详见 `A64-BSS-ALIGN-REPORT.md`）：
+
+| 项 | 结果 |
+|---|---|
+| 探针 qemu A/B | 修前 SIGBUS（rc=135、stdout 空）→ 修后 rc=0、13 行与 x86 逐字节相同 |
+| 新夹具门禁 | `tests/a64_bss_align_test.py` **36 通过 / 0 失败**（含"伪造旧布局必须判红"的自检 4/4） |
+| A64 执行级扫描（`a64_exec_sweep`） | **428** 夹具：修后 **DIFF=0**；修前唯一 DIFF 就是本探针（`rc 0 vs -7`），其余 427 条状态逐条相同 |
+| 产物爆炸半径 | A64：**只有本探针变**（`p_memsz 4245→4248`，另有 3 个 `ADD` 立即数随 `.bss` +3 平移；文件长度不变）；x86-64 ELF：**0/428 变**；PE 分支未动 |
+| 自举不动点 | ELF `q1=q2=q3=6589fadb…`；PE `q1=q2=q3=e844c5d3…` |
+| 回归 | `a64_atomic` 29/0、`a64_xchg` 32/0/1SKIP、`a64_arch` 12/0、`a64_elf_container` 7/0；`check_cases --strict --max-gap 108` **105≤108**、`check_static_words` / `check_docs` PASS |
+
+**未覆盖边界**：
+
+1. 判据只看"用户函数有没有原子/分配例程引用"。将来若新增**不经过 RT 表**的
+   8 字节 bss 操作，或把 `static_word` 直接喂给内联机器码，要同步扩判据；
+   静态字槽本身的 8 对齐已由 `.bss` 起点保证（`STATICW_BSS_OFF=32`、`i*8`）。
+2. 纯 `static_word` + `mem_load64`/`mem_store64`（**无原子**）的程序，
+   `.bss` 仍可能非 8 对齐；AArch64 对 Normal memory 的非对齐 LDR/STR 合法
+   （`t190_qlmc_intcall` 实测 qemu 正常），所以没有按"一律对齐"改 ——
+   保持 A64 产物零变化的纪律。
+3. **真机未测**：本轮只有 qemu-aarch64（与 AArch64 架构对齐规则同一套），
+   不能替代硬件实测。
+4. PE / A64 的 `.bss` 起点口径未变（PE 用 `SECT_ALIGN=0x1000`，天然对齐）。

@@ -1,0 +1,64 @@
+// tests/a64_bss_align.qma —— task-105：A64 `.bss` 非 8 对齐时
+// `static_word(i)` + 原子原语（`atomic_add`/`atomic_cas`/`mem_xchg`）的自然对齐风险。
+//
+// ## 为什么这份夹具"看起来什么都没有"
+//
+// 编译器在 A64 ELF 上把 `.bss` 起点补到 8 字节的**旧判据**（v5.61 / task-105
+// 之前）是"程序用到 `RT_ALLOC`"。所以最小反例必须：
+//
+//   * 用 `static_word(i)`（槽地址 = `&bss[32] + i*8`，是否 8 对齐取决于
+//     `.bss` 起点）；
+//   * 把槽地址喂给原子原语（A64 的 `atomic_add`/`atomic_cas`/`mem_xchg`
+//     全部是 `ldaxr`/`stlxr`，**AArch64 要求自然对齐**）；
+//   * **一个字节的堆分配都不做**（无 `mem_alloc` / `vec` / `to_str` /
+//     字符串拼接）—— 一旦做了，`RT_ALLOC` 就会把 bss 对齐到 8，夹具失去意义。
+//
+// x86-64 容忍非对齐原子，所以同一份源码在 `--target elf` 上一直正确；
+// 这正是它在 A64 上静默活到今天的原因（qemu-aarch64 实测 SIGBUS，
+// 见 `A64-BSS-ALIGN-REPORT.md`）。
+//
+// ## 判据
+//
+// `tests/a64_bss_align_test.py`：
+//   1. `--target elf` 本机跑出的 stdout 必须等于本文件末尾的精确 golden；
+//   2. `--target arm64` 在 qemu-aarch64 上 stdout + rc 与 x86 逐字节相同；
+//   3. A64 ELF 的 `.bss` 起点（= 8 对齐后的 `p_filesz`）必须让所有
+//      `static_word` 槽落在 8 的倍数上（`p_memsz % 8 == 0` 等价判据）。
+//
+// 阶段：无参 = 正向语义。负向（fail-fast）不需要——这条夹具的"红"就是
+// 非对齐 `ldaxr` 的 SIGBUS，会被第 2 条判据直接抓住。
+fn main() {
+    // 夹具自用槽：编译器私有段是 64..127，这里取末尾两槽，不与 std/ 抢。
+    let w = static_word(120)
+    let v = static_word(121)
+
+    // ---- 普通 8 字节读写（LDR/STR，A64 容忍非对齐；先证明槽可写）----
+    mem_store64(w, 0, 100)
+    mem_store64(v, 0, 0)
+
+    // ---- atomic_add：返回旧值 ----
+    print(atomic_add(w, 5))             // 100
+    print(mem_load64(w, 0))             // 105
+    print(atomic_add(w, 0 - 5))         // 105
+    print(mem_load64(w, 0))             // 100
+
+    // ---- atomic_cas：成功返回旧值并写入；失败返回当前值且不写 ----
+    print(atomic_cas(w, 100, 7))        // 100
+    print(mem_load64(w, 0))             // 7
+    print(atomic_cas(w, 0 - 1, 8))      // 7（失败：返回当前值）
+    print(mem_load64(w, 0))             // 7（失败：一个字节都没写）
+
+    // ---- mem_xchg：返回交换前的值 ----
+    print(mem_xchg(v, 42))              // 0
+    print(mem_load64(v, 0))             // 42
+    print(mem_xchg(v, 0))               // 42
+    print(mem_load64(v, 0))             // 0
+
+    // ---- 1000 次原子加：压在 LL/SC 重试循环上（非对齐时第一条就 SIGBUS）----
+    let mut i = 0
+    while i < 1000 {
+        atomic_add(v, 1)
+        i = i + 1
+    }
+    print(mem_load64(v, 0))             // 1000
+}
