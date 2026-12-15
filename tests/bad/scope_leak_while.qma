@@ -1,0 +1,14 @@
+// 负向夹具：`while` 体里 `let` 的绑定在循环外不可见（v5.61 块作用域）。
+//
+// v5.6–v5.60 期间 qlmc 会编过并打印 5（stage-0 拒绝）。
+module scope_leak_while
+
+fn main() {
+    let mut n = 0
+    while n < 1 {
+        let y = 5
+        print(y)
+        n = n + 1
+    }
+    print(y)
+}

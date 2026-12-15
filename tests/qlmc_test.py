@@ -1280,6 +1280,17 @@ CASES = [
     # CASES 判据：stage-0 与 qlmc 各编一次 PE，stdout + rc 逐字节相同（夹具
     # 里另用 assert 钉住绝对值，防止"两边一起错"）。
     ("cse_call_barrier", "tests/cse_call_barrier.qma"),
+    # v5.61（P0 块作用域）：`let` 绑定的作用域是**语句所在的块**（规范
+    # docs/02-language.md「作用域」），`for`/`foreach` 的循环变量属于循环
+    # 语句自己。修前 qlmc 的 `_lower_block` 从不 pop `vmap`，块内 `let`
+    # 会盖掉外层同名变量到函数结束：
+    #   `let x=1; if true { let x=2 print(x) }; print(x)` → `2 2`（应 `2 1`）；
+    #   `let mut i=99; for i in 0..3 {}; print(i)` → `3`（应 `99`）；
+    #   嵌套同名循环内层结束后读到内层泄漏的 i（应恢复外层）。
+    # 顺带收 `let x = x + 1`：初值必须看到**前一个** x（修前 `_new_var` 先 bind
+    # 再降初值，读到未赋值的自己）。夹具每段 assert 钉死期望值；CASES 判据是
+    # stage-0 与 qlmc 各编一次 PE、stdout + rc 逐字节相同。
+    ("scope_blocks", "tests/scope_blocks.qma"),
 ]
 
 
@@ -1312,11 +1323,12 @@ NEGATIVE_BOTH_SIDES = [
      "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
     ("let_rebind_defer", "tests/bad/let_rebind_defer.qma", 1, 2,
      "line 8: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
-    # 这条锁的是 qlmc 的**函数级绑定**语义（vmap 不随块弹出）：
-    # 内层 `let x` 在块结束后仍覆盖外层 `let mut x`，所以 `x = 7` 必须拒绝。
-    # 若 stage-0 按“直觉的块作用域”实现，这里会接受 —— 实测分叉过。
+    # v5.61（P0 块作用域）：块内 `let mut x` **不得**外泄到块外。外层是
+    # 不可变 `let x`，块后的 `x = 7` 必须拒绝。v5.6–v5.60 期间两侧都按
+    # qlmc 的**函数级绑定**（vmap 不随块弹出）实现，这条曾被**错误放行**；
+    # 现在 qlmc lowering 与 stage-0 解析器都按块作用域，两侧仍拒绝且同文。
     ("let_rebind_shadow", "tests/bad/let_rebind_shadow.qma", 1, 2,
-     "line 12: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
+     "line 16: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
     # v5.13（收 §7.63）：顶层函数重复定义。stage-0 原本静默接受、qlmc 拒绝；
     # 现在两侧都拒绝，且行号与正文逐字相同。
     ("dup_fn", "tests/bad/dup_fn.qma", 1, 2, "line 8: 函数重复定义 f"),

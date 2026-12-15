@@ -604,22 +604,31 @@ class _ImmutCheck:
       推迟到块尾、按 LIFO 执行；因此 defer 之后同块声明的 `let` 也能
       参与判定。
 
-    **作用域必须照抄 qlmc，而不是按“直觉的块作用域”写**（v5.6 实测）：
+    **作用域按块（v5.61 起与 qlmc 的真块作用域一致）**：
 
-    qlmc 的 `_var_id` 先查 `bind` 栈（match 模式绑定）再逆序查**函数级**
-    `vmap`，而 `_lower_block` 从不 pop `vmap`。于是 `let` 在 qlmc 里是
-    **函数级、后者覆盖前者、块结束后仍然生效**：
+    v5.6–v5.60 期间 qlmc 的 `_lower_block` 从不 pop `vmap`，于是 `let` 在
+    qlmc 里是**函数级、后者覆盖前者、块结束后仍然生效**，本类只能照抄：
 
         let mut x = 1
-        if true { let x = 5 }   // 这个 let 覆盖函数级 x
-        x = 7                    // qlmc 解析到内层不可变 x -> 拒绝
+        if true { let x = 5 }   // v5.60 qlmc：覆盖函数级 x
+        x = 7                    // v5.60 qlmc：解析到内层不可变 x -> 拒绝
 
-    若按块作用域实现，这里会解析到外层 `let mut x` 而放行 —— 与 qlmc
-    分叉（v5.6 实测：qlmc rc=2，块作用域版 rc=0；反例「外层 let、块内
-    let mut」则 qlmc rc=0、块作用域版 rc=2）。因此：
-      * `func_decls`：函数级 name -> 是否不可变，不随块弹出；
-      * `bind_scopes`：match 模式绑定，按臂 push/pop，查找优先于 func_decls；
-      * `blocks`：仅用于收 defer 队列，块尾按 qlmc 的 LIFO 顺序检查。
+    这是**规范违背**（docs/02-language.md「作用域 = 语句所在的块」）并且
+    产生静默错值（`let x=1; if true { let x=2 }` 之后读 x 应得 1，v5.60
+    的 qlmc 得 2）。v5.61 在 qlmc lowering 加了块作用域收尾
+    （`_lower_block` / `_lower_for_range` / `S_FOREACH` 的 `_scope_pop`），
+    本类随之改成块作用域：
+      * `decl_scopes`：块作用域栈，块尾弹出（函数体是最外层，形参在其中）；
+      * `bind_scopes`：match 模式绑定，按臂 push/pop，查找优先于 decl_scopes；
+      * `blocks`：与 `decl_scopes` 同栈深，收 defer 队列、块尾按 LIFO 检查；
+      * 循环变量（`for` / `parfor` / `foreach`）走 `_parse_loop_block` 的
+        独立作用域，循环结束后不可见（但先声明同名外层变量仍可见）。
+
+    反例（两侧都必须拒绝，v5.61 起由块作用域保证）：
+
+        let x = 1
+        if true { let mut x = 5 }
+        x = 7                    // 块内 mut 不外泄 -> 外层 let 不可变 -> 拒绝
 
     行号消息正文与 qlmc **逐字节一致**（CLI 前缀各有各的惯例：
     stage-0 是 `[qlm] 编译错误：`，qlmc 是 `qlmc: ` + `error: `）。
@@ -627,24 +636,28 @@ class _ImmutCheck:
 
     def __init__(self, fail):
         self._fail = fail           # (line, name) -> 抛 SyntaxError / 收集
-        self.func_decls = {}        # 函数级：name -> 是否不可变
+        self.decl_scopes = [{}]     # 块作用域栈：name -> 是否不可变（内层优先）
         self.bind_scopes = []       # match 模式绑定（qlmc 的 bind 栈）
         self.blocks = []            # 每个块一条 defer 队列 [[(line, name)]]
         self.in_defer = 0           # >0：当前正在解析 defer 的内层语句
         self._saved = []            # 闭包/函数边界：暂存外层全部状态
 
-    # ---- 块：只管 defer 队列，不建造词法作用域 ----
+    # ---- 块：defer 队列 + 词法作用域（v5.61 起与 qlmc 的块作用域同口径）----
     def push_block(self):
         self.blocks.append([])
+        self.decl_scopes.append({})
 
     def pop_block(self):
         if not self.blocks:
             return
         pending = self.blocks.pop()
         # defer 是块退出时 LIFO 执行；qlmc 也是在 `_emit_defers` 里
-        # 逐条降级 S_ASSIGN 时才检查，所以这里同样逆序。
+        # 逐条降级 S_ASSIGN 时才检查，所以这里同样逆序。**必须在本块
+        # 作用域弹出之前检查**（qlmc 也是先 `_emit_defers` 再 `_scope_pop`）。
         for line, name in reversed(pending):
             self._check(name, line)
+        if len(self.decl_scopes) > 1:
+            self.decl_scopes.pop()
 
     # ---- match 模式绑定：只在该臂可见（qlmc `_bind_push/_bind_pop`）----
     def push_binds(self):
@@ -663,7 +676,7 @@ class _ImmutCheck:
     def declare(self, name, mutable):
         """登记一个绑定。mutable=True 表示 `let mut` / 形参 / 循环变量。"""
         if not self.in_defer:
-            self.func_decls[name] = not mutable
+            self.decl_scopes[-1][name] = not mutable
 
     def assign(self, name, line):
         """遇到 `name = ...`（含复合赋值）时调用。"""
@@ -678,7 +691,10 @@ class _ImmutCheck:
         for sc in reversed(self.bind_scopes):
             if name in sc:
                 return sc[name]
-        return self.func_decls.get(name)
+        for sc in reversed(self.decl_scopes):
+            if name in sc:
+                return sc[name]
+        return None
 
     def _check(self, name, line):
         if self.lookup(name) is True:
@@ -687,15 +703,15 @@ class _ImmutCheck:
     # ---- 函数/闭包边界 ----
     def begin_function(self):
         """进入函数/闭包体：形参是可变绑定，外层作用域不可见。"""
-        self._saved.append((self.func_decls, self.bind_scopes,
+        self._saved.append((self.decl_scopes, self.bind_scopes,
                             self.blocks, self.in_defer))
-        self.func_decls = {}
+        self.decl_scopes = [{}]
         self.bind_scopes = []
         self.blocks = []
         self.in_defer = 0
 
     def end_function(self):
-        self.func_decls, self.bind_scopes, self.blocks, self.in_defer = \
+        self.decl_scopes, self.bind_scopes, self.blocks, self.in_defer = \
             self._saved.pop()
 
 
@@ -3114,8 +3130,9 @@ class Parser:
         # 嵌套块会先写本字段，但外层在返回前会再写回自己的值，所以
         # `parse_fn` 读到的始终是**函数体**的第一行。
         first_line = self.peek().line
-        # v5.6：块不建立词法作用域（qlmc 的 vmap 是函数级），只登记
-        # 本块的 defer 队列，块尾按 LIFO 做不可变检查。
+        # v5.6：块登记本块的 defer 队列，块尾按 LIFO 做不可变检查。
+        # v5.61：块**建立词法作用域**（与 qlmc 的 `_scope_pop` 同口径）：
+        # 块内 `let` 在块外不可见，也不覆盖外层同名变量。
         self._immut.push_block()
         stmts = []
         stmt_lines = []
@@ -3135,9 +3152,14 @@ class Parser:
 
     def _parse_loop_block(self, var):
         """v5.6：循环变量是可变绑定（qlmc 只把 `let` 写 vmut）。
-        qlmc 的 vmap 不随循环体退出，所以变量作用域是函数级。"""
+        v5.61：循环变量是**循环语句自己的作用域** —— 循环结束后不可见，
+        也不得覆盖外层同名变量（qlmc `_lower_for_range` / `S_FOREACH` 的
+        `_scope_pop` 同口径）。"""
+        self._immut.push_block()
         self._immut.declare(var, True)
-        return self.parse_block()
+        body = self.parse_block()
+        self._immut.pop_block()
+        return body
 
     def parse_stmt(self):
         t = self.peek()

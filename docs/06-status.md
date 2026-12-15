@@ -10434,6 +10434,18 @@ x = 7                   // qlmc 解析到内层不可变 x → 拒绝
 
 按块作用域写会放行，与 qlmc 分叉（v5.6 实测过，`tests/bad/let_rebind_shadow.qma` 钉住）。
 
+> **v5.61 更新（task-103，`SCOPE-BLOCKS-REPORT.md`）**：上面这段是 v5.6 的
+> 历史账。它锁的"函数级绑定"其实是 **qlmc 的缺陷**（违背
+> `docs/02-language.md`「作用域 = 语句所在的块」），并且产生静默错值：
+> `let x=1; if true { let x=2 }; print(x)` 在 v5.60 qlmc 上打 `2`（应 `1`）、
+> `let mut i=99; for i in 0..3 {}; print(i)` 打 `3`（应 `99`）、嵌套同名循环
+> 内层结束后读到内层泄漏的 `i`。v5.61 起 qlmc lowering 有真块作用域
+> （`_scope_pop`：`_lower_block` / `_lower_for_range` / `S_FOREACH` / 内联体），
+> `S_LET` 先降初值再登记名字（`let x = x + 1` 看到前一个 x），stage-0 的
+> `_ImmutCheck` 同步改成 `decl_scopes` 块栈 + 循环变量作用域。`let_rebind_shadow`
+> 因此换成反例（外层 `let x`、块内 `let mut x`、块后 `x = 7` → 两侧仍拒绝且同文），
+> 正例进 `tests/scope_blocks.qma`。
+
 ## 2. 8 个文件 / 37 个赋值点 → 只有 10 个声明位
 
 37 是**赋值点**数，不是 `let` 个数：一个 `let mut` 覆盖它名下所有重绑定。

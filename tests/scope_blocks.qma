@@ -1,0 +1,297 @@
+// scope_blocks.qma —— v5.61 块作用域（P0 静默错值 / M12 循环变量泄漏）
+//
+// 规范（docs/02-language.md「作用域」）：
+//   `let` 绑定的作用域 = 语句所在的块（函数体 / if / while / for / match 分支体）；
+//   `for` / `parfor` / `foreach` 的循环变量属于**循环语句自己的作用域**，循环结束后
+//   不可见，也不得覆盖外层同名变量。
+//
+// 修前（v5.60 qlmc）的实测错值：
+//   · `let x=1; if true { let x=2 print(x) }; print(x)` → `2 2`（应 `2 1`）
+//   · `let x=10; while n<2 { let x=20 print(x) }; print(x)` → `20 20 20`（应 `20 20 10`）
+//   · `let k=100; for i in 0..2 { let k=i+1 ... }; print(k)` → `2 ...`（应 `100 ...`）
+//   · `let mut i=99; for i in 0..3 {}; print(i)` → `3`（应 `99`）
+//   · 嵌套同名循环：`for i in 0..3 { for i in 0..2 {} print(i) }` → `2 2 2`（应 `0 1 2`）
+//   · `if true { let x=7 }; print(x)` → 编过（stage-0 报"未定义变量"）
+//
+// 本夹具把每条都写成 **assert 钉死的期望值**，同时 print 出可逐字节差分的行：
+// stage-0（native/PE）与 qlmc（ELF/PE）四格必须完全一致。
+module scope_blocks
+
+struct P { x: int, y: int }
+
+enum E { A, B }
+
+// ---- ① if 块内 `let` 遮蔽外层；块外仍是外层 ----
+fn sec_if_shadow() -> int {
+    let x = 1
+    if true {
+        let x = 2
+        print(x)
+    }
+    print(x)
+    return x
+}
+
+// ---- ② if/else 两臂都遮蔽；块外仍是外层 ----
+fn sec_ifelse_shadow() -> int {
+    let x = 1
+    if true { let x = 2 } else { let x = 3 }
+    print(x)
+    return x
+}
+
+// ---- ③ while 体内遮蔽；循环结束后外层不受影响 ----
+fn sec_while_shadow() -> int {
+    let mut n = 0
+    let x = 10
+    while n < 2 {
+        let x = 20
+        print(x)
+        n = n + 1
+    }
+    print(x)
+    return x
+}
+
+// ---- ④ for 体内遮蔽：体内 `let k` 不出循环体，外层 k 不变 ----
+fn sec_for_body_shadow() -> int {
+    let k = 100
+    let mut s = 0
+    for i in 0..2 {
+        let k = i + 1
+        s = s + k
+    }
+    print(k)
+    print(s)
+    return k
+}
+
+// ---- ⑤ for 循环变量不覆盖外层同名变量（外层 mut） ----
+fn sec_for_var_outer() -> int {
+    let mut i = 99
+    for i in 0..3 { }
+    print(i)
+    return i
+}
+
+// ---- ⑥ 嵌套同名循环：内层结束后外层 i 恢复可见 ----
+fn sec_nested_same_var() -> int {
+    for i in 0..3 {
+        for i in 0..2 { }
+        print(i)
+    }
+    return 0
+}
+
+// ---- ⑦ 循环体局部变量逐轮独立、循环外不可见 ----
+fn sec_loop_body_local() -> int {
+    let mut s = 0
+    for i in 0..3 {
+        let t = i * 10
+        s = s + t
+        print(t)
+    }
+    print(s)
+    return s
+}
+
+// ---- ⑧ 0 次循环：循环变量不污染外层 ----
+fn sec_zero_iter() -> int {
+    let mut i = 7
+    for i in 0..0 { print(999) }
+    print(i)
+    return i
+}
+
+// ---- ⑨ defer 在块退出点执行，必须仍能解析块内变量 ----
+fn sec_defer_block_var() -> int {
+    if true {
+        let x = 7
+        defer print(x)
+        print(x + 1)
+    }
+    print(0)
+    return 0
+}
+
+// ---- ⑩ defer + 循环 break：被跳出块的 defer 每轮/跳出时各跑一次 ----
+fn sec_defer_break() -> int {
+    let mut i = 0
+    while i < 5 {
+        let y = i * 2
+        defer print(y)
+        if i == 2 { break }
+        i = i + 1
+    }
+    print(99)
+    return 0
+}
+
+// ---- ⑪ match 分支体里的 `let` 遮蔽：臂结束即失效 ----
+fn sec_match_shadow(e: E) -> int {
+    let r = 100
+    match e {
+        E.A => { let r = 1  print(r) }
+        E.B => { print(r) }
+    }
+    return r
+}
+
+// ---- ⑫ 形参在函数体块里可见；块内同名 `let` 遮蔽后恢复 ----
+fn sec_param_shadow(x: int) -> int {
+    if true {
+        let x = x + 1
+        print(x)
+    }
+    print(x)
+    return x
+}
+
+// ---- ⑬ 块内聚合变量（struct）同样按块作用域 ----
+fn sec_agg_block_var() -> int {
+    let mut s = 0
+    if true {
+        let p = P { x: 1, y: 2 }
+        s = p.x + p.y
+        print(s)
+    }
+    print(0)
+    return s
+}
+
+// ---- ⑭ 循环结束后可以重新 `let` 同名变量（不是重复定义） ----
+fn sec_relet_after_loop() -> int {
+    for i in 0..2 { print(i) }
+    let i = 42
+    print(i)
+    return i
+}
+
+// ---- ⑮ 多层块遮蔽链：内层退出后逐层恢复 ----
+fn sec_nested_blocks() -> int {
+    let x = 1
+    if true {
+        let x = 2
+        if true {
+            let x = 3
+            print(x)
+        }
+        print(x)
+    }
+    print(x)
+    return x
+}
+
+// ---- ⑯ 块内不可变 `let` 不覆盖外层 `let mut`：块外可写（v5.60 会误拒） ----
+fn sec_rebind_after_shadow() -> int {
+    let mut x = 1
+    if true {
+        let x = 5
+        print(x)
+    }
+    x = 7
+    print(x)
+    return x
+}
+
+// ---- ⑰ `let x = <读 x 的初值>`：初值看到的是**前一个** x（不是新绑定） ----
+//
+// 修前（v5.60 qlmc，与块作用域无关的独立缺陷）：`S_LET` 先 `_new_var` 再降
+// 初值，于是初值里的 `x` 解析到刚分配、尚未赋值的自己 ——
+// `let x = 1; let x = x + 1; print(x)` 打 1（stage-0 打 2）。
+fn sec_reinit_same() -> int {
+    let x = 1
+    let x = x + 1
+    print(x)
+    let mut y = 10
+    let y = y * 2
+    print(y)
+    return x + y
+}
+
+// ---- ⑱ foreach 循环变量也不得覆盖外层同名变量 ----
+fn sec_foreach_shadow() -> int {
+    let v = vec[int].new(4)
+    v.push(5) v.push(6)
+    let k = 100
+    for k in v { print(k) }
+    print(k)
+    return k
+}
+
+// ---- ⑲ while 条件用的外层变量不被循环体内的同名 let 污染 ----
+fn sec_while_cond_shadow() -> int {
+    let x = 1
+    let mut n = 0
+    while n < 2 {
+        let x = n
+        print(x)
+        n = n + 1
+    }
+    print(x)
+    return x
+}
+
+// ---- ⑳ for 体内 `let i = i + 10`：初值的 i 是**循环变量** ----
+fn sec_for_body_shadow_loopvar() -> int {
+    let mut s = 0
+    for i in 0..2 {
+        let i = i + 10
+        s = s + i
+        print(i)
+    }
+    return s
+}
+
+// ---- ㉑ 循环变量本身可变（索引变量可写，不影响循环推进） ----
+fn sec_for_var_mut() -> int {
+    let mut s = 0
+    for i in 0..3 {
+        i = i + 1
+        s = s + i
+    }
+    print(s)
+    return s
+}
+
+fn main() {
+    // ①② if 遮蔽
+    assert(sec_if_shadow() == 1, "if shadow: 块外仍是外层 1")
+    assert(sec_ifelse_shadow() == 1, "if/else shadow: 块外仍是外层 1")
+    // ③
+    assert(sec_while_shadow() == 10, "while shadow: 块外仍是外层 10")
+    // ④
+    assert(sec_for_body_shadow() == 100, "for body shadow: 外层 k 仍是 100")
+    // ⑤ for 循环变量不覆盖外层
+    assert(sec_for_var_outer() == 99, "for var: 外层 i 仍是 99")
+    // ⑥ 嵌套同名循环
+    sec_nested_same_var()
+    // ⑦
+    assert(sec_loop_body_local() == 30, "loop body local: t 逐轮 0/10/20，和 30")
+    // ⑧
+    assert(sec_zero_iter() == 7, "zero-iter for: 外层 i 仍是 7")
+    // ⑨⑩ defer
+    sec_defer_block_var()
+    sec_defer_break()
+    // ⑪ match
+    assert(sec_match_shadow(E.A) == 100, "match arm shadow: 臂外 r 仍是 100")
+    assert(sec_match_shadow(E.B) == 100, "match arm shadow B")
+    // ⑫
+    assert(sec_param_shadow(5) == 5, "param shadow: 块外形参仍是 5")
+    // ⑬
+    assert(sec_agg_block_var() == 3, "agg block var: 块内 struct 字段 1+2")
+    // ⑭
+    assert(sec_relet_after_loop() == 42, "re-let after loop: 42")
+    // ⑮
+    assert(sec_nested_blocks() == 1, "nested blocks: 逐层恢复 3/2/1")
+    // ⑯ 块内不可变 let 不覆盖外层 let mut
+    assert(sec_rebind_after_shadow() == 7, "rebind after shadow: 5 7")
+    // ⑰ 同名初值看到前一个绑定
+    assert(sec_reinit_same() == 22, "reinit same name: 2 20 -> 22")
+    // ⑱⑲⑳㉑ 其它作用域边界
+    assert(sec_foreach_shadow() == 100, "foreach shadow: 外层 k 仍是 100")
+    assert(sec_while_cond_shadow() == 1, "while cond shadow: 外层 x 仍是 1")
+    assert(sec_for_body_shadow_loopvar() == 21, "for body let i: 10+11")
+    assert(sec_for_var_mut() == 4, "for var mut: 循环变量可写且影响推进，s=4")
+    print("scope_blocks ok")
+}

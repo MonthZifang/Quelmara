@@ -1,14 +1,18 @@
-// 负向夹具：qlmc 的绑定是**函数级**的（`vmap` 不随块弹出），
-// 所以内层 `let x` 在块结束后仍然覆盖外层 `let mut x`。
-// v5.6 的 stage-0 检查必须照抄这个语义，否则两侧分叉。
+// 负向夹具：块内 `let mut` **不得**外泄到块外（v5.61 块作用域）。
+//
+// v5.6–v5.60 期间 qlmc 的名字绑定是**函数级**（`vmap` 不随块弹出），stage-0
+// 的不可变检查只能照抄，于是这条程序在两侧都被**错误地放行**：
+// 块内的 `let mut x` 覆盖了外层的 `let x`，块后的 `x = 7` 命中"可变"绑定。
+//
+// v5.61 起两侧都是真块作用域：块内 mut 绑定在块结束即失效，块后的 `x = 7`
+// 命中外层不可变 `let x` → 必须拒绝，且诊断正文逐字相同。
+// 反方向（内层 `let x` 遮蔽外层 `let mut x`，块后可写）见
+// `tests/scope_blocks.qma` 的 sec_rebind_after_shadow（正例）。
 module let_rebind_shadow
 
 fn main() {
-    let mut x = 1
-    if true {
-        let x = 5
-        print(x)
-    }
+    let x = 1
+    if true { let mut x = 5 }
     x = 7
     print(x)
 }
