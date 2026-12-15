@@ -19200,7 +19200,8 @@ fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
         if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
            x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
            x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
-           x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_RETAGG {
+           x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
+           x.op == OP_RETAGG {
             return 1
         }
         m = m + 1
@@ -19463,7 +19464,7 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
                x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
                x.op == OP_MEMMOVEN ||
-               x.op == OP_ZERON || x.op == OP_RETAGG {
+               x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG {
                 callish = 1
             }
             m = m + 1
@@ -21386,10 +21387,18 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
             // 里被 __memcpy/__memset 清掉。v2.34 实测：_bi_mem_str 的 dstp
             // 跨 OP_MEMCPYN，于是 mem_str 返回的指针是垃圾 —— 而这个问题
             // 只在"qlmc 编自己"（寄存器压力大）时才暴露。
+            //
+            // v5.60.2（CSE-ZERO-BARRIER）：**OP_ZERO 也发 call**（`_emit_ir`
+            // :26231 `call RT_ZERO` → `__zero`，实参走 r8 并 `add r8,16`）。
+            // 漏掉它时，CSE 把"零初始化聚合声明前后各算一次的同一表达式"
+            // 合并成一个临时值，该值留在 r8 被清 → 静默错值（最小复现
+            // `tests/cse_zero_barrier.qma`：应打 23，修前 ELF 打
+            // 140724365255968 / PE 打 16908008）。A64 的 OP_ZERO 是
+            // `bl RT_ZERO`，同样清临时池 x9-x12。
             if ins.op == OP_CALL || ins.op == OP_CALLRT || ins.op == OP_CALLIAT ||
                ins.op == OP_CALLR || ins.op == OP_CALLV ||
                ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
-               ins.op == OP_ZERON ||
+               ins.op == OP_ZERON || ins.op == OP_ZERO ||
                ins.op == OP_COPY || ins.op == OP_RETAGG {
                 c = c + 1          // 都会清 caller-saved
             }
