@@ -327,7 +327,7 @@ stage-0 与 qlmc 各编一次 PE、stdout + rc 逐字节比）。夹具覆盖：
 ```
 
 （本报告按"数字单一来源"纪律不写 `PASS=NNN` 形式，全量计数以
-`/var/tmp/str2/qlmc_test.log` 末行为准：`PASS=722 FAIL=0`。）
+`/var/tmp/str2/qlmc_test.log` 末行为准：`通过 722 项 失败 0 项`。）
 
 ## 8. 诚实边界与未做
 
