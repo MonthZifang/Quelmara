@@ -4938,6 +4938,14 @@ v4.307 首版把 `bootstrap/qlmc/qlmc.qma` 里 E_BIN 的 `let d = _vnew(fc)` 从
 
 **证据**：`docs/versions/v4.307/CHANGELOG.md` §三b（两轮自伤回归 + 教训）。
 
+> **v5.59 复核（task-34 D）**：夹具 `tests/pit_u01_vreg_f64.qma`
+>（`V{x,y}` 的 `v.x + v.y` + 两个变体）已入 `CASES`，在 stage-0 与 qlmc
+> 的 PE/ELF 上都是 4/30/8。另做了一个**不提交**的实验编译器：把
+> `bootstrap/qlmc/qlmc.qma` 的 E_BIN 分支改回 v4.307 首版写法（先求值
+> `r/l`、再 `let d = _vnew(fc)`）冷编 → 同一夹具仍是 4/30/8，**未复现**。
+> 因此本条**不转 ✅**：触发集合未知，"这次没踩到"不等于"已修"；定案仍需
+> 一个能确定性扫 vreg 编号的控制器（PRE-D）。
+
 ### 7.65 ✅ 已定档（v4.323）：**编译器产物依赖并发度（`-j` 值）**
 
 **一句话**：同一份源码、同一个编译器，`-j 1` 与 `-j≥2`（含 `auto`）产出的可执行文件
@@ -5341,7 +5349,7 @@ stage-0-only 回归断言。
 | §7.69 空体函数假 IAT 槽 | ✅ 已修（v5.13 收口，v5.18 清单再次实测确认） |
 | §7.70 `_ty_of_expr` 五类漏项 | ✅ 已修（v5.9，本轮无回归） |
 
-### 7.71 🟡 未修（v5.42 发现）：`elf_diff` 的裸字节比较没有时间戳归一化
+### 7.71 ✅ 已修（v5.46 落地 / v5.59 复核）：`elf_diff` 的裸字节比较没有时间戳归一化
 
 **一句话**：v5.29 的 B009 时间戳归一化只接进了 `diff_sweep` / `qlmc_test` 的
 **stdout 判据**；`elf_diff` 走的是**裸字节比较**，没有归一化。任何输出带
@@ -5360,6 +5368,18 @@ ISO 时间戳的 ELF 夹具都会随机红。
 **修法**：把 `tests/qlm_stdout_norm.py` 接到 `elf_diff` 的 stdout 判据，
 **只抹 ISO 时间戳、不抹普通数字**（照 B009 的口径）；合入后重跑 `elf_diff`，
 再决定 `t62_pool_log` 是否注册。这是"同一约定在多个消费点没贯彻"的又一例。
+
+**v5.59 复核（task-34 C）**：`32e5b60` 已是主线祖先（v5.46），`judge_run`
+用 `qlm_stdout_norm.compare_stdout` 判 `same` / `ts_same` / `diff`；
+`t62_pool_log` 也已按 B160 登记进 `CASES`（`fc14281`）。实测：
+
+* `python3 tests/elf_diff.py t62_pool_log` 连跑十次全部 PASS（`same` /
+  `ts_same` 混合，无一失败）——"随机红"不再出现；
+* 全量 `tests/elf_diff.py` 全部通过（SKIP 只有两侧都编不出 ELF 的 `@ffi`
+  夹具；计数见 `docs/06-status.md`，逐项明细见 `PITFIX-REPORT.md` §C）。
+
+本条按棘轮转 ✅：修法（复用同一张归一化表、不新写）与判据（`print(1)` vs
+`print(2)` 仍判红）都在 `tests/elf_diff.py --self-test` 里钉死。
 
 ### 7.72 ✅ 已修（v5.43）：stage-0 分支路径从不置 `uses_str_cmp`
 
