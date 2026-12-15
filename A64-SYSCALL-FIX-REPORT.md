@@ -17,7 +17,7 @@
 | 执行级判据 | `a64_exec_sweep` 全量 424 夹具：**DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**（修前 420 夹具：DIFF=8、TIMEOUT=5） |
 | x86-64 影响 | **零**：480 夹具产物 A/B —— ELF 409 同 / 0 变，PE 418 同 / 0 变 |
 | A64 产物影响 | 时间/文件 I/O 用户 13 个变化（预期）、网络用户 12 个转为显式拒绝（预期）、其余 226 个逐字节不变 |
-| 门禁 | 自举不动点 s2==s3；`run_a64_gates.sh` **9/9 PASS**（新增第 9 级 a64_exec）；`elf_diff` 302 通过 / 0 失败；`check_bad` 107 全绿；`check_cases --strict` 缺口 103≤108；`check_docs`/`backlog_gen --check`/`status_doc --run-fast`/`check_frame_slots` 全 PASS |
+| 门禁 | 自举不动点 s2==s3；`run_a64_gates.sh` **9/9 PASS**（新增第 9 级 a64_exec）；`elf_diff` 303 通过 / 0 失败；`check_bad` 107 全绿；`check_cases --strict` 缺口 103≤108；`check_docs`/`backlog_gen --check`/`status_doc --run-fast`/`check_frame_slots` 全 PASS |
 
 ## 1. 问题与根因
 
@@ -184,7 +184,7 @@ A64 与 ELF 完全一致 `0 1 5 hello 0 0 -1`（rc 0）。`p_wall` 修前 A64 `w
 |---|---|
 | `tools/dev/run_a64_gates.sh --qlmc build/qlmc.exe` | **9/9 PASS**（a64_mem 41、a64_arch 22、prologue 5、gfx 25/1 skip、ucore 10、str2int 48、toml 64、f64 44、**a64_exec 242/0/82 skip**），总耗时 133 s，退出码 0 |
 | `tests/a64_syscall_gate_test.py` | 7 通过 / 0 失败 |
-| `tests/elf_diff.py` | 302 通过 / 4 跳过 / 0 已知红 / 0 失败（306/306） |
+| `tests/elf_diff.py` | 303 通过 / 4 跳过 / 0 已知红 / 0 失败（307/307） |
 | `tests/qlmc_test.py --qlmc build/qlmc.exe` | **766 通过 / 0 失败**（退出码 0；基线 756，含合并进来的新夹具） |
 | `check_bad.py` | 107 个负向用例全部按预期（41 条两侧正文逐字相同，0 单侧分叉） |
 | `check_cases.py --strict --max-gap 108` | RATCHET PASS：103 ≤ 108（新夹具已注册，缺口从 104 降到 103） |
