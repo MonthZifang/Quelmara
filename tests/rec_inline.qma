@@ -1,0 +1,114 @@
+// rec_inline —— 自递归单层内联专项夹具（v5.60 M20 / task-67）
+//
+// 目的：把 `_inline_v1_self_try` 覆盖的**直接自递归**形状单独钉住，且不依赖
+// 计时数字。差分判据（tests/qlmc_test.py）：stage-0 与 qlmc 各编一次，
+// stdout + rc + stderr 逐字节相同。
+//
+// 覆盖：
+//   ① fib 同形：两处自递归调用（n-1 / n-2），两处各展开一层；
+//   ② 单处自递归 + 位运算（popcount）—— 预算只用掉一个调用点；
+//   ③ 多返回路径 / if-else / 局部变量（sign_sum）；
+//   ④ 嵌套在实参里的自递归（ack 的 ack(m-1, ack(m, n-1))，求值顺序敏感）；
+//   ⑤ 反例：体内含 while 的递归（形状闸拒绝，保持 OP_CALL）；
+//   ⑥ 反例：含 defer 的递归（形状闸拒绝，保持 OP_CALL）；
+//   ⑦ 深栈路径（非尾递归，深度 1500）。
+//
+// 期望值全部写在注里；任何静默错值都会让差分门禁立刻红。
+
+// ① 与 b3_recursion / b77_rec_fib 同形。
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// ② 单处自递归 + 位运算。popcount(0xFF00) = 8。
+fn popcount(n: int) -> int {
+    if n == 0 { return 0 }
+    return (n & 1) + popcount(n >> 1)
+}
+
+// ③ 多返回 + if/else + 局部变量。
+//    sign_sum(10) = 10+9+7+5+3+1 = 35；sign_sum(-3) = -(3+1) = -4。
+//    （位与的比较必须写括号：本语言的 `&` 优先级低于 `==`，不写括号会
+//     被解析成 `x & (1 == 0)`，两侧编译器都"一致地算错"，夹具就失去意义。）
+fn sign_sum(n: int) -> int {
+    if n <= 0 {
+        if n == 0 { return 0 }
+        return 0 - sign_sum(0 - n)
+    }
+    if n == 1 { return 1 }
+    let mut x = n
+    if (x & 1) == 0 { return x + sign_sum(x - 1) }
+    return x + sign_sum(x - 2)
+}
+
+// ④ 嵌套递归（实参求值顺序 + 两个调用点各展开一层）。
+//    ack(0, 4) = 5；ack(1, 3) = 5；ack(2, 3) = 9；ack(3, 3) = 61。
+fn ack(m: int, n: int) -> int {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m - 1, 1) }
+    return ack(m - 1, ack(m, n - 1))
+}
+
+// ⑤ 形状闸反例：体内有 while → 不内联（原样 OP_CALL）。
+//    loop_rec(5) = (0+1+2+3+4) + loop_rec(4) ... = 10+6+3+1+0 = 20。
+fn loop_rec(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    if n <= 1 { return s }
+    return s + loop_rec(n - 1)
+}
+
+// ⑥ 形状闸反例：体内有 defer → 不内联（defer 执行顺序必须保持）。
+fn defer_rec(n: int) -> int {
+    defer print("d")
+    if n <= 0 { return 0 }
+    return n + defer_rec(n - 1)
+}
+
+// ⑦ 深栈：非尾递归（结果过分支再返回），深度 1500。
+fn deep(n: int) -> int {
+    if n == 0 { return 0 }
+    let x = deep(n - 1)
+    if x < 0 { return -1 }
+    return x + 1
+}
+
+fn main() {
+    // ① fib(20) = 6765。
+    print(fib(20))
+    // ① 小值边界：0/1/2 → 0/1/1。
+    print(fib(0))
+    print(fib(1))
+    print(fib(2))
+
+    // ② 0xFF00 = 65280 → 8；0xFFFF = 65535 → 16；0 → 0。
+    print(popcount(65280))
+    print(popcount(65535))
+    print(popcount(0))
+
+    // ③ 期望 35 与 -4。
+    print(sign_sum(10))
+    print(sign_sum(-3))
+
+    // ④ 期望 5 / 5 / 9 / 61。
+    print(ack(0, 4))
+    print(ack(1, 3))
+    print(ack(2, 3))
+    print(ack(3, 3))
+
+    // ⑤ 期望 20；⑥ defer 在每层 return 时执行（n=3 → 4 层 → 4 个 d），
+    //    返回值 3+2+1+0 = 6。
+    print(loop_rec(5))
+    print(defer_rec(3))
+    print("defer-done")
+
+    // ⑦ 期望 1500。
+    print(deep(1500))
+
+    print("rec-inline-ok")
+}

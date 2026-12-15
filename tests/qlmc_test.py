@@ -100,6 +100,10 @@ CASES = [
     # 无 defer/有 defer 两种 `return <变量>` 出口。锁住"返回值不被 pin 后仍然
     # 正确"，以及深栈不因序言改动提前爆栈（deep_count(2000) 走真栈帧）。
     ("call_overhead", "tests/call_overhead.qma"),
+    # v5.60（M20）：自递归单层内联专项 —— fib 同形双调用递归（两处各展开
+    # 一层）/ 单处自递归 + 位运算 / 多返回 / 嵌套在实参里的递归 / 含 while
+    # 与含 defer 的递归反例（形状闸拒绝，保持 OP_CALL）/ 深栈 1500。
+    ("rec_inline", "tests/rec_inline.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),
