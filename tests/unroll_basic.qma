@@ -1,0 +1,70 @@
+// tests/unroll_basic.qma —— M19 计数循环展开器：基本形状 / 尾部 / 小 span
+//
+// 覆盖：
+//   · span = 4 / 5 / 8（整条直落，不建回边）
+//   · span = 9 / 12 / 13 / 16 / 20 / 21（4 倍主循环 + 0..3 条尾部）
+//   · lo 非零（12..21）、循环变量参与乘/除/模/移位/位运算
+//   · 体内 if/else（分支里写同一批累加器）
+// 判据：stage-0（没有展开器）与 qlmc 的 stdout + rc 逐字节相同。
+module unroll_basic
+
+fn main() {
+    let mut s = 0
+    for i in 0..4 { s = s + i * 3 + 1 }
+    print(s)                       // 3*(0+1+2+3) + 4 = 22
+
+    let mut a = 0
+    let mut b = 1
+    for i in 4..9 {                // span 5，lo 非零
+        a = a + i
+        b = b * 2 + i
+    }
+    print(a)                       // 4+5+6+7+8 = 30
+    print(b)                       // (((((1*2+4)*2+5)*2+6)*2+7)*2+8 = 182
+
+    let mut c = 0
+    for i in 0..20 {               // span 20，tail 0
+        if i % 3 == 0 { c = c + i } else { c = c - 1 }
+    }
+    print(c)                       // sum(3k) - 14 个非 3 倍数 = (0+3+...+18) - 14 = 57 - 14 = 43
+
+    let mut d = 0
+    for i in 0..13 {               // span 13，tail 1
+        d = d + (i << 2) - (i >> 1)
+    }
+    print(d)
+
+    let mut e = 0
+    for i in 0..21 {               // span 21，tail 1
+        e = e ^ (i * 5)
+        e = e | 1
+    }
+    print(e)
+
+    let mut f = 0
+    for i in 12..21 {              // span 9，tail 1，lo 非零
+        f = f + i / 2
+    }
+    print(f)
+
+    let mut x8 = 0
+    for i in 30..38 {              // span 8，整条直落，lo 非零
+        x8 = x8 + (i ^ 5) - 2
+    }
+    print(x8)
+
+    let mut x12 = 0
+    for i in 0..12 {               // span 12，tail 0
+        x12 = x12 + (i * i + i) % 9
+    }
+    print(x12)
+
+    let mut g = 0
+    let mut h = 0
+    for i in 0..16 {               // 交叉依赖：g 影响 h，副本顺序不能乱
+        g = g + i
+        h = h + g % 7
+    }
+    print(g)                       // 0+1+...+15 = 120
+    print(h)
+}
