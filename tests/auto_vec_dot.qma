@@ -1,0 +1,253 @@
+// tests/auto_vec_dot.qma —— **自动向量化 v2**（SSE2 int64 点积）
+//
+// 形状（不靠 `@simd`，编译器自己认）：
+//     for i in LO..HI { acc = acc + a[i] * b[i] }    // LO/HI 字面量、两个 [N]int
+//     for i in LO..HI { acc += b[i] * a[i] }         // += 与交换写法同样认
+//
+// **语义是"逐位相同"，不是近似**：Quelmara 的 `int` 是 64 位，SSE2 没有 64 位
+// 整数乘法，所以每个乘积按
+//     x*y = xl*yl + ((xl*yh + xh*yl) << 32)      (mod 2^64)
+// 拆成 3 条 `pmuludq`（x_hi*y_hi 在 2^64 处溢出、恒为 0）。低 64 位与有无符号
+// 无关，所以与标量 `imul` 逐位相同（含 64 位回绕）。**省一条都不行**：
+// 每对元素有 6 个 32x32 乘积，一条 `pmuludq` 只给 2 个。
+//
+// 覆盖：整段 / 非零起点子区间 / span 4（只有 4 元素块、没有 8 路主循环）/
+//       span 13（8 路 + 4 元素块 + 1 个标量尾）/ 同函数两段 / 两个数组长度
+//       不同 / 非零初值 / 交换写法 `b[i] * a[i]` / 函数内局部数组 /
+//       累加器被挤到帧槽（`AVXD dst=sNN` 分支）。
+// **每一段都配"变量上界"的标量参照**（`let n = N; for i in 0..n`，编译器不会
+// 向量化），断言逐位相等；末尾打 `AUTOVEC_DOT_OK`。
+//
+// 性能段（`perf_*`）：同一个二进制里"字面量上界（向量）vs 变量上界（标量）"，
+// 5 轮取最小；不带参数只打稳定校验和，带参数才打时间（口径同 auto_vec_perf.qma）。
+// 帧槽预算：两个 [160]int 形参/局部数组 = 320 槽，在 416 槽上限内。
+module auto_vec_dot
+
+// ---------------- 正确性：向量 vs 标量逐位相同 ----------------
+
+fn dot_full(a: [16]int, b: [16]int) -> int {
+    let mut s = 0
+    for i in 0..16 { s = s + a[i] * b[i] }
+    return s
+}
+
+fn dot_range(a: [24]int, b: [24]int) -> int {
+    let mut s = 7
+    for i in 5..21 { s += a[i] * b[i] }
+    return s
+}
+
+fn dot_small(a: [8]int, b: [8]int) -> int {
+    let mut s = 0
+    for i in 2..6 { s = s + a[i] * b[i] }
+    return s
+}
+
+fn dot_odd(a: [13]int, b: [13]int) -> int {
+    let mut s = 0
+    for i in 0..13 { s = s + a[i] * b[i] }
+    return s
+}
+
+fn dot_twice(a: [16]int, b: [16]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + a[i] * b[i] }
+    for i in 8..16 { s = s + a[i] * b[i] }
+    return s
+}
+
+// 两个数组长度不同：只要 HI <= min(len(a), len(b)) 就是可证的界内。
+fn dot_mixed_len(a: [12]int, b: [16]int) -> int {
+    let mut s = 0
+    for i in 0..12 { s = s + a[i] * b[i] }
+    return s
+}
+
+fn dot_seed(a: [8]int, b: [8]int, seed: int) -> int {
+    let mut s = seed
+    for i in 0..8 { s = s + a[i] * b[i] }
+    return s
+}
+
+// 交换写法：`b[i] * a[i]` 的 AST 左右互换，同样命中。
+fn dot_swap(a: [8]int, b: [8]int) -> int {
+    let mut s = 0
+    for i in 0..8 { s = s + b[i] * a[i] }
+    return s
+}
+
+// 函数内局部数组（不是形参）同样可向量化。
+fn dot_local() -> int {
+    let x = [3, -5, 7, -9, 11, -13, 17, -19]
+    let y = [-2, 4, -6, 8, -10, 12, -14, 16]
+    let mut s = 0
+    for i in 0..8 { s = s + x[i] * y[i] }
+    return s + x[3] + y[6]
+}
+
+// 寄存器压力：8 个变量被两层循环各累加 900 次（权重压过累加器），
+// 分配器把 `acc` 挤进帧槽 —— 覆盖 `_emit_avxd` 的 `dloc < 0` 分支
+// （读 [rbp+slot] → 加两个 lane → 写回）。
+fn spill_dot() -> int {
+    let x = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
+    let y = [3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33]
+    let mut a1 = 0
+    let mut a2 = 0
+    let mut a3 = 0
+    let mut a4 = 0
+    let mut a5 = 0
+    let mut a6 = 0
+    let mut a7 = 0
+    let mut a8 = 0
+    let mut j = 0
+    while j < 30 {
+        let mut k = 0
+        while k < 30 {
+            a1 = a1 + 1
+            a2 = a2 + 1
+            a3 = a3 + 1
+            a4 = a4 + 1
+            a5 = a5 + 1
+            a6 = a6 + 1
+            a7 = a7 + 1
+            a8 = a8 + 1
+            k = k + 1
+        }
+        j = j + 1
+    }
+    let mut acc = 1000
+    for i in 0..16 { acc = acc + x[i] * y[i] }
+    let mut s = acc + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8
+    s = s + x[1] + y[14]
+    return s
+}
+
+// ---------------- 性能：同一二进制内 向量 vs 标量 ----------------
+
+fn perf_vec(a: [160]int, b: [160]int) -> int {
+    let mut acc = 0
+    let mut r = 0
+    while r < 30000 {
+        for i in 0..160 { acc = acc + a[i] * b[i] }
+        r = r + 1
+    }
+    return acc
+}
+
+fn perf_scalar(a: [160]int, b: [160]int) -> int {
+    let mut acc = 0
+    let n = 160
+    let mut r = 0
+    while r < 30000 {
+        for i in 0..n { acc = acc + a[i] * b[i] }
+        r = r + 1
+    }
+    return acc
+}
+
+fn perf_run() {
+    let pa = [3, 10, 17, 24, 31, 38, 45, 52, 59, 66, 73, 80, 87, 94, 1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92, 99, 6, 13, 20, 27, 34, 41, 48, 55, 62, 69, 76, 83, 90, 97, 4, 11, 18, 25, 32, 39, 46, 53, 60, 67, 74, 81, 88, 95, 2, 9, 16, 23, 30, 37, 44, 51, 58, 65, 72, 79, 86, 93, 0, 7, 14, 21, 28, 35, 42, 49, 56, 63, 70, 77, 84, 91, 98, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 3, 10, 17, 24, 31, 38, 45, 52, 59, 66, 73, 80, 87, 94, 1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92, 99, 6, 13, 20, 27, 34, 41, 48, 55, 62, 69, 76, 83, 90, 97, 4, 11, 18, 25, 32, 39, 46, 53, 60, 67, 74, 81, 88, 95, 2, 9, 16]
+    let pb = [5, 18, 31, 44, 57, 70, 83, 96, 9, 22, 35, 48, 61, 74, 87, 0, 13, 26, 39, 52, 65, 78, 91, 4, 17, 30, 43, 56, 69, 82, 95, 8, 21, 34, 47, 60, 73, 86, 99, 12, 25, 38, 51, 64, 77, 90, 3, 16, 29, 42, 55, 68, 81, 94, 7, 20, 33, 46, 59, 72, 85, 98, 11, 24, 37, 50, 63, 76, 89, 2, 15, 28, 41, 54, 67, 80, 93, 6, 19, 32, 45, 58, 71, 84, 97, 10, 23, 36, 49, 62, 75, 88, 1, 14, 27, 40, 53, 66, 79, 92, 5, 18, 31, 44, 57, 70, 83, 96, 9, 22, 35, 48, 61, 74, 87, 0, 13, 26, 39, 52, 65, 78, 91, 4, 17, 30, 43, 56, 69, 82, 95, 8, 21, 34, 47, 60, 73, 86, 99, 12, 25, 38, 51, 64, 77, 90, 3, 16, 29, 42, 55, 68, 81, 94, 7, 20, 33, 46, 59, 72]
+    let mut best_v = 0
+    let mut best_s = 0
+    let mut last = 0
+    let mut tr = 0
+    while tr < 5 {
+        let t0 = now_ns()
+        let sv = perf_vec(pa, pb)
+        let t1 = now_ns()
+        let t2 = now_ns()
+        let ss = perf_scalar(pa, pb)
+        let t3 = now_ns()
+        assert(sv == ss, "perf vector dot == scalar dot")
+        last = sv
+        let dv = t1 - t0
+        let ds = t3 - t2
+        if best_v == 0 || dv < best_v { best_v = dv }
+        if best_s == 0 || ds < best_s { best_s = ds }
+        tr = tr + 1
+    }
+    print(last)
+    print("AUTOVEC_DOT_PERF_OK")
+    let ar = args()
+    if len(ar) > 0 {
+        print("TV")
+        print(best_v)
+        print("TS")
+        print(best_s)
+    }
+}
+
+fn main() {
+    // 每个数组都放"跨 32 位 / 负数 / INT64 边界"的元素：只做 al*bl 的实现、
+    // 或漏掉一个交叉项的实现，结果立刻不同。
+    let a16 = [9223372036854775807, -123456789123456789, 4294967296, 4294967297, -4294967296, 1, -1, 0, 1099511627776, -1099511627776, 77, -88, 4611686018427387904, -4611686018427387903, 3037000499, -3037000499]
+    let b16 = [3, -7, 4294967296, 4294967297, -3, 1000003, -11, -13, 1, -1, 2, -2, 4, -4, 6, -6]
+    let a24 = [-500, 261, 22, -217, -456, 305, 66, -173, -412, 349, 110, -129, -368, 393, 154, -85, -324, 437, 198, -41, -280, 481, 242, 3]
+    let b24 = [-94, -57, -20, 17, 54, 91, -83, -46, -9, 28, 65, 102, -72, -35, 2, 39, 76, -98, -61, -24, 13, 50, 87, -87]
+    let a13 = [4294967297, -2, 3, -4294967296, 5, -6, 7, -8, 9, -10, 11, -12, 13]
+    let b13 = [1000003, 2, -3, 4, -5, 4294967296, -7, 8, -9, 10, -11, 12, -13]
+    let a8 = [1, -2, 3, -4, 5, -6, 7, -8]
+    let b8 = [-9, 10, -11, 12, -13, 14, -15, 16]
+    let a12 = [4294967296, 4294967297, -4294967296, 1, -1, 0, 7, -7, 2, -2, 3, -3]
+    let b16b = [3, 4294967296, 5, -6, 7, -8, 9, -10, 11, -12, 13, -14, 15, -16, 17, -18]
+
+    // ---- 标量参照：上界是变量 → 不向量化 ----
+    let n16 = 16
+    let mut r_full = 0
+    for i in 0..n16 { r_full = r_full + a16[i] * b16[i] }
+    let n21 = 21
+    let mut r_range = 7
+    for i in 5..n21 { r_range = r_range + a24[i] * b24[i] }
+    let mut r_small = 0
+    for i in 2..6 { r_small = r_small + a8[i] * b8[i] }
+    let n13 = 13
+    let mut r_odd = 0
+    for i in 0..n13 { r_odd = r_odd + a13[i] * b13[i] }
+    let n8 = 8
+    let mut r_twice = 0
+    for i in 0..n8 { r_twice = r_twice + a16[i] * b16[i] }
+    for i in 8..n16 { r_twice = r_twice + a16[i] * b16[i] }
+    let n12 = 12
+    let mut r_mixed = 0
+    for i in 0..n12 { r_mixed = r_mixed + a12[i] * b16b[i] }
+    let mut r_seed = 42
+    for i in 0..n8 { r_seed = r_seed + a8[i] * b8[i] }
+    let mut r_swap = 0
+    for i in 0..n8 { r_swap = r_swap + b8[i] * a8[i] }
+
+    let v_full = dot_full(a16, b16)
+    let v_range = dot_range(a24, b24)
+    let v_small = dot_small(a8, b8)
+    let v_odd = dot_odd(a13, b13)
+    let v_twice = dot_twice(a16, b16)
+    let v_mixed = dot_mixed_len(a12, b16b)
+    let v_seed = dot_seed(a8, b8, 42)
+    let v_swap = dot_swap(a8, b8)
+    let v_local = dot_local()
+    let v_spill = spill_dot()
+
+    assert(v_full == r_full, "full: vector == scalar")
+    assert(v_range == r_range, "range 5..21: vector == scalar")
+    assert(v_small == r_small, "span 4: vector == scalar")
+    assert(v_odd == r_odd, "span 13 (tail 1): vector == scalar")
+    assert(v_twice == r_twice, "two loops in one fn: vector == scalar")
+    assert(v_mixed == r_mixed, "different array lengths: vector == scalar")
+    assert(v_seed == r_seed, "nonzero seed: vector == scalar")
+    assert(v_swap == r_swap, "swapped operand order: vector == scalar")
+    assert(v_local == 0 - 971, "local arrays")
+    assert(v_spill == 39531, "accumulator spilled to frame slot")
+
+    print(v_full)
+    print(v_range)
+    print(v_small)
+    print(v_odd)
+    print(v_twice)
+    print(v_mixed)
+    print(v_seed)
+    print(v_swap)
+    print(v_local)
+    print(v_spill)
+    print("AUTOVEC_DOT_OK")
+    perf_run()
+}
