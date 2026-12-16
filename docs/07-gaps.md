@@ -5879,3 +5879,57 @@ stdout 为空、rc=135；同一份源码 `--target elf`（x86-64）正常输出 
 3. **真机未测**：本轮只有 qemu-aarch64（与 AArch64 架构对齐规则同一套），
    不能替代硬件实测。
 4. PE / A64 的 `.bss` 起点口径未变（PE 用 `SECT_ALIGN=0x1000`，天然对齐）。
+### 7.83 ✅ 已修（v5.61，task-109）：`eprint(非 str)` 三端全崩 —— int / bool / f64 被当 str 指针传 `__eprint_str`
+
+**症状（v5.60.1 及之前）**：`eprint(x)` 的降级只把实参 vreg 原样塞进唯一实参
+位置就发 `RT_EPRINT`（= `__eprint_str`，语义是"实参是一个 `str` 指针"），
+既不按类型渲染、也不做类型检查。于是按文档写 `eprint(count)` / `eprint(true)` /
+`eprint(f)` 的程序**三端全部崩溃**：
+
+| 程序 | stage-0（参考） | qlmc 修前 ELF | qlmc 修前 PE | qlmc 修前 A64（qemu） |
+|---|---|---|---|---|
+| `fn main() { eprint(1) }` | stderr `1`, rc=0 | **SIGSEGV（rc=139）** | **page fault（rc=5）** | **SIGSEGV（rc=139）** |
+| `eprint(true)` / `eprint(1.5)` | `true` / `1.5` | 同上 | 同上 | 同上 |
+
+- 崩溃点固定：`__eprint_str` 序言 `mov 0x28(%rsp),%r8; mov -0x8(%r8),%r8`
+  —— 拿整数 1 当指针去读 `[p-8]` 的长度前缀（PE `f1.pe+0x15c7`；wine 崩溃转储
+  RIP 逐字节对上）。
+- `eprint(str)` 恰好是唯一正确形状，而仓库既有夹具（`tests/a64_eprint.qma`、
+  `pit_u02_*`）**只用 str**，所以这条一直没被任何门禁看见。
+- 文档口径：`docs/02-language.md:924`「`eprint(x)` 输出到 stderr」；stage-0 源码
+  `qlm_native.py:3424` 注释「eprint(x)：与 print 同样的格式化，但写 stderr」
+  —— 即 eprint 本应与 print 同渲染（int / f64 / bool / str）。
+
+**IR 证据（修前 `qlmc irdump f1.qma main --target elf`）**：
+
+```text
+  0  CONST  dst=1(r8)  imm=1          // 整数 1
+  1  ARG    a=1                       // 直接当 str 指针传
+  2  CALLRT imm=11                    // RT_EPRINT = __eprint_str
+```
+
+**根因**：`_bi_lower_eprint`（`bootstrap/qlmc/qlmc.qma`）缺"按运行期类型渲染"
+这一步；`print` 有（`S_PRINT` 的 f64 分支 + `OP_PRINT` 的 `imm=TY_*` 分派），
+eprint 没有对应的分派入口（只有 `__eprint_str` 一个运行库）。
+
+**修法**：`_bi_lower_eprint` 先过 `_bi_interp_str`（与通用 `.to_str()` /
+插值字符串同源：str 恒等 / int→`RT_I64FMT` / f64→`RT_F64FMT` /
+bool→`true|false`）再 `RT_EPRINT`；**str 实参的 IR 与修前逐字节相同**
+（interp 对 TY_STR 直接返回同一 vreg），所以既有产物零变化。聚合等无法渲染的
+类型改走编译期诊断 `qlmc: eprint 只支持 int / bool / str / f64`（rc=2），
+不再静默编出必崩产物。
+
+**判据**：新夹具 `tests/eprint_types.qma`（7 组：int 字面量/负数/变量/表达式、
+bool 字面量与比较结果、f64 小数与整数值、str、循环内 eprint+print 交错、两通道
+同值、if/else 两侧）；登记 `tests/qlmc_test.py` 的 CASES（PE 差分，stdout+rc+
+stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF 双格，stdout
+60 B / stderr 79 B 逐字节钉死）+ 一条聚合实参编译期拒绝断言。三端实测：ELF / PE
+（wine）/ arm64（qemu）的 stdout/rc/stderr 全部与 stage-0 同端逐字节相同；
+修前编译器三端全红。产物 A/B：409 个 x86 夹具 × {PE, ELF} **只有新夹具本身
+不同**（346/337 逐字节相同、62/71 两侧同拒），76 项基准产物 0 变化。
+
+- 完整报告：`EPRINT-TYPES-REPORT.md`。
+- **未覆盖边界**：聚合实参在 stage-0 侧会打印句柄整数（无意义、且两个编译器的
+  句柄值不同，无法差分），qlmc 改为一律编译期拒绝 —— 这是**有意的口径差**，
+  不进 `check_bad` 的"两侧同拒"清单；`eprint` 的多实参/零实参仍由内建实参个数
+  闸门（`check_builtin_arity`）拒绝，本版未改。
