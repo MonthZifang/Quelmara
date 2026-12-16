@@ -29,7 +29,7 @@
 - 冷编不动点：`stage-0 → s1 → s2 → s3`，**s2 == s3**，且与官方链
   `build/qlmc.exe` 自编产物的 md5 互证（见 §8）。
 - 门禁：`gate_all` 24 项见 §9；新增夹具 `tests/rec_inline2.qma` 已注册
-  `CASES`，`qlmc_test` **PASS=779 / FAIL=0**（含 PE + ELF 双格 + stage-0 差分）。
+  `CASES`，`qlmc_test` **779 通过 / 0 失败**（含 PE + ELF 双格 + stage-0 差分）。
 
 ## 1. 机制（`bootstrap/qlmc/qlmc.qma`）
 
@@ -150,7 +150,7 @@ IR 128 / 8 个叶子 CALL。
 rec-inline2-ok
 ```
 
-- `tests/qlmc_test.py`：**PASS=779 FAIL=0**（含 `rec_inline2` PE 与 stage-0 输出逐字节相同 40 字节；原有 `rec_inline` 仍 PASS）。
+- `tests/qlmc_test.py`：**779 通过 / 0 失败**（含 `rec_inline2` PE 与 stage-0 输出逐字节相同 40 字节；原有 `rec_inline` 仍 PASS）。
 - PE：`stage-0` vs `qlmc` 输出逐字节相同（`149 66012 459 57154 1200 rec-inline2-ok`）。
 - A64：`qlmc --target arm64` 与 `stage-0 --target arm64` 在 qemu 下输出逐字节相同；本版入口 `_cur_arch() != ARCH_X64` 第一行短路，A64 代码路径零改动。
 
