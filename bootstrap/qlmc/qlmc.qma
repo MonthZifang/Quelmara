@@ -27371,6 +27371,24 @@ fn _a64_str_off(code: vec[int], rs: int, rn: int, off: int) {
         _a64_put(code, _a64_str(rs, rn, off))
         return
     }
+    // 兜底路径用 x16（A64_SCR2）暂存"基址+偏移"。**值的寄存器可能正是 x16**：
+    // `_emit_ir_a64_stored` 先 `_a64_to_reg(SCR2, 值)` 再 `_a64_to_reg(SCR, 基址)`，
+    // 于是 rs == A64_SCR2、rn == A64_SCR。此时若把地址算进 x16，就会把值踩掉，
+    // 随后的 `str x16, [x16]` 把**地址本身**写回内存。
+    //
+    // v5.62 实测（A64-3a 网络）：`sockaddr_in.sin_addr` 落在 +4（非 8 对齐），
+    // 命中本条兜底 → `bind` 收到 `inet_addr("4.0.0.128")`、返回 EADDRNOTAVAIL。
+    // 修法：值在 x16 时把地址**就地算进基址寄存器 rn**（x17），值不动。
+    // 现有两个调用点都满足 rn != rs；若将来出现 rs == rn，这里会退化成
+    // "地址写值"的旧错误，所以用 `_a64_fail` 显式拒绝而不是静默错值。
+    if rs == A64_SCR2 {
+        if rn == A64_SCR2 {
+            _a64_fail("_a64_str_off: 值与基址同在 x16（内部错误）")
+        }
+        _a64_addsub_imm_op(code, 0, rn, rn, off)
+        _a64_put(code, _a64_str(rs, rn, 0))
+        return
+    }
     _a64_addr_reg(code, rn, off)
     _a64_put(code, _a64_str(rs, A64_SCR2, 0))
 }
