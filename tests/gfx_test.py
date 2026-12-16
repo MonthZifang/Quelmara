@@ -1461,7 +1461,7 @@ def crit_present_chunks(tmp):
     """[7] 大窗口分块 present：320x240 = 76800 像素 > 65529 单请求上限。
 
     v5.56 及以前 `_bk_present` 对超限窗口直接返回 `-4`（X11_ERR_TOO_BIG，
-    负向对拍见 `GFX-PRESENT-REPORT.md`）；v5.56 增量改成按行分块：320 列
+    负向对拍见 `docs/reports/GFX-PRESENT-REPORT.md`）；v5.56 增量改成按行分块：320 列
     → 204 行/块 = 65280 像素/块，每块带自己的 dst-y，最后一次
     `GetGeometry` 往返同步。判据：elf 与 arm64 各跑一次，present=0、
     整窗 cpu_cs == dc_cs（X server 的 GetImage 当裁判）、像素探针（含

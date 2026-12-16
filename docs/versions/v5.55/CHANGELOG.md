@@ -95,7 +95,7 @@ PutImage → GetImage 的 `cpu_cs == dc_cs == 3375135557`（X server 是裁判�
 
 - `tools/dev/gate_all.py`：一条命令跑全套门禁（docs/cases/static_words/bad/
   qlmc_test/bootstrap/elf_diff/gfx），统一摘要 + `--json`，失败项打印尾部；
-- `GATE-BASELINE.md`：v5.54 基线 18 条红项逐条归类（版本差/环境噪声/已知缺陷/
+- `docs/reports/GATE-BASELINE.md`：v5.54 基线 18 条红项逐条归类（版本差/环境噪声/已知缺陷/
   未实现），无一为源码回归；
 - stage-0 对等：`auto_pure_index` / `auto_reduction_candidate` / `AUTO_MIN_SPAN`
   与 qlmc 同口径，命中后走既有 `lower_parfor`；单核/arm64 不提升；
@@ -108,7 +108,7 @@ PutImage → GetImage 的 `cpu_cs == dc_cs == 3375135557`（X server 是裁判�
   编译期判定，更严格）；`@serial` 函数级开关与 `Quelmara.toml [core]` 未接进
   qlmc；循环变量作用域既有缺陷（`for i` 之后仍可读 `i`）未修。
 - S2+ 仍放行"f64 来自数组元素/struct 字段/泛型实例"的初值（qlmc 解析期无类型
-  信息时会保守放行），已写进 `S2-WIDEN-REPORT.md §4`。
+  信息时会保守放行），已写进 `docs/reports/S2-WIDEN-REPORT.md §4`。
 - A64：f64（块 7）、线程/原子（块 8）、SIMD（块 9）、`RT_STR2INT`/网络/交叉自举
   （块 10）仍为编译期点名拒绝；`str_cat` 每次 mmap 一页不回收；A64 的 sret 走
   x0（不与 AAPCS64 的 x8 互操作）；`__alloc` 原子语义未在多线程 A64 上验证。

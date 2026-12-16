@@ -10,8 +10,8 @@
 ## 一、性能基线（Quelmara vs C，本机 ELF）
 
 - `tools/dev/perf_vs_c.py`：76 项 × `--langs quelmara c` × 两趟 × min-of-5，
-  校验和全一致；报告 `PERF-BASELINE.md`。
-- 归一化前（`PERF-BASELINE.md` 历史快照，旧编译器 `565dda54…`）：73/76 可比，
+  校验和全一致；报告 `docs/reports/PERF-BASELINE.md`。
+- 归一化前（`docs/reports/PERF-BASELINE.md` 历史快照，旧编译器 `565dda54…`）：73/76 可比，
   比值中位 **1.13×**、几何均值 1.08×，最大 `b61_cache_scan` 1.98×。
 - **关键结论**：最大差距（b61/b48/b52）**全部来自 C 的自动向量化** ——
   用 `gcc -O2 -fno-tree-vectorize` 探测，关掉 C 的 SIMD 后 qlmc 与 C 标量同速
@@ -22,7 +22,7 @@
   b23/b79 由 PASSIVE 更正为减工并恢复；76/76 四路校验和全等。
   **归一化后：中位 1.25×、几何均值 1.22×**（此前"1.08×"是被夹具调优污染的
   虚低，如实记录）。注意：before/after 必须同编译器才有可比性 ——
-  `BENCH-NORMALIZE-REPORT.md` 用同一编译器重跑的 before 为中位 1.14× / 几何
+  `docs/reports/BENCH-NORMALIZE-REPORT.md` 用同一编译器重跑的 before 为中位 1.14× / 几何
   1.08×，与上面的历史快照不可横比。
 
 ## 二、自动向量化 v1（SSE2 计数归约，不依赖 `@simd`）
@@ -63,7 +63,7 @@
   转成 `CMOVC`，依赖链 1→2 拍，发布 PE 上实测回归到 **2.01×/2.00×**
   （21.2 vs 10.6 ms）；**task-44 已修**（收窄两臂形状），最终 HEAD 实测
   **10.564 ms vs C 10.707 ms（0.99×）**，IR 主循环 4×`JCMPI` / 0×`CMOVC`
-  （`PERF-REF-V559.md` §10.2）。
+  （`docs/reports/PERF-REF-V559.md` §10.2）。
 - 基准源码 b35 同时去掉 v4.181 的手写 4× 展开，恢复自然 `for` 写法。
 - 判据：`elf_diff` 268/268、`qlmc_test` 675/675、400 个随机展开程序 vs
   stage-0 0 失败、4 条 `tests/unroll_*.qma` 进 CASES、冷编不动点
@@ -123,7 +123,7 @@
   + `LOADX`；`LOADD` 已被 v4.172 装载外提）；bounds-on 每元素多 5 条。
 - b28/b59 的计时区 IR 里零个 vec 操作（v4.177+ 改成裸指针），b23 计时区仅
   0.1% push —— 三项判据收益恒为 0；5 次历史失败根因逐条列于
-  `VEC-INLINE-REPORT.md`。**不改编译器**，新增 `tests/vec_inline_test.qma`
+  `docs/reports/VEC-INLINE-REPORT.md`。**不改编译器**，新增 `tests/vec_inline_test.qma`
   作为未来 M44 判据靶。
 
 ## 八、诚实边界
@@ -135,7 +135,7 @@
 - b3/b77（朴素递归）在归一化后暴露为 3.66×/3.62×，报告归因是每节点 3 次调用的
   调用约定/栈帧开销；b23 2.20×、b61 2.0×（实测 2.01/2.09）等仍是下一步目标。
   **b35 的 ifconv 回归已由 task-44 修复：最终 HEAD 10.564 ms ≈ 0.99× C
-  （`PERF-REF-V559.md` §10.2）**。
+  （`docs/reports/PERF-REF-V559.md` §10.2）**。
 - LICM 窄口径无候选（基准的可提项已在源码层外提）；宽口径需要别名分析。
 - 展开器只认字面量界循环（b53 的形参界未覆盖）；`--no-unroll` 开关未做。
 
@@ -151,4 +151,4 @@
 - 性能：全量 76 项 × 两趟 min-of-5，76/76 有效且校验和全等；中位 1.28× /
   几何 1.21×；`b35_branch` 10.564 ms vs C 10.707 ms（0.99×）、
   `b65_random_walk` 6.785 ms；autovec 两套 55/19 全过。
-- 逐项表、A/B 与噪声口径：`FINAL-GATE.md` 附录 C、`PERF-REF-V559.md`。
+- 逐项表、A/B 与噪声口径：`FINAL-GATE.md` 附录 C、`docs/reports/PERF-REF-V559.md`。

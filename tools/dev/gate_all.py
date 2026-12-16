@@ -50,14 +50,14 @@ aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不�
 为什么有 feat 层：这 6 项是 v5.58–v5.60 交付的优化特性（SSE2 自动向量化
 v1/v2/v3、尾递归改写、统一核心单核/多核）与门禁自测的**唯一**可观察判据，
 却一直只由各自任务手工跑；18 项全绿、特性已坏，正是本轮两条 P0 的类型
-（V560-FEATURE-GATES-VERIFY.md §5）。feat 层把它们并进同一条命令，空载
+（docs/reports/V560-FEATURE-GATES-VERIFY.md §5）。feat 层把它们并进同一条命令，空载
 实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 18 项
 （8 main + 10 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
 超时按数量级留足，不因慢机器误判。
 
 特性专项口径：
   * auto_vec / auto_vec_dot 的 `--baseline` 是**版本相对**的字节 A/B：拿历史
-    基线跑必然出现陈旧假红（V560-FEATURE-GATES-VERIFY.md §3 已逐字节归因）。
+    基线跑必然出现陈旧假红（docs/reports/V560-FEATURE-GATES-VERIFY.md §3 已逐字节归因）。
     feat 层不传 --baseline，并把子进程环境里的 QLMC_BASELINE 剥掉；要跑 A/B
     请直接调用那两个脚本。
   * qlmc_tail 用 `--compiler <本次编译器>`（test_qlmc_tail 自身要求 wine）；
@@ -139,7 +139,7 @@ AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
 # feat 层：优化特性专项判据（默认同跑；--no-feat 回退 18 项）。
 # 为什么单列一层：它们是 autovec v1/v2/v3、尾递归改写、统一核心提升这些
 # 性能特性**唯一**的端到端判据，历史上只由各自任务手工跑 —— 于是 codegen
-# 改动可以悄悄破坏它们而 18 项门禁仍然全绿（V560-FEATURE-GATES-VERIFY.md
+# 改动可以悄悄破坏它们而 18 项门禁仍然全绿（docs/reports/V560-FEATURE-GATES-VERIFY.md
 # §5）。feat 层不改判据，只把"漏跑"补成同一条命令。
 FEAT_IDS = ("irdump", "bench_gate", "qlmc_tail", "autovec_dot", "autovec",
             "ucore")
@@ -175,7 +175,7 @@ TIMEOUTS = {
     "std_import": 600,
     "std_elf_lib": 900,
     # feat 层（空载实测合计约 50s；共享机高负载时 autovec 可到分钟级，
-    # 另见 GATE-FEAT-REPORT.md §4 的 9m53s 负载实测）
+    # 另见 docs/reports/GATE-FEAT-REPORT.md §4 的 9m53s 负载实测）
     "irdump": 600,
     "bench_gate": 1800,
     "qlmc_tail": 1800,

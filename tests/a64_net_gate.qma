@@ -1,0 +1,22 @@
+// a64_net_gate —— A64-3b 负控：poll 族仍必须**编译期点名拒绝**
+//
+// `tcp_send_n_to(fd, ptr, n, ms)` 在 ELF x86-64 上走 `poll`（SYS_POLL=7）。
+// AArch64 没有 poll，只有 `ppoll`（73），且 timeout 是 timespec 而不是毫秒
+// —— 参数布局不同，不能只换号。A64-3a 只打通了阻塞 socket 族（含
+// setsockopt 的 SO_RCVTIMEO/SO_SNDTIMEO 路径），poll 这一条必须保持
+// "编译期明确拒绝（rc=2）+ 点名 A64-3"，**绝不能**编出一个跑起来静默错值的
+// 产物。
+//
+// 判据（tests/a64_net_test.py）：
+//   --target elf    rc=0（正常编过；顺手证明这个内建本身是好的）
+//   --target arm64  rc=2、stderr 含 "A64-3" 与 "poll"、且不产生产物
+import std.core
+
+fn main() {
+    let lfd = tcp_listen(39633)
+    let p = str_ptr("x")
+    let n = tcp_send_n_to(lfd, p, 1, 10)
+    print(n.to_str())
+    tcp_close(lfd)
+    print("send-n-to-ok")
+}

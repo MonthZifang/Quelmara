@@ -418,7 +418,7 @@ fn area_twice[T: Shape](s: T) -> int { return s.area() + s.area() }
 | 任意 interface 名 | 该接口声明的方法（单态化后静态派发） | 有 `impl T : Iface` 的类型 |
 
 `Eq` **不含聚合**：`struct`/`enum` 的 `==` 自 v3.78（qlmc）/ 2026-12-15（stage-0
-收口，见 `STAGE0-AGGEQ-REPORT.md`）起按字段/变体做**结构比较**（`Color.Red == Color.Red`
+收口，见 `docs/reports/STAGE0-AGGEQ-REPORT.md`）起按字段/变体做**结构比较**（`Color.Red == Color.Red`
 为 `true`，见 §9 陷阱 12 与 `07-gaps.md` §7.6），但泛型约束的能力表仍把聚合排除在
 `Eq` 之外（v1.61 的契约；聚合判等请在具体类型上直接写 `==`）。
 `str` 自 v1.66 起 `<` `<=` `>` `>=` 按**字节字典序**（`__str_cmp`，表达式与条件两条
@@ -1343,7 +1343,7 @@ print(area_of(Sq { n: 4 }).to_str())              // 静态可判定处直接调
 实现与证据：`bootstrap/qlmc/qlmc.qma` 的 `_auto_reduction` / `_pure_index` / `AUTO_MIN_SPAN`；
 夹具 `tests/unified_core/{ordinary,explicit,spawn,effect,small}.qma`，判据
 `tests/unified_core_test.py`（默认 / `--serial` × elf / win）；实测数字见 `06-status.md`
-「统一核心」与 `S1-REPORT.md`。
+「统一核心」与 `docs/reports/S1-REPORT.md`。
 
 ### 8.6 `defer`：块级清理（v1.48）
 

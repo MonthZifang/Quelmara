@@ -1001,7 +1001,7 @@ def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
             #   while i <= 20 { h = h + (i*i) % 97 }         // 正解 736，修前 929
             #
             # 判据：随机差分（`opt_diff_fuzz.py --only divmod` 覆盖该形状）；
-            # 最小复现与四格判据见 OPT-DIFF-FUZZ-REPORT.md §6。
+            # 最小复现与四格判据见 docs/reports/OPT-DIFF-FUZZ-REPORT.md §6。
             cc = guard[1]
             if cc == "ge":
                 trip = hi_v - lo            # 严格上界：ivar ∈ [lo, hi)

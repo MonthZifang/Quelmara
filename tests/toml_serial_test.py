@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """统一核心 G5：qlmc 读项目根 Quelmara.toml 的 `[core]` 单核配置（ELF + strace）。
 
-判据（与 TOML-SERIAL-REPORT.md 同口径）：
+判据（与 docs/reports/TOML-SERIAL-REPORT.md 同口径）：
 
   1) 同一份显式 parfor 夹具，在**没有** Quelmara.toml 的目录里编出来的 ELF
      必须真的起线程（strace `-e clone,clone3` 数到 clone > 0）；

@@ -7922,6 +7922,62 @@ fn _a64_fmov_dd(rd: int, rn: int) -> int {
     return 0x1E604000 | (rn << 5) | rd
 }
 
+// ---------------------------------------------------------------------------
+// v5.62（task-118）：自动向量化 v4 的 AArch64/NEON 原语（4 条）
+//
+// 与上面 f64 标量原语同源：每个函数只负责一个**精确编码**，寄存器 / 立即数
+// 越界一律 `_a64_fail`（编译期点名，绝不截断）。编码已与 GNU as 逐条对拍，
+// 见 AUTOVEC4-REPORT.md 的编码表：
+//
+//   ldr  q20, [x21, #32]     3dc00ab4
+//   add  v16.2d, v16.2d, v17.2d   4ef18610
+//   addp d16, v16.2d         5ef1ba10
+//   eor  v16.16b, v16.16b, v16.16b  6e301e10
+//
+// 为什么是这几条：A64 没有 SSE2 的 `paddq` 同形 128 位两条 64 位通道相加
+// 是 `ADD Vd.2D`；横向求和是 `ADDP Dd, Vn.2D`；清零向量是 `EOR Vd.16B`；
+// 128 位装载是 `LDR Qn`。全部只用 v16-v31（AAPCS64 调用者保存、且不在
+// qlmc 的 D0-D15 标量池里），所以不需要保存/恢复。
+// ---------------------------------------------------------------------------
+
+/// LDR Qn, [Xm, #imm] —— 128 位向量装载（无符号偏移，imm 为 16 的倍数）。
+/// 31:30 | 29:27 | 26 | 25:24 | 23:22 | 21:10  | 9:5 | 4:0
+/// 11    | 111   | 1  | 01    | 01    | imm12  | Rn  | Rt
+/// imm12 = imm / 16（缩放 16）；imm ∈ [0, 65520]。
+fn _a64_ldr_q(rt: int, rn: int, imm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (imm & 15) != 0 || imm < 0 || imm > 65520 {
+        _a64_fail("LDR Q: 偏移 " + imm.to_str() + " 必须是 [0, 65520] 的 16 的倍数")
+    }
+    return 0x3DC00000 | ((imm >> 4) << 10) | (rn << 5) | rt
+}
+
+/// ADD Vd.2D, Vn.2D, Vm.2D —— 两条 64 位通道逐通道相加（mod 2^64）。
+/// 31:30 | 29 | 28:24 | 23:22 | 21 | 20:16 | 15:10  | 9:5 | 4:0
+/// 0     | 1  | 01110 | 11    | 1  | Rm    | 100001 | Rn  | Rd
+fn _a64_vec_add_2d(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x4EE08400 | (rm << 16) | (rn << 5) | rd
+}
+
+/// ADDP Dd, Vn.2D —— 把 `Vn.2D` 的两个 64 位通道横向相加进标量 `Dd`。
+/// 等价 x86 `OP_AVXV` 收尾的"写 16B 帧槽再 `add lo; add hi`"，但一条指令、
+/// 不占帧槽、也不用内存中转。
+fn _a64_vec_addp_d(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x5EF1B800 | (rn << 5) | rd
+}
+
+/// EOR Vd.16B, Vd.16B, Vd.16B —— 128 位向量清零（Vd = 0）。
+fn _a64_vec_zero_q(rd: int) -> int {
+    _a64_ck_reg(rd)
+    return 0x6E201C00 | (rd << 16) | (rd << 5) | rd
+}
+
 /// FADD Dd, Dn, Dm。
 /// 31:22 | 21:16 | 15:10 | 9:5 | 4:0
 /// 00011110001 | Rm | 001 | Rn | Rd
@@ -9016,7 +9072,8 @@ const C_ILOVFS = 435     // 撞上限时的"已用"槽数（最终诊断用）
 const C_ILOVFN = 436     // 撞上限时的"本次要"槽数（最终诊断用）
 const C_ILNOINL = 437    // 1 = 本次重试禁用内联 v1（`_inline_v1_try` 读）
 const C_ILOVFOK = 438    // 1 = 允许"撞上限不立刻 die"（重试机制置位）
-const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（≤ IL_REC_SITES）
+const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（两层累计 ≤ IL_REC_SITES_TOTAL）
+const C_RECILR = 440     // v5.62（M20b）：其中**根层**展开的个数（≤ IL_REC_SITES）
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9575,7 +9632,7 @@ fn _fc_reset(fc: FnCtx) {
     // 跨函数复用的状态不清，产物就会依赖"这个 worker 之前编过哪些函数"，
     // 也就是依赖 -j）。`cells` 同时扩到内联状态的最大索引，读点走
     // `_cell_get`（越界 = 0）。
-    _cell_ensure(fc, C_RECIL + 1)
+    _cell_ensure(fc, C_RECILR + 1)
     _cell_set(fc, C_ILDEP, 0)
     _cell_set(fc, C_ROOTFI, 0)
     _cell_set(fc, C_ILCNT, 0)
@@ -9585,6 +9642,7 @@ fn _fc_reset(fc: FnCtx) {
     _cell_set(fc, C_ILOVFN, 0)
     _cell_set(fc, C_ILNOINL, 0)
     _cell_set(fc, C_RECIL, 0)
+    _cell_set(fc, C_RECILR, 0)
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -11188,13 +11246,30 @@ const IL_MAX_DEPTH = 2      // 嵌套内联层数上限（调用链最多套两�
 const IL_MAX_SITES = 8      // 每个函数最多内联的调用点数
 const IL_MAX_IR = 320       // 每个函数因内联新增的 IR 条数上限
 const IL_MAX_PARAMS = 8     // 形参个数上限（再多就说明不是"小叶子"）
-/// v5.60（M20）：自递归单层内联的**调用点预算**（每个根函数最多展开几个）。
+/// v5.60（M20）：自递归内联的**调用点预算**（每个根函数最多展开几个）。
 ///
 /// 标定见 REC-INLINE-REPORT.md：只展开"第一处"时 b3/b77 实测只有 ~12%
 /// （低于本任务 15% 的验收线），展开前两处（fib 的 n-1 与 n-2）到 20%
 /// 上下 —— 两处各自都只展开**一层**（展开体里的递归调用一律保留 OP_CALL），
 /// 所以代码量上界是"函数体 ≤ 3 份"，终止性与"只展开一层"的判据不变。
+///
+/// v5.62（M20b）：根层预算保持 v5.60 的 2（两处各展开一层，产物向前兼容）；
+/// 二层展开只对**二叉自递归**（恰好 2 个自调用点，fib/trib 之外的经典形状）
+/// 生效，第二层最多再展开 4 个点，所以总预算 = 2 + 4 = 6。
+/// 代码量上界 = "函数体 ≤ 1+2+4 = 7 份"，仍由 `IL_MAX_IR` 与帧槽重试兜底。
 const IL_REC_SITES = 2
+/// 二层展开的总预算（根层 2 + 第二层 4）。只对二叉自递归可达。
+const IL_REC_SITES_TOTAL = 6
+/// v5.62（M20b）：自递归展开的**最大层数**（1 = v5.60 单层，2 = 本版二层）。
+///
+/// 与 `IL_MAX_DEPTH` 的区别：后者是"任意内联嵌套"的总层数上限（形状闸用），
+/// 这里是"自递归调用点允许从第几层展开体里继续展开"。取 2 时：
+///   · 根函数体（C_ILDEP = 0）里的自调用 → 展开（第一层）；
+///   · 第一层展开体（C_ILDEP = 1）里的自调用 → 再展开（第二层）；
+///   · 第二层展开体（C_ILDEP = 2）里的自调用 → 保留 OP_CALL。
+/// 终止性由"深度 2 × 预算 6"双重保证；`IL_MAX_DEPTH = 2` 的形状闸在
+/// 第三层入口也会拒绝（两道闸同值，改任何一个都要同步评估）。
+const IL_REC_DEPTH = 2
 /// 成本门槛的标定：AST 估算值（见 INLINE-REPORT.md 的标定表）。
 /// 建议的"IR ≤ 40 条"在实现里落在**实际 IR** 上，估算器是它的代理；
 /// 实测语料上 est ≤ 40 覆盖的候选，实际 IR 增量 max 见报告。
@@ -11587,21 +11662,29 @@ fn _inline_v1_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
 // （`_inline_v1_shape_ok`：非 @ffi、非 f64/聚合/void、形参是标量、体内无
 // 循环/defer/闭包、成本 ≤ IL_COST_LIMIT），所以能进来的函数都很小。
 //
-// 调用点预算 `IL_REC_SITES = 2`：fib 的 `n-1` 与 `n-2` 两处都展开一层。
-// 只展开第一处实测只有 ~12%（b3），达不到任务的 15% 验收线；两处各展开
-// 一层是 20% 左右，而**展开层数仍然只有一层**（不是指数展开）。标定数据
-// 见 REC-INLINE-REPORT.md §性能。
+// 调用点预算 `IL_REC_SITES`：v5.60 是 2（fib 的 `n-1` 与 `n-2` 两处都展开
+// 一层，b3 20% 左右）；v5.62（M20b）根层仍是 2（产物向后兼容），另有总预算
+// `IL_REC_SITES_TOTAL = 6` 与 `IL_REC_DEPTH = 2` 两层层数 —— fib 先展开 2 个
+// 点，每个第一层展开体里再展开 2 个点，合计 2 + 4 = 6 个，展开体复制到
+// 1+2+4 = 7 份。标定数据见 REC-INLINE2-REPORT.md。
 //
-// 终止性：预算 `C_RECIL`（每个根函数累计展开的调用点数 ≤ IL_REC_SITES）。
-//   · 展开体内部的递归调用：`C_ILDEP != 0` → 不展开（保留 OP_CALL）；
-//   · 本函数体里预算用完后的递归调用：`C_RECIL >= IL_REC_SITES` → 不展开。
-// 于是代码量上界 = "函数体 ≤ 3 份"，不会指数展开。
+// 二层展开只对**二叉自递归**（恰好 2 个自调用点）开放：fib 形是"两路分叉"，
+// 7 份副本的代价换来每节点调用减半；3 路以上（如 ackermann）第二层会加剧
+// 活跃区间/溢出压力（实测 b10 二层 +3% 指令、收益为负），因此保留 v5.60 的
+// 单层行为。
+//
+// 终止性：深度 × 预算双重兜底。
+//   · 第二层展开体里的递归调用：`C_ILDEP >= IL_REC_DEPTH` → 保留 OP_CALL；
+//   · 根层累计展开点数用完后：`C_RECILR >= IL_REC_SITES`（=2）→ 保留 OP_CALL；
+//   · 第二层累计展开点数用完后：`C_RECIL >= IL_REC_SITES_TOTAL`（=6）→ 保留。
+// 于是代码量上界 = "函数体 ≤ 7 份"，不会指数展开（每层只有固定预算）。
 //
 // 失败方向：任何一条不满足都返回 0，**不发一条 IR、不占一个 vreg**，
 // 调用点原样发 OP_CALL（与旧路径逐字节相同）。
 // ---------------------------------------------------------------------------
 
-/// 调用点入口：只对"当前根函数体里、直接调用自己"的调用点生效。
+/// 调用点入口：只对"直接调用自己"的调用点生效（根函数体与第一层展开体，
+/// 后者仅限二叉自递归；第二层展开体不再展开）。
 ///
 /// 判据顺序有讲究：先判"是不是自递归"（最便宜、最常见的拒绝理由），
 /// 再跑形状闸（要遍历 AST，比读几个 cell 贵得多）。
@@ -11611,11 +11694,22 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     if _no_rec_inline() == 1 { return 0 }
     // 帧槽超限后的重试：本函数禁用内联，回到旧路径再编一次。
     if _cell_get(fc, C_ILNOINL) == 1 { return 0 }
-    // 只在根函数体、且被调就是自己时：嵌套在别的内联体里不再展开。
-    if _cell_get(fc, C_ILDEP) != 0 { return 0 }
+    // v5.62（M20b）：根函数体与第一层展开体里都允许展开（二层）；
+    // 第二层展开体（C_ILDEP = 2）里的自调用保留 OP_CALL，停止展开。
+    // 形状闸 `C_ILDEP >= IL_MAX_DEPTH` 是同值的第二道闸。
+    let dep = _cell_get(fc, C_ILDEP)
+    if dep >= IL_REC_DEPTH { return 0 }
     if fi != _cell_get(fc, C_CFI) { return 0 }
-    // 预算：每个根函数最多展开 IL_REC_SITES 个自递归调用点（每个一层）。
-    if _cell_get(fc, C_RECIL) >= IL_REC_SITES { return 0 }
+    // 直接自调用点个数：二层只对二叉递归（=2）开放；根层与 v5.60 一样不限制
+    // 该计数（预算是硬上限）。`< 0` 表示体不可遍历，按"不内联"处理。
+    let selfc = _il_self_calls(fc, fi)
+    if selfc < 0 { return 0 }
+    if dep > 0 && selfc != 2 { return 0 }
+    // 预算：根层最多展开 IL_REC_SITES（=2，v5.60 行为），两层累计到
+    // IL_REC_SITES_TOTAL（=6）。分开判是让 3 路递归的根层产物与 v5.60 逐字节相同
+    // （C_RECILR 只数根层，C_RECIL 数两层累计）。
+    if dep == 0 && _cell_get(fc, C_RECILR) >= IL_REC_SITES { return 0 }
+    if dep > 0 && _cell_get(fc, C_RECIL) >= IL_REC_SITES_TOTAL { return 0 }
     // 形状闸与普通内联同源（递归判据在这里**不**适用：本就是要展开递归）。
     if _inline_v1_shape_ok(fc, fi) == 0 { return 0 }
     // v5.60 P0（s_tail_ret0 rc=2）：函数体可能掉出末尾（RET0 / 隐式零返回候选）时
@@ -11632,12 +11726,12 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     // b58_rec_sum 退化为真递归（6.4× 回归）。
     // fib / ackermann 这类**两处**自调用的函数不是尾部候选，照旧展开，
     // M20 在 b3/b77 的收益保留。
-    let selfc = _il_self_calls(fc, fi)
-    if selfc < 0 { return 0 }
     if _tail_body(fc, f0.body) != 0 && selfc == 1 { return 0 }
-    // 先记预算再展开：展开体降级期间遇到的递归调用不会再进来
-    // （那一层由 `C_ILDEP != 0` 拒掉，预算只数"根函数体里"的展开次数）。
+    // 先记预算再展开：展开体降级期间遇到的递归调用**仍会**进来（二层），
+    // 预算跨两层累计（fib = 2 + 4 = 6），第三层由 `C_ILDEP >= IL_REC_DEPTH`
+    // 拒掉。预算在展开前递增，保证递归降级期间不会超发。
     _cell_set(fc, C_RECIL, _cell_get(fc, C_RECIL) + 1)
+    if dep == 0 { _cell_set(fc, C_RECILR, _cell_get(fc, C_RECILR) + 1) }
     return _inline_v1_do(fc, fi, vals, 1)
 }
 
@@ -16959,7 +17053,10 @@ fn _avx_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 自动向量化入口：命中就发完 IR 返回 1（调用方直接 `return`），
 /// 不命中返回 0 且**不留下任何痕迹**（零 IR、零 vreg、零帧槽）。
 fn _avx_try(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也进入自动向量化（`_emit_ir_a64_avxv` 的
+    // NEON 2×64 位通道）；Mach-O 仍短路。x86-64 判定与产物不变。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：base（可能落槽）+ 32B XMM 保存块 + 16B 横向求和缓冲（6 槽）。
     // 余量不够就不做 ——
@@ -17123,7 +17220,10 @@ fn _avxd_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 点积自动向量化入口：命中就发完 IR 返回 1，不命中返回 0 且**零痕迹**
 /// （零 IR、零 vreg、零帧槽）。
 fn _avxd_try(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也认（发射器用 4 对/轮展开标量——NEON 没有
+    // 64×64 向量乘，见 `_emit_ir_a64_avxd` 的注释）；Mach-O 仍短路。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：2 个基址变量（可能落槽）+ 12 槽缓冲 + 2 个 ADDRF 临时 + 循环变量。
     // 余量不够就不做（宁可标量，也不撞 416 槽上限）。
@@ -17286,7 +17386,10 @@ fn _avxw_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 发射运行期守卫 + 向量段。命中返回 1（调用方随后**继续**执行原 lowering
 /// 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxw_pre(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也认（`_emit_ir_a64_avxw` 的 NEON 主循环）；
+    // Mach-O 仍短路。x86-64 判定与产物不变。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：6 槽缓冲（XMM4/5 保存 + 横向求和）+ 若干临时值可能落槽。
     // 余量不够就不做 —— 宁可标量，也不能让本来编得过的函数撞 416 槽上限。
@@ -17602,6 +17705,7 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     _cell_set(fc, C_ROOTFI, fi)
     // v5.60（M20）：自递归单层内联的"本函数已展开次数"逐函数归零。
     _cell_set(fc, C_RECIL, 0)
+    _cell_set(fc, C_RECILR, 0)
     if f.body < 0 {
         return                  // @ffi 声明：没有函数体，只占一个 IAT 槽
     }
@@ -27925,6 +28029,24 @@ fn _a64_str_off(code: vec[int], rs: int, rn: int, off: int) {
         _a64_put(code, _a64_str(rs, rn, off))
         return
     }
+    // 兜底路径用 x16（A64_SCR2）暂存"基址+偏移"。**值的寄存器可能正是 x16**：
+    // `_emit_ir_a64_stored` 先 `_a64_to_reg(SCR2, 值)` 再 `_a64_to_reg(SCR, 基址)`，
+    // 于是 rs == A64_SCR2、rn == A64_SCR。此时若把地址算进 x16，就会把值踩掉，
+    // 随后的 `str x16, [x16]` 把**地址本身**写回内存。
+    //
+    // v5.62 实测（A64-3a 网络）：`sockaddr_in.sin_addr` 落在 +4（非 8 对齐），
+    // 命中本条兜底 → `bind` 收到 `inet_addr("4.0.0.128")`、返回 EADDRNOTAVAIL。
+    // 修法：值在 x16 时把地址**就地算进基址寄存器 rn**（x17），值不动。
+    // 现有两个调用点都满足 rn != rs；若将来出现 rs == rn，这里会退化成
+    // "地址写值"的旧错误，所以用 `_a64_fail` 显式拒绝而不是静默错值。
+    if rs == A64_SCR2 {
+        if rn == A64_SCR2 {
+            _a64_fail("_a64_str_off: 值与基址同在 x16（内部错误）")
+        }
+        _a64_addsub_imm_op(code, 0, rn, rn, off)
+        _a64_put(code, _a64_str(rs, rn, 0))
+        return
+    }
     _a64_addr_reg(code, rn, off)
     _a64_put(code, _a64_str(rs, A64_SCR2, 0))
 }
@@ -28660,6 +28782,127 @@ fn _emit_ir_a64_syscall(fc: FnCtx, ins: Ir) {
 /// `ALIGN` 的占位注释（实现见 `_emit_ir_a64_align`）。
 /// `JCMPI` 的 dst 是 jcc 码，含 `0x180..0x18F` 的 FLAG_TEST 融合形态。
 
+// ---------------------------------------------------------------------------
+// v5.62（task-118）：自动向量化 v4 —— AArch64 侧的 `OP_AVXV/OP_AVXD/OP_AVXW`
+//
+// 语义与 x86 的 `_emit_avxv` / `_emit_avxd` / `_emit_avxw` **逐位一致**，
+// 只是把 SSE2 换成 NEON（点积例外）：
+//   * `OP_AVXV`（字面量界定长数组归约）：主循环 8 元素/轮 =
+//     4×(ldr q17,[x16,#off] ; add v16.2d,v16.2d,v17.2d)，x16 指针自增 64，
+//     x17 计数 `subs/b.ne`；cnt%8==4 的余块再发 2 条装/加；收尾
+//     `addp d16,v16.2d ; fmov x17,d16`，把两条 64 位通道的和加进 dst。
+//     `add v?.2d` 与 `paddq` 同为 mod 2^64 加法 → 与标量逐位相同。
+//   * `OP_AVXW`（vec[int] 运行期块数）：同上，块数从 vreg 读进 x17（守卫已
+//     保证 >= 1），无编译期余块。
+//   * `OP_AVXD`（int64 点积）：NEON 没有 64×64→64 向量乘（`umull` 只做
+//     32×32→64），32 位拆项要做 6 条以上且每 2 元素 ~15 条，反而不如展开
+//     标量；这里用 **4 对/轮展开标量**（ldr/ldr/mul/add ×4 + 指针/计数），
+//     无向量寄存器。结果与标量 `imul` 逐位相同（mod 2^64）。
+//
+// ## 寄存器约定（全部不进 vloc，无需保存）
+//   x16/x17 = IP0/IP1（`A64_SCR2/A64_SCR`），指针与计数
+//   x0-x3   = 调用者保存槽（本发射器内一次性使用；无调用，不跨 IR）
+//   v16/v17 = 128 位向量（AAPCS64 调用者保存；qlmc 的 f64 只用 D0-D15，
+//             所以 v16+ 恒空闲）
+//
+// ## 帧槽
+// x86 发射器需要 6/12 槽帧缓冲（保存 XMM4/5 + 横向求和）。A64 用 v16/v17 与
+// `addp/fmov` 后**完全不用**这些槽；但 IR 的 `imm` 仍带 `buf`（lowering 是
+// 共用的，多分几槽无害），A64 发射器不读它。
+//
+// ## 为什么不用 x16/x17 之外的已分配寄存器
+// A64 的 vloc 只映射 x19-x23 / x9-x12 / x13-x15（与 D0-D15）；x0-x7 与
+// x16/x17 不在 `_a64_reg_of` 里，是发射器保留暂存。函数体内无调用、无
+// print、无 f64，所以无需保存/恢复。
+// ---------------------------------------------------------------------------
+
+/// `OP_AVXV` 的 A64 发射器（8 元素/轮 NEON 主循环 + 4 元素余块）。
+fn _emit_ir_a64_avxv(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let cnt = ins.imm >> 16
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &a[LO]
+    _a64_put(code, _a64_vec_zero_q(16))         // v16 = {0, 0}
+    let blocks = cnt / 8
+    if blocks > 0 {
+        _a64_mov_imm(code, 17, blocks)          // x17 = 轮数
+        let head = len(code)
+        _a64_put(code, _a64_ldr_q(17, 16, 0))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 16))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 32))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 48))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_add_imm(16, 16, 64, 0))
+        _a64_put(code, _a64_subs_imm(17, 17, 1))
+        let pc = len(code)
+        _a64_put(code, _a64_b_cond(pc, head, 1))        // b.ne head
+    }
+    if (cnt - blocks * 8) == 4 {
+        _a64_put(code, _a64_ldr_q(17, 16, 0))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 16))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    }
+    _a64_put(code, _a64_vec_addp_d(16, 16))     // d16 = lane0 + lane1
+    _a64_put(code, _a64_fmov_x_d(17, 16))       // x17 = 横向和
+    _a64_to_reg(fc, 16, ins.dst)
+    _a64_put(code, _a64_add_reg(16, 16, 17, 0))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 16)
+}
+
+/// `OP_AVXW` 的 A64 发射器（运行期块数 = x17，守卫保证 >= 1）。
+fn _emit_ir_a64_avxw(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &v[k]
+    _a64_to_reg(fc, 17, ins.b)                  // x17 = blocks（运行期）
+    _a64_put(code, _a64_vec_zero_q(16))
+    let head = len(code)
+    _a64_put(code, _a64_ldr_q(17, 16, 0))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 16))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 32))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 48))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_add_imm(16, 16, 64, 0))
+    _a64_put(code, _a64_subs_imm(17, 17, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+    _a64_put(code, _a64_vec_addp_d(16, 16))
+    _a64_put(code, _a64_fmov_x_d(17, 16))
+    _a64_to_reg(fc, 16, ins.dst)
+    _a64_put(code, _a64_add_reg(16, 16, 17, 0))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 16)
+}
+
+/// `OP_AVXD` 的 A64 发射器（4 对/轮展开标量；见上方说明为什么不用 NEON）。
+fn _emit_ir_a64_avxd(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let cnt = ins.imm >> 16
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &a[LO]
+    _a64_to_reg(fc, 17, ins.b)                  // x17 = &b[LO]
+    _a64_to_reg(fc, 1, ins.dst)                 // x1 = acc
+    _a64_mov_imm(code, 0, cnt / 4)              // x0 = 轮数（cnt 是 4 的倍数）
+    let head = len(code)
+    let mut k = 0
+    while k < 4 {
+        _a64_put(code, _a64_ldr(2, 16, k * 8))
+        _a64_put(code, _a64_ldr(3, 17, k * 8))
+        _a64_put(code, _a64_mul(2, 2, 3))
+        _a64_put(code, _a64_add_reg(1, 1, 2, 0))
+        k = k + 1
+    }
+    _a64_put(code, _a64_add_imm(16, 16, 32, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 32, 0))
+    _a64_put(code, _a64_subs_imm(0, 0, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 1)
+}
+
 /// 未实现的 opcode：**编译期点名 + rc=2**，绝不发占位指令糊过去（施工图 §6.10）。
 ///
 /// ## 文案必须跟**真实放行清单**走（v5.55 修）
@@ -28689,8 +28932,10 @@ fn _a64_unsupported(op: int) {
            + "DIVC/CSUBNS/RETAGG/RETSRET、CALLV/CALLR、SYSCALL/SYSARG、PRINT(bool)")
     eprint("      已放行（块 7）：FBIN/FCMP/ITOF/FTOI/FNEG/F64IMM + f64 搬运/"
            + "落点（MOV/STORE/LOAD/LOADD/LOADX/PARAMSTK/STKARG）+ RT_F64FMT")
+    eprint("      已放行（v5.62 自动向量化）：AVXV/AVXD/AVXW（归约/点积/"
+           + "vec[int] 运行期上界；NEON 2×64 位通道 + 点积 4 对/轮展开标量）")
     eprint("      未放行：白名单外的运行库例程（RT_JOIN/RT_SPAWN/RT_NOWN/… 属块 6/8）、"
-           + "SIMD（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
+           + "显式 SIMD 内建（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
     _die(2)
 }
@@ -28944,6 +29189,16 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     }
     if op == OP_STORE8X {
         return _emit_ir_a64_store8x(fc, ins)
+    }
+    // ---- v5.62（task-118）：自动向量化（AArch64 侧）----
+    if op == OP_AVXV {
+        return _emit_ir_a64_avxv(fc, ins)
+    }
+    if op == OP_AVXD {
+        return _emit_ir_a64_avxd(fc, ins)
+    }
+    if op == OP_AVXW {
+        return _emit_ir_a64_avxw(fc, ins)
     }
     _a64_unsupported(op)
 }
@@ -39157,6 +39412,21 @@ fn _a64_sysno(num: int) -> int {
     if num == 87 { return 35 }       // unlink → unlinkat(dirfd, path, 0)
     if num == 228 { return 113 }     // clock_gettime
     if num == 257 { return 56 }      // openat（同签名）
+    // v5.62（A64-3a）：**阻塞 socket 族**（AArch64 号与 x86-64 完全不同，但
+    // 六个实参的寄存器布局相同 —— OP_SYSARG 的槽序在 A64 发射器里映射到
+    // x0..x5，见 `_emit_ir_a64_syscall`）。poll/epoll/eventfd/timerfd 仍留
+    // 在拒绝族里（A64-3b）：ppoll 的参数字节布局与 poll 不同（timespec 不是
+    // 毫秒）、epoll_event 在 A64 上是 16 字节且 data 在 +8（x86-64 是
+    // packed 12 字节 / +4），不先做这两处布局分叉就发射 = 静默错值。
+    if num == 41 { return 198 }      // socket
+    if num == 42 { return 203 }      // connect
+    if num == 43 { return 202 }      // accept
+    if num == 44 { return 206 }      // sendto
+    if num == 45 { return 207 }      // recvfrom
+    if num == 49 { return 200 }      // bind
+    if num == 50 { return 201 }      // listen
+    if num == 52 { return 205 }      // getpeername
+    if num == 54 { return 208 }      // setsockopt
     return 0 - 1
 }
 

@@ -183,3 +183,11 @@ Python 等宿主语言长期承载核心逻辑。
   已挂进 `run_win_tests.py`（`case_std_import`）。
 - **`gen_stdlib_doc.py --check`** / **`check_names.py`** / **`check_origin.py`**
   —— 标准库文档、命名、来源标注。
+
+### 文档位置（v5.61.3 收紧）
+
+- `docs/` 下放**长期维护的文档**（索引、规范、语言/库/工具说明、状态、gap、handoff）。
+- **一次性报告**（`*-REPORT.md`、`*-VERIFY.md`、审计/门禁/性能/推送记录等）一律放
+  `docs/reports/`，并在 `docs/README.md` 的报告归档表里登记；**不要放仓库根目录**。
+- 仓库根目录只允许 `README.md` / `RELEASE.md` / `FINAL-GATE.md` / `MEMORY-BACKLOG.md`；
+  `check_docs.py` 会拦下其它根目录 Markdown。

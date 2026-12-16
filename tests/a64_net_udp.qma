@@ -1,0 +1,38 @@
+// a64_net_udp —— A64-3a 阻塞 UDP socket 三端判据（自包含 loopback）
+//
+// 两个 UDP socket：srv 绑固定端口，cli 直接 sendto 127.0.0.1。
+// `sockaddr_in.sin_addr` 的 +4 未对齐路径与 TCP 夹具同源（A64 未对齐
+// 8 字节 store 缺陷的触发点之一）。
+//
+// 只做 cli -> srv 单向：`udp_recvfrom` 按内建约定只回载荷、不暴露对端地址，
+// 同一进程里没有第二个"对端端口"可供 srv 回包（不伪造对端地址，避免把
+// 测试写成依赖实现细节）。
+//
+// 判据：`--target elf` / `--target arm64`（qemu）/ `--target win`（wine）
+// 三端 stdout 逐字节相同、rc 相同。
+import std.core
+
+fn main() {
+    let port = 39632
+    let srv = udp_open()
+    let br = udp_bind(srv, port)
+    let cli = udp_open()
+    // 127.0.0.1 的 in_addr 位模式（内建 udp_sendto 的 ip 参数是**按值**的整数，
+    // 不是字符串 —— v3.44 起的约定，见 _bi_udp_sin_in）。
+    let ip = 16777343
+    let n1 = udp_sendto(cli, ip, port, "req-1")
+    let r1 = udp_recvfrom(srv, 64)
+    let n2 = udp_sendto(cli, ip, port, "req-2")
+    let r2 = udp_recvfrom(srv, 64)
+    print("bind=" + br.to_str())
+    print("dgram1=" + n1.to_str() + ":" + r1)
+    print("dgram2=" + n2.to_str() + ":" + r2)
+
+    // 超时收（setsockopt(SO_RCVTIMEO)）：队列已空 → 10ms 后返回空串。
+    let to = udp_recvfrom_to(srv, 64, 10)
+    print("recv-to-empty=" + len(to).to_str())
+
+    tcp_close(srv)
+    tcp_close(cli)
+    print("udp-ok")
+}

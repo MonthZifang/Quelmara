@@ -318,13 +318,13 @@ $ GFX_QLMC=/tmp/b4/qlmc_new python3 tests/gfx_test.py
 * `docs/13-gfx.md` §3 的 "arm64 被 qlmc 发射层拒绝" 已过期：现为 ✅；
 * `std/x11.qma` 的 "syscall 编号在 x86-64 与 AArch64 上相同" 是**错的**：
   read/write/close/socket/connect/openat 在 AArch64 上是 63/64/57/198/203/56。
-  块 4 用 `target_arch()` 编译期分支修正（细节见 `A64-BLOCK4-REPORT.md` §2.2）。
+  块 4 用 `target_arch()` 编译期分支修正（细节见 `docs/reports/A64-BLOCK4-REPORT.md` §2.2）。
 
 ### 7.3 合并 master（a64b3）后的复跑
 
 块 4 分支在交付后 `git merge master`（master 已合入 a64b3 的运行库全接线），
 冲突只在 `bootstrap/qlmc/qlmc.qma`，按"块 3 底座 + 块 4 新增面"逐函数重放
-（细节见 `A64-BLOCK4-REPORT.md` §7）。合并后的复跑：
+（细节见 `docs/reports/A64-BLOCK4-REPORT.md` §7）。合并后的复跑：
 
 ```text
 $ GFX_QLMC=/tmp/b4/qlmc_merge python3 tests/gfx_test.py     # md5 46a6226fb1aa81b7b36e09652f2fa864

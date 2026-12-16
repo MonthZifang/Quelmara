@@ -151,12 +151,12 @@ v5.56 之后继续按"三条轨道（统一核心 / A64 三端 / 三端图形）
 
 ## 九、诚实边界
 
-- A64：f64（块 7）只有施工图（`A64-F64-DESIGN.md`），未实现；线程/原子（块 8）、
+- A64：f64（块 7）只有施工图（`docs/reports/A64-F64-DESIGN.md`），未实现；线程/原子（块 8）、
   SIMD（块 9）、网络/交叉自举（块 10）仍为编译期点名拒绝。
 - parfor 块数收敛只做"防空块"，动态领块/窃取未做；`nch==1` 时仍分配 512B
   句柄数组。
 - win 端：真窗口只在有 X 会话时成立；无边框（无 WM 时 overlapped 客户区计算
-  异常）；标题与关闭消息循环见 v5.57 的 `GFX-WINTITLE-REPORT.md`。
+  异常）；标题与关闭消息循环见 v5.57 的 `docs/reports/GFX-WINTITLE-REPORT.md`。
 - elf 端：只支持默认 visual/depth；无 BIG-REQUESTS；无窗口管理器时
-  "标题栏可见"无视觉证据；WM_DELETE 见 `GFX-WMDELETE-REPORT.md`。
+  "标题栏可见"无视觉证据；WM_DELETE 见 `docs/reports/GFX-WMDELETE-REPORT.md`。
 - fparse 的 1 ulp 差异与 >19 位截断见 §5 边界。

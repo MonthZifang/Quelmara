@@ -68,7 +68,7 @@ v5.60 集成期引入的 P0 语义回归。
 - A64 聚合 A/B（419 夹具）：252 个双侧可编产物**逐字节相同、0 变化**，
   167 个两侧同拒、0 单侧失败；`run_a64_gates.sh` 8/8 PASS。
 - 其他：check_docs/check_cases（104≤108）/check_bad(107)/aux 层 10/10 全 PASS。
-- 三端完整测试（独立复核 `THREE-END-GATE.md`）：`run_a64_gates.sh` **8/8**、
+- 三端完整测试（独立复核 `docs/reports/THREE-END-GATE.md`）：`run_a64_gates.sh` **8/8**、
   gfx 三端矩阵 **25/0/1**、`elf_diff` **297/4/0**、`qlmc_test` **754/0**、
   A64 红线 24 夹具 changed=0。
 
@@ -76,7 +76,7 @@ v5.60 集成期引入的 P0 语义回归。
 
 1. 全量对照仍确认 **b66_integrate +7~13%** 回归（常量左置强度削减的 `3*x`
    指令选择副作用，产物 6229→6226B）——task-83 跟踪，尚未修复。recfix 后的
-   独立复核（`PERF-V560-RECFIX-VERIFY.md`）给出当前值 **+11.2%**（同趟 Q/C
+   独立复核（`docs/reports/PERF-V560-RECFIX-VERIFY.md`）给出当前值 **+11.2%**（同趟 Q/C
    0.871→0.982），并证明 75/76 基准产物与预 recfix 逐字节相同、b58 已恢复。
 2. b3/b77 仍 2.4×：gcc -O2 对 fib 只剩 1 个自调用点（qlmc 4 个），差距是
    **递归重写层级**，需二层递归内联（L 级，建议单独版本做）。
@@ -117,11 +117,11 @@ v5.60 集成期引入的 P0 语义回归。
   "部分字段字面量零填充（新增夹具 + `s42_aggeq`）"与"无载荷 enum 载荷字清零
   （`t14` / `t156_interp_enum` / `s5_enum` / `s62_optres` / `s90_enum_ret` /
   `examples/traffic_light`）"，三端实跑行为逐字节相同。A64 红线
-  （`THREE-END-GATE.md` §4 的 23 夹具 vs v5.59 基线 `94e85119`）：same 22 /
+  （`docs/reports/THREE-END-GATE.md` §4 的 23 夹具 vs v5.59 基线 `94e85119`）：same 22 /
   both-rejected 1 / **changed 0**。
 - **门禁**：`gate_all` **18 PASS / 0 FAIL / 0 SKIP**（qlmc_test 762/0、
   elf_diff 301/0/4、gfx 25/0/1、std_elf_lib 65/65、bootstrap q1==q2）；
   check_docs / check_cases（103 ≤ 108）/ check_bad（107）/
   backlog_gen --check / gen_status_doc --check --run --tier fast 全 PASS；
   特性套件 `test_qlmc_tail` / `auto_vec`（82/0/5）/ `auto_vec_dot`（14/0/1）不退化。
-  完整证据见 `QLMC-AGGZERO-REPORT.md`。
+  完整证据见 `docs/reports/QLMC-AGGZERO-REPORT.md`。

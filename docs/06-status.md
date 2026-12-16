@@ -55,11 +55,11 @@
 | 套件 | 结果 | 命令 | 采集 |
 |---|---|---|---|
 | **编译器对拍** | | | |
-| 词法器对拍 | **PASS=590 FAIL=0**（597 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-16T06:21:50Z，Linux-7.0.0-44-generic-x86_64，8.2s，2920de66 |
-| 声明级 AST 对拍 | **PASS=461 FAIL=0**（462 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-16T06:22:11Z，Linux-7.0.0-44-generic-x86_64，20.9s，2920de66 |
-| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-16T06:22:11Z，SKIP，0.0s，2920de66 |
+| 词法器对拍 | **PASS=594 FAIL=0**（601 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-16T06:33:28Z，Linux-7.0.0-44-generic-x86_64，6.8s，204929bb |
+| 声明级 AST 对拍 | **PASS=465 FAIL=0**（466 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-16T06:33:36Z，Linux-7.0.0-44-generic-x86_64，7.4s，204929bb |
+| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-16T06:33:36Z，SKIP，0.0s，204929bb |
 | IR 架构无关对拍 | **PASS=132 FAIL=0 SKIP=115** | `python tests/irdiff.py` | 2026-12-13T07:26:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
-| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-16T06:22:31Z，Linux-7.0.0-44-generic-x86_64，19.9s，2920de66 |
+| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-16T06:33:56Z，Linux-7.0.0-44-generic-x86_64，20.4s，204929bb |
 | **自举与编译器** | | | |
 | qlmc PE 差分（stage-0 vs qlmc） | **PASS=282 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-13T07:19:13Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | 自举等价 + 不动点 | **等价 97/97 组；不动点 PASS** | `python tests/bootstrap_test.py --strict --keep` | 2026-12-13T07:20:36Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
@@ -74,8 +74,8 @@
 | X.509 证书链 / 有效期 / 域名 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/x509_chain_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
 | AArch64 接口 vtable 执行级 | **PASS=7 FAIL=0**（7 个接口用例） | `python tests/a64_iface_test.py` | 2026-12-13T07:18:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | **文档与门禁** | | | |
-| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-16T06:22:31Z，Linux-7.0.0-44-generic-x86_64，0.2s，2920de66 |
-| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-16T06:22:31Z，Linux-7.0.0-44-generic-x86_64，0.2s，2920de66 |
+| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-16T06:33:57Z，Linux-7.0.0-44-generic-x86_64，0.2s，204929bb |
+| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-16T06:33:57Z，Linux-7.0.0-44-generic-x86_64，0.2s，204929bb |
 <!-- END GENERATED: test-suites -->
 
 > **这张表是生成物**：`docs/status-results.json` 是采集结果，本表由
@@ -4944,17 +4944,17 @@ PE 侧 110 项差分全过，ELF 侧只验了 9 个基准和十几个小程序�
 |---|---|---|---|
 | 词法 | ✅ 自举 | 498 | 字符串 → 记号流 |
 | 语法 | ✅ 自举 | 3588 | 记号 → AST（Node 表） |
-| 降级/IR | ✅ 自举 | 9924 | AST → 三地址 IR |
-| 优化 | ✅ 自举 | 20649 | 常量折叠/强度削减/融合/DCE/LICM |
-| 寄存器分配 | ✅ 自举 | 21211 | 线性扫描 + 循环深度加权 |
-| x86-64 编码 | ✅ 自举 | 26016 | IR → 机器码字节 |
-| ELF64 写出 | ✅ 自举 | 45499 | → Linux 可执行文件 |
-| PE32+ 写出 | ✅ 自举 | 45570 | → Windows 可执行文件 |
+| 降级/IR | ✅ 自举 | 9982 | AST → 三地址 IR |
+| 优化 | ✅ 自举 | 20753 | 常量折叠/强度削减/融合/DCE/LICM |
+| 寄存器分配 | ✅ 自举 | 21315 | 线性扫描 + 循环深度加权 |
+| x86-64 编码 | ✅ 自举 | 26120 | IR → 机器码字节 |
+| ELF64 写出 | ✅ 自举 | 45769 | → Linux 可执行文件 |
+| PE32+ 写出 | ✅ 自举 | 45840 | → Windows 可执行文件 |
 | AArch64 后端 | ⚠️ 仅 Python（854 行） | — | qlmc 只能出 x86-64；A64 仍只有 stage-0 实现 |
 | C99 交叉验证后端 | ⚠️ 仅 Python（8758 行） | — | 仅用于对拍，按设计不移植 |
 | stage-0 参考编译器 | ⚠️ 仅 Python（15473 行） | — | 自举的对照基准，保留但不参与产品链路 |
 
-**阶段自举 8/8；Quelmara 核心 52945 行 / Python stage-0 40489 行；自举占比 56.7%；`bootstrap/qlmc/qlmc.qma` 48124 行。**
+**阶段自举 8/8；Quelmara 核心 53215 行 / Python stage-0 40489 行；自举占比 56.8%；`bootstrap/qlmc/qlmc.qma` 48394 行。**
 
 端到端自举（stage-2 编自己 → stage-3，逐字节相同）：**✅ 成立**。
 <!-- END GENERATED: selfhost -->
@@ -10434,7 +10434,7 @@ x = 7                   // qlmc 解析到内层不可变 x → 拒绝
 
 按块作用域写会放行，与 qlmc 分叉（v5.6 实测过，`tests/bad/let_rebind_shadow.qma` 钉住）。
 
-> **v5.61 更新（task-103，`SCOPE-BLOCKS-REPORT.md`）**：上面这段是 v5.6 的
+> **v5.61 更新（task-103，`docs/reports/SCOPE-BLOCKS-REPORT.md`）**：上面这段是 v5.6 的
 > 历史账。它锁的"函数级绑定"其实是 **qlmc 的缺陷**（违背
 > `docs/02-language.md`「作用域 = 语句所在的块」），并且产生静默错值：
 > `let x=1; if true { let x=2 }; print(x)` 在 v5.60 qlmc 上打 `2`（应 `1`）、
@@ -10665,8 +10665,8 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 
 > 本节按 `00-convention.md §4` 只记实测数字；逐条证据在
 > `docs/versions/v5.55/CHANGELOG.md`、`docs/versions/v5.56/CHANGELOG.md`
-> 与根级交付报告（`S1-REPORT.md`、`S2-WIDEN-REPORT.md`、`P0-A64-ROOTCAUSE.md`、
-> `A64-BLOCK3-REPORT.md`、`A64-BLOCK4-REPORT.md`、`GATE-BASELINE.md`）。
+> 与根级交付报告（`docs/reports/S1-REPORT.md`、`docs/reports/S2-WIDEN-REPORT.md`、`docs/reports/P0-A64-ROOTCAUSE.md`、
+> `docs/reports/A64-BLOCK3-REPORT.md`、`docs/reports/A64-BLOCK4-REPORT.md`、`docs/reports/GATE-BASELINE.md`）。
 
 ## 统一核心
 
@@ -10675,7 +10675,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 候选 0：`--serial` 单核开关 | ✅ v5.55 | `ordinary`/`spawn`/`explicit` 的 `--serial` 产物 0 clone，stdout 与默认逐字节相同 |
 | 候选 A：普通归约 `for` 自动提升 | ✅ v5.55 | `unified_core_test.py` 20 个组合 0 失败；`ordinary` 默认 23–29 clone、`--serial` 0；`effect`/`small` 0；`--target arm64` `dump` fns=1（不提升） |
 | S2 归约形状响亮拒绝 | ✅ v5.54 首版 / v5.55 扩宽 | `check_bad` 102 个负向用例全绿，36 个两侧正文逐字相同；5 条新夹具含行号逐字相同 |
-| stage-0 对等 | ✅ v5.55（cfix2 收口） | `check_ucore_parity.py` 10/10；`run_native_tests.sh` **169 通过 / 0 失败**（UCORE 交付时为 166 通过 / 3 失败；3 条历史红已由 cfix2 修，证据 `STAGE0-CFIX-REPORT.md`） |
+| stage-0 对等 | ✅ v5.55（cfix2 收口） | `check_ucore_parity.py` 10/10；`run_native_tests.sh` **169 通过 / 0 失败**（UCORE 交付时为 166 通过 / 3 失败；3 条历史红已由 cfix2 修，证据 `docs/reports/STAGE0-CFIX-REPORT.md`） |
 | 候选 A 基准门禁 | ✅ v5.56 | 76/76 基准四趟产物 sha256 全同；无一 ≥+5% 慢项（终测最大 +2.6%，初测 4 条疑似均复测为噪声）；76 项中 0 项命中提升形状（都是 `while`），派生探针 span=2e8 为 11.7× |
 | 未做 | — | 运行期 span 守卫、`@serial` 函数级；循环变量作用域既有缺陷（`[core] multicore` 已由 v5.57 的 G5 接上，见下节） |
 
@@ -10711,12 +10711,12 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 # v5.57 状态更新（A64 块 5/8a、统一核心 G5/候选 B 半步、图形收口、ELF fparse）
 
 > 本节按 `00-convention.md §4` 只记实测数字；逐条证据在
-> `docs/versions/v5.57/CHANGELOG.md` 与根级交付报告（`A64-BLOCK5-REPORT.md`、
-> `A64-BLOCK8A-REPORT.md`、`TOML-SERIAL-REPORT.md`、`PARFOR-GRAIN-REPORT.md`、
-> `GFX-WIN-REPORT.md`、`GFX-WINTITLE-REPORT.md`、`GFX-PRESENT-REPORT.md`、
-> `GFX-TITLE-REPORT.md`、`GFX-WMDELETE-REPORT.md`、`ELF-STRTOD-REPORT.md`、
-> `STAGE0-CFIX-REPORT.md`、`GATES-SYNC-REPORT.md`、`BENCH-AUTO-REPORT.md`、
-> `BENCH-WIN-REPORT.md`）。
+> `docs/versions/v5.57/CHANGELOG.md` 与根级交付报告（`docs/reports/A64-BLOCK5-REPORT.md`、
+> `docs/reports/A64-BLOCK8A-REPORT.md`、`docs/reports/TOML-SERIAL-REPORT.md`、`docs/reports/PARFOR-GRAIN-REPORT.md`、
+> `docs/reports/GFX-WIN-REPORT.md`、`docs/reports/GFX-WINTITLE-REPORT.md`、`docs/reports/GFX-PRESENT-REPORT.md`、
+> `docs/reports/GFX-TITLE-REPORT.md`、`docs/reports/GFX-WMDELETE-REPORT.md`、`docs/reports/ELF-STRTOD-REPORT.md`、
+> `docs/reports/STAGE0-CFIX-REPORT.md`、`docs/reports/GATES-SYNC-REPORT.md`、`docs/reports/BENCH-AUTO-REPORT.md`、
+> `docs/reports/BENCH-WIN-REPORT.md`）。
 >
 > 口径：2026-12-14（UTC），Linux x86-64（24 核）+ qemu-aarch64 10.2.1 + Xvfb + wine 10.0；
 > 除 `gfx_test` / `unified_core_test` / `toml_serial_test` / `check_ucore_parity`
@@ -10737,7 +10737,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 块 5：`RT_STR2INT`（字符串 → 整数） | ✅ v5.57 | `tests/a64_str2int_test.py` **48 通过 / 0 失败 / 0 跳过**（合法 / 非法字面量 / 运行期非法 / INT64_MIN / MAX+1 / 空串 / 只有符号 7 组）；elf 与 qemu arm64 的 stdout + stderr + rc **逐字节相同**；`a64_mem_test` 41/41；x86 A/B **28/28**；冷编不动点 + 注释扰动 |
 | 块 8a：原子加 / 原子 CAS | ✅ v5.57（合入 master `71f1e93`） | `tests/a64_atomic_test.py` **29 通过 / 0 失败 / 0 跳过**；返回值 / 内存结果 / 负增量 / 64 位回绕 / CAS 成功与失败 / 1000 次 add / 1000 次 CAS 全部与 x86-64 三通道逐字节相同；x86 A/B **28/28**；A64 既有套件 mem 41 / str2int 48 / arch 11 / fn_prologue 5 / container 7 / hello 12 / iface 7 / fib 28 / frame_slot 12 全过；冷编不动点 |
 | 边界 | — | A64 仍没有线程（`spawn` 未接线），原子例程目前**只能单线程使用**；`stlxr` 失败重试分支由反汇编（`cbnz` 回边）证明，qemu-user 单线程下**没有竞争下的动态证据** |
-| 未做 | — | f64（块 7）只有施工图（`A64-F64-DESIGN.md`）；块 8 的线程 / 完整原子面、块 9 SIMD、块 10 网络 / 交叉自举仍为编译期点名拒绝 |
+| 未做 | — | f64（块 7）只有施工图（`docs/reports/A64-F64-DESIGN.md`）；块 8 的线程 / 完整原子面、块 9 SIMD、块 10 网络 / 交叉自举仍为编译期点名拒绝 |
 
 ## 三端图形
 
@@ -10763,7 +10763,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | stage-0 C 后端 parfor 元组 | ✅ v5.57 | `tests/run_native_tests.sh` **169 通过 / 0 失败**（166/3 → 169/0）；`check_ucore_parity.py` 10/10；`check_bad --stage0-only` 102/102；三条历史红（`t10`、`game_loop`、`prime_parallel`）单跑 rc=0 且与 native 输出逐字节相同 |
 | A64 七级门禁 | ✅ v5.57 | `tools/dev/run_a64_gates.sh` 扩到 **7 级**（a64_mem / a64_arch / a64_prologue / gfx / ucore_parity / a64_str2int / toml_serial），一次运行 **7 PASS / 0 FAIL / 0 SKIP**；子项 a64_mem 41 / a64_arch 21 / a64_prologue 5 / gfx 16+1 SKIP（当时口径，当前 23+1 SKIP）/ ucore_parity 10 / a64_str2int 48 / toml_serial 64；`.github/workflows/ci.yml` 增 `a64gates` job |
 | ELF / win 基准 | ✅ v5.57 | ELF `ab_compare` 与 win `win_ab_compare` 两组都 PASS：**76/76** 基准四趟产物 sha256 全同；终测最大 **+2.6%**（ELF）/ **+3.2%**（win），0 项 ≥ +5%；win 与 ELF 的 stdout 校验和 76/76 相同 |
-| 备注 | — | v5.57 **没有**再全量重跑 `gate_all`：`FINAL-GATE.md` 是 v5.56 口径；本轮集成证据 = 七级 A64 门禁 + 分项套件 + 两组基准。`qlmc_test` 的 5 条版本差 + wine `XDG_RUNTIME_DIR` 噪声已知红仍在，**不是本轮引入**（`GATE-BASELINE.md`） |
+| 备注 | — | v5.57 **没有**再全量重跑 `gate_all`：`FINAL-GATE.md` 是 v5.56 口径；本轮集成证据 = 七级 A64 门禁 + 分项套件 + 两组基准。`qlmc_test` 的 5 条版本差 + wine `XDG_RUNTIME_DIR` 噪声已知红仍在，**不是本轮引入**（`docs/reports/GATE-BASELINE.md`） |
 
 ## v5.57 后续合并（同日更晚，均已进 master）
 
@@ -10783,7 +10783,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
   最小复现 ELF/PE 从 `-1` 变回 `934`（=stage-0），嵌套变体 `312`；
   262 夹具 × ELF/PE **520/520 产物逐字节相同**；冷编不动点。
 - 残余：f64 临时值落 XMM6-15 时无保存槽（调用方 XMM6+ 被踩），
-  `XMM-ALLOC-REPORT.md` §6 单列、未修。
+  `docs/reports/XMM-ALLOC-REPORT.md` §6 单列、未修。
 
 ## v5.57 最终门禁实测（HEAD `175dd5d` 之后，编译器 md5 `7ab13158…`）
 
@@ -10810,7 +10810,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 |---|---|---|
 | Quelmara vs C 基线 | ✅ 可复跑 | `tools/dev/perf_vs_c.py`；归一化前中位 1.13×/几何 1.08×（PERF-BASELINE 历史快照），**夹具归一化后中位 1.25×/几何 1.22×**（BENCH-NORMALIZE 同编译器复跑，前后不横比；此前虚低来自源码层手写优化） |
 | **自动向量化 v1（SSE2）** | ✅ | `for i in LO..HI { acc += a[i] }` / `acc += a[i]*k` / `k*a[i]`（字面量界）→ `OP_AVXV`：8 元素/轮（4×movdqu+4×paddq）+ 4 元素块 + 标量尾；向量段 **2.93–3.09×** 于标量；既有 290/290 产物逐字节不变；`elf_diff` 268/268；`auto_vec_test` 31/31 |
-| **自动向量化 v2（SSE2 点积）** | ✅ | `for i in LO..HI { acc = acc + a[i]*b[i] }`（两个字面量界定长 `[N]int`，`HI <= min(len(a),len(b))`）→ `OP_AVXD`：8 元素/轮（4 对 × `movdqu×2 + pshufd×2 + pmuludq×3 + paddq×3`）+ 4 元素块 + 标量尾；**3×`pmuludq` 拼 64×64 低 64（`xh*yh` 项 mod 2^64 恒 0），与标量 `imul` 逐位等价**；默认构建向量段 **2.83–2.86×** 于标量（纯 SIMD、关越界检查 **1.50–1.52×**，SSE2 的 p0 天花板 ≈1.5×）；453 夹具 A/B **382 相同 / 1 差异（恰为新夹具）**、0 单侧失败；`auto_vec_test` **55/0/0**（v1 的 31 项全在）；A64 短路产物逐字节相同；冷编不动点 `q2==q3`（PE 侧 `qlmc_new==pe2==pe3`）。详见 `AUTOVEC2-REPORT.md` |
+| **自动向量化 v2（SSE2 点积）** | ✅ | `for i in LO..HI { acc = acc + a[i]*b[i] }`（两个字面量界定长 `[N]int`，`HI <= min(len(a),len(b))`）→ `OP_AVXD`：8 元素/轮（4 对 × `movdqu×2 + pshufd×2 + pmuludq×3 + paddq×3`）+ 4 元素块 + 标量尾；**3×`pmuludq` 拼 64×64 低 64（`xh*yh` 项 mod 2^64 恒 0），与标量 `imul` 逐位等价**；默认构建向量段 **2.83–2.86×** 于标量（纯 SIMD、关越界检查 **1.50–1.52×**，SSE2 的 p0 天花板 ≈1.5×）；453 夹具 A/B **382 相同 / 1 差异（恰为新夹具）**、0 单侧失败；`auto_vec_test` **55/0/0**（v1 的 31 项全在）；A64 短路产物逐字节相同；冷编不动点 `q2==q3`（PE 侧 `qlmc_new==pe2==pe3`）。详见 `docs/reports/AUTOVEC2-REPORT.md` |
 | **M19 计数循环展开器** | ✅ | 4× 展开 + 标量尾（字面量界、纯算术/局部赋值形状）；unroll-only 编译器上 `b35_branch` 21.1→**10.5 ms（2.01×）**、**0.99× C**；final 上 ifconv 曾把循环携带 acc 转 cmov 造成 2.0× 回归，**task-44 已修**（两臂且读目标不转换），最终 HEAD 实测 **10.564 ms vs C 10.707（0.99×）**；`qlmc_test` 675/675（当时点）、`elf_diff` 268/268 |
 | **M21 LICM 插入机制** | ✅（基础设施，零收益/零回归） | `_licm_one` 每次一条并立即重扫（冻结 (h,e)）、回边区间、全部 vreg 区间重算 + 断言；四夹具 0 候选、76/76 bench 产物逐字节不变 |
 | **if-conversion v1（cmov）** | ✅（b35 回归已由 task-44 修） | `if c { x = a } else { x = b }` / 保护增量 → `cmp+cmovcc`；`b65_random_walk` 时间 **−12.8%（快 14.6%；IFCONV 原测 −14.3%/快 16.7%）**；非匹配产物逐字节不变（114/118 相同 + 4 命中形状）；**b35 的循环携带 `acc` 曾被转成 `CMOVC` 造成 2.0× 回归；task-44 修后主循环 4×`JCMPI` / 0×`CMOVC`，b65 的 4×`CMOVC` 保留** |
@@ -10819,7 +10819,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | **M31 时间戳归一化** | ✅ 复核 | t62 连跑十次 PASS；`elf_diff` 268/268（264 通过 + 4 SKIP + 0 FAIL） |
 | **U01/U02 探针** | ✅ 未复现 | vreg 移位 / 三个自编静默错形状均未复现，探针已进 CASES 作永久防护 |
 | **M44 vec 内联** | ❌ 无安全收益 | bounds-off 下 `v.get` 与 gcc 同形、三项基准计时区无 vec 操作；不改编译器，新增 `tests/vec_inline_test.qma` 作未来靶 |
-| **合并后全套门禁（2026-12-15，最终 HEAD `f00a341`，编译器 md5 `8b5bf64e…`，task-52 复跑）** | **8 PASS / 0 FAIL / 0 SKIP** | docs（740 个 Markdown；本任务报告入库后复跑 741，仍 PASS）/ cases（棘轮 108 ≤ 108，CASES 283 条：真差分 280 + qlmc-only 3）/ static_words（std 66 + qlmc 19 槽）/ bad（107 个负向，41 条两侧同文）全 PASS；`qlmc_test` **712 通过 / 0 失败 / 0 跳过**（10m05s）；bootstrap q1==q2==`8b5bf64e…`（1,621,504 B）；`elf_diff` **279 通过 / 4 跳过 / 0 失败**（283 例，KNOWN-RED 0，4m43s）；`gfx_test` **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复，30.73s）；b35 的 ifconv 回归已修：**10.564 ms vs C 10.707 ms（0.99×）**；全量性能 76/76 校验和一致（中位 1.28×/几何 1.21×，`PERF-REF-V559.md`） |
+| **合并后全套门禁（2026-12-15，最终 HEAD `f00a341`，编译器 md5 `8b5bf64e…`，task-52 复跑）** | **8 PASS / 0 FAIL / 0 SKIP** | docs（740 个 Markdown；本任务报告入库后复跑 741，仍 PASS）/ cases（棘轮 108 ≤ 108，CASES 283 条：真差分 280 + qlmc-only 3）/ static_words（std 66 + qlmc 19 槽）/ bad（107 个负向，41 条两侧同文）全 PASS；`qlmc_test` **712 通过 / 0 失败 / 0 跳过**（10m05s）；bootstrap q1==q2==`8b5bf64e…`（1,621,504 B）；`elf_diff` **279 通过 / 4 跳过 / 0 失败**（283 例，KNOWN-RED 0，4m43s）；`gfx_test` **25 通过 / 0 失败 / 1 跳过**（arm64 已恢复，30.73s）；b35 的 ifconv 回归已修：**10.564 ms vs C 10.707 ms（0.99×）**；全量性能 76/76 校验和一致（中位 1.28×/几何 1.21×，`docs/reports/PERF-REF-V559.md`） |
 | 仍缺 | — | 自动向量化只覆盖整数归约 + 整数点积（vec[int]/f64/A64-NEON/AVX2 加宽未做）；字符串运行时、内联、归纳变量强度削减、常量除数守卫未做；b3/b77 朴素递归 3.6×；b61/b48/b52 向量化缺口约 1.6–2.1× |
 
 ## v5.59 自动向量化 v3 状态更新（task-46）
@@ -10832,7 +10832,7 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 产物 A/B | ✅ | 475 个带 `fn main` 夹具：两侧可编 389 个中 **383 逐字节相同 / 6 差异（全部命中 `AVXW`，stdout+rc 相同）/ 0 单侧失败**；86 个两侧都编不过（平台边界，同因）。arm64：两侧可编 **234** 个产物**全部逐字节相同**、0 差异、0 单侧失败（`_cur_arch()!=X64` 短路）；241 个两侧都编不过。 |
 | 冷编/自举 | ✅ | `sub_c→q1→q2→q3`：**q2==q3**（stage2==stage3，md5 `bcf3a4ae…`）；PE 自举链 **pe1==pe2==pe3**（md5 `af6b8639…`）；stage-0 从当前源码重建官方编译器 md5 `89df4c86…` == `build/qlmc.exe`。 |
 | 门禁 | ✅ | `check_docs` PASS；`check_cases --strict --max-gap 108` RATCHET PASS（108/108）；`check_bad` PASS（107 负向/41 两侧同文）；`check_op_names` PASS（96 项 0..95）；`check_frame_slots` PASS（`_avxw_match` 148 / `_avxw_pre` 97 / `_emit_avxw` 91 / `_lower_stmt` 338 / `_emit_ir` 244，均 < 416）；`auto_vec_test` 100/0/0、`qlmc_test` 714/0。 |
-| 仍缺 | — | `vec[int]` 点积、f64 归约/点积、A64/NEON、AVX2 加宽；尾段不足 8 个元素全走原标量（无 4 元素单块）；只认两条语句 / 步长 1 / 单一句柄的窄形状；没有 `--no-autovec3` 回退开关。详见 `AUTOVEC3-REPORT.md` §7。 |
+| 仍缺 | — | `vec[int]` 点积、f64 归约/点积、A64/NEON、AVX2 加宽；尾段不足 8 个元素全走原标量（无 4 元素单块）；只认两条语句 / 步长 1 / 单一句柄的窄形状；没有 `--no-autovec3` 回退开关。详见 `docs/reports/AUTOVEC3-REPORT.md` §7。 |
 
 ## v5.59 性能线状态更新
 
@@ -10844,14 +10844,14 @@ mismatch=0 + 机械 `oldbody == newbody`"三条证据）：
 | 内联 v1 + 非负归纳（b57） | ✅ | b57 118.6ms（C 115.4，1.03×）；`--no-inline` 320/322 产物同旧；76 项无 ≥5% 回归 |
 | 字符串运行时（b5/b46） | ✅ | b5 43.2 vs 48.5（0.89×）、b46 13.0 vs 10.6（1.23×）；10^5 往返零失配 |
 | 历史缺陷批次 2 | ✅ | `float`=f64 别名、`len([N]T)`、A64 死字节 5578→2581B、台账棘轮；qlmc_test 732/0 |
-| 参考基线 | ✅ | `PERF-REF-V559.md`：8/0/0、76/76 校验和全等、中位 1.28×/几何 1.21× |
+| 参考基线 | ✅ | `docs/reports/PERF-REF-V559.md`：8/0/0、76/76 校验和全等、中位 1.28×/几何 1.21× |
 | 最终门禁 | ✅ 8/8 PASS | `gate_all` 8/8（新增红项 0）；`qlmc_test` **734 通过 / 0 失败**（串行复跑，首跑 727/4 为并发 write_text 竞态）；`elf_diff` **290 通过 / 4 跳过 / 0 失败**；`gfx_test` 25/0/1；自举 q1==q2（编译器 md5 `94e85119…`）；详见 `FINAL-GATE.md` 附录 D |
 
 ## v5.59 全量性能对拍（76 项）
 
 - 中位 **1.07×**、几何 **1.10×**；≤1.10× 41 项、≤1.50× 69 项、>2× 3 项（b3 3.09×/b77 2.97×/b23 2.27×）。
 - 与 v5.58 参考逐项对照 **确认无回归**；13 条版本声明全部 ±10% 内复现。
-- `PERF-V559-FINAL.md`（采集命令/全表/Top-15/ABBA/污染附录）。
+- `docs/reports/PERF-V559-FINAL.md`（采集命令/全表/Top-15/ABBA/污染附录）。
 
 ## v5.60 性能线状态更新
 

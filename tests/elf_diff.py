@@ -50,7 +50,7 @@ v4.322 之前有两条**网络**能力缺口（`sendtimeout` / `tcp_connect_fail
 qlmc 的 `--target elf` 没有网络能力、撞 IAT 发射期门禁。**v4.323 补完
 ELF 的 TCP 裸 syscall 后两条都已转绿**（实测 `PASS=2`），条目按棘轮删掉。
 **ELF-strtod 分支：最后一条 `s22_f64print` 也转绿了**（ELF/x86-64 补了手写的
-`__fparse`，见 `_gen_fparse_elf` 与 ELF-STRTOD-REPORT.md），条目按棘轮删掉：
+`__fparse`，见 `_gen_fparse_elf` 与 docs/reports/ELF-STRTOD-REPORT.md），条目按棘轮删掉：
 **本表现在是空的**，`--allow-known-red` 仍保留 —— 它不再是"网开一面"，而是
 "**不许再新增豁免**"的断言（往表里塞东西时 CI 不会替你放行）。
 

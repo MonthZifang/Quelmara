@@ -8,11 +8,18 @@
 （`tgt=1`）。于是所有 `_cur_target() == 1` 的内建 ELF 分支对 A64 同样生效，
 它们统一走 `_elf_syscall*` —— 而里面的编号是 **x86-64** 的，A64 发射器会把
 同号原样写进 x8：`nanosleep(35)` 在 AArch64 上是 `unlinkat`、`socket(41)` 是
-`pivot_root`。结果是"编得过、跑得错、不崩也不报告"（见 `A64-EXEC-SWEEP.md`）。
+`pivot_root`。结果是"编得过、跑得错、不崩也不报告"（见 `docs/reports/A64-EXEC-SWEEP.md`）。
 
-本测试钉住**安全闸**：A64 上尚未分叉的那一族（网络 / epoll / eventfd /
-timerfd，属 A64-3）必须**编译期点名拒绝 + rc=2 + 不产出产物**，而不是编过。
-同时钉住三条**不许误伤**的边界：
+本测试钉住**安全闸**的现状（v5.62 A64-3a 之后）：
+
+* **网络 socket 族已分叉**（A64-3a，task-116）：`tcp_*`/`udp_*` 的阻塞路径在
+  A64 上必须**能编**（三端执行判据在 `tests/a64_net_test.py` 与
+  `run_a64_gates.sh` 第 11 级）；
+* **A64-3b 仍拒绝**：`poll`（`tcp_send_n_to`）、`epoll_*`、`eventfd`、`timerfd`
+  必须**编译期点名拒绝 + rc=2 + 不产出产物**（ppoll 的 timespec 布局 /
+  A64 epoll_event 16 字节布局未分叉前不许发射）。
+
+同时钉住两条**不许误伤**的边界：
 
 1. x86-64 ELF / PE 目标照旧能编（闸只看 `_cur_arch() == ARCH_A64`）；
 2. 用户内建 `syscall(n, …)` 是语言给的**裸号**（02-language §内建表），
@@ -49,6 +56,20 @@ fn main() {
 PROBE_RAW = """// a64 gate probe: 用户裸 syscall（语言定义就是裸号，不经过内部闸）
 fn main() {
     print(syscall(172, 0, 0, 0, 0, 0, 0))     // AArch64 getpid
+}
+"""
+# A64-3b：这三族仍必须被闸点名拒绝（x86-64 ELF 上它们都是好内建）
+PROBE_POLL = """// a64 gate probe: poll 族（AArch64 只有 ppoll，timeout 是 timespec）
+fn main() {
+    let p = str_ptr("x")
+    let n = tcp_send_n_to(1, p, 1, 10)
+    print(n)
+}
+"""
+PROBE_EPOLL = """// a64 gate probe: epoll（AArch64 struct epoll_event 16B / data@+8）
+fn main() {
+    let e = epoll_create1(0)
+    print(e)
 }
 """
 
@@ -97,18 +118,32 @@ def main():
         checks.append((tag, bool(cond), detail))
         print(f"[{'PASS' if cond else 'FAIL'}] {tag}" + (f"  {detail}" if detail and not cond else ""))
 
-    # 1) 网络族：A64 编译期点名拒绝
+    # 1) 网络 socket 族（A64-3a）：A64 必须能编出产物（执行级判据在 a64_net）
     rc, diag, has = build(runner, NET_FIXTURE, "arm64", os.path.join(work, "net.a64"))
-    check("A64 网络夹具 rc=2（编译期拒绝）", rc == 2, f"rc={rc}")
-    check("A64 网络夹具无产物", not has, "产物存在")
-    check("拒绝文案点名 A64-3", "A64-3" in diag and "尚未实现" in diag,
-          diag.strip().splitlines()[0] if diag.strip() else "无诊断")
+    check("A64 网络 socket 族可编（A64-3a）", rc == 0 and has,
+          f"rc={rc} " + (diag.strip().splitlines()[0] if diag.strip() else ""))
 
     # 2) x86-64 两目标照旧可编（闸不许误伤）
     rc, diag, has = build(runner, NET_FIXTURE, "elf", os.path.join(work, "net.elf"))
     check("x86-64 ELF 网络夹具 rc=0", rc == 0 and has, f"rc={rc}")
     rc, diag, has = build(runner, NET_FIXTURE, "pe", os.path.join(work, "net.exe"))
     check("x86-64 PE 网络夹具 rc=0", rc == 0 and has, f"rc={rc}")
+
+    # 2b) A64-3b：poll / epoll 族仍必须编译期点名拒绝（x86-64 ELF 上先证明探针本身可编）
+    for tag, probe_src, name in (
+            ("poll", PROBE_POLL, "probe_poll"),
+            ("epoll", PROBE_EPOLL, "probe_epoll")):
+        src = os.path.join(work, name + ".qma")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(probe_src)
+        rc, diag, has = build(runner, src, "elf", os.path.join(work, name + ".elf"))
+        check(f"x86-64 ELF {tag} 探针可编", rc == 0 and has, f"rc={rc}")
+        out = os.path.join(work, name + ".a64")
+        rc, diag, has = build(runner, src, "arm64", out)
+        check(f"A64 {tag} 族 rc=2（A64-3b 仍拒绝）", rc == 2, f"rc={rc}")
+        check(f"A64 {tag} 族无产物", not has, "产物存在")
+        check(f"A64 {tag} 族点名 A64-3", "A64-3" in diag and "尚未实现" in diag,
+              diag.strip().splitlines()[0] if diag.strip() else "无诊断")
 
     # 3) 时间/睡眠/让出：已分叉，A64 必须照旧可编
     rc, diag, has = build(runner, probe_time, "arm64", os.path.join(work, "time.a64"))

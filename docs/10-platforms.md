@@ -37,7 +37,7 @@ qlmc（自举后的产品编译器）没有 AArch64 发射层：
 
 | 事实 | 证据 |
 |---|---|
-| qlmc 的 syscall 常量表仍是 x86-64 编号；**v5.61 起内部运行库按 A64 分叉**（时间/睡眠/让出/文件 I/O 用 AArch64 号，网络/epoll 族编译期点名拒绝） | `bootstrap/qlmc/qlmc.qma` 的 `_a64_sysno` / `_a64_syscall_gate`；`A64-EXEC-SWEEP.md` §4 |
+| qlmc 的 syscall 常量表仍是 x86-64 编号；**v5.61 起内部运行库按 A64 分叉**（时间/睡眠/让出/文件 I/O 用 AArch64 号，网络/epoll 族编译期点名拒绝） | `bootstrap/qlmc/qlmc.qma` 的 `_a64_sysno` / `_a64_syscall_gate`；`docs/reports/A64-EXEC-SWEEP.md` §4 |
 | qlmc 注释明确写“编号来自 x86-64 Linux” | `bootstrap/qlmc/qlmc.qma:5578-5581` |
 | 文档明确写“qlmc 只能出 x86-64；A64 仍只有 stage-0 实现” | `docs/06-status.md:4953` |
 
