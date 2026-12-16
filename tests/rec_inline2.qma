@@ -1,0 +1,76 @@
+// rec_inline2 —— 二层自递归内联专项夹具（v5.62 M20b）
+//
+// 目的：`_inline_v1_self_try` 在 v5.62 允许**两层**展开（`IL_REC_DEPTH = 2`、
+// 预算 `IL_REC_SITES = 6`）。展开层数本身不可从 stdout 观察，所以本夹具的
+// 职责是：把"展开两层后的返回路径合并 / 局部变量重编号 / 预算中途用完"
+// 这些只在第二层才会出现的 IR 形状用**可执行输出**钉住 —— 一旦合并标签、
+// 结果 vreg 或形参拷贝在深度 2 出错，差分门禁（stage-0 vs qlmc）立刻红。
+//
+// 深度 2 的机器码证据（fib 体 7 份副本、IR 56→128、vreg 31→65）在
+// REC-INLINE2-REPORT.md；本夹具只负责语义。
+//
+// 覆盖：
+//   ① 三个自调用点（预算 6 在展开途中用完：根展开 2 个，第一层展开体里
+//      再各展开 2 个，第三处保留 OP_CALL）—— 部分展开的混合体；
+//   ② 两处自调用 + 局部变量 + if 改写返回值（第二层的合并标签与局部槽）；
+//   ③ 单处非尾自递归 + 深栈（每一层都在第二层展开体里再展开一次）；
+//   ④ 0/1/2 边界，防止"展开后丢掉基线分支"被差分掩盖。
+//
+// 期望值全部 assert 钉住（stage-0 同源语义），不只靠差分。
+
+// ① tribonacci 同形：三处自递归调用。
+//    tri(0)=0 tri(1)=1 tri(2)=1 tri(3)=2 tri(10)=149 tri(20)=66012。
+fn tri(n: int) -> int {
+    if n == 0 { return 0 }
+    if n == 1 { return 1 }
+    if n == 2 { return 1 }
+    return tri(n - 1) + tri(n - 2) + tri(n - 3)
+}
+
+// ② 两处自调用 + 局部变量 + if 改写返回值。
+//    walk(0)=1 walk(1)=3 walk(2)=6 walk(5)=39 walk(10)=459 walk(20)=57154。
+fn walk(n: int) -> int {
+    if n <= 0 { return 1 }
+    let mut a = walk(n - 1) + walk(n - 2)
+    if a > 100 { a = a - 7 }
+    return a + n
+}
+
+// ③ 单处非尾自递归（结果过分支再返回），第二层展开体里再展开一次。
+//    deep2(1200) = 1200；deep2(0) = 0。
+fn deep2(n: int) -> int {
+    if n == 0 { return 0 }
+    let x = deep2(n - 1)
+    if x < 0 { return -1 }
+    return x + 1
+}
+
+fn main() {
+    // ① 边界 + 主值。
+    assert(tri(0) == 0, "tri 0")
+    assert(tri(1) == 1, "tri 1")
+    assert(tri(2) == 1, "tri 2")
+    assert(tri(3) == 2, "tri 3")
+    assert(tri(10) == 149, "tri 10")
+    assert(tri(20) == 66012, "tri 20")
+    print(tri(10))
+    print(tri(20))
+
+    // ② 两处自调用 + 局部变量；边界与主值。
+    assert(walk(0) == 1, "walk 0")
+    assert(walk(1) == 3, "walk 1")
+    assert(walk(2) == 6, "walk 2")
+    assert(walk(5) == 39, "walk 5")
+    assert(walk(10) == 459, "walk 10")
+    assert(walk(20) == 57154, "walk 20")
+    print(walk(10))
+    print(walk(20))
+
+    // ③ 深栈 + 边界。
+    assert(deep2(0) == 0, "deep2 0")
+    assert(deep2(1) == 1, "deep2 1")
+    assert(deep2(1200) == 1200, "deep2 1200")
+    print(deep2(1200))
+
+    print("rec-inline2-ok")
+}
