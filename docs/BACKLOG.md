@@ -158,11 +158,11 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 | 覆盖状态 | 数量 | 判定依据 | 处置 |
 |---|---:|---|---|
-| 已注册（`CASES`） | 194 | `tests/qlmc_test.py` 的 `CASES` 精确命中 | 移出待办（已过时，§9） |
+| 已注册（`CASES`） | 195 | `tests/qlmc_test.py` 的 `CASES` 精确命中 | 移出待办（已过时，§9） |
 | 已有夹具未注册 | 46 | 有 `tests/*.qma`，但不在 `CASES`；含零引用 12 个 | 本清单 B 项（直接） |
 | 无夹具 | 0 | B-diff 的对象就是夹具 | — |
 | 需平台 | 53 | 网络/线程/文件/时钟/`@ffi`/`syscall` 标记 | 本清单 B 项（前置 PRE-B） |
-| **合计** | **293** | | |
+| **合计** | **294** | | |
 
 > 反查命令（check_cases v2）：`python3 tools/dev/check_cases.py --report -v` 现在同时覆盖 `tests/selfhost/` 与根 `tests/*.qma`，输出本表的“已注册 / 已有夹具未注册 / 零引用 / 需平台”分布；差分档只认 `CASES`，`run_win_tests.py` 的 `case_selfcheck*` 只算 stage-0 引用。零引用数的机器口径与 `enum_diff()` 的整行文本口径可能差几项（AST 能认出 `os.path.join` 拆路径，文本扫描认不出）；本表的 12 是 `enum_diff()` 口径，`check_cases` 报 14 个可执行零引用（差额来自它认得出 `os.path.join` 拆路径与裸基名）。
 

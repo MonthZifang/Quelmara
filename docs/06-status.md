@@ -55,11 +55,11 @@
 | 套件 | 结果 | 命令 | 采集 |
 |---|---|---|---|
 | **编译器对拍** | | | |
-| 词法器对拍 | **PASS=586 FAIL=0**（593 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-16T04:37:30Z，Linux-7.0.0-44-generic-x86_64，6.1s，79122598 |
-| 声明级 AST 对拍 | **PASS=457 FAIL=0**（458 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-16T04:37:36Z，Linux-7.0.0-44-generic-x86_64，6.6s，79122598 |
-| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-16T04:37:36Z，SKIP，0.0s，79122598 |
+| 词法器对拍 | **PASS=587 FAIL=0**（594 个源文件，SKIP 7） | `python tests/lexdiff.py` | 2026-12-16T04:52:37Z，Linux-7.0.0-44-generic-x86_64，7.4s，a3107ce1 |
+| 声明级 AST 对拍 | **PASS=458 FAIL=0**（459 个源文件，跳过 17） | `python tests/parsediff.py` | 2026-12-16T04:52:57Z，Linux-7.0.0-44-generic-x86_64，20.6s，a3107ce1 |
+| 函数体 dump 对拍 | **SKIP**（缺少前置产物 build/_qp.qex） | `python tests/bodydiff.py` | 2026-12-16T04:52:58Z，SKIP，0.0s，a3107ce1 |
 | IR 架构无关对拍 | **PASS=132 FAIL=0 SKIP=115** | `python tests/irdiff.py` | 2026-12-13T07:26:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
-| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-16T04:37:55Z，Linux-7.0.0-44-generic-x86_64，19.0s，79122598 |
+| 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-16T04:53:17Z，Linux-7.0.0-44-generic-x86_64，19.3s，a3107ce1 |
 | **自举与编译器** | | | |
 | qlmc PE 差分（stage-0 vs qlmc） | **PASS=282 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-13T07:19:13Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | 自举等价 + 不动点 | **等价 97/97 组；不动点 PASS** | `python tests/bootstrap_test.py --strict --keep` | 2026-12-13T07:20:36Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
@@ -74,8 +74,8 @@
 | X.509 证书链 / 有效期 / 域名 | **SKIP**（Linux 上不适用；需要 Windows） | `python tests/x509_chain_test.py` | 2026-12-13T07:51:56Z，SKIP，0.0s，121f404 |
 | AArch64 接口 vtable 执行级 | **PASS=7 FAIL=0**（7 个接口用例） | `python tests/a64_iface_test.py` | 2026-12-13T07:18:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | **文档与门禁** | | | |
-| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-16T04:37:55Z，Linux-7.0.0-44-generic-x86_64，0.2s，79122598 |
-| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-16T04:37:56Z，Linux-7.0.0-44-generic-x86_64，0.2s，79122598 |
+| 文档生成门禁（模块 / 公开函数） | **78 个模块 / 831 个公开函数**（内部 619） | `python tools/dev/gen_stdlib_doc.py --check --require-doc` | 2026-12-16T04:53:17Z，Linux-7.0.0-44-generic-x86_64，0.2s，a3107ce1 |
+| doc comment 覆盖（模块 / 公开声明） | **78 个模块 / 834 个公开声明全部有 doc comment** | `python tools/stage0/qlm_cli.py doc std --missing` | 2026-12-16T04:53:17Z，Linux-7.0.0-44-generic-x86_64，0.2s，a3107ce1 |
 <!-- END GENERATED: test-suites -->
 
 > **这张表是生成物**：`docs/status-results.json` 是采集结果，本表由
@@ -4954,7 +4954,7 @@ PE 侧 110 项差分全过，ELF 侧只验了 9 个基准和十几个小程序�
 | C99 交叉验证后端 | ⚠️ 仅 Python（8758 行） | — | 仅用于对拍，按设计不移植 |
 | stage-0 参考编译器 | ⚠️ 仅 Python（15467 行） | — | 自举的对照基准，保留但不参与产品链路 |
 
-**阶段自举 8/8；Quelmara 核心 52551 行 / Python stage-0 40458 行；自举占比 56.5%；`bootstrap/qlmc/qlmc.qma` 47730 行。**
+**阶段自举 8/8；Quelmara 核心 52551 行 / Python stage-0 40483 行；自举占比 56.5%；`bootstrap/qlmc/qlmc.qma` 47730 行。**
 
 端到端自举（stage-2 编自己 → stage-3，逐字节相同）：**✅ 成立**。
 <!-- END GENERATED: selfhost -->
