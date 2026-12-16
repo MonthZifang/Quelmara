@@ -121,6 +121,18 @@ build/qlmc.exe = s2                               md5 cac65d52…
 `python3 tools/dev/check_frame_slots.py`：PASS（`parse` 346 槽、余 70；`_emit_ir`
 等仍在上限内）。
 
+官方门禁 `python3 tests/bootstrap_test.py --strict --keep`（隔离 WINEPREFIX）：
+
+```text
+[0]   stage-1（stage-0 编 qlmc）            PASS  640.9s
+[1]   stage-2（qlmc 编自己，-j auto）        PASS  6.9s  1793024 字节
+[2]   stage-2 与 stage-1 产物一致            111/111 组 PASS（2 组平台跳过）
+[2.5] stage-2 错误路径干净退 2               PASS（rc=2）
+[3]   不动点 stage-2 == stage-3（-j auto）   PASS  5.6s
+[3.5] -j auto 产物 == -j1 产物               PASS  13.4s
+PASS：stage-2 可用且与 stage-1 逐字节等价
+```
+
 ### 5.2 A64 十级门禁（`run_a64_gates.sh`，编译器 `cac65d52`）
 
 ```text
