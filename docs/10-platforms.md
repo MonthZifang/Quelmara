@@ -293,9 +293,9 @@ adb shell '/data/local/tmp/qhello; echo rc=$?'
 
 ### 2.2 三个必须纠正的点
 
-1. **`epoll_wait=22` 不准确**：AArch64 的 22 是 `epoll_pwait`。`epoll_wait` 是 libc 包装（内部调 `epoll_pwait(..., NULL, 0)`）；裸 syscall 不能按 5 参数发。qlmc 的 `SYS_EPOLL_WAIT = 232` 是 x86-64 编号，移植时要改成“22 + 补两个 0 参数”。
-2. **`poll=7` 在 aarch64 不存在**：只有 `ppoll=73`（5 参数）。`tcp_send_n_to` 现在明确 `x86_64` gate（`tools/stage0/qlm_native.py:4409-4425`），移植时要么用 `ppoll`，要么用 `pselect6=72`。
-3. **`mkdir`/`unlink`/`access` 在 aarch64 不存在**：只有 `mkdirat=34`/`unlinkat=35`/`faccessat=48`。当前 `SYSCALLS["aarch64"]` 虽然填了这些数，但发射层仍按 x86 的 2/2/3 参数顺序发（`tools/stage0/qlm_native.py:4088-4173`），会得到 `EFAULT`。这是**当前 aarch64 后端最具体、最应优先修的 bug**。
+1. **`epoll_wait=22` 不准确**：AArch64 的 22 是 `epoll_pwait`。`epoll_wait` 是 libc 包装（内部调 `epoll_pwait(..., NULL, 0)`）；裸 syscall 不能按 5 参数发。qlmc 的 `SYS_EPOLL_WAIT = 232` 是 x86-64 编号，**qlmc v5.62（A64-3b）已改成「22 + 补 sigmask=NULL / sigsetsize=8」**（`_bi_epoll_wait_elf` 的 A64 分支，三端判据 `tests/a64_epoll_test.py`）。
+2. **`poll=7` 在 aarch64 不存在**：只有 `ppoll=73`（5 参数）。`tcp_send_n_to` 在 qlmc v5.62（A64-3b）已分叉成 `_a64_poll_ppoll`（毫秒 → `struct timespec*`，补 sigmask/sigsetsize）；stage-0 侧的 A64 仿真后端仍是 x86-64 gate（`tools/stage0/qlm_native.py:4409-4425`），移植时要同样处理。
+3. **`mkdir`/`unlink`/`access` 在 aarch64 不存在**：只有 `mkdirat=34`/`unlinkat=35`/`faccessat=48`。qlmc v5.62（A64-3a）已在调用点补 `AT_FDCWD`；`tools/stage0/qlm_native.py:4088-4173` 的 A64 仿真后端仍按 x86 的 2/2/3 参数顺序发，会得到 `EFAULT` —— 属 stage-0 侧未移植项（qlmc 三端判据不覆盖它）。
 
 ### 2.3 已用 syscall 的覆盖检查
 

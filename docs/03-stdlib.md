@@ -1675,7 +1675,8 @@ fn reactor_wait(epfd: int, buf: int, maxev: int, timeout_ms: int) -> int
 fn reactor_events(buf: int, i: int) -> int
 /// 第 i 条事件的 data 标记。
 fn reactor_data(buf: int, i: int) -> int
-/// 分配事件缓冲：`maxev * 16` 字节（每条事件实际用 12 字节）。
+/// 分配事件缓冲：`maxev * 16` 字节（x86-64 每条实际用 12、AArch64 用 16 ——
+/// 按 16 分配两端都够，且不会让 A64 内核写越界）。
 fn reactor_buf(maxev: int) -> int
 /// 唤醒 epoll 循环：往 eventfd 里写 `val`（等价 IOCP 的"投一个完成包"）。
 /// 成功返回 8（写入字节数），失败返回 -errno。
