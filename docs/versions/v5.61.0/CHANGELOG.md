@@ -66,7 +66,8 @@ LICM/print、CSE×OP_ZERO、聚合字面量缺省字段、A64 内部系统调用
 
 - `gate_all` 从 18 项扩到 **24 项**（8 main + 10 aux + 6 feat：
   irdump/bench_gate/tail/auto_vec/auto_vec_dot/ucore）；CI 增 `featgates` job。
-- `run_a64_gates.sh` 增第 9 级 **a64_exec**（A64 执行级差分，qemu 逐字节）；
+- `run_a64_gates.sh` 增 **a64_exec**（第 9 级，A64 执行级差分，qemu 逐字节）与
+  **a64_bss_align**（第 10 级，A64 `.bss` 原子对齐）；
   `tools/dev/a64_exec_sweep.py`（`--self-test` 12/12）。
 - `tests/run_win_tests.py` 在 Linux+wine 真跑 PE 用例：**332 通过/0 失败/20 跳过**
   （旧行为 100 通过/2 失败/207 跳过）；修 `str in bytes`、encoding exec、

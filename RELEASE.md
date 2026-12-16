@@ -32,7 +32,8 @@
 
 - `gate_all` 从 18 项扩到 **24 项**（新增 feat 层 6 项：irdump/bench_gate/tail/
   auto_vec/auto_vec_dot/ucore）；CI 增 `featgates` job。
-- `run_a64_gates.sh` 增第 9 级 `a64_exec`（A64 执行级差分，qemu 逐字节）。
+- `run_a64_gates.sh` 增 `a64_exec`（第 9 级，A64 执行级差分，qemu 逐字节）与
+  `a64_bss_align`（第 10 级，A64 `.bss` 原子对齐判据）。
 - `tests/run_win_tests.py` 在 Linux+wine 真跑 PE 用例（332 通过 / 0 失败 / 20 跳过）。
 - `tests/emitdiff.py` 并发非重入修复（pid+随机目录，3 份并发全过）。
 - `tests/t197_qlmc_thread.qma` 竞态修复（elf_diff 唯一偶发红清零）。
@@ -46,7 +47,7 @@ b77 2.3×、b23 2.0×。
 
 ## 门禁
 
-`gate_all` 24 项（8 main + 10 aux + 6 feat）、`run_a64_gates` 9 级、A64 执行级
+`gate_all` 24 项（8 main + 10 aux + 6 feat）、`run_a64_gates` 10 级、A64 执行级
 扫描（`a64_exec_sweep`，DIFF=0）、Linux+wine 的 PE 套件、自举不动点
 （s2==s3）、`check_docs/check_cases/check_bad/check_frame_slots` 全绿；
 精确计数只写在 `docs/06-status.md` 与 `docs/versions/v5.61.0/CHANGELOG.md`

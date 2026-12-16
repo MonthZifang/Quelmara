@@ -786,7 +786,7 @@ python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline /tmp/refbase
 ## 附录 F：v5.61.0 发布门禁（2026-12-16，编译器 md5 `0a3e920a…`）
 
 v5.61 的发布门禁口径比 v5.60 更宽：`gate_all` 已扩到 **24 项**
-（8 main + 10 aux + 6 feat），另加 `run_a64_gates`（9 级，含 A64 执行级差分）
+（8 main + 10 aux + 6 feat），另加 `run_a64_gates`（10 级，含 A64 执行级差分与 `.bss` 原子对齐判据）
 与 Linux+wine 的 PE 主回归。精确计数只写在 `docs/06-status.md` 与
 `docs/versions/v5.61.0/CHANGELOG.md`（数字单一来源），本附录只记口径与结论：
 
@@ -795,8 +795,8 @@ v5.61 的发布门禁口径比 v5.60 更宽：`gate_all` 已扩到 **24 项**
   auto_vec/auto_vec_dot/ucore）。
 - 自举不动点：官方冷编链 stage-0→s1→s2→s3，判据 s2==s3，且与
   `build/qlmc.exe` 同 md5；`gate_all` 的 bootstrap 项另判 q1==q2。
-- 三端：`run_a64_gates` 9 级（a64_mem/arch/prologue/gfx/ucore/str2int/
-  toml_serial/f64/a64_exec）全过；`a64_exec_sweep` 全量夹具 DIFF=0、
+- 三端：`run_a64_gates` 10 级（a64_mem/arch/prologue/gfx/ucore/str2int/
+  toml_serial/f64/a64_exec/a64_bss_align）全过；`a64_exec_sweep` 全量夹具 DIFF=0、
   TIMEOUT=0、EXEC_ERR=0；`run_win_tests.py`（Linux+wine）0 失败。
 - 历史红项：`s32_thread` 夹具竞态已修（elf_diff 不再偶发红）；
   `std_elf_lib` 的 std/serialize 超时属并发负载环境项，单跑复核通过。
