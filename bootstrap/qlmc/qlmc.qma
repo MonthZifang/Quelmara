@@ -34403,9 +34403,31 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
 // ---------------------------------------------------------------------------
 
 /// `eprint` 分支体（从 `_lower_builtin` 原样搬出）。
+///
+/// v5.61（task-109）：**先按运行期类型渲染成 str，再写 stderr**。
+///
+/// 修前这里把实参 vreg 原样塞进唯一实参位置就 `RT_EPRINT`（= `__eprint_str`，
+/// 语义是"实参是一个 str 指针"）。于是 `eprint(1)` 被当成地址 1 去解引用
+/// `[p-8]` 读长度前缀 —— ELF SIGSEGV、PE page fault、arm64 SIGSEGV 三端全崩；
+/// `eprint(true)` / `eprint(1.5)` 同病。str 实参恰好是唯一正确形状，
+/// 而仓库既有夹具（a64_eprint / pit_u02_*）只用 str，所以一直没露。
+///
+/// 口径来源：stage-0 的 eprint 分支（`qlm_native.py:3424`）注释明写
+/// 「与 print 同样的格式化，但写 stderr」—— 因此这里复用 `_bi_interp_str`
+/// （str 恒等 / int→`RT_I64FMT` / f64→`RT_F64FMT` / bool→true|false），
+/// 与 `print` 的渲染同源。**str 实参的 IR 与修前逐字节相同**（interp 对
+/// TY_STR 直接返回同一个 vreg，不多发指令），所以既有产物零变化。
+///
+/// 聚合等无法渲染的类型走编译期诊断（与 `print` 的聚合闸门同口径），
+/// 不再静默编出必崩的产物。
 fn _bi_lower_eprint(fc: FnCtx, nd: Node) -> int {
     let a = _lower_expr(fc, nd.b)
-    _ir_emit(fc, OP_ARG, 0, a, 0, 0)
+    if _ty_is_agg(fc.vty.get(a)) {
+        eprint("qlmc: eprint 只支持 int / bool / str / f64")
+        _die(2)
+    }
+    let sv = _bi_interp_str(fc, a)
+    _ir_emit(fc, OP_ARG, 0, sv, 0, 0)
     _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
     let d = _vnew(fc)
     fc.vty.set(d, TY_INT)
