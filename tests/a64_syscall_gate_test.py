@@ -10,14 +10,19 @@
 同号原样写进 x8：`nanosleep(35)` 在 AArch64 上是 `unlinkat`、`socket(41)` 是
 `pivot_root`。结果是"编得过、跑得错、不崩也不报告"（见 `A64-EXEC-SWEEP.md`）。
 
-本测试钉住**安全闸**的现状（v5.62 A64-3a 之后）：
+本测试钉住**安全闸**的现状（v5.62 A64-3b 之后）：
 
 * **网络 socket 族已分叉**（A64-3a，task-116）：`tcp_*`/`udp_*` 的阻塞路径在
   A64 上必须**能编**（三端执行判据在 `tests/a64_net_test.py` 与
   `run_a64_gates.sh` 第 11 级）；
-* **A64-3b 仍拒绝**：`poll`（`tcp_send_n_to`）、`epoll_*`、`eventfd`、`timerfd`
-  必须**编译期点名拒绝 + rc=2 + 不产出产物**（ppoll 的 timespec 布局 /
-  A64 epoll_event 16 字节布局未分叉前不许发射）。
+* **poll / epoll / eventfd / timerfd 已分叉**（A64-3b）：`poll→ppoll` 的
+  timespec 布局、`epoll_wait→epoll_pwait` 的 6 参、`struct epoll_event`
+  12/4→16/8 都在编译期按 `_cur_arch()` 分叉后，A64 必须**能编**；
+  三端执行判据在 `tests/a64_epoll_test.py`（`run_a64_gates.sh` 第 12 级）
+  与 `tests/a64_net_test.py` 的 poll 正控。
+* 闸（`_a64_syscall_gate`）本身保留：一旦将来新增内建未登记 `_a64_sysno`，
+  仍然是**编译期点名拒绝**，不做「编过但跑错」。当前所有 ELF 内建号都已
+  映射，所以没有用户可触发的拒绝路径（本测试不再有该负控）。
 
 同时钉住两条**不许误伤**的边界：
 
@@ -129,7 +134,8 @@ def main():
     rc, diag, has = build(runner, NET_FIXTURE, "pe", os.path.join(work, "net.exe"))
     check("x86-64 PE 网络夹具 rc=0", rc == 0 and has, f"rc={rc}")
 
-    # 2b) A64-3b：poll / epoll 族仍必须编译期点名拒绝（x86-64 ELF 上先证明探针本身可编）
+    # 2b) A64-3b：poll / epoll 族已在 `_a64_sysno` 里分叉 → A64 必须能编出产物
+    #     （执行判据在 tests/a64_epoll_test.py 与 tests/a64_net_test.py 的正控）
     for tag, probe_src, name in (
             ("poll", PROBE_POLL, "probe_poll"),
             ("epoll", PROBE_EPOLL, "probe_epoll")):
@@ -140,10 +146,8 @@ def main():
         check(f"x86-64 ELF {tag} 探针可编", rc == 0 and has, f"rc={rc}")
         out = os.path.join(work, name + ".a64")
         rc, diag, has = build(runner, src, "arm64", out)
-        check(f"A64 {tag} 族 rc=2（A64-3b 仍拒绝）", rc == 2, f"rc={rc}")
-        check(f"A64 {tag} 族无产物", not has, "产物存在")
-        check(f"A64 {tag} 族点名 A64-3", "A64-3" in diag and "尚未实现" in diag,
-              diag.strip().splitlines()[0] if diag.strip() else "无诊断")
+        check(f"A64 {tag} 族可编（A64-3b 已分叉）", rc == 0 and has,
+              f"rc={rc} " + (diag.strip().splitlines()[0] if diag.strip() else ""))
 
     # 3) 时间/睡眠/让出：已分叉，A64 必须照旧可编
     rc, diag, has = build(runner, probe_time, "arm64", os.path.join(work, "time.a64"))

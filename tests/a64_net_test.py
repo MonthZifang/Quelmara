@@ -14,14 +14,16 @@
 自包含 loopback（同一进程里 listen/connect/accept 或两个 UDP socket），
 不依赖外部 client，所以判据不掺环境时序。
 
-## 负控（`--no-gates` 可关）
+## poll 正控（`--no-gates` 可关）
 
-`tests/a64_net_gate.qma` 用 `tcp_recv_to`（poll 族）验证：A64-3a **没有**
-把 poll/epoll 一起放行。
+`tests/a64_net_gate.qma` 用 `tcp_send_n_to`（poll 族）验证 A64-3b 的
+poll → ppoll 签名分叉**真的能发数据**（v5.62 之前这里要求「A64 必须编译期
+拒绝 poll」；A64-3b 落地后改成正向判据）：
 
-1. `--target elf` 必须 rc=0（证明内建本身可用）；
-2. `--target arm64` 必须 rc=2，stderr 含 `A64-3` 与 `poll`，且**不产生产物**
-   （静默编过 = 静默错值，是本仓库明令禁止的失败方向）。
+1. `--target elf` 与 `--target arm64` 都必须 rc=0；
+2. 两端 stdout/rc 逐字节相同，且 loopback 对端收到完整消息
+   （只证明「能编」不够：timespec 指针错时 ppoll EFAULT、
+   `tcp_send_n_to` 静默返回 0，旧负控完全看不出这个错）。
 
 ## A64 容器层
 
@@ -226,7 +228,7 @@ def main():
             led.record(f"{tag}: {target} 退出码一致", same_rc, detail)
 
     if not args.no_gates:
-        print(f"== 负控（{GATE[1]}） ==")
+        print(f"== poll 正控（{GATE[1]}） ==")
         src = os.path.join(ROOT, GATE[1])
         if not os.path.isfile(src):
             led.skip_(GATE[0], f"夹具不存在：{GATE[1]}")
@@ -234,21 +236,43 @@ def main():
             elf_out = os.path.join(BUILD, "gate_poll.x86_64.elf")
             r, c = build_one(qcmd, src, "elf", elf_out)
             print("  $ " + " ".join(c))
-            led.record("gate: elf 仍可编", r.returncode == 0,
+            led.record("gate: elf 可编", r.returncode == 0,
                        f"rc={r.returncode}")
             a64_out = os.path.join(BUILD, "gate_poll.aarch64.elf")
             if os.path.exists(a64_out):
                 os.remove(a64_out)
             r2, c2 = build_one(qcmd, src, "arm64", a64_out)
             print("  $ " + " ".join(c2))
-            err = r2.stderr.decode("utf-8", "replace")
-            led.record("gate: arm64 rc=2", r2.returncode == 2,
+            led.record("gate: arm64 可编（poll→ppoll 已分叉）",
+                       r2.returncode == 0 and os.path.exists(a64_out),
                        f"rc={r2.returncode}")
-            led.record("gate: 诊断点名 A64-3", "A64-3" in err,
-                       err.strip().splitlines()[-1] if err.strip() else "（空 stderr）")
-            led.record("gate: 诊断点名 poll", "poll" in err, "stderr 含 poll")
-            led.record("gate: 不产生产物", not os.path.exists(a64_out),
-                       "产物" + ("存在（危险）" if os.path.exists(a64_out) else "未生成"))
+            if (r.returncode == 0 and r2.returncode == 0
+                    and os.path.exists(elf_out) and os.path.exists(a64_out)):
+                data = open(a64_out, "rb").read()
+                okc, detail = check_a64_elf(data)
+                led.record("gate: A64 容器", okc, detail)
+                for p in (elf_out, a64_out):
+                    try:
+                        os.chmod(p, 0o755)
+                    except OSError:
+                        pass
+                if args.no_qemu:
+                    led.skip_("gate: 双端执行对拍", "--no-qemu")
+                else:
+                    ge = run(tool_cmd(elf_out), timeout=120)
+                    ga = run([qemu, a64_out], timeout=120)
+                    same = (ge.stdout == ga.stdout
+                            and ge.returncode == ga.returncode)
+                    detail = (f"elf rc={ge.returncode} {len(ge.stdout)}B / "
+                              f"arm64 rc={ga.returncode} {len(ga.stdout)}B")
+                    if not same:
+                        detail += (f"\n       elf={ge.stdout!r}"
+                                   f"\n       arm64={ga.stdout!r}")
+                    led.record("gate: poll 双端 stdout/rc 逐字节", same, detail)
+                    led.record("gate: poll 对端收到数据",
+                               b"recv=poll-path-ok" in ge.stdout
+                               and b"recv=poll-path-ok" in ga.stdout,
+                               "loopback 未收回消息")
 
     print(f"\n汇总：PASS={led.ok} FAIL={led.bad} SKIP={led.skip}")
     if led.bad:

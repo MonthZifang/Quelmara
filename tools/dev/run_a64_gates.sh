@@ -41,6 +41,12 @@
 #                     elf / arm64(qemu) / win(wine) stdout 逐字节。负控：
 #                     tcp_send_n_to(poll) 在 A64 上必须编译期点名拒绝。
 #                     缺 qemu 时只到编译/容器/负控层 → SKIP）
+#  12. a64_epoll     python3 tests/a64_epoll_test.py --qlmc <qlmc> [--no-qemu]
+#                   （v5.62 task-123 / A64-3b：epoll/eventfd/timerfd ——
+#                     epoll_wait→epoll_pwait（6 参）与 epoll_event 12/4→16/8
+#                     两处 ABI 分叉；核心断言是**两条事件同轮返回**且 data
+#                     各自正确（步长错一位只测一条事件发现不了）；负控 =
+#                     win 目标必须编译期诊断。缺 qemu 时只到编译/容器/负控层 → SKIP）
 #
 # 判据约定（与 tools/dev/gate_all.py、docs/11-agent-rules.md R4 同口径）：
 #   * 退出码 0 = 没有 FAIL；1 = 有 FAIL；2 = 环境不满足（缺编译器/参数错）。
@@ -90,7 +96,7 @@ LIST=0
 SUMMARY_OUT=""
 
 GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-          a64_f64 a64_exec a64_bss_align a64_net)
+          a64_f64 a64_exec a64_bss_align a64_net a64_epoll)
 GATE_TITLES=(
   "A64 运行库接线（qemu-aarch64 对拍）"
   "A64 指令/arch 轴（含门禁自测）"
@@ -103,12 +109,13 @@ GATE_TITLES=(
   "A64 执行级差分（内部 syscall 号分叉 + 420 夹具两格执行对拍）"
   "A64 .bss 8 字节对齐（零堆分配 + static_word + 原子，qemu）"
   "A64 网络 A64-3a：阻塞 socket 族（tcp/udp 三端对拍）"
+  "A64 epoll A64-3b：epoll/eventfd/timerfd（布局 12/4→16/8 + epoll_pwait 6 参）"
 )
 # 每项的命令超时（秒）。超时按 FAIL（标 TIMEOUT），不按 SKIP。
 declare -A GATE_TIMEOUTS=(
   [a64_mem]=1200 [a64_arch]=900 [a64_prologue]=900 [gfx]=1800 [ucore_parity]=1800
   [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900 [a64_exec]=1800
-  [a64_bss_align]=900 [a64_net]=900
+  [a64_bss_align]=900 [a64_net]=900 [a64_epoll]=900
 )
 
 usage() {
@@ -127,7 +134,7 @@ usage() {
   -h, --help         显示本帮助
 
 清单：a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-      a64_f64 a64_exec a64_bss_align a64_net
+      a64_f64 a64_exec a64_bss_align a64_net a64_epoll
 退出码：0 = 没有 FAIL（允许显式 SKIP）；1 = 有 FAIL；2 = 环境/参数错误。
 EOF
 }
@@ -440,8 +447,8 @@ parse_counts() {
       C_FAIL=$(awk '$1=="DIFF"||$1=="TIMEOUT"||$1=="EXEC_ERR"{f+=$2} END{print f+0}' "$log")
       C_SKIP=$(awk '$1=="SKIP_BOTH"||$1=="SKIP_TIMEOUT"{s+=$2} END{print s+0}' "$log")
       ;;
-    a64_net)
-      # 末行「汇总：PASS=21 FAIL=0 SKIP=0」（a64_net_test.py 的唯一口径）。
+    a64_net|a64_epoll)
+      # 末行「汇总：PASS=.. FAIL=0 SKIP=..」（*_test.py 的唯一口径）。
       local line
       line=$(grep -E '^汇总：PASS=[0-9]+ FAIL=[0-9]+ SKIP=[0-9]+$' "$log" | tail -n 1)
       if [ -n "$line" ]; then
@@ -880,6 +887,34 @@ for id in "${selected[@]}"; do
         fi
       else
         run_log "$log" "$PYTHON" tests/a64_net_test.py --qlmc "$QLMC_ABS"
+        G_RC=$?
+        parse_counts "$id" "$log"
+        verdict_from_rc
+      fi
+      ;;
+
+    a64_epoll)
+      # v5.62（A64-3b）：epoll/eventfd/timerfd 三端判据。
+      #   · 夹具自包含（eventfd/timerfd 自唤醒，不依赖外部 client）；
+      #   · 判据 = 同一编译器编 elf / arm64(qemu)，stdout/stderr/rc 逐字节相同；
+      #     核心断言是**两条事件同轮返回**（12/4→16/8 步长错一位只测一条发现不了）；
+      #   · 负控：win 目标上 epoll 族必须编译期点名诊断（rc=2、无产物）。
+      if [ "$CAN_RUN_QLMC" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      elif [ "$QEMU_OK" = 0 ]; then
+        run_log "$log" "$PYTHON" tests/a64_epoll_test.py --qlmc "$QLMC_ABS" --no-qemu
+        G_RC=$?
+        parse_counts "$id" "$log"
+        if [ "$G_RC" -eq 0 ]; then
+          G_VERDICT=SKIP
+          G_NOTE="缺 qemu-aarch64：只跑了编译/容器/负控层，双端执行对拍未验证"
+        else
+          verdict_from_rc
+        fi
+      else
+        run_log "$log" "$PYTHON" tests/a64_epoll_test.py --qlmc "$QLMC_ABS"
         G_RC=$?
         parse_counts "$id" "$log"
         verdict_from_rc

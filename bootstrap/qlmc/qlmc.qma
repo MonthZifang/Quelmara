@@ -6427,11 +6427,26 @@ const SYS_EVENTFD2 = 290
 const SYS_TIMERFD_CREATE = 283
 const SYS_TIMERFD_SETTIME = 286
 const SYS_READ = 0
-// struct epoll_event 在 x86-64 上是 **packed 12 字节**：events(u32) + data(u64)。
-// 内核按这个步长逐条写回 `epoll_wait` 的缓冲区，所以**遍历步长必须是 12**
-// （glibc 的 `__EPOLL_PACKED` 就是为这个；写成 16 会让第 2 条事件错位）。
-const EPOLL_EV_BYTES = 12
-const EPOLL_EV_DATA_OFF = 4
+// struct epoll_event 的布局**按架构**（v5.62 A64-3b）：
+//   x86-64  **packed 12 字节**：events(u32)@+0 + data(u64)@+4
+//            （glibc 的 `__EPOLL_PACKED` 只为 x86-64 定义）
+//   AArch64 **16 字节**：events(u32)@+0 + data(u64)@+8（中间 4 字节是填充）
+// 内核按各自步长逐条写回 `epoll_wait` 的缓冲区，用错步长时第 2 条事件
+// 就整体错位（症状：第二条连接永远收不到）。所有使用点必须走下面两个
+// 函数，**不许**再硬编码 12/4。
+fn _epoll_ev_bytes() -> int {
+    if _cur_arch() == ARCH_A64 {
+        return 16
+    }
+    return 12
+}
+
+fn _epoll_ev_data_off() -> int {
+    if _cur_arch() == ARCH_A64 {
+        return 8
+    }
+    return 4
+}
 // clone 标志（v4.85：ELF 原生线程）
 const CLONE_VM = 0x100
 const CLONE_FS = 0x200
@@ -38578,9 +38593,10 @@ fn _const_v(fc: FnCtx, v: int) -> int {
 /// AArch64 上是**另一个系统调用**（nanosleep(35) → unlinkat、(228) → mlock、
 /// socket(41) → pivot_root…），结果就是"编得过、跑得错、不崩也不报告"。
 ///
-/// 本表是**拒绝族**（网络/epoll/eventfd/timerfd，属 A64-3）：A64 上尚未分叉，
-/// 一律编译期点名拒绝，不许再静默错值。时间/睡眠/让出/文件 I/O 那一批在
-/// `_a64_sysno` 里真正分叉（见那边的表）。
+/// 本表只服务**诊断文案**：A64-3a（task-116）已把阻塞 socket 族、A64-3b
+/// （v5.62）已把 poll/epoll/eventfd/timerfd 全部在 `_a64_sysno` 里真正分叉，
+/// 这些编号在 A64 上不再被拒绝。表本身保留给将来**新增**未分叉内建时复用，
+/// 以及给 `_a64_syscall_gate` 的兜底提示（未收录 → 只报裸号）。
 fn _elf_syscall_purpose(num: int) -> str {
     if num == SYS_SOCKET { return "网络内建（socket）" }
     if num == SYS_BIND { return "网络内建（bind）" }
@@ -38603,12 +38619,16 @@ fn _elf_syscall_purpose(num: int) -> str {
     return ""
 }
 
-/// x86-64 内部系统调用号 → AArch64 号（只收**参数布局相同**的几个）。
+/// x86-64 内部系统调用号 → AArch64 号。
 ///
 /// 返回 -1 = 尚未分叉（A64 上必须拒绝，不许原样发射 —— 见 `_a64_syscall_gate`）。
-/// 参数布局不同的三个（access→faccessat、mkdir→mkdirat、unlink→unlinkat）
-/// 由调用点按 `_cur_arch()` 补 `AT_FDCWD`（编译期常量 -100）；映射表这里
-/// 仍登记它们的 x86-64 号，闸因此不必单独维护白名单。
+/// **参数布局不同的六个由调用点按 `_cur_arch()` 分叉**，映射表只负责换号：
+///   * access→faccessat、mkdir→mkdirat、unlink→unlinkat：首参补
+///     `AT_FDCWD = -100`（A64-3a）；
+///   * poll→ppoll：timeout 由毫秒变 `struct timespec*`，3 参 → 5 参
+///     （`_a64_poll_ppoll`，A64-3b）；
+///   * epoll_wait→epoll_pwait：4 参 → 6 参（`_bi_epoll_wait_elf`，A64-3b）；
+///   * epoll_event 布局 12/4 → 16/8（`_epoll_ev_bytes` / `_epoll_ev_data_off`）。
 fn _a64_sysno(num: int) -> int {
     if num == 0 { return 63 }        // read
     if num == 1 { return 64 }        // write
@@ -38623,10 +38643,7 @@ fn _a64_sysno(num: int) -> int {
     if num == 257 { return 56 }      // openat（同签名）
     // v5.62（A64-3a）：**阻塞 socket 族**（AArch64 号与 x86-64 完全不同，但
     // 六个实参的寄存器布局相同 —— OP_SYSARG 的槽序在 A64 发射器里映射到
-    // x0..x5，见 `_emit_ir_a64_syscall`）。poll/epoll/eventfd/timerfd 仍留
-    // 在拒绝族里（A64-3b）：ppoll 的参数字节布局与 poll 不同（timespec 不是
-    // 毫秒）、epoll_event 在 A64 上是 16 字节且 data 在 +8（x86-64 是
-    // packed 12 字节 / +4），不先做这两处布局分叉就发射 = 静默错值。
+    // x0..x5，见 `_emit_ir_a64_syscall`）。
     if num == 41 { return 198 }      // socket
     if num == 42 { return 203 }      // connect
     if num == 43 { return 202 }      // accept
@@ -38636,6 +38653,25 @@ fn _a64_sysno(num: int) -> int {
     if num == 50 { return 201 }      // listen
     if num == 52 { return 205 }      // getpeername
     if num == 54 { return 208 }      // setsockopt
+    // v5.62（A64-3b）：**poll / epoll / eventfd / timerfd**。这四个族的号
+    // 与 x86-64 不同，且**三个调用点的参数形状也不同**，由调用点按
+    // `_cur_arch()` 分叉（不是只换号就完事）：
+    //   * poll(7) → ppoll(73)：timeout 由「毫秒 int」变成「struct timespec*」，
+    //     3 参 → 5 参（末尾 sigmask=NULL / sigsetsize=8）——
+    //     见 `_bi_tcp_send_n_to_elf` 里的 A64 分支与 `_a64_poll_ppoll`；
+    //   * epoll_wait(232) → epoll_pwait(22)：4 参 → 6 参（同上补两个）——
+    //     见 `_bi_epoll_wait_elf` 的 A64 分支；
+    //   * `struct epoll_event` 布局 12/4 → 16/8 由 `_epoll_ev_bytes()` /
+    //     `_epoll_ev_data_off()` 收在一处。
+    // epoll_ctl / epoll_create1 / eventfd2 / timerfd_create/settime 的参数
+    // 布局两端相同，只换号。
+    if num == 7 { return 73 }        // poll → ppoll
+    if num == 232 { return 22 }      // epoll_wait → epoll_pwait
+    if num == 233 { return 21 }      // epoll_ctl
+    if num == 283 { return 85 }      // timerfd_create
+    if num == 286 { return 86 }      // timerfd_settime
+    if num == 290 { return 19 }      // eventfd2
+    if num == 291 { return 20 }      // epoll_create1
     return 0 - 1
 }
 
@@ -39460,7 +39496,64 @@ fn _bi_tcp_recv_to_elf(fc: FnCtx, fd: int, cap: int, ms: int) -> int {
     return _bi_tcp_recv_elf(fc, fdp, capp, 1)
 }
 
+/// AArch64 的 `poll(2)` 替代：`ppoll(73)`（v5.62 A64-3b）。
+///
+/// `tmo` 是**毫秒 int**（`-1` = 不限时，与 x86-64 `poll` 同口径）。ppoll 的
+/// timeout 是 `struct timespec*`（**相对**时间；0 指针 = 不限时），另外多出
+/// `sigmask = NULL` 与 `sigsetsize = 8` 两个实参 —— 3 参 → 5 参。
+///
+/// 秒/纳秒拆分用编译期常量 1000 / 1e6（与 `_bi_timerfd_settime_elf` 同口径）。
+/// 失败方向：`tmo < 0` 只构造 NULL 指针，不发任何 timespec 计算。
+fn _a64_poll_ppoll(fc: FnCtx, fds: int, nfds: int, tmo: int) -> int {
+    let z = _const_v(fc, 0)
+    // ts = NULL（不限时）；只有 tmo >= 0 才分配 + 填 timespec
+    let ts = _new_var(fc, -1, TY_INT)
+    _ir_emit(fc, OP_MOV, ts, z, 0, 0)
+    let lts = _newlab(fc.labs)
+    let ltd = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, tmo, z, lts)        // tmo >= 0 → 构造
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltd)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lts)
+    let n16 = _const_v(fc, 16)                      // struct timespec
+    _ir_emit(fc, OP_ARG, 0, n16, 0, 0)
+    let sp = _vnew(fc)
+    fc.vty.set(sp, TY_INT)
+    _ir_emit(fc, OP_CALLRT, sp, 0, 0, RT_ALLOC)
+    let spp = _pin(fc, sp)
+    let k1000 = _const_v(fc, 1000)
+    let k1e6 = _const_v(fc, 1000000)
+    let sec = _vnew(fc)
+    fc.vty.set(sec, TY_INT)
+    _ir_emit(fc, OP_DIV, sec, tmo, k1000, 0)
+    let secm = _vnew(fc)
+    fc.vty.set(secm, TY_INT)
+    _ir_emit(fc, OP_MUL, secm, sec, k1000, 0)
+    let ms = _vnew(fc)
+    fc.vty.set(ms, TY_INT)
+    _ir_emit(fc, OP_SUB, ms, tmo, secm, 0)
+    let nsec = _vnew(fc)
+    fc.vty.set(nsec, TY_INT)
+    _ir_emit(fc, OP_MUL, nsec, ms, k1e6, 0)
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, spp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, sec, 8)
+    let a8 = _vnew(fc)
+    fc.vty.set(a8, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a8, spp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, a8, nsec, 8)
+    _ir_emit(fc, OP_MOV, ts, spp, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltd)
+    let eight = _const_v(fc, 8)
+    return _elf_syscall6(fc, SYS_POLL, fds, nfds, ts, z, eight, z)
+}
+
 /// v4.323：ELF 侧 `tcp_send_n_to(fd, ptr, n, ms) -> 已发字节数`。
+///
+/// AArch64 没有 `poll(2)`，等价物是 `ppoll(73)`：timeout 由「毫秒 int」
+/// 变成 `struct timespec*`（NULL = 不限时），并且多出 `sigmask=NULL` /
+/// `sigsetsize=8` 两个实参（3 参 → 5 参）。本函数只在 A64 分支走
+/// `_a64_poll_ppoll`；x86-64 的 poll 路径与产物逐字节不变。
 ///
 /// **不能用 setsockopt(SO_SNDTIMEO)**：对"零窗口之后阻塞的 send"不生效
 /// （PE 侧 v3.54 的实测、stage-0 的注释都记着）。本函数与 stage-0 的
@@ -39511,7 +39604,12 @@ fn _bi_tcp_send_n_to_elf(fc: FnCtx, fd: int, ptr: int, n: int, ms: int) -> int {
     let ldone = _newlab(fc.labs)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lwait)
     _ir_emit(fc, OP_STORE, 0, wsp, pfd, 8)         // poll 会写 revents
-    let pr = _elf_syscall(fc, SYS_POLL, wsp, one, tmo, z)
+    let mut pr = 0 - 1
+    if _cur_arch() == ARCH_A64 {
+        pr = _a64_poll_ppoll(fc, wsp, one, tmo)
+    } else {
+        pr = _elf_syscall(fc, SYS_POLL, wsp, one, tmo, z)
+    }
     _ir_emit(fc, OP_JCMP, 0x8E, pr, z, ldone)      // poll <= 0 → 超时/出错
     let off = _vnew(fc)
     fc.vty.set(off, TY_INT)
@@ -39768,11 +39866,12 @@ fn _lower_tcp_elf(fc: FnCtx, nd: Node, bn: str) -> int {
 //
 // ## 事件结构（最容易踩的一处）
 //
-// `struct epoll_event` 在 x86-64 上是 **packed 12 字节**：
-//     [0..4)  events (u32)      [4..12) data (u64)
-// 内核按 12 字节步长逐条写回；按 16 字节遍历会让第 2 条事件整体错位
-// （症状：第二条连接永远收不到事件）。`epoll_ev_events` / `epoll_ev_data`
-// 就是把这条布局收在一处，库层不要自己解。
+// `struct epoll_event` 的布局**按架构**（v5.62 A64-3b 起）：
+//     x86-64（packed 12B）：[0..4) events (u32)   [4..12)  data (u64)
+//     AArch64（16B）      ：[0..4) events (u32)   [8..16)  data (u64)
+// 内核按各架构的步长逐条写回；两端混用会让第 2 条事件整体错位（症状：
+// 第二条连接永远收不到事件）。`_epoll_ev_bytes()` / `_epoll_ev_data_off()`
+// 把这条布局收在一处，`epoll_ev_events` / `epoll_ev_data` 跟随，库层不要自己解。
 //
 // ## 只给 ELF
 //
@@ -39813,7 +39912,8 @@ fn _ep_store_u32(fc: FnCtx, base: int, off: int, v: int) {
 /// ELF 侧 `epoll_ctl(epfd, op, fd, events, data) -> int`（syscall 233）。
 ///
 /// `data` 是内核原样回传给 `epoll_wait` 的 8 字节值（reactor 用 fd 本身当
-/// 标记；监听 fd 用 0）。内部按 packed 12 字节构造 `struct epoll_event`。
+/// 标记；监听 fd 用 0）。内部按 `_epoll_ev_bytes()`（x86-64 packed 12B /
+/// AArch64 16B，data 偏移 4 / 8）构造 `struct epoll_event`。
 /// `EPOLL_CTL_DEL`(=2) 时内核忽略 events/data，但传一个合法指针最省事。
 fn _bi_epoll_ctl_elf(fc: FnCtx, epfd: int, op: int, fd: int, events: int,
                      data: int) -> int {
@@ -39822,7 +39922,8 @@ fn _bi_epoll_ctl_elf(fc: FnCtx, epfd: int, op: int, fd: int, events: int,
     let fdp = _pin(fc, fd)
     let evp = _pin(fc, events)
     let dap = _pin(fc, data)
-    // 16 字节（12 有效 + 4 对齐余量）：内核只读前 12 字节
+    // 16 字节对两端都够：x86-64 12 有效 + 4 余量；AArch64 正好 16
+    // （events u32 @+0、填充 @+4、data u64 @+8）。内核只读有效字段。
     let n16 = _const_v(fc, 16)
     _ir_emit(fc, OP_ARG, 0, n16, 0, 0)
     let ev = _vnew(fc)
@@ -39832,22 +39933,33 @@ fn _bi_epoll_ctl_elf(fc: FnCtx, epfd: int, op: int, fd: int, events: int,
     _ep_store_u32(fc, evb, 0, evp)
     let daddr = _vnew(fc)
     fc.vty.set(daddr, TY_INT)
-    _ir_emit(fc, OP_ADDRF, daddr, evb, 0, EPOLL_EV_DATA_OFF)
+    _ir_emit(fc, OP_ADDRF, daddr, evb, 0, _epoll_ev_data_off())
     _ir_emit(fc, OP_STORE, 0, daddr, dap, 8)
     return _elf_syscall(fc, SYS_EPOLL_CTL, epp, opp, fdp, evb)
 }
 
-/// ELF 侧 `epoll_wait(epfd, buf, maxev, timeout_ms) -> int`（syscall 232）。
+/// ELF 侧 `epoll_wait(epfd, buf, maxev, timeout_ms) -> int`
+/// （x86-64 syscall 232 / AArch64 `epoll_pwait` 22）。
 ///
 /// 返回值：> 0 = 事件条数、**0 = 超时**（不是错误）、< 0 = -errno。
-/// `buf` 由调用方分配，**每条事件 12 字节**（多分配无妨）；
-/// 用 `epoll_ev_events` / `epoll_ev_data` 读，不要自己按 16 字节步长解。
+/// `buf` 由调用方分配，**每条事件按 `_epoll_ev_bytes()`（x86 12 / A64 16）
+/// 步进**，多分配无妨（`std/net/reactor_linux.qma::reactor_buf` 一律按 16
+/// 分配，两端通用）；
+/// 用 `epoll_ev_events` / `epoll_ev_data` 读，不要自己按步长解。
+///
+/// AArch64 没有 `epoll_wait(2)`，只有 `epoll_pwait(2)`：多出
+/// `sigmask`（传 NULL）与 `sigsetsize`（8 = sizeof(sigset_t)）两个参数。
 fn _bi_epoll_wait_elf(fc: FnCtx, epfd: int, buf: int, maxev: int,
                       tmo: int) -> int {
     let epp = _pin(fc, epfd)
     let bp = _pin(fc, buf)
     let mp = _pin(fc, maxev)
     let tp = _pin(fc, tmo)
+    if _cur_arch() == ARCH_A64 {
+        let z = _const_v(fc, 0)
+        let eight = _const_v(fc, 8)
+        return _elf_syscall6(fc, SYS_EPOLL_WAIT, epp, bp, mp, tp, z, eight)
+    }
     return _elf_syscall(fc, SYS_EPOLL_WAIT, epp, bp, mp, tp)
 }
 
@@ -39855,7 +39967,7 @@ fn _bi_epoll_wait_elf(fc: FnCtx, epfd: int, buf: int, maxev: int,
 fn _bi_epoll_ev_events_elf(fc: FnCtx, buf: int, i: int) -> int {
     let bp = _pin(fc, buf)
     let ip = _pin(fc, i)
-    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let twelve = _const_v(fc, _epoll_ev_bytes())
     let off = _vnew(fc)
     fc.vty.set(off, TY_INT)
     _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
@@ -39882,11 +39994,11 @@ fn _bi_epoll_ev_events_elf(fc: FnCtx, buf: int, i: int) -> int {
 fn _bi_epoll_ev_data_elf(fc: FnCtx, buf: int, i: int) -> int {
     let bp = _pin(fc, buf)
     let ip = _pin(fc, i)
-    let twelve = _const_v(fc, EPOLL_EV_BYTES)
+    let twelve = _const_v(fc, _epoll_ev_bytes())
     let off = _vnew(fc)
     fc.vty.set(off, TY_INT)
     _ir_emit(fc, OP_MUL, off, ip, twelve, 0)
-    let four = _const_v(fc, EPOLL_EV_DATA_OFF)
+    let four = _const_v(fc, _epoll_ev_data_off())
     let off2 = _vnew(fc)
     fc.vty.set(off2, TY_INT)
     _ir_emit(fc, OP_ADD, off2, off, four, 0)
