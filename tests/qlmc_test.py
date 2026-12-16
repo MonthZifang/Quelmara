@@ -104,6 +104,11 @@ CASES = [
     # 一层）/ 单处自递归 + 位运算 / 多返回 / 嵌套在实参里的递归 / 含 while
     # 与含 defer 的递归反例（形状闸拒绝，保持 OP_CALL）/ 深栈 1500。
     ("rec_inline", "tests/rec_inline.qma"),
+    # v5.62（M20b）：二层自递归内联专项 —— 三处自调用（预算 6 在途中用完，
+    # 部分展开的混合体）/ 两处自调用 + 局部变量 + if 改写返回值 / 单处
+    # 非尾自递归深栈 1200。展开层数不进 stdout，本夹具钉的是第二层合并
+    # 标签 / 结果 vreg / 形参拷贝的语义（差分判据 stage-0 vs qlmc）。
+    ("rec_inline2", "tests/rec_inline2.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),

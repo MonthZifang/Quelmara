@@ -9016,7 +9016,8 @@ const C_ILOVFS = 435     // 撞上限时的"已用"槽数（最终诊断用）
 const C_ILOVFN = 436     // 撞上限时的"本次要"槽数（最终诊断用）
 const C_ILNOINL = 437    // 1 = 本次重试禁用内联 v1（`_inline_v1_try` 读）
 const C_ILOVFOK = 438    // 1 = 允许"撞上限不立刻 die"（重试机制置位）
-const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（≤ IL_REC_SITES）
+const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（两层累计 ≤ IL_REC_SITES_TOTAL）
+const C_RECILR = 440     // v5.62（M20b）：其中**根层**展开的个数（≤ IL_REC_SITES）
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9575,7 +9576,7 @@ fn _fc_reset(fc: FnCtx) {
     // 跨函数复用的状态不清，产物就会依赖"这个 worker 之前编过哪些函数"，
     // 也就是依赖 -j）。`cells` 同时扩到内联状态的最大索引，读点走
     // `_cell_get`（越界 = 0）。
-    _cell_ensure(fc, C_RECIL + 1)
+    _cell_ensure(fc, C_RECILR + 1)
     _cell_set(fc, C_ILDEP, 0)
     _cell_set(fc, C_ROOTFI, 0)
     _cell_set(fc, C_ILCNT, 0)
@@ -9585,6 +9586,7 @@ fn _fc_reset(fc: FnCtx) {
     _cell_set(fc, C_ILOVFN, 0)
     _cell_set(fc, C_ILNOINL, 0)
     _cell_set(fc, C_RECIL, 0)
+    _cell_set(fc, C_RECILR, 0)
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -11188,13 +11190,30 @@ const IL_MAX_DEPTH = 2      // 嵌套内联层数上限（调用链最多套两�
 const IL_MAX_SITES = 8      // 每个函数最多内联的调用点数
 const IL_MAX_IR = 320       // 每个函数因内联新增的 IR 条数上限
 const IL_MAX_PARAMS = 8     // 形参个数上限（再多就说明不是"小叶子"）
-/// v5.60（M20）：自递归单层内联的**调用点预算**（每个根函数最多展开几个）。
+/// v5.60（M20）：自递归内联的**调用点预算**（每个根函数最多展开几个）。
 ///
 /// 标定见 REC-INLINE-REPORT.md：只展开"第一处"时 b3/b77 实测只有 ~12%
 /// （低于本任务 15% 的验收线），展开前两处（fib 的 n-1 与 n-2）到 20%
 /// 上下 —— 两处各自都只展开**一层**（展开体里的递归调用一律保留 OP_CALL），
 /// 所以代码量上界是"函数体 ≤ 3 份"，终止性与"只展开一层"的判据不变。
+///
+/// v5.62（M20b）：根层预算保持 v5.60 的 2（两处各展开一层，产物向前兼容）；
+/// 二层展开只对**二叉自递归**（恰好 2 个自调用点，fib/trib 之外的经典形状）
+/// 生效，第二层最多再展开 4 个点，所以总预算 = 2 + 4 = 6。
+/// 代码量上界 = "函数体 ≤ 1+2+4 = 7 份"，仍由 `IL_MAX_IR` 与帧槽重试兜底。
 const IL_REC_SITES = 2
+/// 二层展开的总预算（根层 2 + 第二层 4）。只对二叉自递归可达。
+const IL_REC_SITES_TOTAL = 6
+/// v5.62（M20b）：自递归展开的**最大层数**（1 = v5.60 单层，2 = 本版二层）。
+///
+/// 与 `IL_MAX_DEPTH` 的区别：后者是"任意内联嵌套"的总层数上限（形状闸用），
+/// 这里是"自递归调用点允许从第几层展开体里继续展开"。取 2 时：
+///   · 根函数体（C_ILDEP = 0）里的自调用 → 展开（第一层）；
+///   · 第一层展开体（C_ILDEP = 1）里的自调用 → 再展开（第二层）；
+///   · 第二层展开体（C_ILDEP = 2）里的自调用 → 保留 OP_CALL。
+/// 终止性由"深度 2 × 预算 6"双重保证；`IL_MAX_DEPTH = 2` 的形状闸在
+/// 第三层入口也会拒绝（两道闸同值，改任何一个都要同步评估）。
+const IL_REC_DEPTH = 2
 /// 成本门槛的标定：AST 估算值（见 INLINE-REPORT.md 的标定表）。
 /// 建议的"IR ≤ 40 条"在实现里落在**实际 IR** 上，估算器是它的代理；
 /// 实测语料上 est ≤ 40 覆盖的候选，实际 IR 增量 max 见报告。
@@ -11587,21 +11606,29 @@ fn _inline_v1_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
 // （`_inline_v1_shape_ok`：非 @ffi、非 f64/聚合/void、形参是标量、体内无
 // 循环/defer/闭包、成本 ≤ IL_COST_LIMIT），所以能进来的函数都很小。
 //
-// 调用点预算 `IL_REC_SITES = 2`：fib 的 `n-1` 与 `n-2` 两处都展开一层。
-// 只展开第一处实测只有 ~12%（b3），达不到任务的 15% 验收线；两处各展开
-// 一层是 20% 左右，而**展开层数仍然只有一层**（不是指数展开）。标定数据
-// 见 REC-INLINE-REPORT.md §性能。
+// 调用点预算 `IL_REC_SITES`：v5.60 是 2（fib 的 `n-1` 与 `n-2` 两处都展开
+// 一层，b3 20% 左右）；v5.62（M20b）根层仍是 2（产物向后兼容），另有总预算
+// `IL_REC_SITES_TOTAL = 6` 与 `IL_REC_DEPTH = 2` 两层层数 —— fib 先展开 2 个
+// 点，每个第一层展开体里再展开 2 个点，合计 2 + 4 = 6 个，展开体复制到
+// 1+2+4 = 7 份。标定数据见 REC-INLINE2-REPORT.md。
 //
-// 终止性：预算 `C_RECIL`（每个根函数累计展开的调用点数 ≤ IL_REC_SITES）。
-//   · 展开体内部的递归调用：`C_ILDEP != 0` → 不展开（保留 OP_CALL）；
-//   · 本函数体里预算用完后的递归调用：`C_RECIL >= IL_REC_SITES` → 不展开。
-// 于是代码量上界 = "函数体 ≤ 3 份"，不会指数展开。
+// 二层展开只对**二叉自递归**（恰好 2 个自调用点）开放：fib 形是"两路分叉"，
+// 7 份副本的代价换来每节点调用减半；3 路以上（如 ackermann）第二层会加剧
+// 活跃区间/溢出压力（实测 b10 二层 +3% 指令、收益为负），因此保留 v5.60 的
+// 单层行为。
+//
+// 终止性：深度 × 预算双重兜底。
+//   · 第二层展开体里的递归调用：`C_ILDEP >= IL_REC_DEPTH` → 保留 OP_CALL；
+//   · 根层累计展开点数用完后：`C_RECILR >= IL_REC_SITES`（=2）→ 保留 OP_CALL；
+//   · 第二层累计展开点数用完后：`C_RECIL >= IL_REC_SITES_TOTAL`（=6）→ 保留。
+// 于是代码量上界 = "函数体 ≤ 7 份"，不会指数展开（每层只有固定预算）。
 //
 // 失败方向：任何一条不满足都返回 0，**不发一条 IR、不占一个 vreg**，
 // 调用点原样发 OP_CALL（与旧路径逐字节相同）。
 // ---------------------------------------------------------------------------
 
-/// 调用点入口：只对"当前根函数体里、直接调用自己"的调用点生效。
+/// 调用点入口：只对"直接调用自己"的调用点生效（根函数体与第一层展开体，
+/// 后者仅限二叉自递归；第二层展开体不再展开）。
 ///
 /// 判据顺序有讲究：先判"是不是自递归"（最便宜、最常见的拒绝理由），
 /// 再跑形状闸（要遍历 AST，比读几个 cell 贵得多）。
@@ -11611,11 +11638,22 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     if _no_rec_inline() == 1 { return 0 }
     // 帧槽超限后的重试：本函数禁用内联，回到旧路径再编一次。
     if _cell_get(fc, C_ILNOINL) == 1 { return 0 }
-    // 只在根函数体、且被调就是自己时：嵌套在别的内联体里不再展开。
-    if _cell_get(fc, C_ILDEP) != 0 { return 0 }
+    // v5.62（M20b）：根函数体与第一层展开体里都允许展开（二层）；
+    // 第二层展开体（C_ILDEP = 2）里的自调用保留 OP_CALL，停止展开。
+    // 形状闸 `C_ILDEP >= IL_MAX_DEPTH` 是同值的第二道闸。
+    let dep = _cell_get(fc, C_ILDEP)
+    if dep >= IL_REC_DEPTH { return 0 }
     if fi != _cell_get(fc, C_CFI) { return 0 }
-    // 预算：每个根函数最多展开 IL_REC_SITES 个自递归调用点（每个一层）。
-    if _cell_get(fc, C_RECIL) >= IL_REC_SITES { return 0 }
+    // 直接自调用点个数：二层只对二叉递归（=2）开放；根层与 v5.60 一样不限制
+    // 该计数（预算是硬上限）。`< 0` 表示体不可遍历，按"不内联"处理。
+    let selfc = _il_self_calls(fc, fi)
+    if selfc < 0 { return 0 }
+    if dep > 0 && selfc != 2 { return 0 }
+    // 预算：根层最多展开 IL_REC_SITES（=2，v5.60 行为），两层累计到
+    // IL_REC_SITES_TOTAL（=6）。分开判是让 3 路递归的根层产物与 v5.60 逐字节相同
+    // （C_RECILR 只数根层，C_RECIL 数两层累计）。
+    if dep == 0 && _cell_get(fc, C_RECILR) >= IL_REC_SITES { return 0 }
+    if dep > 0 && _cell_get(fc, C_RECIL) >= IL_REC_SITES_TOTAL { return 0 }
     // 形状闸与普通内联同源（递归判据在这里**不**适用：本就是要展开递归）。
     if _inline_v1_shape_ok(fc, fi) == 0 { return 0 }
     // v5.60 P0（s_tail_ret0 rc=2）：函数体可能掉出末尾（RET0 / 隐式零返回候选）时
@@ -11632,12 +11670,12 @@ fn _inline_v1_self_try(fc: FnCtx, fi: int, vals: vec[int]) -> int {
     // b58_rec_sum 退化为真递归（6.4× 回归）。
     // fib / ackermann 这类**两处**自调用的函数不是尾部候选，照旧展开，
     // M20 在 b3/b77 的收益保留。
-    let selfc = _il_self_calls(fc, fi)
-    if selfc < 0 { return 0 }
     if _tail_body(fc, f0.body) != 0 && selfc == 1 { return 0 }
-    // 先记预算再展开：展开体降级期间遇到的递归调用不会再进来
-    // （那一层由 `C_ILDEP != 0` 拒掉，预算只数"根函数体里"的展开次数）。
+    // 先记预算再展开：展开体降级期间遇到的递归调用**仍会**进来（二层），
+    // 预算跨两层累计（fib = 2 + 4 = 6），第三层由 `C_ILDEP >= IL_REC_DEPTH`
+    // 拒掉。预算在展开前递增，保证递归降级期间不会超发。
     _cell_set(fc, C_RECIL, _cell_get(fc, C_RECIL) + 1)
+    if dep == 0 { _cell_set(fc, C_RECILR, _cell_get(fc, C_RECILR) + 1) }
     return _inline_v1_do(fc, fi, vals, 1)
 }
 
@@ -17602,6 +17640,7 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     _cell_set(fc, C_ROOTFI, fi)
     // v5.60（M20）：自递归单层内联的"本函数已展开次数"逐函数归零。
     _cell_set(fc, C_RECIL, 0)
+    _cell_set(fc, C_RECILR, 0)
     if f.body < 0 {
         return                  // @ffi 声明：没有函数体，只占一个 IAT 槽
     }
