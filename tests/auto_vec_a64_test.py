@@ -160,7 +160,7 @@ def a64_words(path):
 
 
 def a64_neon_counts(path):
-    """数 A64 产物里的 NEON / 点积指令家族（编码见 AUTOVEC4-REPORT.md）。"""
+    """数 A64 产物里的 NEON / 点积指令家族（编码见 docs/reports/AUTOVEC4-REPORT.md）。"""
     c = {"ldr_q": 0, "add_2d": 0, "addp": 0, "eor_q": 0, "mul": 0}
     for w in a64_words(path):
         if (w & 0xFFC00000) == 0x3DC00000:
@@ -599,7 +599,7 @@ def check_vector_fixture(tag, src, ir_fn, ir_op, marker, want_mul=False,
     # 机器码
     c = a64_neon_counts(a64)
     if not want_neon:
-        ok(f"{tag}: 点积走展开标量（无 NEON，见 AUTOVEC4-REPORT.md §未覆盖边界）")
+        ok(f"{tag}: 点积走展开标量（无 NEON，见 docs/reports/AUTOVEC4-REPORT.md §未覆盖边界）")
     elif c["ldr_q"] > 0 and c["add_2d"] > 0 and c["addp"] > 0:
         ok(f"{tag}: NEON 编码 ldr_q={c['ldr_q']} add_2d={c['add_2d']} "
            f"addp={c['addp']} eor={c['eor_q']}")
@@ -818,7 +818,7 @@ def check_failfast():
 def main():
     global args
     ap = argparse.ArgumentParser(
-        description="自动向量化 v4：AArch64/NEON 判据（AUTOVEC4-REPORT.md）")
+        description="自动向量化 v4：AArch64/NEON 判据（docs/reports/AUTOVEC4-REPORT.md）")
     ap.add_argument("--qlmc", default=os.environ.get("QLMC", DEFAULT_QLMC))
     ap.add_argument("--baseline", default=os.environ.get("QLMC_BASELINE", ""),
                     help="改动前的 qlmc（做产物 A/B）")

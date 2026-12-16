@@ -14,7 +14,7 @@
   **`_lower_expr` 的 E_ENUMCTOR 漏了**（IR 只有 `STORE tag`，没有载荷清零）。
 - 修法：`_lower_expr` 的 E_ENUMCTOR 补 `CONST 0 + ADDRF +8 + STORE`（失败方向只多
   两条 store）。新夹具 `tests/enum_literal_eq.qma`（9 条 assert）并登记 CASES。
-- 证据：`OPT-DIFF-FUZZ-V2-REPORT.md`；同一 600 例语料修前 19/600 semantic（全部
+- 证据：`docs/reports/OPT-DIFF-FUZZ-V2-REPORT.md`；同一 600 例语料修前 19/600 semantic（全部
  含 aggenum）、修后 0/600；三格 ELF 600/0、PE 300/0、A64 100/0。
 - 产物：76 项 bench ELF 产物 **76/76 相同**（性能结论可沿用）；431 夹具仅 7 项变化
   （全部 enum 字面量形状，运行输出逐字节相同）。

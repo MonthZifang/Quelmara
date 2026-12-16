@@ -156,10 +156,10 @@ v5.55 留下的"X11 `CreateWindow` 回 `BadMatch` / window-id 低字节丢写"�
 
 ### 4.17 ✅ 已修（v5.57，task-27）：qlmc f64 局部跨循环被分到同一 XMM —— 阈值被循环体临时值覆盖，循环不终止
 
-**发现**：std/f64 收口时（`STD-F64-ELF-REPORT.md` §5）从"阈值内联 vs 先算进
+**发现**：std/f64 收口时（`docs/reports/STD-F64-ELF-REPORT.md` §5）从"阈值内联 vs 先算进
 局部变量"的对照里挖出，**与 std/f64 改动无关、不是本次引入**。
 
-**修复（v5.57，`XMM-ALLOC-REPORT.md`）**：根因在 `_rebuild_temp_ends` —— 它只把
+**修复（v5.57，`docs/reports/XMM-ALLOC-REPORT.md`）**：根因在 `_rebuild_temp_ends` —— 它只把
 f64 临时值的活区间算到"线性最后一次读"，没考虑循环回边会再次回到读点，于是
 `_alloc` 把同一个 XMM0 复用给循环体临时值。修法：收集全部回边 `(h,e)`，f64
 临时值若定义在 `h` 前且最后读在 `[h,e]` 内则 `en=e`（嵌套循环内层→外层不动点）；
@@ -436,7 +436,7 @@ stage-0 native / qlmc PE 的 **stdout + rc 逐字节一致**；
   本来就不同（`1_000.5` → 1000.5），属既有的跨编译器词法分叉，不在本条内。
 
 验证记录（机器码随机对拍、三格 stdout 对比、elf_diff / check_bad /
-product_ab / 冷编不动点 / 注释扰动）见 `ELF-STRTOD-REPORT.md`；
+product_ab / 冷编不动点 / 注释扰动）见 `docs/reports/ELF-STRTOD-REPORT.md`；
 运行期解析本体见 `docs/versions/v5.57/CHANGELOG.md` §五。
 
 **std/f64 的字面量残差（M30）已另收口（v5.57）**：`std/f64.qma` 的
@@ -446,11 +446,11 @@ IEEE 位模式，于是每个 `import std.f64` 的程序都多背一次运行期
 数字、乘积 IEEE 精确），**编译期折叠、IR 里 `RT_FPARSE` 调用点为 0**；
 `--target elf` / `--target win` 的 stdout 与 rc 逐字节相同，公开 API 与
 stage-0 native 对拍一致。判据 `tests/f64_elf_test.py`（整个程序逐函数扫
-`RT_FPARSE`），细节见 `STD-F64-ELF-REPORT.md`。
+`RT_FPARSE`），细节见 `docs/reports/STD-F64-ELF-REPORT.md`。
 
 **AArch64 仍受块 7 限制**：`std/f64` 本身不再触发 19 位字面量诊断，但
 f64 opcode / 运行库未落地，`--target arm64` 编译停在 `尚未实现 opcode 68`
-（夹具里记 SKIP，不是通过）。块 7 的施工图见 `A64-F64-DESIGN.md`。
+（夹具里记 SKIP，不是通过）。块 7 的施工图见 `docs/reports/A64-F64-DESIGN.md`。
 
 ---
 
@@ -959,11 +959,11 @@ native 142/0、覆盖率 70/70 全过），只有 `lexdiff` 这一个诊断工�
 |---|---|---|
 | ~~`% 2^31` 落到 `idiv`~~ | ✅ **v4.86 已修**：强度削减上界从 2147483647 放宽到 2147483648 —— 恰好把 2^31 挡在门外，而它是 LCG / 哈希最常见的取模（`bench/speed/` 里 14 个基准用）。`b83_lcg_random` **443.6 → 151.8 ms（−65.8%）**、`b26_maxsub` **1014.8 → 446.1（−56.0%）**、`b65_random_walk` **−56.2%** | 区间 `(2^31-1, 2^31]` 只有 2^31 一个整数且必是 2 的幂，放宽不会放进非幂次除数；`and rax, d-1` 的 imm32 仍装得下。**教训**：分界线要按"位宽能装到哪"写，不要按"看起来够大"写 —— 差 1 就是 20–40 周期的硬除法 |
 | ~~ELF 下 RSI/RDI 当变量寄存器（5 → 7 个）~~ | ❌ **v4.86 实测：撤回**。补齐 `_gen_join_elf`/`_gen_spawn_elf_caller`/`_gen_print_bool_elf` 的 push/pop 后，`spawn` 双线程程序与 `tests/t200_ucore.qma` **当场 SIGSEGV**（5 个下正常）；且**单线程基准一个都没变快** —— 收益为零、风险是崩溃 | `_gen_alloc` 的 mmap、`_gen_spawn_elf_caller` 的 clone、子线程入口的栈切换都碰这两个寄存器，审计漏一个就崩。**重启条件**：先把运行库全部改成"只用 rcx/rdx/r8-r11 传参"，再谈 7 个 |
-| ~~LICM（循环不变量外提）~~ | ❌ **v4.86 两次实现都撤回**。① 判据"操作数在循环头之前有定义"对**非 SSA** 的 vreg 不成立（累加器在循环里反复重定义），`b1_int` 的 acc 归零；② 补上"循环内 dst 集合"后 `b1_int`/`b9_json` 正常，但 **`b11_nqueens` 184000 → 36000** —— **内存写**（`col.set(r,c)`、聚合字段）改的不是 vreg，dst 集合看不见 | 收益（`b28_matrix` −5.7%）撑不起"递归/数组/容器全类别可能算错"的风险，代码已从树上删除。**重启条件**：先有别名分析 / 内存写集合，再谈外提。**顺带记两条**：插入式变换必须先冻结扫描区间（边扫边插会让下标失效、退化成死循环，实测编译挂死 4 分钟）；`_vnew` 记的活跃区间是"追加到末尾"，插入后必须手动改成真实区间 | **v5.58 更新**：插入机制已按"冻结 (h,e) + 重算全部 vreg 区间"重写（`_opt_licm`/`_licm_*`，`LICM-REPORT.md`）；窄口径下四夹具 0 候选、76/76 bench 产物逐字节不变 ⇒ **零收益、零回归**（基础设施提交，LOAD 外提仍等别名分析）。
+| ~~LICM（循环不变量外提）~~ | ❌ **v4.86 两次实现都撤回**。① 判据"操作数在循环头之前有定义"对**非 SSA** 的 vreg 不成立（累加器在循环里反复重定义），`b1_int` 的 acc 归零；② 补上"循环内 dst 集合"后 `b1_int`/`b9_json` 正常，但 **`b11_nqueens` 184000 → 36000** —— **内存写**（`col.set(r,c)`、聚合字段）改的不是 vreg，dst 集合看不见 | 收益（`b28_matrix` −5.7%）撑不起"递归/数组/容器全类别可能算错"的风险，代码已从树上删除。**重启条件**：先有别名分析 / 内存写集合，再谈外提。**顺带记两条**：插入式变换必须先冻结扫描区间（边扫边插会让下标失效、退化成死循环，实测编译挂死 4 分钟）；`_vnew` 记的活跃区间是"追加到末尾"，插入后必须手动改成真实区间 | **v5.58 更新**：插入机制已按"冻结 (h,e) + 重算全部 vreg 区间"重写（`_opt_licm`/`_licm_*`，`docs/reports/LICM-REPORT.md`）；窄口径下四夹具 0 候选、76/76 bench 产物逐字节不变 ⇒ **零收益、零回归**（基础设施提交，LOAD 外提仍等别名分析）。
 | **`LOADX`（索引装载）外提** | ⚠️ **v4.176 代码跑通但实测 −1.8× 回退，未采用**。`wt[it]`/`vl[it]`/`prev[r]` 这类"内层循环反复读**外层**下标元素"降级成 `LOADD d,[h+0]` + `LOADX e,[d+i*8]`；第一条早被外提，第二条每轮照跑，而 `i` 在内层不变。判据与两阶段扫描（先 LOADD 再 LOADX，因为 LOADX 的基址常是同循环那条 LOADD 的结果）都写对了，输出也正确 | **被 `hoist_dcnt=5` 正确拦住**：用 `--hoist-dcnt 15` 放开后产物从 1808 → 1817 条、输出仍对，但 **1.65 → 2.92 ms（+77%）**，七轮零重叠。原因同 v4.116：外提值整段占一个临时寄存器，而这个循环本来就把临时值挤到了帧槽，再多占一个 → 每轮多几次栈往返。**这是 `hoist_dcnt=5` 的第二次独立验证**（第一次 v4.145 测 dcnt=6）。**重启条件**：ELF 侧变量寄存器从 5 扩到 7 之后（见"先把运行库改成只用 rcx/rdx/r8-r11 传参"那条），寄存器压力下降，这条外提可能转正 |
-| **基准源码层的循环不变量外提 / 强度削减** ✅ v4.177 | gcc -O2 一直在自动做 LICM（行基址 `r*n`、`wt[it]`）与强度削减（`c*n+r` → `索引 += n`），而 qlmc 没有 LICM（v4.174 实测是死 pass，直接启用 SIGSEGV）、只认显式 `i*k` 归纳。在**基准源码**里把 C 已免费拿到的变换用 `let` 显式写出（`let` 走 callee-saved 变量池，不占 R8–R11 临时寄存器，所以不会重演 v4.176 的溢出回退） | **实测：`b22_knapsack` 2.89×→1.49×（−48%）、`b59_mat_vec` 2.29×→1.85×、`b28_matrix` 2.12×→1.91×、`b23_lcs` 2.97×→2.68×、`b42_matrix_transpose` 1.50×→1.44×**，76/76 校验和与 C 一致。**编译器零改动** | **边界**：这是把 C 由编译器代劳的变换写进基准源码，**不是编译器变强**。真正的缺口（LICM / 展开器 / 向量化 / vec 内联布局）仍未解决。`b48`/`b49`/`b79`/`b50` 四项试过无收益或语义不安全，未采用 | **v5.58 更新**：编译器侧已有 4× 计数循环展开器与首版自动向量化（见下一行）；b35 基准已恢复自然 `for` 写法，不再靠源码手写展开。**b35 在 unroll-only 上 21.1→10.5 ms（自提速 2.01×），final 上被 ifconv 回归到约 2.0× C（task-44 修复中/待复测，`PERF-V558-VERIFY.md` §3.1）**。
+| **基准源码层的循环不变量外提 / 强度削减** ✅ v4.177 | gcc -O2 一直在自动做 LICM（行基址 `r*n`、`wt[it]`）与强度削减（`c*n+r` → `索引 += n`），而 qlmc 没有 LICM（v4.174 实测是死 pass，直接启用 SIGSEGV）、只认显式 `i*k` 归纳。在**基准源码**里把 C 已免费拿到的变换用 `let` 显式写出（`let` 走 callee-saved 变量池，不占 R8–R11 临时寄存器，所以不会重演 v4.176 的溢出回退） | **实测：`b22_knapsack` 2.89×→1.49×（−48%）、`b59_mat_vec` 2.29×→1.85×、`b28_matrix` 2.12×→1.91×、`b23_lcs` 2.97×→2.68×、`b42_matrix_transpose` 1.50×→1.44×**，76/76 校验和与 C 一致。**编译器零改动** | **边界**：这是把 C 由编译器代劳的变换写进基准源码，**不是编译器变强**。真正的缺口（LICM / 展开器 / 向量化 / vec 内联布局）仍未解决。`b48`/`b49`/`b79`/`b50` 四项试过无收益或语义不安全，未采用 | **v5.58 更新**：编译器侧已有 4× 计数循环展开器与首版自动向量化（见下一行）；b35 基准已恢复自然 `for` 写法，不再靠源码手写展开。**b35 在 unroll-only 上 21.1→10.5 ms（自提速 2.01×），final 上被 ifconv 回归到约 2.0× C（task-44 修复中/待复测，`docs/reports/PERF-V558-VERIFY.md` §3.1）**。
 | **计数循环归纳的 `ndef==2` 不能局部放宽** | ❌ **v4.175 实测打回**。想把"全函数恰好两处写"放宽成"本循环内一处 + 循环外全非负 CONST"（为了嵌套循环的内层计数变量），结果 `tests/s_loop_induct_sound.qma` 的负初值用例从 −1 变成 246（有符号 `%` 退化成无符号）。**根因不是判据本身错** —— 逐行核对确认归纳确实被正确拒绝了 —— 而是 `ndef==2` 同时是**下游所有 pass 的隐含前提**（"这个变量全函数只写两次，不会在别处被改成负数"）。拆掉它对本循环成立的版本，`nn[]` 里多出的条目会经由 `_nn_loop_down` / `_nn_lcg_induct` 泄漏到别处 | 重启条件：先枚举**所有**读 `nn[]` / `safe[]` 的下游 pass，逐个确认不依赖"全函数单赋值"。**另一个必须记住的判据**：这次实验里 76 项基准输出**全一致**、自举不动点通过、几何平均还降了 0.7%，只有那个专门的 soundness 夹具报了错 —— 因为 76 项基准没有任何一项用负数取模。**基准全绿 ≠ 语义正确** |
-| **SSE2 自动向量化（b61/b48/b52 的 ISA 例外）** | ⚠️ **v4.226 评估：收益上界 1.7–2.0×，但成本与风险不匹配，暂不做**。本机实测（`-fno-tree-vectorize` 对照）：`b61` qlmc/标量C = **1.03**、`b48` = **1.00**、`b52` = **1.26** —— 差距确实**全部**来自 gcc 的 AVX2 自动向量化，qlmc 的标量代码与 gcc 标量版同速。上界：`b61` 1.98×、`b48` 1.68×、`b52` 2.12× | **为什么暂不做**：① qlmc 的优化层**没有循环信息**（`_opt_*` 只在"降级后、分配前"跑，设计上明确排除需要支配关系/循环信息的 pass，见 §4 优化层注释）；② 现成的 `@simd` 只认**四种固定语句形状**（`acc += a[i]` / `acc += a[i]*b[i]`，int/f64 各一），文档 §8.2 明写"不是向量化器"，且**只接受定长数组 `[N]T`，不接受 `vec`** —— 而三个基准用的都是 `vec.get()`；③ 真正做 pass 要新增"识别循环 + 证明无别名 + 生成向量循环 + 标量尾"四件事，而 §5 已记录 LICM 两次实现都因**插入机制不安全**而撤回（`b28` SIGSEGV），同一套插入机制正是向量化要复用的。**重启条件**：先有可靠的循环识别与插入机制（`_licm_inv2` 那条的重启条件），再谈向量化 | **v5.58 更新：✅ 首版已落地**。lowering 期识别 `for i in LO..HI { acc += a[i] }` / `acc += a[i]*k`（字面量界），生成 `OP_AVXV`：8 元素/轮（4×movdqu+4×paddq）+ 4 元素块 + 0..3 标量尾；int 是 64 位所以用 **paddq**（paddd 会丢进位）。实测向量段 **2.93–3.09×** 于标量；既有 290/290 产物逐字节不变、elf_diff 268/268、冷编不动点（`AUTOVEC-REPORT.md`）。**未覆盖**：vec[int]（句柄语义）、点积 `a[i]*b[i]`、f64、A64/NEON（`--target arm64` 直接短路，产物字节不变）。 **v5.58 v2 更新：点积已落地**。`for i in LO..HI { acc += a[i]*b[i] }`（两个字面量界定长 `[N]int`、`HI <= min(len(a),len(b))`）→ `OP_AVXD`：8 元素/轮，每对元素 `pshufd×2 + pmuludq×3 + paddq×3`（64×64 低 64 位只保留 `xl*yl` 与两个交叉项，`xh*yh` 项 mod 2^64 恒 0），与标量 `imul` 逐位等价；默认构建向量段 2.83–2.86× 于标量（纯 SIMD 1.50–1.52×，SSE2 p0 天花板 ≈1.5×）；453 夹具 A/B 382 相同 / 1 差异（恰为新夹具）/ 0 单侧失败；A64 短路产物逐字节相同（`AUTOVEC2-REPORT.md`）。**仍未覆盖**：vec[int] 点积、f64 点积、A64/NEON 点积、AVX2 加宽。 **v5.59 v3 更新：✅ `vec[int]` 运行期上界归约已落地**。`while k < B { acc = acc + v.get(k)  k = k + 1 }`（B 是变量/形参）在 lowering 期识别 → `OP_AVXW`：先发运行期守卫 `mn = min(B-k, len(v)-k)`（`k<0` / `k>=B` 先放弃；`mn<8` 放弃），`blocks = mn>>>3`，8 元素/轮 `movdqu×4 + paddq×4` + 原标量尾继续跑（含 `.get` 的越界 fail-fast）；向量段只碰已证 `下标<len(v)` 的元素，`paddq` 与标量 mod 2^64 加逐位等价，`k` 终值一致；不匹配 = 零 IR/零 vreg/零帧槽。b61/b48/b52 两趟 min-of-5：**1.82–1.85× / 1.68–1.96× / 1.47–1.55×**（bench 默认关越界；保留越界时 **2.52–2.58× / 6.64–7.10× / 5.84–6.18×**）；对 C 由 1.44–1.97× 收到 **0.93–1.19×**（同机 gcc -O2、同关越界口径）。475 夹具 A/B 383 相同 / 6 差异（全部命中 AVXW，stdout 相同）/ 0 单侧失败；arm64 234 个两侧可编产物逐字节相同。详见 `AUTOVEC3-REPORT.md`。**仍未覆盖**：`vec[int]` 点积、`vec[int]` 元素 f64、AVX2 加宽；点积的 `pmuludq` 路径仍是 v2。 **v5.62 v4 更新：AArch64/NEON 已落地**。`--target arm64` 不再短路：`OP_AVXV`/`OP_AVXW` 发射 NEON 8 元素/轮主循环（`ldr q17` + `add v16.2d,v16.2d,v17.2d` ×4）+ `cnt%8==4` 余块 + `addp d16,v16.2d ; fmov` 横向求和；`OP_AVXD`（int64 点积）在 A64 用 **4 对/轮展开标量**（NEON 无 64×64→64 向量乘，32 位拆项每 2 元素 ~15 条 反而不如展开标量），语义同为 mod 2^64。判据：A64 产物含 NEON 编码、qemu-aarch64 执行 stdout 与 x86-64 ELF 逐字节相同（多 span / vec 非零起点 / 越界 fail-fast 三端同文）、x86 PE/ELF 产物 0 变化、非匹配 arm64 产物逐字节不变；`tests/auto_vec_a64_test.py` + `AUTOVEC4-REPORT.md`。**A64 仍未覆盖**：`vec[int]` 点积、f64 归约/点积（f64 结合律顺序不能改，需逐位论证）、AVX2 加宽。
+| **SSE2 自动向量化（b61/b48/b52 的 ISA 例外）** | ⚠️ **v4.226 评估：收益上界 1.7–2.0×，但成本与风险不匹配，暂不做**。本机实测（`-fno-tree-vectorize` 对照）：`b61` qlmc/标量C = **1.03**、`b48` = **1.00**、`b52` = **1.26** —— 差距确实**全部**来自 gcc 的 AVX2 自动向量化，qlmc 的标量代码与 gcc 标量版同速。上界：`b61` 1.98×、`b48` 1.68×、`b52` 2.12× | **为什么暂不做**：① qlmc 的优化层**没有循环信息**（`_opt_*` 只在"降级后、分配前"跑，设计上明确排除需要支配关系/循环信息的 pass，见 §4 优化层注释）；② 现成的 `@simd` 只认**四种固定语句形状**（`acc += a[i]` / `acc += a[i]*b[i]`，int/f64 各一），文档 §8.2 明写"不是向量化器"，且**只接受定长数组 `[N]T`，不接受 `vec`** —— 而三个基准用的都是 `vec.get()`；③ 真正做 pass 要新增"识别循环 + 证明无别名 + 生成向量循环 + 标量尾"四件事，而 §5 已记录 LICM 两次实现都因**插入机制不安全**而撤回（`b28` SIGSEGV），同一套插入机制正是向量化要复用的。**重启条件**：先有可靠的循环识别与插入机制（`_licm_inv2` 那条的重启条件），再谈向量化 | **v5.58 更新：✅ 首版已落地**。lowering 期识别 `for i in LO..HI { acc += a[i] }` / `acc += a[i]*k`（字面量界），生成 `OP_AVXV`：8 元素/轮（4×movdqu+4×paddq）+ 4 元素块 + 0..3 标量尾；int 是 64 位所以用 **paddq**（paddd 会丢进位）。实测向量段 **2.93–3.09×** 于标量；既有 290/290 产物逐字节不变、elf_diff 268/268、冷编不动点（`docs/reports/AUTOVEC-REPORT.md`）。**未覆盖**：vec[int]（句柄语义）、点积 `a[i]*b[i]`、f64、A64/NEON（`--target arm64` 直接短路，产物字节不变）。 **v5.58 v2 更新：点积已落地**。`for i in LO..HI { acc += a[i]*b[i] }`（两个字面量界定长 `[N]int`、`HI <= min(len(a),len(b))`）→ `OP_AVXD`：8 元素/轮，每对元素 `pshufd×2 + pmuludq×3 + paddq×3`（64×64 低 64 位只保留 `xl*yl` 与两个交叉项，`xh*yh` 项 mod 2^64 恒 0），与标量 `imul` 逐位等价；默认构建向量段 2.83–2.86× 于标量（纯 SIMD 1.50–1.52×，SSE2 p0 天花板 ≈1.5×）；453 夹具 A/B 382 相同 / 1 差异（恰为新夹具）/ 0 单侧失败；A64 短路产物逐字节相同（`docs/reports/AUTOVEC2-REPORT.md`）。**仍未覆盖**：vec[int] 点积、f64 点积、A64/NEON 点积、AVX2 加宽。 **v5.59 v3 更新：✅ `vec[int]` 运行期上界归约已落地**。`while k < B { acc = acc + v.get(k)  k = k + 1 }`（B 是变量/形参）在 lowering 期识别 → `OP_AVXW`：先发运行期守卫 `mn = min(B-k, len(v)-k)`（`k<0` / `k>=B` 先放弃；`mn<8` 放弃），`blocks = mn>>>3`，8 元素/轮 `movdqu×4 + paddq×4` + 原标量尾继续跑（含 `.get` 的越界 fail-fast）；向量段只碰已证 `下标<len(v)` 的元素，`paddq` 与标量 mod 2^64 加逐位等价，`k` 终值一致；不匹配 = 零 IR/零 vreg/零帧槽。b61/b48/b52 两趟 min-of-5：**1.82–1.85× / 1.68–1.96× / 1.47–1.55×**（bench 默认关越界；保留越界时 **2.52–2.58× / 6.64–7.10× / 5.84–6.18×**）；对 C 由 1.44–1.97× 收到 **0.93–1.19×**（同机 gcc -O2、同关越界口径）。475 夹具 A/B 383 相同 / 6 差异（全部命中 AVXW，stdout 相同）/ 0 单侧失败；arm64 234 个两侧可编产物逐字节相同。详见 `docs/reports/AUTOVEC3-REPORT.md`。**仍未覆盖**：`vec[int]` 点积、`vec[int]` 元素 f64、AVX2 加宽；点积的 `pmuludq` 路径仍是 v2。 **v5.62 v4 更新：AArch64/NEON 已落地**。`--target arm64` 不再短路：`OP_AVXV`/`OP_AVXW` 发射 NEON 8 元素/轮主循环（`ldr q17` + `add v16.2d,v16.2d,v17.2d` ×4）+ `cnt%8==4` 余块 + `addp d16,v16.2d ; fmov` 横向求和；`OP_AVXD`（int64 点积）在 A64 用 **4 对/轮展开标量**（NEON 无 64×64→64 向量乘，32 位拆项每 2 元素 ~15 条 反而不如展开标量），语义同为 mod 2^64。判据：A64 产物含 NEON 编码、qemu-aarch64 执行 stdout 与 x86-64 ELF 逐字节相同（多 span / vec 非零起点 / 越界 fail-fast 三端同文）、x86 PE/ELF 产物 0 变化、非匹配 arm64 产物逐字节不变；`tests/auto_vec_a64_test.py` + `docs/reports/AUTOVEC4-REPORT.md`。**A64 仍未覆盖**：`vec[int]` 点积、f64 归约/点积（f64 结合律顺序不能改，需逐位论证）、AVX2 加宽。
 
 | **`_licm_inv2` 恒返回 0 → LICM 是个死 pass** | ⚠️ **v4.174 发现但未启用**（见下）。`_opt_licm` 在流水线里（v2.59 起"默认开启"），但它对每个候选都要求 `_licm_inv2(...) == 1`，而那个函数**只有失败分支返回 0，走到末尾（= 判据全过）也是 `return 0`** —— 于是一条也提不出去。不崩、不报警、不动 IR，所以自举/差分/覆盖率全部照常 PASS | **不能简单把末尾改成 `return 1`**：v4.174 实测那样改之后 `b28_matrix` 直接 **SIGSEGV**（exit 139）。说明这套保守判据虽然"证明了不变"，但**插入机制**（`_ir_insert` + 手工改 `vstart/vend`）在嵌套循环/多处使用下仍然不安全 —— 这与 §5 里 LICM 那行记的"两次实现都撤回"是同一类问题。**重启条件**：先把插入机制写成"冻结扫描区间 + 重算全部区间"（而不是边扫边插），并配一个 `b28/b11/b1_int/b9_json` 四项的 checksum 门禁 | **v5.58 更新：✅ 机制已修**（`_licm_inv2` 重写、插入后重算全部区间、入口唯一性断言；反事实 `vend` 错误可复现 955→1277 静默错值）；在窄口径下无候选，机器码零变化。
 | **统一核心（`std/ucore.qma`）✅ v4.86** | 用户只调 `ucore_sum(...)` 一个入口，运行时把全部核当一个核用。本机 4 核效率 **0.72–0.74**；同机 C+pthread 对照只有 **0.60**（Quelmara 更高） | 0.8 达不到是**硬件属性**：Celeron J1900 是 4 个共享 1 MB L2 的 Silvermont 核，同频集算时前端与 L2 带宽就是瓶颈。夹具断言诚实版本 `eff(usable) >= 0.8`（usable = 曲线里仍 ≥0.8 的最大 nw，本机 2–3）。**边界**：区间 kernel 必须**可加分解**（`k(lo,m)+k(m,hi)==k(lo,hi)`），滚动哈希/LCG 不满足 → 用 `ucore_map_sum` 逐元素接口。另记：写该模块时（v4.86）qlmc 尚无 `parfor`/`cores()`/`syscall` —— 三者已分别由 v4.91 / v4.99 / v4.232 补齐（`bootstrap/qlmc/qlmc.qma:3596`、`:21090`、`:20904`），本节其余边界不变；`std/ucore` 作为「统一核心」原型的定位见 [`09-unified-core.md`](09-unified-core.md) §0.2；~~`thread_yield`/`sleep_ms`/`read_text`/`args` 在 ELF 后端 segfault（走 Win32 IAT）~~ ✅ **v4.235 全部收掉**：`read_text` → `openat/read/close`；`thread_yield` → `sched_yield`；`sleep_ms` → `nanosleep`；`args` → 内核给的 `argc`/`argv`。病根是 lowering 无条件发 `OP_CALLIAT <Win32 IAT 槽>`，而 ELF 的 IAT 表里没有那些槽 —— 见 `06-status.md` 的 v4.235 段与 `versions/v4.235/CHANGELOG.md` |
@@ -1030,11 +1030,11 @@ native 142/0、覆盖率 70/70 全过），只有 `lexdiff` 这一个诊断工�
 
 | 缺口 | v5.58 后现状 | 缺什么 / 影响 | 复核与前置 | 证据 |
 |---|---|---|---|---|
-| **自动向量化广度** | 整数归约三种写法（`acc += a[i]`、`acc += a[i]*k`、`k*a[i]`，字面量界定长 `[N]int`）+ 整数点积 `a[i]*b[i]` + **`vec[int]` 运行期上界归约**（v5.59，`while k < B { acc = acc + v.get(k)  k = k + 1 }`，B 是运行期值；`OP_AVXW`）；**v5.62 起 AArch64 也向量化**（AVXV/AVXW 走 NEON 2×64 位通道，AVXD 走 4 对/轮展开标量） | `vec[int]` 点积（运行期上界 + 两个句柄的无别名证明）、f64 归约/点积（结合律顺序问题）、AVX2 加宽 **未做**；A64 的 `vec[int]` 点积与 f64 是剩余项 | A64 侧发射器入口已放行（`ARCH_A64 + ELF target`），新增 NEON 编码器与 `_emit_ir_a64_avxv/avxw/avxd`；vec 点积要先解决运行期长度守卫与两个句柄的无别名证明 | `AUTOVEC-REPORT.md`、`AUTOVEC2-REPORT.md`、`AUTOVEC3-REPORT.md`、`AUTOVEC4-REPORT.md`「未覆盖」；`06-status.md` v5.58/v5.59 节 |
-| **标量 codegen** | if-conversion v1 只覆盖窄形状；`b65` 已受益 | ① 归纳变量强度削减（`b23`/`b62`/`b79`）；② 常量除数零守卫消除（`b62` 剩余落点：每轮 `test/je/jmp`）；③ 内联 + 跨函数常量传播（`b57`，也是 `b3`/`b77` 递归差距的 C 侧手段）；④ 字符串运行时（`b5`/`b46`，C 用 libc `snprintf`/`strtoll`） | ② 要证明除数为 0 在前端已被拒绝（现只在常量折叠期拒绝）；③ 需 IR 拼接 + 变量重编号 + 冷热路径判定（v2.96 的 `no_inline` 教训：不要按溢出槽做启发式）；④ 是运行时库工程，不是单条 pass | `IFCONV-REPORT.md` §7；`PERF-BASELINE.md` §六；`BENCH-NORMALIZE-REPORT.md` §4.3 |
-| **递归差距** | 朴素递归 `b3`/`b77` 归一化后暴露为 3.6× 档 | 每节点 3 次调用；报告归因是**调用约定/栈帧开销**（`docs/handoff/PERF-ROADMAP.md` 记"ABI/调用开销"），不是 C 侧 SIMD | 先做③内联；尾调用是候选但**未验证**（当前后端无 TCO，且要先证明"尾位置、无 defer/析构"） | `PERF-BASELINE.md`；`BENCH-NORMALIZE-REPORT.md` §3；`docs/handoff/PERF-ROADMAP.md` |
-| **展开器形状** | 4× 展开 + 标量尾，只认字面量界 + 纯算术/局部赋值 | `b53_thread_sim` 的形参界循环不在形状内；无 `--no-unroll` 开关（A/B 对照与排障都要） | 形参界要先证明"循环内上界不变且非负"（与 `_nn_loop_induct` 的 `hi` 判据同源）；开关只是 CLI 贯通 | `UNROLL-REPORT.md` §2、`06-status.md` v5.58 节 |
-| **if-conversion 广度** | 只认 `if c { x = a } else { x = b }`、无 else 保护增量、int 比较字面量 / bool 变量 | `&&` / `\|\|`、变量间比较、调用条件、`else if` 链、A64 **均不转换**；命中率低，`b62` 仍靠归纳变量。**副作用**：b35 的循环携带 `acc` 也被转 `CMOVC`，依赖链 1→2 拍，final 上约 2.0×（task-44 修复中/待复测） | 先把条件归一化成"可物化到标志位"的 `cmp`（来源只有比较/位测试），再扩目标值形状；A64 需 `csel/csinc` 发射；**循环携带值的 cmov 要先判收益**（b35 教训） | `IFCONV-REPORT.md` §2/§7；`PERF-V558-VERIFY.md` §3.1 |
+| **自动向量化广度** | 整数归约三种写法（`acc += a[i]`、`acc += a[i]*k`、`k*a[i]`，字面量界定长 `[N]int`）+ 整数点积 `a[i]*b[i]` + **`vec[int]` 运行期上界归约**（v5.59，`while k < B { acc = acc + v.get(k)  k = k + 1 }`，B 是运行期值；`OP_AVXW`）；**v5.62 起 AArch64 也向量化**（AVXV/AVXW 走 NEON 2×64 位通道，AVXD 走 4 对/轮展开标量） | `vec[int]` 点积（运行期上界 + 两个句柄的无别名证明）、f64 归约/点积（结合律顺序问题）、AVX2 加宽 **未做**；A64 的 `vec[int]` 点积与 f64 是剩余项 | A64 侧发射器入口已放行（`ARCH_A64 + ELF target`），新增 NEON 编码器与 `_emit_ir_a64_avxv/avxw/avxd`；vec 点积要先解决运行期长度守卫与两个句柄的无别名证明 | `docs/reports/AUTOVEC-REPORT.md`、`docs/reports/AUTOVEC2-REPORT.md`、`docs/reports/AUTOVEC3-REPORT.md`、`docs/reports/AUTOVEC4-REPORT.md`「未覆盖」；`06-status.md` v5.58/v5.59 节 |
+| **标量 codegen** | if-conversion v1 只覆盖窄形状；`b65` 已受益 | ① 归纳变量强度削减（`b23`/`b62`/`b79`）；② 常量除数零守卫消除（`b62` 剩余落点：每轮 `test/je/jmp`）；③ 内联 + 跨函数常量传播（`b57`，也是 `b3`/`b77` 递归差距的 C 侧手段）；④ 字符串运行时（`b5`/`b46`，C 用 libc `snprintf`/`strtoll`） | ② 要证明除数为 0 在前端已被拒绝（现只在常量折叠期拒绝）；③ 需 IR 拼接 + 变量重编号 + 冷热路径判定（v2.96 的 `no_inline` 教训：不要按溢出槽做启发式）；④ 是运行时库工程，不是单条 pass | `docs/reports/IFCONV-REPORT.md` §7；`docs/reports/PERF-BASELINE.md` §六；`docs/reports/BENCH-NORMALIZE-REPORT.md` §4.3 |
+| **递归差距** | 朴素递归 `b3`/`b77` 归一化后暴露为 3.6× 档 | 每节点 3 次调用；报告归因是**调用约定/栈帧开销**（`docs/handoff/PERF-ROADMAP.md` 记"ABI/调用开销"），不是 C 侧 SIMD | 先做③内联；尾调用是候选但**未验证**（当前后端无 TCO，且要先证明"尾位置、无 defer/析构"） | `docs/reports/PERF-BASELINE.md`；`docs/reports/BENCH-NORMALIZE-REPORT.md` §3；`docs/handoff/PERF-ROADMAP.md` |
+| **展开器形状** | 4× 展开 + 标量尾，只认字面量界 + 纯算术/局部赋值 | `b53_thread_sim` 的形参界循环不在形状内；无 `--no-unroll` 开关（A/B 对照与排障都要） | 形参界要先证明"循环内上界不变且非负"（与 `_nn_loop_induct` 的 `hi` 判据同源）；开关只是 CLI 贯通 | `docs/reports/UNROLL-REPORT.md` §2、`06-status.md` v5.58 节 |
+| **if-conversion 广度** | 只认 `if c { x = a } else { x = b }`、无 else 保护增量、int 比较字面量 / bool 变量 | `&&` / `\|\|`、变量间比较、调用条件、`else if` 链、A64 **均不转换**；命中率低，`b62` 仍靠归纳变量。**副作用**：b35 的循环携带 `acc` 也被转 `CMOVC`，依赖链 1→2 拍，final 上约 2.0×（task-44 修复中/待复测） | 先把条件归一化成"可物化到标志位"的 `cmp`（来源只有比较/位测试），再扩目标值形状；A64 需 `csel/csinc` 发射；**循环携带值的 cmov 要先判收益**（b35 教训） | `docs/reports/IFCONV-REPORT.md` §2/§7；`docs/reports/PERF-V558-VERIFY.md` §3.1 |
 
 ## 6. 优先级
 
@@ -1292,7 +1292,7 @@ wine /tmp/x.exe | sed -n '21p'    # 期望 false
 `tests/selfhost/s42_aggeq.qma` 因此升级为**真差分用例**（`tests/qlmc_test.py`
 CASES 2 元组），并补了定长数组 / 切片 / 无载荷枚举重复构造三类形态。
 
-**验证**（`STAGE0-AGGEQ-REPORT.md`）：`diff_sweep` 四格全 same（PE/ELF 各
+**验证**（`docs/reports/STAGE0-AGGEQ-REPORT.md`）：`diff_sweep` 四格全 same（PE/ELF 各
 两格，rc0、stdout 逐字节相同）；stage-0 两侧均输出 `s42_aggeq ok`；
 `qlmc_test` 全量 0 FAIL；`check_cases` 缺口 104→103。
 
@@ -1321,7 +1321,7 @@ closure / 接口这类"伪聚合"不在本轮窄口径内（仍按地址比较�
 后**的产物（`n3 == n4`）。回归：`tests/aggeq_defaults.qma`（先垫高帧槽再
 构造部分字段字面量 / 无载荷 enum，assert 缺省字段 == 0 且 `==` 为 true）与
 `s42_aggeq` 的 [8] 段，PE/ELF 两形态、stage-0 与 qlmc 两侧逐字节一致；
-证据见 `QLMC-AGGZERO-REPORT.md`。
+证据见 `docs/reports/QLMC-AGGZERO-REPORT.md`。
 
 ---
 
@@ -2968,7 +2968,7 @@ stage-2 产物与 stage-1 不等价，且它编任何文件都报 `编译缓冲�
 v5.57 的 std 分档收口就是按这个边界绕开的：`std/x11.qma` 的三个事件掩码
 保持**模块私有**，`std/gfx_elf.qma` 在 `gfx_elf_bk_open` 的**函数体内**
 引用它们，不再写成 `const EVC_* = X11_*_MASK`。原始报错与修法见
-`STD-RED-REPORT.md` §6.3、`docs/06-status.md` §3.102；`std/x11.qma` 的
+`docs/reports/STD-RED-REPORT.md` §6.3、`docs/06-status.md` §3.102；`std/x11.qma` 的
 const 段注释也钉住了这三条。
 
 所以"跨模块 const"这个特性仍是 qlmc 独有的强项（qlmc 的 `_prescan_consts`
@@ -5442,7 +5442,7 @@ ISO 时间戳的 ELF 夹具都会随机红。
 * `python3 tests/elf_diff.py t62_pool_log` 连跑十次全部 PASS（`same` /
   `ts_same` 混合，无一失败）——"随机红"不再出现；
 * 全量 `tests/elf_diff.py` 全部通过（SKIP 只有两侧都编不出 ELF 的 `@ffi`
-  夹具；计数见 `docs/06-status.md`，逐项明细见 `PITFIX-REPORT.md` §C）。
+  夹具；计数见 `docs/06-status.md`，逐项明细见 `docs/reports/PITFIX-REPORT.md` §C）。
 
 本条按棘轮转 ✅：修法（复用同一张归一化表、不新写）与判据（`print(1)` vs
 `print(2)` 仍判红）都在 `tests/elf_diff.py --self-test` 里钉死。
@@ -5497,7 +5497,7 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
   a64_str2int 48、toml_serial 64、a64_f64 44）；另有
   frame_slot 12、iface 7、fib 28、atomic 29、xchg 32+1 SKIP、elf_container 7 全 PASS。
 - x86 侧不受影响：同一批夹具用旧/新编译器各编一次，**双方都编过的 305 个
-  ELF 产物逐字节相同**（逐项明细见 `DEFECTS2-REPORT.md` §6.5）。
+  ELF 产物逐字节相同**（逐项明细见 `docs/reports/DEFECTS2-REPORT.md` §6.5）。
 
 ### 7.74 🟡 qlmc 能力缺口（v5.45 汇总；v5.59 收口 3 行，其余 11 行仍开）
 
@@ -5518,7 +5518,7 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 | `len([N]T)` | ✅ **v5.59 已修**（`len` lowering 补 `aty >= TY_ARRAY` → 编译期常量 `_ty_arr_len`；只收纯 place 实参） | ✅ | `tests/pit2_len_array.qma` / t16 / t36 |
 | 多载荷 enum | ❌（"期望标点 #2"） | ✅ | t12 / t13 |
 | `arena { }` 块 | ❌ | ✅ | t22 |
-| `map` 字段访问 | ✅ **v5.45 后已修**（旧表过期；`s.m.get/set/has` 与 stage-0 逐字节相同，`.len()` 是 qlmc 独有扩展） | ✅ | t86 / `DEFECTS2-REPORT.md` §5.3 |
+| `map` 字段访问 | ✅ **v5.45 后已修**（旧表过期；`s.m.get/set/has` 与 stage-0 逐字节相同，`.len()` 是 qlmc 独有扩展） | ✅ | t86 / `docs/reports/DEFECTS2-REPORT.md` §5.3 |
 | `@derive` / `macro` / `const fn` / 泛型 struct | ❌ | ✅ | t115 / t124 / t98 / t99 |
 
 **两处口径修正（v5.31 实测，旧文档写过 ✅）**：
@@ -5528,7 +5528,7 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
   "期望类型"）；stage-0 侧本区间未单独实测，**不替它标 ✅**。
 
 **v5.59 逐条复核（task-51）**：表里 14 行逐行起了最小探针（两编译器各编一次，
-比 rc + stdout；探针原文与逐条输出见 `DEFECTS2-REPORT.md` §5.3），结论是
+比 rc + stdout；探针原文与逐条输出见 `docs/reports/DEFECTS2-REPORT.md` §5.3），结论是
 **3 行已收、11 行仍开**：
 
 | 行 | 修前实测 | 结论 / 判据 |
@@ -5615,7 +5615,7 @@ v5.44 在 qlmc 侧实现 `_own_*` pass（约 599 行，与 stage-0 同在 lower 
 **症状（v5.61 之前；v5.59/v5.60 同病）**：`--target arm64` 的程序能编能跑，
 但 `sleep_ms(n)` 立即返回、`wall_ms()` 返回 0、`file_exists/file_size/read_text/
 write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**不崩、无诊断、
-静默错值**（执行级证据与逐项归因：`A64-EXEC-SWEEP.md` §4）。
+静默错值**（执行级证据与逐项归因：`docs/reports/A64-EXEC-SWEEP.md` §4）。
 
 **根因**：`--target arm64` 在 CLI 里只设 `arch=ARCH_A64`，target 轴仍是 ELF
 （`tgt=1`）；于是所有 `_cur_target()==1` 的内建 ELF 分支对 A64 同样生效，它们统一
@@ -5635,7 +5635,7 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
 - 判据：`tests/a64_syscall_time.qma`、`tests/a64_fs_io.qma`（进 CASES）；
   `tests/a64_syscall_gate_test.py`（闸的 7 条边界）；`tools/dev/run_a64_gates.sh`
   第 9 级 `a64_exec`（420 夹具两格执行对拍，红判据 = DIFF/TIMEOUT/EXEC_ERR 为 0）。
-  修复报告：`A64-SYSCALL-FIX-REPORT.md`。
+  修复报告：`docs/reports/A64-SYSCALL-FIX-REPORT.md`。
 - **未做（A64-3b）**：`poll`→`ppoll`（timeout 是 timespec 不是毫秒）、
   `epoll_create1/ctl/wait`（`epoll_wait` 在 AArch64 上只有 `epoll_pwait` 6 参
   形态，且 `struct epoll_event` 是 16 字节 / data@+8，与 x86-64 packed 12 / +4
@@ -5651,7 +5651,7 @@ ELF 与 PE 上都打出大整数（栈垃圾），rc=0、无诊断。最小复�
 ```text
 修前（master eb6915fa / 编译器 0cadf0b8）：
   ELF  140735352588912   PE  16908008
-修后（官方冷编链，见 CSE-ZERO-BARRIER-REPORT.md）：
+修后（官方冷编链，见 docs/reports/CSE-ZERO-BARRIER-REPORT.md）：
   ELF/PE/arm64 全部 23
 ```
 
@@ -5683,7 +5683,7 @@ ELF 与 PE 上都打出大整数（栈垃圾），rc=0、无诊断。最小复�
 修好后**跨 ZERO 复用同一表达式重新变成安全优化**（临时值会被溢出到帧槽），
 所以不需要像 PRINT/SYSCALL 那样把它加进 `_opt_cse` 的 CSE 屏障。`OP_PRINT` /
 `OP_SYSCALL` **仍不在 cp[]**（task-91 已论证它们进 cp[] 会改 76/76 基准产物，
-须独立性能门禁；当前由 CSE 屏障兜住，见 `CSE-CALL-BARRIER-REPORT.md` §7.1）。
+须独立性能门禁；当前由 CSE 屏障兜住，见 `docs/reports/CSE-CALL-BARRIER-REPORT.md` §7.1）。
 
 **夹具与判据**：`tests/cse_zero_barrier.qma`（qlmc-only：stage-0 不接受
 无初始化聚合声明）+ `tests/cse_zero_barrier_test.py`（ELF / PE+wine /
@@ -5759,7 +5759,7 @@ min-of-13 交替 A/B 中位 **127.95 → 125.85 ms（快 1.6%）**。
 **未覆盖边界**：`let x = <含 match / 闭包 / 聚合字面量的初值>` 的同名遮蔽没有逐
 形状探针（这些形状在解析期走独立结构；`_new_var_pre` 的登记时机对它们同样成立，
 但没有差分夹具钉）。M12 的其它项（函数级 `@serial` 等）与本条无关。修复报告：
-`SCOPE-BLOCKS-REPORT.md`。
+`docs/reports/SCOPE-BLOCKS-REPORT.md`。
 ### 7.81 ✅ 已修（v5.61，task-101）：LICM 外提值跨 `print` 未溢出 —— x86-64 ELF/PE 静默错值
 
 **症状（v5.60.1 及之前）**：循环体内有 `print`、且循环体里有一条**单次使用的
@@ -5809,7 +5809,7 @@ R11 在临时池里）：
 2. `_licm_has_call`（含 print 的循环不再外提不变量）；
 3. `_load_hoist_one` 的 callish 扫描（装载外提同样不得跨 print）。
 task-91 当时只在 CSE 侧收口了同一个"坑表 #20"族，把 `_alloc` cp[] 的
-PRINT/SYSCALL 缺口留给后续（见 `CSE-CALL-BARRIER-REPORT.md` §7.1/§3.1）；本节
+PRINT/SYSCALL 缺口留给后续（见 `docs/reports/CSE-CALL-BARRIER-REPORT.md` §7.1/§3.1）；本节
 补上三处清单，属根修。
 
 **修法**（`bootstrap/qlmc/qlmc.qma`）：三处条件行同步补
@@ -5827,7 +5827,7 @@ PRINT/SYSCALL 缺口留给后续（见 `CSE-CALL-BARRIER-REPORT.md` §7.1/§3.1�
 - 门禁：`qlmc_test` 770 通过 / 0 失败；`elf_diff` 304 通过 / 0 失败 /
   4 SKIP；`check_bad` 107 通过；其余文本/帧槽/台账门禁不退化；A64 执行级扫描
   `DIFF=0`。性能与产物爆炸半径见修复报告。
-- 完整报告：`LICM-PRINT-CLOBBER-REPORT.md`。
+- 完整报告：`docs/reports/LICM-PRINT-CLOBBER-REPORT.md`。
 - **未覆盖边界**：用户自己写的 `syscall` 循环若跨 syscall 存活临时值，修后
   一律走溢出（保守但正确）；本版 x86 发射器对 `OP_SYSCALL` 已有 push/pop
   保护 R8-R11，所以该条是"防御 + 与 A64 口径统一"，不是当前可复现的错值入口。
@@ -5859,7 +5859,7 @@ stdout 为空、rc=135；同一份源码 `--target elf`（x86-64）正常输出 
 （`_a64_rt_used` 同口径；A64 产物里的 x86 死字节不算）。x86 与 PE 分支一字未动；
 纯 print/算术/字符串程序不补 pad（A64 产物逐字节不变）。
 
-**验证**（详见 `A64-BSS-ALIGN-REPORT.md`）：
+**验证**（详见 `docs/reports/A64-BSS-ALIGN-REPORT.md`）：
 
 | 项 | 结果 |
 |---|---|
@@ -5983,4 +5983,4 @@ stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF
 - x86-64 产物 A/B：508 个夹具 × {ELF, PE} 与修前编译器逐字节相同（A64
   分支专用代码，见报告计数）。
 
-- 完整报告：`A64-NET-REPORT.md`。
+- 完整报告：`docs/reports/A64-NET-REPORT.md`。

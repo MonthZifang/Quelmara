@@ -1,7 +1,7 @@
 # 最终全套门禁（v5.56 master @ 41637be）
 
 > 本文件是 v5.56 合并后的**最终门禁如实记录**：8 项门禁一条命令跑完，逐项对照
-> `GATE-BASELINE.md`（v5.54 基线，18 条红项）。纪律：**不改判据、不跳过、不假绿**；
+> `docs/reports/GATE-BASELINE.md`（v5.54 基线，18 条红项）。纪律：**不改判据、不跳过、不假绿**；
 > 除本文件外未改动仓库其它文件（`build/` 已 gitignore，产物不入库）。
 
 ## 1. 口径事实
@@ -170,7 +170,7 @@ gate_all 不传 `--allow-known-red`，所以如实计 FAIL；CI 口径 `--allow-
 `[3]` elf 建窗、`[4]` 像素证据全部转绿，并新增 `[4b]/[5]/[5b]/[5c]/[5d]` 五条 v5.56 判据。
 `[2b]` SKIP 与基线同一条（环境复现不出"无显示"，不是红项）。
 
-## 5. 与 GATE-BASELINE.md 的差异表
+## 5. 与 docs/reports/GATE-BASELINE.md 的差异表
 
 | 基线红项（18 条） | 基线现象 | 本次结果 | 结论 |
 |---|---|---|---|
@@ -222,7 +222,7 @@ HEAD 源码事实：`bootstrap/qlmc/qlmc.qma:10492-10493`（`_emit_call_stack` �
 `let mut stk = 32 + 8 * nstk`）、`10506-10510`（`_emit_call_stkoff` 里的
 `return 32 + 8 * k`）、`10525`/`10549`（`_emit_call_args` 调用这两个 helper）。
 字面量都还在文件里，只是不在判据盯着的那个函数体里。块 4 报告 §5.8 自述
-**没有跑 `tests/qlmc_test.py` 全量**（`A64-BLOCK4-REPORT.md:212`），所以该漂移
+**没有跑 `tests/qlmc_test.py` 全量**（`docs/reports/A64-BLOCK4-REPORT.md:212`），所以该漂移
 没有在块内被发现。
 
 ### 6.4 判定：**不是源码功能回归**，也不是环境噪声
@@ -453,7 +453,7 @@ x86-64/ELF 侧全过（`[1] [1b] [2] [2g] [3] [4] [4b] [3b] [5d] [6] [6d] [6e] [
 - `b65_random_walk`：交替 A/B 时间 −12.8%（快 14.6%；IFCONV 原测 −14.3% /
   快 16.7%，差在噪声内）。
 - autovec：31 项通过 / 0 失败；同进程向量段 2.93×、对旧编译器 2.96×。
-- 逐项两趟表与偏差清单见 `PERF-V558-VERIFY.md`（分支 `perfver`，commit `20c2d80`）。
+- 逐项两趟表与偏差清单见 `docs/reports/PERF-V558-VERIFY.md`（分支 `perfver`，commit `20c2d80`）。
 
 ### B.6 复跑
 
@@ -498,7 +498,7 @@ python3 tools/dev/gate_all.py --compiler /tmp/refbase/qlmc.exe \
 编译器与源码同步的判据：冻结二进制编 q1、q1 编 q2，**q1 与 q2 都是
 `8b5bf64e…`，且等于冻结二进制本身**（`/tmp/refbase/gate/logs/bootstrap.log`）。
 因此本轮 8 项门禁用的就是当前源码的自举不动点编译器；`dirty=1` 仅是未跟踪的
-`PERF-REF-V559.md`（`build/` 已被 gitignore）。
+`docs/reports/PERF-REF-V559.md`（`build/` 已被 gitignore）。
 
 ### C.2 与已知红对照：新增红项 = 0
 
@@ -524,12 +524,12 @@ GATE-BASELINE（`acb0516`，4 PASS / 4 FAIL）登记的 18 条红项逐类复核
 **勘误**：早前文档写的 docs 735 / CASES 285 两个数字与日志不符；
 真实值是 **740 个 Markdown / CASES 283 条**（见 C.1，日志 `docs.log`、`cases.log`）。
 
-### C.4 性能（同一冻结编译器，详见 `PERF-REF-V559.md`）
+### C.4 性能（同一冻结编译器，详见 `docs/reports/PERF-REF-V559.md`）
 
 - 冻结编译器含 task-44 修复的 IR 证据：`wine /tmp/refbase/qlmc.exe irdump
   bench/speed/quelmara/b35_branch.qma main` → 主循环 **4×`JCMPI`**（imm=3/5/7/9）
   + 1 条回边 `JCMPI`、**0×`CMOVC`**；`b65_random_walk` 仍保留 4×`CMOVC`
-  （与 `IFCONV-FIX-REPORT.md` §2.2 的判据同形）。IR 原文 `/tmp/refbase/b35.ir`。
+  （与 `docs/reports/IFCONV-FIX-REPORT.md` §2.2 的判据同形）。IR 原文 `/tmp/refbase/b35.ir`。
 - 全量 76 项 × 两趟 min-of-5：**76/76 有效、四路校验和全等**；比值中位
   **1.28×**、几何均值 **1.21×**；>2× 3 项（最大 b3 3.69×）。
 - `b35_branch` **10.564 ms** vs C 10.707 ms（**0.99×**，判据 ≤11.0 ms ✓）；
@@ -538,7 +538,7 @@ GATE-BASELINE（`acb0516`，4 PASS / 4 FAIL）登记的 18 条红项逐类复核
   0.491×/0.501×、vs pre-ifconv（sha256 `54ff30ca…`）0.950×/1.006×；
   b65 vs pre-ifconv 0.885×/0.889×、vs 发布 PE 0.999×/1.006×。其余 7 项
   vs pre-unroll（`565dda54…`）在 ±10% 噪声内持平（b77/b52 各有一趟受并发负载，
-  逐趟数据与噪声锚见 `PERF-REF-V559.md` §10.2）。
+  逐趟数据与噪声锚见 `docs/reports/PERF-REF-V559.md` §10.2）。
 - autovec 两套（`--baseline /tmp/perfver/qlmc.exe`）：`tests/auto_vec_test.py`
   **55 通过 / 0 失败 / 0 跳过**；`tests/auto_vec_dot_test.py`
   **19 通过 / 0 失败 / 0 跳过**。
@@ -569,7 +569,7 @@ cd /root/Quelmara/wt-refbase
 python3 tools/dev/gate_all.py --compiler /tmp/refbase/qlmc.exe \
         --workdir /tmp/refbase/gate --json-out /tmp/refbase/gate.json
 python3 tools/dev/perf_vs_c.py --qlmc /tmp/refbase/qlmc.exe \
-        --out build/perf_ref --report PERF-REF-V559.md
+        --out build/perf_ref --report docs/reports/PERF-REF-V559.md
 python3 tests/auto_vec_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
 python3 tests/auto_vec_dot_test.py --qlmc /tmp/refbase/qlmc.exe --baseline /tmp/perfver/qlmc.exe
 ```
@@ -698,7 +698,7 @@ pass1 = new→ref、pass2 = ref→new；每趟 `--langs quelmara c --reps 5`；�
 3. **A64 产物字节的如实说明**：相对 v5.58 参考二进制，A64 产物**并非**逐字节
    不变 —— 差异来自 defects2 的 §7.73.2 死字节修复（A64 不再发射整段 x86
    运行库）：`a64_zero` 6414→3417 B、v3 `a64src` 6634→3637 B，**都是 −2997 B**
-   （与 `DEFECTS2-REPORT.md` 的 hello 5578→2581 同值），公共前缀 96 B / 公共
+   （与 `docs/reports/DEFECTS2-REPORT.md` 的 hello 5578→2581 同值），公共前缀 96 B / 公共
    后缀 1351 B 同形。各优化任务（vec3/scalar/callopt/inline/strrt）的「A64 产物
    不变」声明按各自报告口径成立（vec3 234 产物全同；scalar 482 夹具 0 差异；
    callopt 16/16；inline 入口短路；strrt 270/270），本轮以 A64 行为门禁 8 级 +
@@ -780,8 +780,8 @@ python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline /tmp/refbase
 | aux 10 项 | 9 PASS + std_elf_lib 单跑 PASS（见上） |
 | A64 聚合 A/B | 252/252 逐字节相同、0 变化；run_a64_gates 8/8 PASS |
 
-性能与归因见 `PERF-V560-GATE.md`、`V560-MERGE-VERIFY.md`、
-`POST-MERGE-EVIDENCE.md` 与 `docs/versions/v5.60/CHANGELOG.md`。
+性能与归因见 `docs/reports/PERF-V560-GATE.md`、`docs/reports/V560-MERGE-VERIFY.md`、
+`docs/reports/POST-MERGE-EVIDENCE.md` 与 `docs/versions/v5.60/CHANGELOG.md`。
 
 ## 附录 F：v5.61.0 发布门禁（2026-12-16，编译器 md5 `0a3e920a…`）
 
@@ -803,7 +803,7 @@ v5.61 的发布门禁口径比 v5.60 更宽：`gate_all` 已扩到 **24 项**
 - 已知未修：b3/b77 2.4×（二层递归内联）、b23 2.0×（store 端口）、
   b13 1.4×、b28 1.29×；A64 网络族仍是显式拒绝（A64-3 待移植）。
 
-性能回归门禁的合入态承接见 `PERF-HEAD-AEF4BCB6.md`：HEAD（0a3e920a）相对
+性能回归门禁的合入态承接见 `docs/reports/PERF-HEAD-AEF4BCB6.md`：HEAD（0a3e920a）相对
 审计代码生成状态（75c59640）三臂隔离中位 −0.8%、b9_json −10.6%、printclob
 阶段中位 0 影响、无确认 >3% 退化；76 项产物变化按 b9align 39/76、scope 2/76、
 printclob 76/76、a64bss+eprint 0/76 分段归因（产物不跨阶段继承）。

@@ -15,7 +15,7 @@
 stdout 之外**stderr 也比对**：`assert` 失败（`RT_CAT`+`RT_DIE`）与
 `eprint`（`RT_EPRINT`）的输出全在 fd 2，只比 stdout 会把这两条例程漏掉。
 
-覆盖的例程（A64-BLOCK3-REPORT.md §2 的接线清单）：
+覆盖的例程（docs/reports/A64-BLOCK3-REPORT.md §2 的接线清单）：
 
 | 夹具 | 压到的 RT |
 |---|---|

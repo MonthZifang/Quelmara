@@ -8,7 +8,7 @@
 （`tgt=1`）。于是所有 `_cur_target() == 1` 的内建 ELF 分支对 A64 同样生效，
 它们统一走 `_elf_syscall*` —— 而里面的编号是 **x86-64** 的，A64 发射器会把
 同号原样写进 x8：`nanosleep(35)` 在 AArch64 上是 `unlinkat`、`socket(41)` 是
-`pivot_root`。结果是"编得过、跑得错、不崩也不报告"（见 `A64-EXEC-SWEEP.md`）。
+`pivot_root`。结果是"编得过、跑得错、不崩也不报告"（见 `docs/reports/A64-EXEC-SWEEP.md`）。
 
 本测试钉住**安全闸**的现状（v5.62 A64-3a 之后）：
 

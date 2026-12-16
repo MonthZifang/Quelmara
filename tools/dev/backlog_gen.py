@@ -441,7 +441,7 @@ D_RETAIN = {
             "`@derive`+`macro`+`const fn`+泛型 struct；`float` 别名与 `len([N]T)` "
             "已在 v5.59 收口，`map` 字段访问条目已过时）",
         crit="按行起最小探针、两编译器各编一次比 rc + stdout（逐条输出见 "
-             "`DEFECTS2-REPORT.md` §5.3）；已收两行的判据是 `tests/qlmc_test.py` 的 "
+             "`docs/reports/DEFECTS2-REPORT.md` §5.3）；已收两行的判据是 `tests/qlmc_test.py` 的 "
              "CASES 差分：`tests/pit2_float_alias.qma` / `tests/pit2_len_array.qma`",
         size="L", dep="—"),
 }

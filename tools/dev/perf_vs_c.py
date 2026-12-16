@@ -6,7 +6,7 @@
     "性能追平 C"的第一步不是猜优化，而是一张**可复跑的差距表**。这个脚本
     把 `bench/speed/run.py` 的完整链路（编译 → 校验和 → 进程内计时）跑两趟，
     逐项给出 `quelmara / C` 比值，并把环境、编译器指纹、校验和、噪声一起
-    钉进 `PERF-BASELINE.md`。换机器 / 换编译器 / 改完优化后重跑同一条命令，
+    钉进 `docs/reports/PERF-BASELINE.md`。换机器 / 换编译器 / 改完优化后重跑同一条命令，
     就能回答"到底差多少、差在哪"。
 
 口径（与 `bench/speed/run.py` 一致，不另立标准）
@@ -34,7 +34,7 @@
     生成 / 调用约定 / 访存 / 运行时。这是"直接证据"，不是按题分类的猜测。
 
 用法
-    # 全量：两趟 × min-of-5，写 build/perf_vs_c/ 与 PERF-BASELINE.md
+    # 全量：两趟 × min-of-5，写 build/perf_vs_c/ 与 docs/reports/PERF-BASELINE.md
     python3 tools/dev/perf_vs_c.py
 
     # 只重出报告，复用上次两趟的 JSON（改报告模板时用，不再跑基准）
@@ -71,7 +71,7 @@ BENCH_DIR = os.path.join(ROOT, "bench", "speed")
 C_DIR = os.path.join(BENCH_DIR, "c")
 EXPECTED_BENCHES = 76
 DEFAULT_OUT = os.path.join(ROOT, "build", "perf_vs_c")
-DEFAULT_REPORT = os.path.join(ROOT, "PERF-BASELINE.md")
+DEFAULT_REPORT = os.path.join(ROOT, "docs/reports/PERF-BASELINE.md")
 LANGS = ("quelmara", "c")
 
 # ---------------------------------------------------------------------------
@@ -84,7 +84,7 @@ LANGS = ("quelmara", "c")
 # v4.313 / task-37（BNORM）：b3_recursion、b77_rec_fib 已在 bnorm 分支恢复成
 # 朴素递归（与 C 同形），b10_ackermann 的 C 侧 printf 已移到 T0()/T1() 之外；
 # 三项的调用次数与计时协议现在都与 C 一致，因此本清单为空。逐项审计与
-# 修改前后校验和见 `BENCH-NORMALIZE-REPORT.md`。
+# 修改前后校验和见 `docs/reports/BENCH-NORMALIZE-REPORT.md`。
 # ---------------------------------------------------------------------------
 NOT_COMPARABLE = {}
 
@@ -954,7 +954,7 @@ def render_report(args, env, passes, rows, summary, probe):
             + (f"另有 {len(nc)} 项工作量/协议不可比。" if len(nc) else
                "ACTIVE 减工项与源级不可比项已在 task-37 全部归一化，本表为 0 项。")
             + " 逐项审计、修改前后校验和与归一化前后对照见 "
-            "`BENCH-NORMALIZE-REPORT.md`。")
+            "`docs/reports/BENCH-NORMALIZE-REPORT.md`。")
         add("")
     n_find += 1
     if micro:
@@ -1127,7 +1127,7 @@ def render_report(args, env, passes, rows, summary, probe):
     add("wine build/qlmc_seed.exe build bootstrap/qlmc/qlmc.qma \\")
     add("        --target win -o build/qlmc.exe")
     add("")
-    add("# 2) 两趟全量基线（写 build/perf_vs_c/ 与 PERF-BASELINE.md）")
+    add("# 2) 两趟全量基线（写 build/perf_vs_c/ 与 docs/reports/PERF-BASELINE.md）")
     add("python3 tools/dev/perf_vs_c.py")
     add("")
     add("# 3) 只重出报告（复用已有 JSON；改模板/补注释时用）")

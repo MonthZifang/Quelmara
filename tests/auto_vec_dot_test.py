@@ -16,7 +16,7 @@
   5. 产物 A/B：点积夹具新旧产物**必须不同**（向量段确实生成），
      非匹配夹具新旧产物**必须相同**（零痕迹）；
   6. 性能（默认构建，带越界检查）：`TS/TV >= 1.5`（判据口径见
-     AUTOVEC2-REPORT.md §4.1）；`--no-bounds-check` 的纯 SIMD 比值打印出来
+     docs/reports/AUTOVEC2-REPORT.md §4.1）；`--no-bounds-check` 的纯 SIMD 比值打印出来
      并做 `>= 1.2` 的回归守卫（SSE2 p0 天花板 ≈1.5×，§4.3）；
   7. A64 自动向量化（v5.62）：arm64 IR 有 `AVXD`，A64 产物与 baseline 不同
      （4 对/轮展开标量；NEON 没有 64×64→64 向量乘），qemu 执行与 ELF 同 stdout；

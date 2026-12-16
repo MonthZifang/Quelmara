@@ -39,13 +39,13 @@
 - `tests/t197_qlmc_thread.qma` 竞态修复（elf_diff 唯一偶发红清零）。
 - stage-0 聚合 `==`/`!=` 改结构比较（07-gaps §7.6 收口）。
 
-## 性能（合入态，同机 ELF；详见 docs/versions/v5.61.0/CHANGELOG.md 与 PERF-HEAD-AEF4BCB6.md）
+## 性能（合入态，同机 ELF；详见 docs/versions/v5.61.0/CHANGELOG.md 与 docs/reports/PERF-HEAD-AEF4BCB6.md）
 
 b81 −30~32%、b77 −23%、b3 −22%、b18 −15%、b72 −14%、b23 −12%、b28 −8~11%；
 b66/b9/b5 回归全部收口；全量对照中位 1.07×、几何 1.08×；>2× 仅 b3 2.4×、
 b77 2.3×、b23 2.0×。
 
-合入态性能门禁（`PERF-HEAD-AEF4BCB6.md`）：HEAD（0a3e920a）相对审计代码生成
+合入态性能门禁（`docs/reports/PERF-HEAD-AEF4BCB6.md`）：HEAD（0a3e920a）相对审计代码生成
 状态（75c59640）**三臂隔离中位 −0.8%（HEAD 更快）**；`b9_json` **−10.6%**；
 printclob 阶段中位 0 影响；**无确认 >3% 退化**（3 个候选经 9 轮复测 + perf stat
 instructions 持平）。76 项 bench 产物按阶段归因为 b9align 39/76、scope 2/76、
@@ -69,7 +69,7 @@ printclob 76/76、a64bss+eprint 0/76——**产物不能跨阶段继承，性能
 - 自动向量化仍只覆盖整数归约/点积/vec[int]；A64/NEON、f64、AVX2 未做。
 
 详见 `docs/versions/v5.61.0/CHANGELOG.md`、`FINAL-GATE.md` 附录 F、
-`PERF-HEAD-AUDIT.md`、`B9-ALIGN-REPORT.md`、`THREE-END-GATE.md` 等。
+`docs/reports/PERF-HEAD-AUDIT.md`、`docs/reports/B9-ALIGN-REPORT.md`、`docs/reports/THREE-END-GATE.md` 等。
 
 ## v5.61.1 补丁（stage-0 循环展开行程数）
 
@@ -78,5 +78,5 @@ printclob 76/76、a64bss+eprint 0/76——**产物不能跨阶段继承，性能
 （`while i<=9 { s+=i/9 }` 旧 stage-0 打 4，正解 1）。修法：`g` 条件用
 `hi-lo+1`、其它退出条件不展开；qlmc 编译器零改动（`0a3e920a` 不变）。
 回归夹具 `tests/stage0_unroll_trip.qma` 已登记 CASES。详见
-`docs/versions/v5.61.1/CHANGELOG.md` 与 `OPT-DIFF-FUZZ-REPORT.md`（1000 例
+`docs/versions/v5.61.1/CHANGELOG.md` 与 `docs/reports/OPT-DIFF-FUZZ-REPORT.md`（1000 例
 0 semantic 分叉，修前编译器回放可复现旧红）。

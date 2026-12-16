@@ -33,7 +33,7 @@ vec[int] 运行期上界归约）的端到端判据。
      `auto_vec_dot.qma` 同口径：**默认构建（带越界检查）**要求 `TS/TV >= 1.5`；
      另外用 `--no-bounds-check` 再测一次比值（纯 SIMD 增益，打印 + 低阈值回归守卫）——
      点积的 SSE2 64 位乘法每对元素要 3 条 `pmuludq`，p0 吞吐把天花板压在
-     1.5 拍/元素（`AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
+     1.5 拍/元素（`docs/reports/AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
      注意：v3 的 baseline 是 v3 改动前、**已含 v2** 的编译器，所以 baseline
      含 `AVXD` 时"点积对标 baseline"改成"无退化"（≥0.9×）；不含 `AVXD`
      （pre-v2 baseline）时保持原来的 `>= 1.5×`。探测见 §4 的 `base_has_avxd`。
@@ -517,7 +517,7 @@ def main():
             bad("v3 夹具：新旧产物逐字节相同 —— 向量段根本没生成")
         # A64 产物逐字节不变：入口 `_cur_arch() != ARCH_X64` 短路，A64 后端见不到
         # AVXW。**必须用 A64 可编译的最小源码**（主夹具带 xmm_load/mem_alloc/
-        # now_ns/args，A64 后端按设计拒绝 SIMD 内建，见 A64-REPORT.md）。
+        # now_ns/args，A64 后端按设计拒绝 SIMD 内建，见 docs/reports/A64-REPORT.md）。
         a64_src = os.path.join(BUILD, "auto_vec_vec_a64src.qma")
         with open(a64_src, "w", encoding="utf-8") as f:
             f.write(
@@ -706,7 +706,7 @@ def main():
         # 数组的逐元素越界检查（LO..HI 是编译期字面量、`HI <= 两个数组长度`
         # 已证），这是可证的收益；纯 SIMD 增益（`--no-bounds-check`）另有
         # 硬件天花板：每对元素 3 条 `pmuludq` 打满 p0 = 1.5 拍/元素
-        # （AUTOVEC2-REPORT.md §3 有端口论证与实测），这里只当回归守卫。
+        # （docs/reports/AUTOVEC2-REPORT.md §3 有端口论证与实测），这里只当回归守卫。
         dot_de = os.path.join(BUILD, "auto_vec_dot_perf.elf")
         okdp, _, sedp = build(args.qlmc, src_dot, dot_de)
         if not okdp:
