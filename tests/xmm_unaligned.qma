@@ -1,0 +1,46 @@
+// tests/xmm_unaligned.qma —— `xmm_store` 非 16 字节对齐地址（stage-0 movdqa 缺陷）
+//
+// v5.62 实测：stage-0 的 `qlm_native.py::movdqu_mr` 前缀写成 **66**（= movdqa，
+// 要求 16 字节对齐）而不是 **F3**（= movdqu，非对齐）。`xmm_store(addr, x)` 的
+// addr 来自 `mem_alloc` 或带偏移的指针，不保证 16 对齐：
+//     let p = mem_alloc(64); xmm_store(p + 8, 4)
+// 修前在 stage-0 native 与 win 上都 SIGSEGV / page fault（`movdqa %xmm4,(%r11)`）；
+// qlmc 用 F3 编码、不崩。修法：前缀 66 → F3（与 `movdqu_rm` 装载对称）。
+//
+// 判据：raw 8 字节对齐时 raw+8 与 raw+16 中**必有一个**是 8 mod 16（非 16 对齐）。
+// 两处 xmm_store 后各自读回 16 字节，逐字节 == 源图案；diff 必须为 0，
+// 且 stdout 与 qlmc（ELF/PE）、stage-0（native/win）逐字节相同。
+module xmm_unaligned
+
+fn main() {
+    let raw = mem_alloc(256)
+    let p = raw + 64
+    let mut i = 0
+    while i < 32 {
+        mem_store8(p, i, i * 7 + 3)
+        i = i + 1
+    }
+    let q1 = raw + 8
+    let q2 = raw + 16
+    xmm_load(0, p)
+    xmm_store(q1, 0)
+    let mut diff = 0
+    i = 0
+    while i < 16 {
+        if mem_load8(q1, i) != mem_load8(p, i) { diff = diff + 1 }
+        i = i + 1
+    }
+    xmm_load(1, p + 16)
+    xmm_store(q2, 1)
+    i = 0
+    while i < 16 {
+        if mem_load8(q2, i) != mem_load8(p + 16, i) { diff = diff + 1 }
+        i = i + 1
+    }
+    print(diff)
+    print(mem_load8(q1, 0))
+    print(mem_load8(q1, 15))
+    print(mem_load8(q2, 0))
+    print(mem_load8(q2, 15))
+    print("XMM_UNALIGNED_OK")
+}
