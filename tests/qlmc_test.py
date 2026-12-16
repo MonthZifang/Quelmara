@@ -1286,6 +1286,9 @@ CASES = [
     # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
     # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
     ("addrfold", "tests/addrfold.qma"),
+    # v5.62（task-116/125）：A64 网络 gate/udp 两侧可编可跑（tcp 依赖 stage-0 无的 tcp_peer_raw，不登记）
+    ("a64_net_gate", "tests/a64_net_gate.qma"),
+    ("a64_net_udp", "tests/a64_net_udp.qma"),
     # v5.60（task-91）：**print 调用后的临时值必须溢出**（P1 静默错值）。
     # `_opt_cse` 把 `print(a+b)` 与 `return a+b` 里的同一表达式合成一个临时
     # vreg；该 vreg 跨 OP_PRINT（内部发 print 运行库 call）存活时必须溢出

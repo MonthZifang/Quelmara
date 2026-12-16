@@ -80,6 +80,7 @@
 
 | 报告 |
 |---|
+| [`INTEG-562-REHEARSAL.md`](reports/INTEG-562-REHEARSAL.md) |
 | [`POSTMERGE-V5.62-A64VERIFY.md`](reports/POSTMERGE-V5.62-A64VERIFY.md) |
 | [`A64-BLOCK3-REPORT.md`](reports/A64-BLOCK3-REPORT.md) |
 | [`A64-BLOCK4-REPORT.md`](reports/A64-BLOCK4-REPORT.md) |

@@ -632,7 +632,8 @@ class Gen:
     # 的"LICM 覆盖"就变成假的（2026-12-15 实测：整批 clobber 家族 0 分叉，
     # 原因就是这条，用 stage-0 与 lmc 都能看到 CONST 54）。
     NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1,
-               "f64arith": 1, "f64loop": 1, "aggstruct": 1, "aggenum": 1}
+               "f64arith": 1, "f64loop": 1, "aggstruct": 1, "aggenum": 1,
+               "avxcopy": 1}
 
     # kernel 返回类型：f64 形状直接 `print(f64)`（走 RT_F64FMT），其余按 int。
     RET_TY = {"f64arith": "f64", "f64loop": "f64"}
@@ -643,6 +644,7 @@ class Gen:
         "inline": "_inline", "rec": "_rec", "bits": "_bits", "divmod": "_divmod",
         "ifconv": "_ifconv", "scope": "_scope", "f64arith": "_f64arith",
         "f64loop": "_f64loop", "aggstruct": "_aggstruct", "aggenum": "_aggenum",
+        "avxcopy": "_avxcopy",
     }
 
     # -- 拼装一个完整程序 ----------------------------------------------------
@@ -658,6 +660,25 @@ class Gen:
             self.helpers = [
                 ("h0", f"fn h0(x: int) -> int {{\n    return x * {a0} + {b0}\n}}\n"),
                 ("h1", f"fn h1(x: int) -> int {{\n    return x * {a1} - {b1}\n}}\n"),
+            ]
+        # AVXM（自动向量化 v5，拷贝循环）需要两个辅助函数：
+        #   avx_fill 填 vec[int]（值 > 2^32，便于发现 32 位截断）
+        #   avx_sum  位置加权校验和（对元素顺序/位置敏感，防"换位/漏写"漏检）
+        if "avxcopy" in picked and not any(n == "avx_fill" for n, _c in self.helpers):
+            self.helpers += [
+                ("avx_fill", "fn avx_fill(v: vec[int], n: int, seed: int) {\n"
+                             "    let mut i = 0\n"
+                             "    while i < n {\n"
+                             "        v.push((seed + i) * 131 + i * i * 7 + 4294967296)\n"
+                             "        i = i + 1\n"
+                             "    }\n}\n"),
+                ("avx_sum", "fn avx_sum(v: vec[int], n: int) -> int {\n"
+                            "    let mut s = 0\n"
+                            "    let mut i = 0\n"
+                            "    while i < n {\n"
+                            "        s = s + v.get(i) * (i + 1)\n"
+                            "        i = i + 1\n"
+                            "    }\n    return s\n}\n"),
             ]
         body = []
         for i, nm in enumerate(picked):
