@@ -16,9 +16,10 @@
   5. 产物 A/B：点积夹具新旧产物**必须不同**（向量段确实生成），
      非匹配夹具新旧产物**必须相同**（零痕迹）；
   6. 性能（默认构建，带越界检查）：`TS/TV >= 1.5`（判据口径见
-     AUTOVEC2-REPORT.md §4.1）；`--no-bounds-check` 的纯 SIMD 比值打印出来
+     docs/reports/AUTOVEC2-REPORT.md §4.1）；`--no-bounds-check` 的纯 SIMD 比值打印出来
      并做 `>= 1.2` 的回归守卫（SSE2 p0 天花板 ≈1.5×，§4.3）；
-  7. A64 短路：`--target arm64` 的新旧产物 sha256 相同（点积在 A64 不发射）；
+  7. A64 自动向量化（v5.62）：arm64 IR 有 `AVXD`，A64 产物与 baseline 不同
+     （4 对/轮展开标量；NEON 没有 64×64→64 向量乘），qemu 执行与 ELF 同 stdout；
   8. `--check-opt`：`OP_AVXD` 的读—改—写 use 计数与 `_opt_mark` 一致。
 
 用法：
@@ -150,10 +151,17 @@ def main():
         else:
             bad("非匹配夹具：产物变了（自动向量化泄漏到非匹配形状）")
         if os.path.exists(elf):
-            if sha256(elf) != sha256(os.path.join(BUILD, "auto_vec_dot_base.elf")):
-                ok("点积夹具：新旧产物不同（向量段确实生成）")
-            else:
+            _btxt = avt.irdump(args.baseline, SRC_DOT, "dot_full")
+            base_has_avxd = _btxt is not None and "AVXD" in _btxt
+            same = sha256(elf) == sha256(os.path.join(BUILD, "auto_vec_dot_base.elf"))
+            if same and base_has_avxd:
+                ok("点积夹具：baseline 已含 v2（AVXD）→ 产物逐字节相同（v2 路径零改动）")
+            elif same:
                 bad("点积夹具：新旧产物逐字节相同 —— 向量段没生成")
+            elif base_has_avxd:
+                bad("点积夹具：baseline 已含 v2，产物却不同 —— v2 路径被本次改动影响")
+            else:
+                ok("点积夹具：新旧产物不同（向量段确实生成）")
 
     # ---- 6) 性能 ----
     print("== 性能（默认构建，带越界检查；5 轮取最小）==")
@@ -190,13 +198,13 @@ def main():
             else:
                 bad(f"纯 SIMD 只有 {r2:.2f}x（< 1.2x 回归守卫）")
 
-    # ---- 7) A64 短路 ----
+    # ---- 7) A64 自动向量化（v5.62）----
     #
     # 完整夹具用了 `now_ns()`/`args()`，A64 运行库还不全（RT_34），所以这里用
     # 一个**临时小探针**（只含点积 + print，不依赖 A64 未实现的例程）来证明：
-    # `--target arm64` 上点积不发射、产物与改动前逐字节相同、qemu 跑出来与
-    # ELF 原生 stdout 相同。
-    print("== A64 短路（--target arm64 产物逐字节相同 + qemu 运行）==")
+    # `--target arm64` 上点积发射 AVXD（4 对/轮展开标量——NEON 没有 64×64→64
+    # 向量乘）、产物与改动前不同、qemu 跑出来与 ELF 原生 stdout 相同。
+    print("== A64 自动向量化（AVXD 展开段 + qemu 运行）==")
     probe = os.path.join(BUILD, "auto_vec_dot_a64probe.qma")
     with open(probe, "w", encoding="utf-8") as f:
         f.write("module auto_vec_dot_a64probe\n\n"
@@ -219,12 +227,19 @@ def main():
         skip("未给 --baseline，A64 产物 A/B 未验证")
     else:
         okb3, _, _ = build(args.baseline, probe, a64_base, "arm64")
+        txt_new = avt.irdump(args.qlmc, probe, "dot", target="arm64")
+        txt_base = avt.irdump(args.baseline, probe, "dot", target="arm64")
         if not okb3:
             bad("A64 baseline 构建失败")
+        elif txt_new is None or "AVXD" not in txt_new:
+            bad("A64 IR：dot 没有 AVXD（A64 未向量化）")
         elif sha256(a64_new) == sha256(a64_base):
-            ok("A64 产物新旧逐字节相同（点积不发射）")
+            if txt_base is not None and "AVXD" in txt_base:
+                ok("A64 产物新旧逐字节相同（baseline 已含 A64 AVXD）")
+            else:
+                bad("A64 产物新旧逐字节相同 —— 点积展开段没生成")
         else:
-            bad("A64 产物变了（A64 本不该见 AVXD）")
+            ok("A64 IR 有 AVXD，产物与 baseline 不同（展开段确实生成）")
         # 同一探针编 ELF，qemu-aarch64 跑出来的 stdout 必须与原生 ELF 相同
         elf_probe = os.path.join(BUILD, "auto_vec_dot_a64probe.elf")
         oke, _, _ = build(args.qlmc, probe, elf_probe, "elf")

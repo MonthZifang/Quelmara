@@ -1,0 +1,416 @@
+// tests/auto_vec_copy.qma —— **自动向量化 v5**：mem_load64/mem_store64 拷贝循环
+//
+// 形状（不靠 @simd，编译器自己认）：
+//     while k < B  { mem_store64(dst, k, mem_load64(src, k)); k = k + 1 }
+//     while k <= B { mem_store64(dst, k, mem_load64(src, k)); k = k + 1 }
+// 命中时 lowering 发运行期守卫 + `OP_AVXM`（SSE2 movdqu 16 字节批量拷贝），
+// 剩余 0/1 个元素由原标量循环收尾；**不匹配时零 IR/零 vreg/零帧槽**。
+//
+// 本夹具每一段都配"同源标量参照"（3 语句循环：`let t = mem_load64(...)` 多
+// 一条语句 → 编译器不向量化），逐元素比较；CASES 的差分（stage-0 是纯标量）
+// 是"stdout 与标量版逐字节相同"的另一半证据。覆盖：
+//   * `<` 与 `<=` 各尺寸：n=0/1/2/3/4/5/7/8/15/16/17/33/100（含 B 为负、
+//     B<k 的 0 次循环）；
+//   * k 非零起点（含剩余 1/0 个元素）；
+//   * 重叠：dst = src + 8（右移一格，前向"传播语义"）与 dst = src - 8
+//     （左移一格）——别名守卫必须让区间相交的循环整段交回标量；
+//   * 同址自拷贝（两个不同变量持有同一地址）；
+//   * 大整数元素（>= 2^32 + ...）原样拷贝；
+//   * XMM4/XMM5 保存恢复：拷贝循环前后 xmm_load(4/5) 的值必须原样还回；
+//   * k 终值（< 版 k==B；<= 版 k==B+1；越界/0 次循环时不变）。
+// 性能段（`bench` 参数）：同进程"向量版 2 语句循环 vs 3 语句标量参照"，
+// 5 轮取最小；不带参数只打稳定校验和（口径同 auto_vec_vec.qma）。
+module auto_vec_copy
+
+fn fill(v: vec[int], n: int, seed: int) {
+    let mut i = 0
+    while i < n {
+        v.push((seed + i) * 1000003 + i * i * 7 + 4294967296)
+        i = i + 1
+    }
+}
+
+fn fill_const(v: vec[int], n: int, c: int) {
+    let mut i = 0
+    while i < n {
+        v.push(c)
+        i = i + 1
+    }
+}
+
+fn diff_vec(a: vec[int], b: vec[int], n: int) -> int {
+    let mut d = 0
+    let mut i = 0
+    while i < n {
+        if a.get(i) != b.get(i) { d = d + 1 }
+        i = i + 1
+    }
+    return d
+}
+
+// ---------------- 正向：可向量化的 2 语句循环 ----------------
+
+fn run_copy_lt(a: vec[int], b: vec[int], n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = 0
+    while k < n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }
+    return k
+}
+
+fn run_copy_le(a: vec[int], b: vec[int], n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = 0
+    while k <= n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }
+    return k
+}
+
+fn run_copy_from(a: vec[int], b: vec[int], start: int, n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = start
+    while k < n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }
+    return k
+}
+
+// ---------------- 标量参照：3 语句循环（不匹配形状） ----------------
+
+fn ref_copy_lt(a: vec[int], b: vec[int], n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = 0
+    while k < n {
+        let t = mem_load64(ap, k)
+        mem_store64(bp, k, t)
+        k = k + 1
+    }
+    return k
+}
+
+fn ref_copy_le(a: vec[int], b: vec[int], n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = 0
+    while k <= n {
+        let t = mem_load64(ap, k)
+        mem_store64(bp, k, t)
+        k = k + 1
+    }
+    return k
+}
+
+fn ref_copy_from(a: vec[int], b: vec[int], start: int, n: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut k = start
+    while k < n {
+        let t = mem_load64(ap, k)
+        mem_store64(bp, k, t)
+        k = k + 1
+    }
+    return k
+}
+
+// ---------------- 各尺寸 / 回绕边界 ----------------
+
+fn case_lt(n: int) -> int {
+    let mut m = n + 8
+    if m < 4 { m = 4 }
+    let a = vec[int].new(m + 1)
+    fill(a, m, 17)
+    let b = vec[int].new(m + 1)
+    fill_const(b, m + 1, 999)
+    let c = vec[int].new(m + 1)
+    fill_const(c, m + 1, 999)
+    let k1 = run_copy_lt(a, b, n)
+    let k2 = ref_copy_lt(a, c, n)
+    if k1 != k2 { return 11 }
+    return diff_vec(b, c, m + 1)
+}
+
+fn case_le(n: int) -> int {
+    let mut m = n + 8
+    if m < 4 { m = 4 }
+    let a = vec[int].new(m + 1)
+    fill(a, m, 19)
+    let b = vec[int].new(m + 1)
+    fill_const(b, m + 1, 777)
+    let c = vec[int].new(m + 1)
+    fill_const(c, m + 1, 777)
+    let k1 = run_copy_le(a, b, n)
+    let k2 = ref_copy_le(a, c, n)
+    if k1 != k2 { return 21 }
+    return diff_vec(b, c, m + 1)
+}
+
+fn case_from(start: int, n: int) -> int {
+    let mut m = n + 8
+    if m < 4 { m = 4 }
+    let a = vec[int].new(m + 1)
+    fill(a, m, 23)
+    let b = vec[int].new(m + 1)
+    fill_const(b, m + 1, 555)
+    let c = vec[int].new(m + 1)
+    fill_const(c, m + 1, 555)
+    let k1 = run_copy_from(a, b, start, n)
+    let k2 = ref_copy_from(a, c, start, n)
+    if k1 != k2 { return 31 }
+    return diff_vec(b, c, m + 1)
+}
+
+// ---------------- 重叠：别名守卫必须交回标量 ----------------
+
+// 右移一格：dst = src + 8。标量前向拷贝有"传播语义"（写过的元素被后续读到），
+// SIMD 先装两块再存会改变它 → 运行期别名守卫必须让这个循环走标量路径。
+fn overlap_right_case(n: int) -> int {
+    let m = n + 6
+    let a = vec[int].new(m + 1)
+    fill(a, m, 29)
+    let b = vec[int].new(m + 1)
+    fill(b, m, 29)
+    let pa = mem_load64(a, 0)
+    let src = pa
+    let dst = pa + 8
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }
+    if k != n { return 41 }
+    let pb = mem_load64(b, 0)
+    let src2 = pb
+    let dst2 = pb + 8
+    let mut j = 0
+    while j < n {
+        let t = mem_load64(src2, j)
+        mem_store64(dst2, j, t)
+        j = j + 1
+    }
+    if j != n { return 42 }
+    return diff_vec(a, b, m)
+}
+
+// 左移一格：dst = src - 8（区间仍相交：dst < src 但 dst+bytes > src）。
+// 保守起见同样交回标量，行为与标量参照逐元素相同。
+fn overlap_left_case(n: int) -> int {
+    let m = n + 6
+    let a = vec[int].new(m + 1)
+    fill(a, m, 31)
+    let b = vec[int].new(m + 1)
+    fill(b, m, 31)
+    let pa = mem_load64(a, 0)
+    let src = pa + 8
+    let dst = pa
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }
+    if k != n { return 51 }
+    let pb = mem_load64(b, 0)
+    let src2 = pb + 8
+    let dst2 = pb
+    let mut j = 0
+    while j < n {
+        let t = mem_load64(src2, j)
+        mem_store64(dst2, j, t)
+        j = j + 1
+    }
+    if j != n { return 52 }
+    return diff_vec(a, b, m)
+}
+
+// 同址自拷贝：src/dst 是两个不同变量但持有同一地址 → 区间完全重合 → 标量。
+fn self_copy_case(n: int) -> int {
+    let m = n + 6
+    let a = vec[int].new(m + 1)
+    fill(a, m, 41)
+    let b = vec[int].new(m + 1)
+    fill(b, m, 41)
+    let pa = mem_load64(a, 0)
+    let src = pa
+    let dst = pa
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }
+    if k != n { return 61 }
+    return diff_vec(a, b, m)
+}
+
+// ---------------- 正向：XMM4/XMM5 的保存恢复 ----------------
+
+fn keep_xmm_copy(n: int, p: int, q4: int, q5: int) -> int {
+    let a = vec[int].new(n + 2)
+    fill(a, n + 2, 53)
+    let b = vec[int].new(n + 2)
+    fill_const(b, n + 2, 0)
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    xmm_load(4, p)
+    xmm_load(5, p)
+    let mut k = 0
+    while k <= n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }
+    xmm_store(q4, 4)
+    xmm_store(q5, 5)
+    return k
+}
+
+// ---------------- 性能段 ----------------
+
+fn bench_vec(a: vec[int], b: vec[int], n: int, reps: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut r = 0
+    while r < reps {
+        let mut k = 0
+        while k <= n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }
+        r = r + 1
+    }
+    return mem_load64(bp, n)
+}
+
+fn bench_scalar(a: vec[int], b: vec[int], n: int, reps: int) -> int {
+    let ap = mem_load64(a, 0)
+    let bp = mem_load64(b, 0)
+    let mut r = 0
+    while r < reps {
+        let mut k = 0
+        while k <= n {
+            let t = mem_load64(ap, k)
+            mem_store64(bp, k, t)
+            k = k + 1
+        }
+        r = r + 1
+    }
+    return mem_load64(bp, n)
+}
+
+fn sum_vec(b: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s * 1000003 + b.get(i)
+        i = i + 1
+    }
+    return s
+}
+
+fn main() {
+    // ---- 基本：< / <= 各尺寸（0 次、1 个、2 个、奇偶、尾 1）----
+    assert(case_lt(0) == 0, "lt n=0")
+    assert(case_lt(1) == 0, "lt n=1")
+    assert(case_lt(2) == 0, "lt n=2")
+    assert(case_lt(3) == 0, "lt n=3")
+    assert(case_lt(4) == 0, "lt n=4")
+    assert(case_lt(5) == 0, "lt n=5")
+    assert(case_lt(7) == 0, "lt n=7")
+    assert(case_lt(8) == 0, "lt n=8")
+    assert(case_lt(15) == 0, "lt n=15")
+    assert(case_lt(16) == 0, "lt n=16")
+    assert(case_lt(17) == 0, "lt n=17")
+    assert(case_lt(33) == 0, "lt n=33")
+    assert(case_lt(100) == 0, "lt n=100")
+    assert(case_lt(-4) == 0, "lt n=-4")
+    assert(case_le(0) == 0, "le n=0")
+    assert(case_le(1) == 0, "le n=1")
+    assert(case_le(2) == 0, "le n=2")
+    assert(case_le(3) == 0, "le n=3")
+    assert(case_le(4) == 0, "le n=4")
+    assert(case_le(5) == 0, "le n=5")
+    assert(case_le(7) == 0, "le n=7")
+    assert(case_le(8) == 0, "le n=8")
+    assert(case_le(15) == 0, "le n=15")
+    assert(case_le(16) == 0, "le n=16")
+    assert(case_le(17) == 0, "le n=17")
+    assert(case_le(33) == 0, "le n=33")
+    assert(case_le(100) == 0, "le n=100")
+    assert(case_le(-1) == 0, "le n=-1 (0 次循环)")
+    assert(case_le(-5) == 0, "le n=-5 (0 次循环)")
+
+    // ---- k 非零起点（剩余全量 / 1 个 / 0 个）----
+    assert(case_from(3, 20) == 0, "from 3..20")
+    assert(case_from(3, 4) == 0, "from 3..4 (1 个)")
+    assert(case_from(3, 3) == 0, "from 3..3 (0 个)")
+    assert(case_from(3, 2) == 0, "from 3..2 (0 个)")
+    assert(case_from(5, 25) == 0, "from 5..25")
+
+    // ---- 重叠 / 自拷贝：别名守卫必须与标量参照逐元素相同 ----
+    assert(overlap_right_case(0) == 0, "overlap right n=0")
+    assert(overlap_right_case(1) == 0, "overlap right n=1")
+    assert(overlap_right_case(2) == 0, "overlap right n=2")
+    assert(overlap_right_case(8) == 0, "overlap right n=8")
+    assert(overlap_right_case(17) == 0, "overlap right n=17")
+    assert(overlap_left_case(0) == 0, "overlap left n=0")
+    assert(overlap_left_case(1) == 0, "overlap left n=1")
+    assert(overlap_left_case(2) == 0, "overlap left n=2")
+    assert(overlap_left_case(8) == 0, "overlap left n=8")
+    assert(overlap_left_case(17) == 0, "overlap left n=17")
+    assert(self_copy_case(0) == 0, "self copy n=0")
+    assert(self_copy_case(3) == 0, "self copy n=3")
+    assert(self_copy_case(16) == 0, "self copy n=16")
+
+    // ---- XMM4/XMM5 保存恢复 ----
+    let p16 = mem_alloc(16)
+    let q4 = mem_alloc(16)
+    let q5 = mem_alloc(16)
+    let mut pi = 0
+    while pi < 16 {
+        mem_store8(p16, pi, pi * 37 + 9)
+        mem_store8(q4, pi, 0)
+        mem_store8(q5, pi, 0)
+        pi = pi + 1
+    }
+    let kx = keep_xmm_copy(32, p16, q4, q5)
+    assert(kx == 33, "keep_xmm_copy k final")
+    let mut same4 = 1
+    let mut same5 = 1
+    pi = 0
+    while pi < 16 {
+        if mem_load8(q4, pi) != mem_load8(p16, pi) { same4 = 0 }
+        if mem_load8(q5, pi) != mem_load8(p16, pi) { same5 = 0 }
+        pi = pi + 1
+    }
+    assert(same4 == 1, "XMM4 preserved across AVXM")
+    assert(same5 == 1, "XMM5 preserved across AVXM")
+
+    // ---- 稳定校验和输出（stdout 逐字节判据的实质内容）----
+    let n = 100
+    let a = vec[int].new(n + 8)
+    fill(a, n + 8, 67)
+    let b = vec[int].new(n + 8)
+    fill_const(b, n + 8, 0)
+    let kk = run_copy_le(a, b, n - 1)
+    print(sum_vec(b, n + 8))
+    print(kk)
+    let k2 = run_copy_lt(a, b, n)
+    print(k2)
+    print(sum_vec(b, n))
+    print("AUTOVEC_COPY_OK")
+
+    // ---- 性能段：只在带参数时打时间 ----
+    let ar = args()
+    if len(ar) > 0 {
+        if ar[0] == "bench" {
+            let bn = 2000
+            let va = vec[int].new(bn + 4)
+            fill(va, bn + 4, 71)
+            let vb = vec[int].new(bn + 4)
+            fill_const(vb, bn + 4, 0)
+            let mut best_v = 0
+            let mut best_s = 0
+            let mut tr = 0
+            while tr < 5 {
+                let t0 = now_ns()
+                let sv = bench_vec(va, vb, bn, 200)
+                let t1 = now_ns()
+                let t2 = now_ns()
+                let ss = bench_scalar(va, vb, bn, 200)
+                let t3 = now_ns()
+                assert(sv == ss, "bench checksums equal")
+                let dv = t1 - t0
+                let ds = t3 - t2
+                if best_v == 0 || dv < best_v { best_v = dv }
+                if best_s == 0 || ds < best_s { best_s = ds }
+                tr = tr + 1
+            }
+            print("TV")
+            print(best_v)
+            print("TS")
+            print(best_s)
+        }
+    }
+}

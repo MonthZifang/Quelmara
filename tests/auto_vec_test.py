@@ -10,7 +10,8 @@ vec[int] 运行期上界归约）的端到端判据。
     while k < B { acc = acc + v.get(k)  k = k + 1 }   // v3：B 是运行期变量
 （不依赖 `@simd`），在 x86-64 PE/ELF 上生成 SSE2 `movdqu`+`paddq` 的
 8 元素/轮主循环 + 4 元素单块 + 尾部标量；点积另外用 `pshufd`×2 + `pmuludq`×3
-把每个 64×64 产品拆成 32×32（SSE2 没有 64 位整数乘法），A64 / Mach-O 一字不发。
+把每个 64×64 产品拆成 32×32（SSE2 没有 64 位整数乘法），Mach-O 一字不发；
+**v5.62 起 A64 也向量化**（NEON `add v?.2d` / 见 `tests/auto_vec_a64_test.py`）。
 
 判据（逐条都有实测输出，不是"编过就算"）：
   1. 正向夹具 `tests/auto_vec_sum.qma` / `auto_vec_mul.qma` / `auto_vec_xmm.qma` /
@@ -32,7 +33,7 @@ vec[int] 运行期上界归约）的端到端判据。
      `auto_vec_dot.qma` 同口径：**默认构建（带越界检查）**要求 `TS/TV >= 1.5`；
      另外用 `--no-bounds-check` 再测一次比值（纯 SIMD 增益，打印 + 低阈值回归守卫）——
      点积的 SSE2 64 位乘法每对元素要 3 条 `pmuludq`，p0 吞吐把天花板压在
-     1.5 拍/元素（`AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
+     1.5 拍/元素（`docs/reports/AUTOVEC2-REPORT.md` §3 有端口论证与实测）。
      注意：v3 的 baseline 是 v3 改动前、**已含 v2** 的编译器，所以 baseline
      含 `AVXD` 时"点积对标 baseline"改成"无退化"（≥0.9×）；不含 `AVXD`
      （pre-v2 baseline）时保持原来的 `>= 1.5×`。探测见 §4 的 `base_has_avxd`。
@@ -47,7 +48,8 @@ v3（`tests/auto_vec_vec.qma`，`OP_AVXW`）在同一套判据上再加五条：
   11. 产物 A/B：非匹配夹具/既有夹具与 baseline 逐字节相同；v3 夹具**必须**
       与 baseline 不同（向量段真的生成了）；点积夹具在 baseline 含 v2 时
       必须**逐字节相同**（v2 路径零改动），baseline 不含 v2 时必须不同；
-      `--target arm64` 产物逐字节相同（A64 后端见不到 `OP_AVXW`）；
+      `--target arm64` 也生成 NEON 向量段（v5.62 起；A64 产物与 baseline 不同 +
+      qemu 执行与 ELF stdout 相同）；
   12. 运行期 fail-fast A/B：`./elf neg` / `over` / `overfrom` 三种越界形态
       在新旧编译器产物上的 rc 与 stderr 必须逐字节相同（"同文"判据）；
   13. 性能：v3 夹具 `./elf bench` 的 `TS/TV >= 1.5`（同源标量段 = 只多一条
@@ -149,11 +151,14 @@ def run_product(exe, args=None, timeout=300):
         return None
 
 
-def irdump(compiler, src, fn):
+def irdump(compiler, src, fn, target=None):
     runner = exe_runner(compiler)
     if runner is None:
         return None
-    r = run(runner + ["irdump", src, fn])
+    cmd = runner + ["irdump", src, fn]
+    if target:
+        cmd += ["--target", target]
+    r = run(cmd)
     if r.returncode != 0:
         return None
     return r.stdout.decode("utf-8", "replace")
@@ -204,6 +209,32 @@ def has_sse_bytes(path):
         "pshufd": re.compile(b"\x66[\x40-\x4f]?\x0f\x70"),
     }
     return {k: (p.search(d) is not None) for k, p in pats.items()}
+
+
+def has_neon_a64(path):
+    """粗判 AArch64 产物里的 NEON 编码（v5.62 自动向量化 v4）。
+
+    只按 4 字节对齐取指令字，不反汇编：
+      ldr qN,[xM,#imm]        = 3DC00000 家族（imm12 在 21:10）
+      add vD.2d,vN.2d,vM.2d   = 4EE08400 家族
+      addp dD,vN.2d           = 5EF1B800 家族（Rn/Rd 变化）
+    """
+    with open(path, "rb") as f:
+        d = f.read()
+    ldr_q = add_2d = addp = 0
+    for i in range(0, len(d) - 3, 4):
+        w = int.from_bytes(d[i:i + 4], "little")
+        if (w & 0xFFC00000) == 0x3DC00000:
+            ldr_q += 1
+        elif (w & 0xFFE0FC00) == 0x4EE08400:
+            add_2d += 1
+        elif (w & 0xFFFFFC00) == 0x5EF1B800:
+            addp += 1
+    return ldr_q > 0 and add_2d > 0 and addp > 0
+
+
+def qemu_bin():
+    return shutil.which("qemu-aarch64") or shutil.which("qemu-aarch64-static")
 
 
 def check_positive(compiler, name, src, extra=None):
@@ -414,6 +445,7 @@ def main():
     # 分口气：含 v2 → "v2 路径零改动 = 产物/性能无变化"；不含 v2 → 原来的
     # "必须不同 / ≥1.5×"。否则拿一个正确的 pre-v3 baseline 跑，会误报两点红。
     base_has_avxd = False
+    base_has_avxw = False
     if not args.baseline:
         skip("未给 --baseline，非匹配产物字节不变一项未验证")
     else:
@@ -473,15 +505,19 @@ def main():
         vv_base = os.path.join(BUILD, "auto_vec_vec_ab_base.elf")
         okv1, _, sev1 = build(args.qlmc, src_vv, vv_new)
         okv2, _, sev2 = build(args.baseline, src_vv, vv_base)
+        _btxt_vv = irdump(args.baseline, src_vv, "sum_all")
+        base_has_avxw = _btxt_vv is not None and "AVXW" in _btxt_vv
         if not (okv1 and okv2):
             bad(f"auto_vec_vec: A/B 构建失败 {sev1[-120:]!r} {sev2[-120:]!r}")
         elif sha256(vv_new) != sha256(vv_base):
             ok("v3 夹具：新编译器产物与 baseline 不同（AVXW 向量段确实生成）")
+        elif base_has_avxw:
+            ok("v3 夹具：baseline 已含 v3（AVXW）→ 产物逐字节相同（v3 路径零改动）")
         else:
             bad("v3 夹具：新旧产物逐字节相同 —— 向量段根本没生成")
         # A64 产物逐字节不变：入口 `_cur_arch() != ARCH_X64` 短路，A64 后端见不到
         # AVXW。**必须用 A64 可编译的最小源码**（主夹具带 xmm_load/mem_alloc/
-        # now_ns/args，A64 后端按设计拒绝 SIMD 内建，见 A64-REPORT.md）。
+        # now_ns/args，A64 后端按设计拒绝 SIMD 内建，见 docs/reports/A64-REPORT.md）。
         a64_src = os.path.join(BUILD, "auto_vec_vec_a64src.qma")
         with open(a64_src, "w", encoding="utf-8") as f:
             f.write(
@@ -513,9 +549,40 @@ def main():
         if not (okv3 and okv4):
             bad(f"v3 a64src: A/B 构建失败 {sev3[-200:]!r} {sev4[-200:]!r}")
         elif sha256(vv_a64n) == sha256(vv_a64b):
-            ok("v3 形状 arm64 产物逐字节相同（A64 后端见不到 OP_AVXW）")
+            if has_neon_a64(vv_a64b):
+                ok("v3 形状 arm64 A/B 逐字节相同（baseline 已含 A64 NEON）")
+            else:
+                bad("v3 形状 arm64 产物相同 —— A64 未生成 OP_AVXW 向量段")
+        elif not has_neon_a64(vv_a64n):
+            bad("v3 形状 arm64 产物不同但找不到 NEON 编码（ldr q/add v.2d/addp）")
         else:
-            bad("v3 形状 arm64 产物不同 —— 自动向量化泄漏到 A64 后端")
+            ok("v3 形状 arm64 产物与 baseline 不同（A64 生成 NEON 向量段）")
+            # v5.62：执行级 —— A64(qemu) stdout 必须与 x86 ELF 逐字节相同
+            a64_elf = os.path.join(BUILD, "auto_vec_vec_a64src.elf")
+            oke, _, _ = build(args.qlmc, a64_src, a64_elf, "elf")
+            qemu = qemu_bin()
+            if not oke:
+                bad("v3 a64src: ELF 构建失败")
+            elif qemu is None:
+                skip("v3 a64src: 无 qemu-aarch64，A64 执行级跳过")
+            else:
+                os.chmod(a64_elf, 0o755)
+                os.chmod(vv_a64n, 0o755)
+                r_elf = run_product(a64_elf)
+                try:
+                    r_q = subprocess.run([qemu, vv_a64n], cwd=ROOT,
+                                         capture_output=True, timeout=120)
+                except subprocess.TimeoutExpired:
+                    r_q = None
+                if r_elf is None or r_elf.returncode != 0:
+                    bad("v3 a64src: ELF 运行失败")
+                elif r_q is None or r_q.returncode != 0:
+                    bad(f"v3 a64src: qemu 运行失败 rc={None if r_q is None else r_q.returncode}")
+                elif r_q.stdout != r_elf.stdout:
+                    bad("v3 a64src: A64(qemu) stdout 与 ELF 不同")
+                else:
+                    ok(f"v3 a64src: A64(qemu) stdout 与 ELF 逐字节相同"
+                       f"（{len(r_elf.stdout)} 字节）")
         # 运行期 fail-fast：三种越界形态的 rc + stderr 必须与 baseline 逐字节相同
         if okv1 and okv2:
             for _p in (vv_new, vv_base):
@@ -639,7 +706,7 @@ def main():
         # 数组的逐元素越界检查（LO..HI 是编译期字面量、`HI <= 两个数组长度`
         # 已证），这是可证的收益；纯 SIMD 增益（`--no-bounds-check`）另有
         # 硬件天花板：每对元素 3 条 `pmuludq` 打满 p0 = 1.5 拍/元素
-        # （AUTOVEC2-REPORT.md §3 有端口论证与实测），这里只当回归守卫。
+        # （docs/reports/AUTOVEC2-REPORT.md §3 有端口论证与实测），这里只当回归守卫。
         dot_de = os.path.join(BUILD, "auto_vec_dot_perf.elf")
         okdp, _, sedp = build(args.qlmc, src_dot, dot_de)
         if not okdp:
@@ -728,25 +795,29 @@ def main():
                     bad(f"v3 向量段只比同源标量段快 {vratio:.2f}x"
                         f"（< {args.perf_min_ratio}x）：TV={tv} TS={ts} ns")
             if args.baseline:
-                e_vvb = os.path.join(BUILD, "auto_vec_vec_perf_base.elf")
-                okvb, _, _ = build(args.baseline, src_vv, e_vvb)
-                if not okvb:
-                    bad("v3 perf baseline 构建失败")
+                if base_has_avxw:
+                    skip("v3 对标改动前编译器：baseline 已含 AVXW，"
+                         "没有标量对照（同源向量段/标量段判据见上）")
                 else:
-                    os.chmod(e_vvb, 0o755)
-                    tb, _tbs = parse_tv_ts(run_product(e_vvb, ["bench"]))
-                    if tb is None or tb <= 0:
-                        bad("v3 perf baseline 运行/解析失败")
+                    e_vvb = os.path.join(BUILD, "auto_vec_vec_perf_base.elf")
+                    okvb, _, _ = build(args.baseline, src_vv, e_vvb)
+                    if not okvb:
+                        bad("v3 perf baseline 构建失败")
                     else:
-                        # baseline 的向量段是纯标量（两条语句也会被它标量化），
-                        # 所以这里比的是"新向量段 vs 旧标量段"。
-                        ratio3 = tb / tv
-                        if ratio3 >= args.perf_min_ratio:
-                            ok(f"v3 对标改动前编译器：{ratio3:.2f}x"
-                               f"（base TV={tb} ns，new TV={tv} ns）")
+                        os.chmod(e_vvb, 0o755)
+                        tb, _tbs = parse_tv_ts(run_product(e_vvb, ["bench"]))
+                        if tb is None or tb <= 0:
+                            bad("v3 perf baseline 运行/解析失败")
                         else:
-                            bad(f"v3 只比改动前编译器快 {ratio3:.2f}x"
-                                f"（< {args.perf_min_ratio}x）：base TV={tb} new TV={tv}")
+                            # baseline 的向量段是纯标量（两条语句也会被它标量化），
+                            # 所以这里比的是"新向量段 vs 旧标量段"。
+                            ratio3 = tb / tv
+                            if ratio3 >= args.perf_min_ratio:
+                                ok(f"v3 对标改动前编译器：{ratio3:.2f}x"
+                                   f"（base TV={tb} ns，new TV={tv} ns）")
+                            else:
+                                bad(f"v3 只比改动前编译器快 {ratio3:.2f}x"
+                                    f"（< {args.perf_min_ratio}x）：base TV={tb} new TV={tv}")
             else:
                 skip("未给 --baseline：v3 与改动前编译器的性能 A/B 未验证")
 

@@ -2810,7 +2810,7 @@ fn x11_len_change_property(nbytes: int) -> int
 ///   +12 type(4)  +16 format(1)  +17 3 pad  +20 **data_len(4)**  +24 data
 /// 漏写 `data_len`（或把它当普通 pad 填 0）会让 server 按 `data_len=0`
 /// 算出的期望长度与请求头不符 → 回 `BadLength(16)`，后续请求全部错位
-/// （v5.56 实测：第一版就漏了它，见 GFX-TITLE-REPORT.md）。
+/// （v5.56 实测：第一版就漏了它，见 docs/reports/GFX-TITLE-REPORT.md）。
 /// **窗口标题的用法**：`prop = InternAtom("WM_NAME")`、
 /// `typ = InternAtom("STRING")`、`format = 8`、`nitems = len(title)`。
 /// 返回写入的字节数（`24 + pad4(nbytes)`）。
@@ -2867,7 +2867,7 @@ fn x11_ev_code(p: int) -> int
 ///   +8 message_type(4)  +12 data[5]×4
 /// **v5.57 修正**：此前读 `p + 4`（那是 window），真接上关闭判据时
 /// `message_type == WM_PROTOCOLS` 会永远不成立。该函数此前没有调用点，
-/// 所以这个偏移错误一直没有暴露（见 GFX-WMDELETE-REPORT.md §2）。
+/// 所以这个偏移错误一直没有暴露（见 docs/reports/GFX-WMDELETE-REPORT.md §2）。
 fn x11_ev_client_type(p: int) -> int
 /// ClientMessage 的第一个 32 位数据（`p + 12`）。
 fn x11_ev_client_data0(p: int) -> int

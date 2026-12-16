@@ -1,0 +1,95 @@
+// enum_literal_eq.qma —— 无载荷 enum **字面量当值用**时载荷字必须清零（task-117）
+//
+// 缺陷（v5.61.1 及以前，三端 ELF/PE/A64 一致）：
+//   qlmc 的 `_lower_expr` 里 `E_ENUMCTOR` 分支只写 tag、载荷字不写；
+//   而 `_lower_into_agg` 的同一分支在 v5.61 已补"无载荷变体载荷字清零"。
+//   于是 `e == Sh.Dot` 这类**字面量直接当表达式**的比较（整块 16 字节
+//   `RT_MEMCMP`）会读到栈残值 → 假阴性（应为 true，实为 false）。
+//
+// 为什么以前没抓到：`aggeq_defaults` 只比**两个变量**（两条赋值都走清零
+// 路径）；单独调用时字面量所在栈区碰巧为 0。本夹具先调用 `dirty()` 用一批
+// 带载荷字面量把栈帧烘脏（它们的 16 字节区域覆盖随后被调函数的栈区），
+// 再在**独立函数**里做字面量比较 —— 修前在三端都稳定复现。
+//
+// 判据：本夹具进 `CASES` 后由 stage-0 ↔ qlmc 逐字节差分；文件内 assert
+// 钉住语义（不依赖 stage-0），修前 qlmc 会 rc=1 打在 assert 上。
+
+enum Sh { Dot, Circle(r: int), Sq(s: int), Nul }
+
+fn pick(e: Sh) -> int {
+    return match e {
+        Sh.Dot => 11
+        Sh.Circle(r) => r + 100
+        Sh.Sq(s) => s * 2 + 200
+        Sh.Nul => 999
+    }
+}
+
+// 用带载荷字面量烘脏栈帧：五个 16 字节区域，覆盖随后被调函数的栈区。
+fn dirty(n: int) -> int {
+    let a = Sh.Circle(r: n + 101)
+    let b = Sh.Circle(r: n + 102)
+    let c = Sh.Sq(s: n + 103)
+    let d = Sh.Circle(r: n + 104)
+    let e = Sh.Circle(r: n + 105)
+    return pick(a) + pick(b) + pick(c) + pick(d) + pick(e)
+}
+
+// 变量赋值后再与**字面量**比较（字面量是表达式操作数）。
+fn eq_after_assign() -> bool {
+    let mut e = Sh.Circle(r: 9)
+    e = Sh.Dot
+    return e == Sh.Dot
+}
+
+// 字面量当实参：比较在 callee 里、仍是"字面量 vs 变量"。
+fn take(e: Sh) -> bool {
+    return e == Sh.Dot
+}
+
+// 字面量当 return 值。
+fn make() -> Sh {
+    return Sh.Dot
+}
+
+fn main() {
+    // 先烘脏，再在独立函数里比 —— 修前这里三端都返回 false。
+    print(dirty(3))                       // 1236（五个 pick 之和：204+205+412+207+208）
+    let ok1 = eq_after_assign()
+    print(ok1)                            // true
+    assert(ok1, "无载荷 enum 字面量当比较操作数：载荷字必须清零")
+    print(eq_after_assign())              // true（第二次仍要成立）
+
+    print(take(Sh.Dot))                   // true
+    assert(take(Sh.Dot), "字面量当实参后与变量比较必须相等")
+
+    print(make() == Sh.Dot)               // true
+    assert(make() == Sh.Dot, "字面量当返回值后与变量比较必须相等")
+
+    print(Sh.Dot == Sh.Dot)               // true
+    assert(Sh.Dot == Sh.Dot, "两个字面量必须相等")
+    print(Sh.Dot == Sh.Nul)               // false
+    assert(Sh.Dot != Sh.Nul, "不同变体必须不等")
+    print(Sh.Nul == Sh.Nul)               // true
+
+    // 载荷变体不受影响：同载荷相等、异载荷/异变体不等。
+    print(Sh.Circle(r: 5) == Sh.Circle(r: 5))   // true
+    print(Sh.Circle(r: 5) == Sh.Sq(s: 5))       // false
+    print(Sh.Circle(r: 5) == Sh.Dot)            // false
+    assert(Sh.Circle(r: 5) == Sh.Circle(r: 5), "同变体同载荷必须相等")
+
+    // 变量路径（本来就清零，作为对照）。
+    let mut z = Sh.Circle(r: 7)
+    print(z == Sh.Dot)                    // false
+    z = Sh.Nul
+    print(z == Sh.Nul)                    // true
+    assert(z == Sh.Nul, "无载荷变体赋值后与字面量比较必须相等")
+    print(z == Sh.Dot)                    // false
+
+    // 大载荷（窄载荷截断路径）与 match 不受影响。
+    let big = Sh.Circle(r: 4294967296)
+    print(pick(big))                      // 4294967396
+    print(pick(Sh.Dot))                   // 11
+    assert(pick(Sh.Dot) == 11, "无载荷变体 match 必须取到正确分支")
+    print("enum_literal_eq ok")
+}

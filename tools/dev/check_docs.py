@@ -236,6 +236,14 @@ def main():
     print(f"检查 {len(files)} 个 Markdown 文件 …")
     bad = []
 
+    # 0) 根目录只允许四份导航/发布文档（v5.61.3）：报告一律进 docs/reports/
+    ROOT_DOC_ALLOW = {"README.md", "RELEASE.md", "FINAL-GATE.md", "MEMORY-BACKLOG.md"}
+    for rel in files:
+        if "/" not in rel and rel not in ROOT_DOC_ALLOW:
+            bad.append((rel, 0, "根目录不允许散落报告/文档",
+                        "移到 docs/ 或 docs/reports/ 并登记 docs/README.md",
+                        "docs/00-convention.md 文档位置"))
+
     # 1) 过期断言 + 5) 标题
     for rel in files:
         text = read(rel)

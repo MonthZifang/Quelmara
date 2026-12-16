@@ -251,7 +251,7 @@ jobs:
       # 起 65/13 —— 4 个 gfx 模块此前"未分档"（门禁直接红）：实测
       # std/gfx、std/gfx_elf、std/x11 可编（进必过），std/gfx_win 是
       # ELF IAT 槽 48（进已声明，只有 PE 后端）。见 docs/BACKLOG.md §3 与
-      # STD-RED-REPORT.md。放在本 job：只有这里同时具备**新构建的**
+      # docs/reports/STD-RED-REPORT.md。放在本 job：只有这里同时具备**新构建的**
       # build/qlmc.exe 与 wine —— `linux`/`windows` job 都不构建 qlmc。
       # 65 个必过项任何回归都红；`--max-gap 13` 只给 13 个已声明缺口
       # （PRE-A 的 @ffi 闭包 / net/udp6 / std/gfx_win）做棘轮基线，
@@ -317,7 +317,7 @@ jobs:
   #     门禁或工具链，不是别的回归）；
   #   * 预算：qlmc 冷编（本地 ~5 min，2 核 runner 约 8–12 min）+ 七条门禁
   #     （空载时本地十几秒；共用机器有负载时可到分钟级，实测见
-  #     GATES-SYNC-REPORT.md §3.5；runner 上偏慢）→ 给 40 分钟，宁可宽一点。
+  #     docs/reports/GATES-SYNC-REPORT.md §3.5；runner 上偏慢）→ 给 40 分钟，宁可宽一点。
   #   v5.56 之后又接了两级：块 5 的 `a64_str2int`（str.to_int 三通道对拍）与
   #   G5 的 `toml_serial`（Quelmara.toml [core] 单核 = --serial）。两者都只用
   #   本 job 已装的工具（wine / qemu / strace），不新增安装项。
@@ -374,7 +374,7 @@ jobs:
           python tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma \
             --target win -o build/qlmc.exe
 
-      # 一条命令跑 7 项（判据/口径见脚本头与 CI-A64-REPORT.md）：
+      # 一条命令跑 7 项（判据/口径见脚本头与 docs/reports/CI-A64-REPORT.md）：
       #   tests/a64_mem_test.py、tests/a64_arch_test.py、
       #   tests/a64_fn_prologue_test.py、tests/gfx_test.py、
       #   tools/dev/check_ucore_parity.py、
@@ -400,7 +400,7 @@ jobs:
   #   * 这 6 项（irdump / bench_gate / qlmc_tail / auto_vec_dot / auto_vec /
   #     unified_core）是 v5.58–v5.60 性能特性的唯一端到端判据，此前只在各自
   #     任务里手工跑 —— codegen 改动能悄悄破坏 autovec/尾递归而 18 项门禁仍
-  #     全绿（V560-FEATURE-GATES-VERIFY.md §5；本轮两条 P0 即此类）；
+  #     全绿（docs/reports/V560-FEATURE-GATES-VERIFY.md §5；本轮两条 P0 即此类）；
   #   * 它们要 **同一份新构建的 build/qlmc.exe + wine + strace**（unified_core
   #     用 strace 数 clone；auto_vec 用 wine 跑 PE 路径），工具链与 a64gates
   #     重叠但失败归因必须独立：featgates 红 = 特性判据坏了，不是图形/A64；
@@ -456,7 +456,7 @@ jobs:
             --target win -o build/qlmc.exe
 
       # 一条命令跑 6 项（清单/口径见 tools/dev/gate_all.py 的 feat 层与
-      # GATE-FEAT-REPORT.md）。feat 层**不传 --baseline**：autovec 的字节
+      # docs/reports/GATE-FEAT-REPORT.md）。feat 层**不传 --baseline**：autovec 的字节
       # A/B 是版本相对的，拿历史基线跑会假红（V560-FEATURE-GATES-VERIFY §3）。
       - name: 特性专项门禁（gate_all --only feat：自动向量化/尾递归/统一核心/IR/性能门禁自测）
         run: |

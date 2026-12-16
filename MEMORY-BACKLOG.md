@@ -73,7 +73,7 @@
 - 来源：`handoff/UC-HANDOFF.md`；`handoff/S1-BLOCKERS.md`；`wt-uc/RELEASE.md`；`wt-s1b/S1-REPORT.md`
 - 记忆登记：S1 的三条判据实测失败、代码整体回退：`--serial` 在解析期读不到（B-B），降级开关对 `parfor` 零影响；自动提升做在 lowering 之前，而 lowering 手里是 `Node` 值快照（B-A），改 AST pass 看不见。
 - 判定：**已解决**
-- 证据：commit `f97d7da`；commit `171f8b6`；commit `5c6767e`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 一、统一核心 S1）；`S1-REPORT.md`（命中：## 2. 验收逐条）；`tests/unified_core_test.py`（命中：ordinary）；`tools/dev/check_ucore_parity.py`
+- 证据：commit `f97d7da`；commit `171f8b6`；commit `5c6767e`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 一、统一核心 S1）；`docs/reports/S1-REPORT.md`（命中：## 2. 验收逐条）；`tests/unified_core_test.py`（命中：ordinary）；`tools/dev/check_ucore_parity.py`
 - 复核：`python3 tests/unified_core_test.py --qlmc <qlmc>; python3 tools/dev/check_ucore_parity.py --qlmc <qlmc>`
 - 边界：修法利用解析期语法字面量判定，避开 B-A；B-A 仍是 L2/L3 的前置（见 M15）。
 
@@ -82,7 +82,7 @@
 - 来源：`handoff/UC-HANDOFF.md`；`wt-uc/RELEASE.md`；`docs/09-unified-core.md`
 - 记忆登记：f64 归约在 stage-0 静默输出 0、在 qlmc 让编译器自己 `vec index out of bounds`；两个归约变量在 stage-0 静默错值、qlmc 诊断错位。
 - 判定：**已解决**
-- 证据：commit `c46e04a`；commit `8fe4daf`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 二、统一核心 S2+）；`S2-WIDEN-REPORT.md`（命中：两侧同文）；`tests/bad/parfor_f64_red.qma`
+- 证据：commit `c46e04a`；commit `8fe4daf`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 二、统一核心 S2+）；`docs/reports/S2-WIDEN-REPORT.md`（命中：两侧同文）；`tests/bad/parfor_f64_red.qma`
 - 复核：`python3 tools/dev/check_bad.py`
 - 边界：残差：数组元素/struct 字段初值仍可能漏报（M01）。
 
@@ -91,7 +91,7 @@
 - 来源：`tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`；`handoff/UC-HANDOFF.md`
 - 记忆登记：S1 的自动提升只有 qlmc 侧，stage-0 没有同口径判定/降级，`unified_core_test` 的差分无法在三方（stage-0 / qlmc 默认 / qlmc --serial）成立。
 - 判定：**已解决**
-- 证据：commit `171f8b6`；`STAGE0-UCORE-REPORT.md`（命中：check_ucore_parity）；`tools/dev/check_ucore_parity.py`；`tests/unified_core_test.py`（命中：ordinary）
+- 证据：commit `171f8b6`；`docs/reports/STAGE0-UCORE-REPORT.md`（命中：check_ucore_parity）；`tools/dev/check_ucore_parity.py`；`tests/unified_core_test.py`（命中：ordinary）
 - 复核：`python3 tools/dev/check_ucore_parity.py --qlmc <qlmc>`
 - 边界：两侧同文判定 + 同形状不提升；残差见 M12（@serial 函数级 / toml / 循环变量作用域）。
 
@@ -102,7 +102,7 @@
 - 来源：`handoff/A64-NONDETERMINISM.md`；`handoff/A64-HANDOFF.md`
 - 记忆登记：登记为“同一份源两次冷编产物相同、其中一版编 A64 夹具稳定崩，且注释/探针会改变结果”，怀疑未初始化内存；实际根因是 A64 fix-kind 被二次编码，`kind=48` 被解成 FK_STR。
 - 判定：**已解决**
-- 证据：commit `c2810c2`；commit `ec999a4`；`P0-A64-ROOTCAUSE.md`（命中：A64 fix-kind 被二次编码）；`docs/versions/v5.55/CHANGELOG.md`（命中：## 三、A64 P0）
+- 证据：commit `c2810c2`；commit `ec999a4`；`docs/reports/P0-A64-ROOTCAUSE.md`（命中：A64 fix-kind 被二次编码）；`docs/versions/v5.55/CHANGELOG.md`（命中：## 三、A64 P0）
 - 复核：`用修好的 qlmc 编 t15/fib/t_mem，qemu-aarch64 与 --target elf 逐字节对拍`
 - 边界：修法是 12 个调用点改回裸 FK_* + 入口断言；旧 /tmp 崩源本身不在本谱系（U10）。
 
@@ -111,7 +111,7 @@
 - 来源：`handoff/A64-HANDOFF.md`；`handoff/A64B-NOTES.md`
 - 记忆登记：A64 运行库只接了少数例程，CALLRT 未放行；vec/print(bool)/eprint/断言等程序在编译期被点名拒绝，A64 仍是 toy 子集。
 - 判定：**已解决**
-- 证据：commit `31f1092`；commit `85ba3f1`；commit `083d2c0`；`A64-BLOCK3-REPORT.md`（命中：反查闸）；`tests/a64_mem_test.py`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 四、A64 块 3）
+- 证据：commit `31f1092`；commit `85ba3f1`；commit `083d2c0`；`docs/reports/A64-BLOCK3-REPORT.md`（命中：反查闸）；`tests/a64_mem_test.py`；`docs/versions/v5.55/CHANGELOG.md`（命中：## 四、A64 块 3）
 - 复核：`python3 tests/a64_mem_test.py --qlmc <qlmc>`
 - 边界：8 个例程接线 + OP_ZERON；反查闸让未接线的 RT_* 编译期点名，不再静默 bl 进 x86 死字节。
 
@@ -120,7 +120,7 @@
 - 来源：`handoff/A64-HANDOFF.md`；`wt-a64e/A64-REPORT.md`；`handoff/AGFX-HANDOFF.md`
 - 记忆登记：实参寄存器只有 x0–x3、无栈形参、无窄化截断/动态清零；gfx 所需的 opcode 47/35 未实现，`--target arm64` 仍被拒。
 - 判定：**已解决**
-- 证据：commit `c87280c`；commit `41637be`；commit `78d1ed2`；`A64-BLOCK4-REPORT.md`（命中：栈形参）；`docs/versions/v5.56/CHANGELOG.md`（命中：## 一、A64 块 4）；`tests/a64_arch_test.py`
+- 证据：commit `c87280c`；commit `41637be`；commit `78d1ed2`；`docs/reports/A64-BLOCK4-REPORT.md`（命中：栈形参）；`docs/versions/v5.56/CHANGELOG.md`（命中：## 一、A64 块 4）；`tests/a64_arch_test.py`
 - 复核：`python3 tests/a64_arch_test.py --qlmc <qlmc>; python3 tests/gfx_test.py`
 - 边界：块 4 同时把 gfx 必需面（CALLV/CALLR/SYSCALL/DIVC/CSUBNS/RETAGG/RETSRET）放行。
 
@@ -129,7 +129,7 @@
 - 来源：`handoff/A64B-NOTES.md`
 - 记忆登记：A64 产物里仍发射整串 x86 运行库（约 5.1 KB 死字节）；更危险的是 late runtime 之后调用的 x86 例程会把 `rt_pos` 覆盖回死字节，`_a64_text_end` 顺序一旦被破坏就 bl 到空处。
 - 判定：**已解决**
-- 证据：commit `31f1092`；`A64-BLOCK3-REPORT.md`（命中：不再写 `rt_pos`）；`A64-BLOCK3-REPORT.md`（命中：仍要发字节）
+- 证据：commit `31f1092`；`docs/reports/A64-BLOCK3-REPORT.md`（命中：不再写 `rt_pos`）；`docs/reports/A64-BLOCK3-REPORT.md`（命中：仍要发字节）
 - 复核：`python3 tests/a64_mem_test.py --qlmc <qlmc>（含布局零变化与负控）`
 - 边界：死字节的体积残留仍在（M07），但不再影响正确性。
 
@@ -169,7 +169,7 @@
 - 来源：`ins_9cce92e9-c172-4972-a922-b85594d7875a`；`ins_4ee30b4a-6540-40dd-958b-3f74c657dc2e`；`ins_43a7d4ba-7896-43b2-a44e-9f23f8907053`；`ins_8380c264-faef-4af6-9294-ae742a8006ad`；`docs/handoff/PERF-ROADMAP.md`
 - 记忆登记：基准与 C 差 1.5–4×，根因是 gcc -O2 自动做 LICM/强度削减/展开/CSE/SWAR，qlmc 不做；当时的解法是在基准 `.qma` 源码层显式写出，并在 `insights.json` 记下“必须用 let 走 callee-saved，临时寄存器不够会回退”的边界。
 - 判定：**已解决**
-- 证据：commit `08fb0dc`；`docs/versions/v4.177/CHANGELOG.md`（命中：基准源码层）；`docs/versions/v4.181/CHANGELOG.md`（命中：循环展开与强度削减）；`docs/versions/v4.186/CHANGELOG.md`（命中：数据指针直写）；`docs/versions/v4.195/CHANGELOG.md`（命中：恒等式）；`BENCH-AUTO-REPORT.md`（命中：76 项）
+- 证据：commit `08fb0dc`；`docs/versions/v4.177/CHANGELOG.md`（命中：基准源码层）；`docs/versions/v4.181/CHANGELOG.md`（命中：循环展开与强度削减）；`docs/versions/v4.186/CHANGELOG.md`（命中：数据指针直写）；`docs/versions/v4.195/CHANGELOG.md`（命中：恒等式）；`docs/reports/BENCH-AUTO-REPORT.md`（命中：76 项）
 - 复核：`WINE=... QLMC=... python3 bench/speed/run.py --langs quelmara c --only <id> --reps 5`
 - 边界：只在基准源码层兑现，编译器级 LICM/展开/向量化/vec 布局仍未做（M19–M23、M44）。
 
@@ -180,7 +180,7 @@
 - 来源：`tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`；`docs/05-toolchain.md`
 - 记忆登记：门禁只能逐项手跑，基线红项（bad / qlmc_test 版本差、XDG 噪声、elf_diff 已知红、gfx 三红）没有统一归类；Lead 合并阶段要跑 check_docs / check_cases / qlmc_test / selfhost。
 - 判定：**已解决**
-- 证据：commit `1ae17fc`；commit `b425c3a`；commit `aa829a8`；`tools/dev/gate_all.py`；`GATE-BASELINE.md`（命中：门禁基线）；`FINAL-GATE.md`（命中：最终全套门禁）
+- 证据：commit `1ae17fc`；commit `b425c3a`；commit `aa829a8`；`tools/dev/gate_all.py`；`docs/reports/GATE-BASELINE.md`（命中：门禁基线）；`FINAL-GATE.md`（命中：最终全套门禁）
 - 复核：`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/gate`
 - 边界：FINAL-GATE 记录 6 PASS / 2 FAIL / 0 SKIP，并逐条对照基线 18 条红项；没有改判据。
 
@@ -189,7 +189,7 @@
 - 来源：`tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`；`handoff/A64-HANDOFF.md`
 - 记忆登记：A64、gfx、统一核心的判据只在本地零散脚本里，没有 CI job，也没有一条可复跑的本地命令；跨机器回归无法发现。
 - 判定：**已解决**
-- 证据：commit `7dfb37e`；commit `1c097df`；`.github/workflows/ci.yml`（命中：a64gates）；`tools/dev/run_a64_gates.sh`；`CI-A64-REPORT.md`（命中：a64gates）
+- 证据：commit `7dfb37e`；commit `1c097df`；`.github/workflows/ci.yml`（命中：a64gates）；`tools/dev/run_a64_gates.sh`；`docs/reports/CI-A64-REPORT.md`（命中：a64gates）
 - 复核：`bash tools/dev/run_a64_gates.sh --qlmc <qlmc>`
 - 边界：CI 里 a64gates 只是“本地可复跑”的镜像；真实 GitHub Actions 首跑仍未发生（M33）。
 
@@ -218,7 +218,7 @@
 - 来源：`wt-agfx/docs/07-gaps.md`；`wt-agfx/gfx/REPORT.md`
 - 记忆登记：AGFX 报告 elf 端七类静默错值（`int == str` SIGSEGV、连续 mem_store8 丢写等），一度准备按七类排期；v5.55 复测只有第 1 条真实，第 2–6 条复现不出，BadMatch 类归 X11 协议。
 - 判定：**已解决**
-- 证据：commit `4548d93`；commit `5e310b0`；`docs/07-gaps.md`（命中：复测不成立）；`P0-REPORT.md`（命中：七类静默错值）；`tests/bad/int_str_cmp.qma`
+- 证据：commit `4548d93`；commit `5e310b0`；`docs/07-gaps.md`（命中：复测不成立）；`docs/reports/P0-REPORT.md`（命中：七类静默错值）；`tests/bad/int_str_cmp.qma`
 - 复核：`python3 tools/dev/check_bad.py（int_str_cmp / int_str_cat 两侧同文）`
 - 边界：教训：把“库层观察”直接登记成“编译器缺陷”会误导排期；先抓产物实际字节。
 
@@ -231,12 +231,12 @@
 
 | ID | 判定 | 仍缺什么 | 来源（记忆） | 登记 / 现状（证据） | 入口 | 规模 |
 |---|---|---|---|---|---|---|
-| M01 | 仍缺 | **S2 残差：f64 初值来自数组元素 / struct 字段**：`let mut s = a[0]`（f64 元素）或 struct 字段做初值时，解析期没有元素类型信息，qlmc 保守放行，产物打印 0（应为归约结果）；stage-0 拒绝。方向为“漏报”的静默错值。 | `handoff/UC-HANDOFF.md` | `S2-WIDEN-REPORT.md`（命中：仍有一条静默错值）；`docs/versions/v5.55/CHANGELOG.md`（命中：S2+ 仍放行）；`bootstrap/qlmc/qlmc.qma` | bootstrap/qlmc/qlmc.qma（解析期 `_expr_f64` / 归约候选）+ tests/bad/ | M |
+| M01 | 仍缺 | **S2 残差：f64 初值来自数组元素 / struct 字段**：`let mut s = a[0]`（f64 元素）或 struct 字段做初值时，解析期没有元素类型信息，qlmc 保守放行，产物打印 0（应为归约结果）；stage-0 拒绝。方向为“漏报”的静默错值。 | `handoff/UC-HANDOFF.md` | `docs/reports/S2-WIDEN-REPORT.md`（命中：仍有一条静默错值）；`docs/versions/v5.55/CHANGELOG.md`（命中：S2+ 仍放行）；`bootstrap/qlmc/qlmc.qma` | bootstrap/qlmc/qlmc.qma（解析期 `_expr_f64` / 归约候选）+ tests/bad/ | M |
 | M08 | 仍缺 | **G1：worker 没有上下文实参（候选 C）**：合成 worker 签名是 `(lo, hi) -> int`，循环体除下标/常量什么都读不到；任何“对容器做 map/reduce”的负载都写不成 `parfor`。 | `docs/09-unified-core.md`<br>`handoff/UC-HANDOFF.md` | `docs/09-unified-core.md`（命中：**G1**）；`docs/09-unified-core.md`（命中：候选 C）；`bootstrap/qlmc/qlmc.qma` | bootstrap/qlmc/qlmc.qma（`_mk_reduction` / `_lower_for`）+ 解析期捕获检查 | L |
 | M09 | 仍缺 | **G2：归约形状过窄（f64 / 非 + 算子 / 多归约）**：可用的归约只有“单变量 + 整型 + `+=`”；f64 求和、其他算子、多归约仍不支持，S2+ 只做了“响亮拒绝”，没有扩大可接受形状。 | `docs/09-unified-core.md` | `docs/09-unified-core.md`（命中：**G2**）；`docs/09-unified-core.md`（命中：现在做不了） | bootstrap/qlmc/qlmc.qma（`S_PARFOR` 归约合成）+ tools/stage0/qlm_native.py | L |
 | M10 | 仍缺 | **G3：没有“可并行”的判据（纯/别名/写集合）**：没有别名分析、没有内存写集合、没有循环信息；`_opt_pure` 只覆盖不碰内存的算术操作码，`call/store/load` 一律不纯，编译器无法自己判断一段循环能不能拆。 | `docs/09-unified-core.md` | `docs/09-unified-core.md`（命中：**G3**）；`docs/09-unified-core.md`（命中：要改流水线） | bootstrap/qlmc/qlmc.qma（`_opt_pure` / 优化层）+ docs/09 §1.2 | L |
 | M11 | 仍缺 | **G4：没有开销模型（候选 B：grain + 动态领块）**：块数 = `cores()` 1:1，无 grain、无“太小就别并行”的门槛；小 span/忙机器上并行是净亏，而候选 A 在中等负载上正需要它兜住经济性。 | `docs/09-unified-core.md` | `docs/09-unified-core.md`（命中：**G4**）；`docs/09-unified-core.md`（命中：候选 B） | bootstrap/qlmc/qlmc.qma（`S_PARFOR` 降低，块数/领块）+ tools/stage0/qlm_mt.py | M |
-| M12 | 仍缺 | **G5 + 残差：`@serial` / `Quelmara.toml` / 循环变量作用域**：CLI `--serial` 有了，但函数级 `@serial`、`[core] multicore=false` 未接进 qlmc；串行 `for` 的循环变量在循环后仍可读（提升版按块作用域，--serial 仍是旧 bug）。 | `S1-REPORT.md`<br>`docs/09-unified-core.md` | `S1-REPORT.md`（命中：`@serial` 函数级属性）；`S1-REPORT.md`（命中：循环变量的既有作用域缺陷）；`docs/09-unified-core.md`（命中：**G5**） | bootstrap/qlmc/qlmc.qma（CLI 开关 / `vmap` 作用域）+ Quelmara.toml | M |
+| M12 | 仍缺 | **G5 + 残差：`@serial` / `Quelmara.toml` / 循环变量作用域**：CLI `--serial` 有了，但函数级 `@serial`、`[core] multicore=false` 未接进 qlmc；串行 `for` 的循环变量在循环后仍可读（提升版按块作用域，--serial 仍是旧 bug）。 | `docs/reports/S1-REPORT.md`<br>`docs/09-unified-core.md` | `docs/reports/S1-REPORT.md`（命中：`@serial` 函数级属性）；`docs/reports/S1-REPORT.md`（命中：循环变量的既有作用域缺陷）；`docs/09-unified-core.md`（命中：**G5**） | bootstrap/qlmc/qlmc.qma（CLI 开关 / `vmap` 作用域）+ Quelmara.toml | M |
 | M13 | 仍缺 | **G6/G7：数据竞争与并行区 IO 没有规则**：rc 只拦“rc 句柄/栈视图跨线程”，vec/map 是句柄语义、无所有权检查；`print` 在 parfor 体里能编过但顺序无定义，也没有禁止。 | `docs/09-unified-core.md` | `docs/09-unified-core.md`（命中：**G6**）；`docs/09-unified-core.md`（命中：**G7**） | docs/09 §1.2 / §5.1 + 02-language.md §8.3（规范先行） | L |
 | M14 | 仍缺 | **C4：自动并行没有 `--explain-auto` 通道**：“自动并行生效了”和“把一段本该串行的代码拆错了”在测试里长得一样，缺少“为什么提升/为什么不提升”的解释输出。 | `docs/09-unified-core.md` | `docs/09-unified-core.md`（命中：**C4**） | bootstrap/qlmc/qlmc.qma（解析期判定点）+ qlmc CLI | S |
 | M15 | 仍缺 | **B-A：lowering 拿的是 `nodes` 值快照（L2/L3 前置）**：任何“解析期打标记 + 降低期生效”的改造都会撞上：`_lower_stmt` 第一句 `fc.nodes.get(id)` 是值拷贝，pass 改完 AST 后 lowering 仍按旧 `Node` 降级。S1 用纯解析期方案绕开了它；L2/L3 绕不开。 | `handoff/S1-BLOCKERS.md` | `docs/09-unified-core.md`（命中：要改流水线）；`docs/09-unified-core.md`（命中：L2） | bootstrap/qlmc/qlmc.qma（`_lower_block` / `_lower_stmt`） | L |
@@ -245,12 +245,12 @@
 
 | ID | 判定 | 仍缺什么 | 来源（记忆） | 登记 / 现状（证据） | 入口 | 规模 |
 |---|---|---|---|---|---|---|
-| M02 | 仍缺 | **A64 块 7：f64（D 档）**：FBIN/FCMP/ITOF/FTOI/F64IMM/FNEG 与 RT_F64FMT/FPARSE/ITOF/FTOI 全部未实现；`print(1.5)` 在 arm64 仍是编译期点名拒绝，std/math 与 f64 程序无法编到 arm64。 | `wt-a64e/docs/handoff/A64-EMIT-IR-DESIGN.md`<br>`wt-a64e/A64-REPORT.md` | `A64-BLOCK4-REPORT.md`（命中：FBIN/FCMP/ITOF/FTOI）；`docs/versions/v5.56/CHANGELOG.md`（命中：f64（块 7））；`A64-BLOCK4-REPORT.md`（命中：全部浮点） | bootstrap/qlmc/qlmc.qma（`_emit_ir_a64` + `_a64_gen_runtime`） | L |
-| M03 | 仍缺 | **A64 块 8：线程 / 原子（T 档）**：RT_SPAWN/RT_SPAWN_ELF/RT_JOIN、RT_AADD/RT_ACAS/RT_MEMXCHG/RT_MEMDIFF 未接线；A64 上 `cores()` 恒 1，自动并行与 spawn 在 arm64 无法验证。 | `handoff/A64-HANDOFF.md`<br>`docs/09-unified-core.md` | `A64-BLOCK4-REPORT.md`（命中：RT_SPAWN/RT_SPAWN_ELF/RT_JOIN）；`docs/versions/v5.56/CHANGELOG.md`（命中：线程/原子（块 8））；`docs/09-unified-core.md`（命中：A64 无线程） | bootstrap/qlmc/qlmc.qma（A64 运行库）+ std/park / std/sync 的 A64 注入 | L |
-| M04 | 仍缺 | **A64 块 9：SIMD（V 档）**：XMMLD/XMMST/XMMRR/XMMRI/XMMSH 未实现；`@simd` 形状在 arm64 上仍是编译期拒绝。 | `wt-a64e/docs/handoff/A64-EMIT-IR-DESIGN.md` | `A64-BLOCK4-REPORT.md`（命中：XMMLD）；`docs/versions/v5.56/CHANGELOG.md`（命中：SIMD（块 9）） | bootstrap/qlmc/qlmc.qma（A64 XMM 槽映射） | M |
-| M05 | 仍缺 | **A64 块 10：RT_STR2INT / 网络 / 交叉自举**：字符串转数、`net_*` 一族的 A64 运行库与“用 --target arm64 编 qlmc 自己”均未做；网络还依赖 `std/net/*` 的同类 syscall 编号分叉改造。 | `handoff/A64-HANDOFF.md`<br>`wt-a64e/A64-REPORT.md` | `A64-BLOCK4-REPORT.md`（命中：交叉自举）；`A64-BLOCK4-REPORT.md`（命中：网络内建）；`docs/versions/v5.56/CHANGELOG.md`（命中：RT_STR2INT） | bootstrap/qlmc/qlmc.qma（RT 表）+ std/net/* + qlmc 自举链 | L |
-| M06 | 仍缺 | **A64 运行库语义缺口（str_cat / OOM / sret / free）**：`str_cat` 每次 mmap 一页且不与 free 配套；A64 OOM 退出码 3 未按 `uses_free` 对齐；聚合返回 sret 走 x0 而非 AAPCS64 的 x8；`__free` 不校验指针。 | `wt-a64e/A64-REPORT.md` | `docs/versions/v5.55/CHANGELOG.md`（命中：str_cat` 每次 mmap 一页）；`docs/versions/v5.56/CHANGELOG.md`（命中：sret 走 x0）；`A64-BLOCK4-REPORT.md`（命中：A64 的 OOM 退出码是 3） | bootstrap/qlmc/qlmc.qma（`_a64_gen_runtime` / `__alloc` / `RETAGG`） | M |
-| M07 | 仍缺 | **A64 产物体积：x86 late runtime 死字节残留**：`_gen_memmove` / `_gen_strcmp` 为了 x86 布局仍在 A64 产物里发字节；无害但让 .text 变长，`START_OFF` 的顺序约束仍需人记住。 | `handoff/A64B-NOTES.md` | `A64-BLOCK3-REPORT.md`（命中：仍要发字节）；`A64-BLOCK3-REPORT.md`（命中：布局零变化） | bootstrap/qlmc/qlmc.qma（A64 拼装循环 / `_a64_gen_runtime`） | S |
+| M02 | 仍缺 | **A64 块 7：f64（D 档）**：FBIN/FCMP/ITOF/FTOI/F64IMM/FNEG 与 RT_F64FMT/FPARSE/ITOF/FTOI 全部未实现；`print(1.5)` 在 arm64 仍是编译期点名拒绝，std/math 与 f64 程序无法编到 arm64。 | `wt-a64e/docs/handoff/A64-EMIT-IR-DESIGN.md`<br>`wt-a64e/A64-REPORT.md` | `docs/reports/A64-BLOCK4-REPORT.md`（命中：FBIN/FCMP/ITOF/FTOI）；`docs/versions/v5.56/CHANGELOG.md`（命中：f64（块 7））；`docs/reports/A64-BLOCK4-REPORT.md`（命中：全部浮点） | bootstrap/qlmc/qlmc.qma（`_emit_ir_a64` + `_a64_gen_runtime`） | L |
+| M03 | 仍缺 | **A64 块 8：线程 / 原子（T 档）**：RT_SPAWN/RT_SPAWN_ELF/RT_JOIN、RT_AADD/RT_ACAS/RT_MEMXCHG/RT_MEMDIFF 未接线；A64 上 `cores()` 恒 1，自动并行与 spawn 在 arm64 无法验证。 | `handoff/A64-HANDOFF.md`<br>`docs/09-unified-core.md` | `docs/reports/A64-BLOCK4-REPORT.md`（命中：RT_SPAWN/RT_SPAWN_ELF/RT_JOIN）；`docs/versions/v5.56/CHANGELOG.md`（命中：线程/原子（块 8））；`docs/09-unified-core.md`（命中：A64 无线程） | bootstrap/qlmc/qlmc.qma（A64 运行库）+ std/park / std/sync 的 A64 注入 | L |
+| M04 | 仍缺 | **A64 块 9：SIMD（V 档）**：XMMLD/XMMST/XMMRR/XMMRI/XMMSH 未实现；`@simd` 形状在 arm64 上仍是编译期拒绝。 | `wt-a64e/docs/handoff/A64-EMIT-IR-DESIGN.md` | `docs/reports/A64-BLOCK4-REPORT.md`（命中：XMMLD）；`docs/versions/v5.56/CHANGELOG.md`（命中：SIMD（块 9）） | bootstrap/qlmc/qlmc.qma（A64 XMM 槽映射） | M |
+| M05 | 仍缺 | **A64 块 10：RT_STR2INT / 网络 / 交叉自举**：字符串转数、`net_*` 一族的 A64 运行库与“用 --target arm64 编 qlmc 自己”均未做；网络还依赖 `std/net/*` 的同类 syscall 编号分叉改造。 | `handoff/A64-HANDOFF.md`<br>`wt-a64e/A64-REPORT.md` | `docs/reports/A64-BLOCK4-REPORT.md`（命中：交叉自举）；`docs/reports/A64-BLOCK4-REPORT.md`（命中：网络内建）；`docs/versions/v5.56/CHANGELOG.md`（命中：RT_STR2INT） | bootstrap/qlmc/qlmc.qma（RT 表）+ std/net/* + qlmc 自举链 | L |
+| M06 | 仍缺 | **A64 运行库语义缺口（str_cat / OOM / sret / free）**：`str_cat` 每次 mmap 一页且不与 free 配套；A64 OOM 退出码 3 未按 `uses_free` 对齐；聚合返回 sret 走 x0 而非 AAPCS64 的 x8；`__free` 不校验指针。 | `wt-a64e/A64-REPORT.md` | `docs/versions/v5.55/CHANGELOG.md`（命中：str_cat` 每次 mmap 一页）；`docs/versions/v5.56/CHANGELOG.md`（命中：sret 走 x0）；`docs/reports/A64-BLOCK4-REPORT.md`（命中：A64 的 OOM 退出码是 3） | bootstrap/qlmc/qlmc.qma（`_a64_gen_runtime` / `__alloc` / `RETAGG`） | M |
+| M07 | 仍缺 | **A64 产物体积：x86 late runtime 死字节残留**：`_gen_memmove` / `_gen_strcmp` 为了 x86 布局仍在 A64 产物里发字节；无害但让 .text 变长，`START_OFF` 的顺序约束仍需人记住。 | `handoff/A64B-NOTES.md` | `docs/reports/A64-BLOCK3-REPORT.md`（命中：仍要发字节）；`docs/reports/A64-BLOCK3-REPORT.md`（命中：布局零变化） | bootstrap/qlmc/qlmc.qma（A64 拼装循环 / `_a64_gen_runtime`） | S |
 
 ### 2.3 gfx / X11 / wine
 
@@ -261,9 +261,9 @@
 | M37 | 仍缺 | **X11 visual / depth：只支持默认 24bpp**：直接采用 setup 里 root 的 visual/depth（本环境 24bpp TrueColor）；8/16/32bpp 或非默认 visual 的选择、colormap 协商没做。 | `wt-agfx/docs/13-gfx.md` | `docs/13-gfx.md`（命中：只支持默认 visual/depth） | std/x11.qma + std/gfx_elf.qma（`gfx_elf_open`） | M |
 | M38 | 仍缺 | **X11 关闭语义：WM_DELETE_WINDOW 未协商**：`pump` 已实测收到事件且不阻塞，但无窗口管理器环境；“用户点关闭 → gfx_pump 返回 1”的端到端语义未验证。 | `wt-agfx/docs/13-gfx.md` | `docs/13-gfx.md`（命中：关闭语义只测到 pump 非阻塞） | std/x11.qma（`WM_DELETE_WINDOW` / ClientMessage）+ std/gfx_elf.qma | S |
 | M39 | 仍缺 | **X11 单请求长度上限：未启用 BIG-REQUESTS**：本服务端 max-request-length=65535 字，PutImage 头 6 字 + 每像素 1 字，单次 present 最多 65529 像素；256×256 会返回负值，大窗口不可用。 | `wt-agfx/docs/13-gfx.md` | `docs/13-gfx.md`（命中：没启用 BIG-REQUESTS） | std/x11.qma（BIG-REQUESTS 协商 + PutImage 分片） | M |
-| M40 | 仍缺 | **`gfx_fill_rect` 边界裁剪语义不对称**：左/上为负 → 从 0 裁；右/下越界 → 整块丢弃。当前夹具锁的是现状，若期望四边部分裁剪需要改核心层。 | `wt-agfx/docs/13-gfx.md` | `GFX-COVER-REPORT.md`（命中：边界语义不对称） | std/gfx.qma（`gfx_fill_rect`） | S |
+| M40 | 仍缺 | **`gfx_fill_rect` 边界裁剪语义不对称**：左/上为负 → 从 0 裁；右/下越界 → 整块丢弃。当前夹具锁的是现状，若期望四边部分裁剪需要改核心层。 | `wt-agfx/docs/13-gfx.md` | `docs/reports/GFX-COVER-REPORT.md`（命中：边界语义不对称） | std/gfx.qma（`gfx_fill_rect`） | S |
 | M41 | 仍缺 | **gfx 功能面：光标 / 键盘 / 字体 / 缩放 / 双缓冲 / 多窗口 / Xauthority**：这些是 AGFX 明确没做的功能；当前只覆盖最小可用子集（开窗、清屏、点/线/矩形/圆、present、读回）。 | `wt-agfx/docs/13-gfx.md` | `docs/13-gfx.md`（命中：没有做的功能） | std/gfx.qma + std/gfx_win.qma + std/x11.qma | L |
-| M42 | 仍缺 | **win 端逐原语设备读回未覆盖**：GFX-COVER 的 win 新夹具只做 CPU 侧；win 设备像素证据仍只有 `gfx_hello_win` 的 4×4 GetDIBits，没有逐原语（clear/fill_rect/line/circle）的 win 设备读回。 | `wt-agfx/gfx/REPORT.md` | `GFX-COVER-REPORT.md`（命中：win 端只做 CPU 侧） | tests/gfx_test.py + tests/gfx/ 夹具（win 路径） | S |
+| M42 | 仍缺 | **win 端逐原语设备读回未覆盖**：GFX-COVER 的 win 新夹具只做 CPU 侧；win 设备像素证据仍只有 `gfx_hello_win` 的 4×4 GetDIBits，没有逐原语（clear/fill_rect/line/circle）的 win 设备读回。 | `wt-agfx/gfx/REPORT.md` | `docs/reports/GFX-COVER-REPORT.md`（命中：win 端只做 CPU 侧） | tests/gfx_test.py + tests/gfx/ 夹具（win 路径） | S |
 | M43 | 仍缺 | **文档漂移：`docs/13-gfx.md §2.3` 仍称 syscall 编号两架构相同**：v5.56 已把 `std/x11` 改成按 `target_arch()` 分支，但 13-gfx 的传输层说明仍写着“这些编号在 x86-64 与 AArch64 上相同”，与 §5 的 arm64 支持矩阵自相矛盾。 | `wt-agfx/docs/13-gfx.md` | `docs/13-gfx.md`（命中：这些编号在 x86-64 与 AArch64 上）；`docs/versions/v5.56/CHANGELOG.md`（命中：syscall 编号按 `target_arch()`） | docs/13-gfx.md §2.3（只改文档，不动代码） | S |
 
 ### 2.4 性能优化手法
@@ -289,9 +289,9 @@
 | M29 | 仍缺 | **qlmc_test 的 wine XDG 噪声**：wine 把 `error: XDG_RUNTIME_DIR ...` 写到 stderr 首行，而 qlmc_test 有 8 处只比首行/原始 stderr；条数随 wine 会话波动（基线 1–4，最终跑 8），诊断正文与 rc 不受影响。 | `tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`<br>`docs/05-toolchain.md` | `FINAL-GATE.md`（命中：XDG 环境噪声）；`tests/qlmc_test.py`（命中：XDG_RUNTIME_DIR） | tests/qlmc_test.py（`_diag_body()` / to_int 常量比较） | S |
 | M30 | 仍缺 | **ELF 后端没有运行时 strtod（`s22_f64print` 已知红）**：qlmc ELF 后端没有运行时 strtod，>16 位/次正规/溢出档的 f64 字面量编不出；`tests/elf_diff.py` 的 KNOWN_RED 里只剩这一条，std/f64 与 std/math 也因此无法编到 ELF。 | `docs/07-gaps.md` | `docs/07-gaps.md`（命中：ELF 后端没有运行时 strtod）；`tests/elf_diff.py`（命中：s22_f64print）；`FINAL-GATE.md`（命中：已登记缺陷） | bootstrap/qlmc/qlmc.qma（ELF f64 运行库）+ tests/elf_diff.py | M |
 | M31 | 仍缺 | **elf_diff 裸字节比较没有时间戳归一化**：B009 时间戳归一化只进了 diff_sweep/qlmc_test 的 stdout 判据；elf_diff 走裸字节比较，任何带 ISO 时间戳的 ELF 夹具都会随机红；`t62_pool_log` 因此拒绝注册。 | `docs/07-gaps.md` | `docs/07-gaps.md`（命中：7.71 🟡 未修） | tests/elf_diff.py + tests/qlm_stdout_norm.py | S |
-| M32 | 仍缺 | **check_cases 的 108 个已知差分缺口**：棘轮门禁以 `--max-gap 108` 放行：108 个可执行夹具未进真差分级；数字不涨也不降，缺口本身没有排期。 | `tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`<br>`docs/BACKLOG.md` | `FINAL-GATE.md`（命中：108 个已知缺口）；`GATE-BASELINE.md`（命中：108） | tests/qlmc_test.py 的 CASES + tools/dev/check_cases.py | L |
-| M33 | 仍缺 | **CI 没在真实 GitHub Actions 上跑过；平台矩阵只有 linux**：A64 门禁只在本地等价链路跑过，runner 的 wine 版本/行为未验证；Windows/macOS runner 的 A64 行为不在矩阵里。 | `docs/05-toolchain.md` | `CI-A64-REPORT.md`（命中：没在真实 GitHub Actions 上跑）；`CI-A64-REPORT.md`（命中：CI 里仍未覆盖的边界） | .github/workflows/ci.yml + tools/dev/run_a64_gates.sh | M |
-| M34 | 仍缺 | **CI 的 A64 执行路径不覆盖线程/TLS/parfor**：qemu-aarch64 是用户态模拟，只覆盖单线程运行库语义；A64 的 spawn 线程库未接线，线程/TLS/信号/parfor 的 A64 执行路径没有覆盖。 | `docs/09-unified-core.md` | `CI-A64-REPORT.md`（命中：线程/TLS/信号/`parfor` 的 A64 执行路径仍未覆盖） | tests/a64_*.py + .github/workflows/ci.yml（a64gates） | L |
+| M32 | 仍缺 | **check_cases 的 108 个已知差分缺口**：棘轮门禁以 `--max-gap 108` 放行：108 个可执行夹具未进真差分级；数字不涨也不降，缺口本身没有排期。 | `tsk_b93f4579_解析项目记忆与文档-核实三条轨道的未完成项-统一_mxmv5c2m_c4f64d`<br>`docs/BACKLOG.md` | `FINAL-GATE.md`（命中：108 个已知缺口）；`docs/reports/GATE-BASELINE.md`（命中：108） | tests/qlmc_test.py 的 CASES + tools/dev/check_cases.py | L |
+| M33 | 仍缺 | **CI 没在真实 GitHub Actions 上跑过；平台矩阵只有 linux**：A64 门禁只在本地等价链路跑过，runner 的 wine 版本/行为未验证；Windows/macOS runner 的 A64 行为不在矩阵里。 | `docs/05-toolchain.md` | `docs/reports/CI-A64-REPORT.md`（命中：没在真实 GitHub Actions 上跑）；`docs/reports/CI-A64-REPORT.md`（命中：CI 里仍未覆盖的边界） | .github/workflows/ci.yml + tools/dev/run_a64_gates.sh | M |
+| M34 | 仍缺 | **CI 的 A64 执行路径不覆盖线程/TLS/parfor**：qemu-aarch64 是用户态模拟，只覆盖单线程运行库语义；A64 的 spawn 线程库未接线，线程/TLS/信号/parfor 的 A64 执行路径没有覆盖。 | `docs/09-unified-core.md` | `docs/reports/CI-A64-REPORT.md`（命中：线程/TLS/信号/`parfor` 的 A64 执行路径仍未覆盖） | tests/a64_*.py + .github/workflows/ci.yml（a64gates） | L |
 
 ### 2.6 已知 P0
 
@@ -387,7 +387,7 @@ python3 tools/dev/check_docs.py             # 文档门禁（本文件不写 PAS
 | `docs/07-gaps.md:426` | 仍未实现：闭包**捕获**外部变量 | 仍未实现：闭包**捕获**外部变量 ```quelmara let base = 100 let g = fn(x: int) -> int { x + base } // qlmc: 未定义变量 base ``` stage-0 输出 `101`。文档 §6.5 完整描述了捕获语义（按值快照、堆上环境、 可逃逸），… | 仍未 / 未实现 |
 | `docs/07-gaps.md:471` | 4.11 🟠 未实现：`struct` 嵌套 `struct` 字段（stage-0 支持、qlmc 拒绝） | 4.11 🟠 未实现：`struct` 嵌套 `struct` 字段（stage-0 支持、qlmc 拒绝） ```quelmara struct Inner { a: int, b: int } struct Outer { p: Inner, c: int } let o = Outer { p: Inner {… | 未实现 |
 | `docs/handoff/PERF-ROADMAP.md:229` | 为什么是内联 | 为什么是内联 剩余最大比值项的根因是**没有函数内联 / 跨函数常量传播（IPA-CP）**： - b36_call：`add3(a,b,c){return a+b+c}` 小叶子，C 内联成 `acc+=i+1`。 **v4.117 已内联，−78.5%，跌出最大比值榜。** - b57_pow_mod：`pow_… | 未做 |
-| `handoff/A64-HANDOFF.md:36` | 交付物 | 交付物 1. `wt-a64e` 代码改动 + 提交 2. `A64-REPORT.md`：每块实现了哪些 opcode / 哪些夹具在 qemu 下逐字节一致 / x86 产物零差异证据 / 未做的块 3. `--target arm64` 的 CLI 使用说明更新（`qlmc --usage` 文案 + `doc… | 未做 |
+| `handoff/A64-HANDOFF.md:36` | 交付物 | 交付物 1. `wt-a64e` 代码改动 + 提交 2. `docs/reports/A64-REPORT.md`：每块实现了哪些 opcode / 哪些夹具在 qemu 下逐字节一致 / x86 产物零差异证据 / 未做的块 3. `--target arm64` 的 CLI 使用说明更新（`qlmc --usage` 文案 + `doc… | 未做 |
 | `handoff/A64B-NOTES.md:1` | A64-B 交接笔记（a64b-dev，分支 a64b，基线 f6b14c3） | A64-B 交接笔记（a64b-dev，分支 a64b，基线 f6b14c3） > **状态：本轮没有交付代码。** wt-a64b 工作树已还原干净（`git status` 空）， > 分支停在 `f6b14c3`。写了一半的 `_a64_gen_alloc_a64` + `_a64_text_end` **未冷… | 未验证 |
 | `handoff/A64B-NOTES.md:32` | 3. `mem_store8 / mem_load8` 目标程序：**没跑通（arm64 侧未跑）** | 3. `mem_store8 / mem_load8` 目标程序：**没跑通（arm64 侧未跑）** - 目标程序 `/tmp/a64b/t_mem.qma`（就任务书那 6 行）：x86-64 `--target elf` stdout = `65\n66\n`（`od -c` 核对），`--target win… | 未实现 / 未跑 |
 | `handoff/AGFX-HANDOFF.md:61` | 交付物 | 交付物 1. `std/gfx.qma` + `std/gfx_win.qma` + `std/x11.qma` + `std/gfx_elf.qma`（或你实测更合理的四件划分，但**必须分层**） 2. `tests/gfx/` 夹具 + `tests/gfx_test.py`（可复跑的判据脚本，缺 Xvfb 时… | 没做 |
@@ -460,11 +460,11 @@ python3 tools/dev/check_docs.py             # 文档门禁（本文件不写 PAS
 
 | 项 | 结论/数据 | 证据入口 |
 |---|---|---|
-| b13/b74 LEA 强度削减（常量左置 + ADD/SUB→lea + MUL 2/3/4/5/8/9→lea） | `3*n+1` 现为 `mov+imul+mov+add`（4 条，imul 在串行链）；C 一条 lea。b13 122ms vs C 84（1.45×）；b74 内层 9 条 vs C 5 条 | `PERF-RESIDUAL-AUDIT.md` §b74/b13；task-57 描述含施工图 |
+| b13/b74 LEA 强度削减（常量左置 + ADD/SUB→lea + MUL 2/3/4/5/8/9→lea） | `3*n+1` 现为 `mov+imul+mov+add`（4 条，imul 在串行链）；C 一条 lea。b13 122ms vs C 84（1.45×）；b74 内层 9 条 vs C 5 条 | `docs/reports/PERF-RESIDUAL-AUDIT.md` §b74/b13；task-57 描述含施工图 |
 | 单实参 var±const 折叠进实参寄存器（b3/b77） | 实现后静态 3 条→1 条 lea、动态指令 −10.8%，但 b3/b77 墙钟 **+7.6%/+7.2%**（指令更少反而更慢，疑布局/BTB 或 VM 计时效应）→ 未采用 | `wt-callarg`（分支 callarglea，commit 13612e2，未合并）、`/var/tmp/callarglea/` |
 | 条件存储选择（store-select cmov，b23） | b23 2.27× 是真实 codegen 差距：qlmc 保留 `cmp+jle` 双路径，C 同源写法 gcc -O2 也 if-convert；补丁已在 `wt-ifstore`（未验证） | `wt-ifstore`、task-61 记录 |
-| 递归重写/内联（b3/b77 3.0×） | 3.0× = ×2.14（每调用 codegen vs C -fno-inline）× ×1.42（gcc 递归内联）；需 M20 递归内联，非调用约定 | `PERF-V559-FINAL.md` 附录 E、`PERF-RESIDUAL-AUDIT.md` |
-| gate_all aux tier（backlog_gen/backlog_status/check_names 进第 9 项） | 两条台账红曾因不在 8 项里漏到发布 HEAD；已人工清零（ledgerred） | `LEDGER-RED-REPORT.md`、task-63 |
+| 递归重写/内联（b3/b77 3.0×） | 3.0× = ×2.14（每调用 codegen vs C -fno-inline）× ×1.42（gcc 递归内联）；需 M20 递归内联，非调用约定 | `docs/reports/PERF-V559-FINAL.md` 附录 E、`docs/reports/PERF-RESIDUAL-AUDIT.md` |
+| gate_all aux tier（backlog_gen/backlog_status/check_names 进第 9 项） | 两条台账红曾因不在 8 项里漏到发布 HEAD；已人工清零（ledgerred） | `docs/reports/LEDGER-RED-REPORT.md`、task-63 |
 
 ## 10. v5.60 收口（2026-12-15）
 

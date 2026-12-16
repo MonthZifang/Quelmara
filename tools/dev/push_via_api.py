@@ -5,6 +5,17 @@
 背景：本机代理只放行 api.github.com，`git push` 会 502；而远端 master 停在很早的
 Rosoto 快照（.ros/旧名），增量 diff 套不上去（会 422 GitRPC::BadObjectState）。  # legacy-ok
 
+2026-12-16 复核（v5.61.1 推送时）：**优先试直连 git 协议**，本机不经代理时
+`git ls-remote`/`push` 会超时；但 Clash 类代理的 **socks5h** 通道可直通
+github.com:443，一条命令即可推送**完整本地历史**（快照工具不再必需）：
+
+    git -c http.proxy=socks5h://<proxy-host>:<mixed-port> push origin master
+
+代理地址从 clashproxy MCP 的 `proxyUrl` 取（本机为 Clash mixed-port，同一端口
+同时说 HTTP 与 SOCKS5；对本机实测 HTTP CONNECT 会 GnuTLS handshake failed，
+socks5h 正常）。只有 socks5h/直连都不通时才用本脚本的 Git Data API 快照通道
+（快照提交只有一个父提交，远端会丢本地逐笔历史；本地详细历史仍留在开发分支）。
+
 做法：
 1. `git ls-tree -r HEAD` 取**完整树**（path/mode/sha）；
 2. 远端已有同 sha 的 blob 直接复用，其余逐个 POST /git/blobs；
@@ -12,7 +23,20 @@ Rosoto 快照（.ros/旧名），增量 diff 套不上去（会 422 GitRPC::BadO
 4. POST /git/commits，parents = [远端 master]（快照提交，不重写远端历史；
    本地提交对象不在远端，不能当 parent —— 会 422）；
 5. PATCH refs/heads/master。本地详细历史留在开发分支（如 rename/quelmara）。
+
+安全阀（v5.61.1 起）：
+  * `--dry-run`：只做 GET 与本地统计，打印"远端已有 blob / 待上传 / 提交消息"，
+    不 POST/PATCH 任何对象，也不动本地 ref；
+  * `--no-local-align`：推完**不**把本地 master update-ref 到快照提交。默认仍保留
+    旧行为（本地 master 对齐快照）以兼容"本地就是快照分支"的旧工作流；当本地
+    master 带着自己的详细历史（或 master 正在主工作树被检出）时必须加这个开关，
+    否则会把本地 master 历史换成快照提交（快照树与本地树相同，工作区内容不变）。
+
+不变式：快照树的 sha 必然等于本地 `git rev-parse HEAD^{tree}` —— 树条目就是本地
+`ls-tree` 原样（blob sha 是内容哈希，远端已有同 sha 就复用）。推送后可用
+`GET /repos/<repo>/git/commits/<新sha>` 断言 `tree.sha` == 本地树 sha。
 """
+import argparse
 import base64
 import json
 import pathlib
@@ -80,10 +104,21 @@ def api(method, path, body=None):
         raise SystemExit(f"{method} {path} -> {e.code}: {detail}")
 
 
-def main():
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="用 GitHub REST API 把当前 HEAD 的整棵树推成远端 master 快照提交")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="只统计并打印计划（不发 POST/PATCH，不动本地 ref）")
+    ap.add_argument("--no-local-align", action="store_true",
+                    help="推送后不把本地 master update-ref 到快照提交"
+                         "（本地 master 有详细历史或正被检出时必须加）")
+    ap.add_argument("--message-file", default="build/_merge_msg.txt",
+                    help="提交消息文件（存在则优先于 HEAD 的提交消息）")
+    args = ap.parse_args(argv)
+
     head = sh("git", "rev-parse", "HEAD").strip()
     # 提交消息：优先用 build/_merge_msg.txt（整棵树的合并提交要写清来龙去脉）
-    mp = pathlib.Path("build/_merge_msg.txt")
+    mp = pathlib.Path(args.message_file)
     msg = (mp.read_text(encoding="utf-8").rstrip("\n") if mp.exists()
            else sh("git", "log", "-1", "--format=%B").rstrip("\n"))
     an = sh("git", "log", "-1", "--format=%an").strip()
@@ -110,6 +145,18 @@ def main():
         mode, _typ, sha = meta.decode().split()
         rows.append((mode, path.decode("utf-8", "surrogateescape"), sha))
     print(f"本地文件 {len(rows)} 个")
+    local_tree = sh("git", "rev-parse", "HEAD^{tree}").strip()
+    print(f"本地 HEAD {head[:10]}｜tree = {local_tree[:10]}")
+
+    new_blobs = [r for r in rows if remote.get(r[1]) != r[2]]
+    print(f"待上传/更新 blob {len(new_blobs)} 个（其余复用远端）")
+    if args.dry_run:
+        print("---- dry-run：不写入远端，也不动本地 ref ----")
+        print(f"将创建快照提交：parent = {base_sha[:10]}，tree 应 = {local_tree}")
+        print("提交消息（前 20 行）：")
+        for ln in msg.splitlines()[:20]:
+            print("  | " + ln)
+        return 0
 
     uploaded = 0
     for i, (mode, path, sha) in enumerate(rows, 1):
@@ -136,8 +183,21 @@ def main():
         {"sha": commit["sha"], "force": False})
     print(f"远端 master -> {commit['sha']}")
 
-    sh("git", "update-ref", "refs/heads/master", commit["sha"])
-    print("本地 master 已对齐（工作区内容不变）：", sh("git", "rev-parse", "HEAD").strip()[:10])
+    # 快照树的 sha 必须等于本地树；不等说明上传/建树出了偏差，立刻报出来
+    got = api("GET", f"/repos/{REPO}/git/commits/{commit['sha']}")
+    tree_ok = got["tree"]["sha"] == local_tree
+    print("远端快照 tree = %s（%s 本地树）"
+          % (got["tree"]["sha"][:10], "==" if tree_ok else "!=!"))
+
+    if args.no_local_align:
+        print("--no-local-align：未改本地 ref（本地 master 历史保持原样）")
+    else:
+        sh("git", "update-ref", "refs/heads/master", commit["sha"])
+        print("本地 master 已对齐（工作区内容不变）：",
+              sh("git", "rev-parse", "HEAD").strip()[:10])
+    if not tree_ok:
+        print("FAIL：远端快照树与本地树不一致（不要当成推送成功）")
+        return 2
     return 0
 
 

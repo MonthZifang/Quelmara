@@ -14,7 +14,7 @@ tls_net / ws），另外 3 个是 f64 / math（ELF 无运行时 strtod）与 net
 不支持（未分类 = 红），实测 `std/gfx`、`std/gfx_elf`、`std/x11` 都能编
 （11918 / 42638 / 18986 B），只有 `std/gfx_win` 是 rc=2（ELF 目标 IAT
 槽 48，win32/GDI 后端只在 PE 可用）→ 前三个进取必过、`std/gfx_win`
-进已知不支持，见 `STD-RED-REPORT.md`。
+进已知不支持，见 `docs/reports/STD-RED-REPORT.md`。
 
 **逐条在 BACKLOG 里标 ✅ 是不够的**：那只证明"文档提交那一刻是绿的"，
 60 个模块此后没有任何回归保护，SHA 也只能指向文档提交的绿格。本门禁把
@@ -65,7 +65,7 @@ COMPILE_TIMEOUT = 60.0
 
 # 棘轮下限：v5.24 实测 60 个可编；ELF-strtod 分支起 62（+ std/f64、std/math）；
 # v5.57（std-red）起 65（+ std/gfx、std/gfx_elf、std/x11 —— 三个 gfx 模块
-# 原本"未分档"而是实际能编，实测 rc=0 + ELF 魔数，见 STD-RED-REPORT.md）。
+# 原本"未分档"而是实际能编，实测 rc=0 + ELF 魔数，见 docs/reports/STD-RED-REPORT.md）。
 # **只许升不许降**；降了就是分档完整性错误。
 REQUIRED_FLOOR = 65
 

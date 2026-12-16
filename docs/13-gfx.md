@@ -196,7 +196,7 @@ C 探针**（`tests/gfx/win_border_probe.c`，含"不处理 `WM_GETMINMAXINFO`"
 [6]/[6b]/[6c]/[6d]/[6e] 是绘图原语扩面（clear/fill_rect/line/circle 的
 三端 CPU 校验和、elf/arm64 设备侧 GetImage 校验和、独立 Python 参考对拍）；
 `[7]/[7b]` 是大窗口分块 present（320x240 分 2 块；整窗 CPU/设备校验和、
-两端 stdout 都对上；负向对拍见 §5.9 与 `GFX-PRESENT-REPORT.md`）；
+两端 stdout 都对上；负向对拍见 §5.9 与 `docs/reports/GFX-PRESENT-REPORT.md`）；
 `[4b]` 是与 qlmc/std 无关的**纯 Python X11 客户端对拍**（`tests/gfx/x11_probe.py`），
 `[5]/[5b]/[5c]/[5d]` 是 arm64 的四条判据（与 x86 逐字节、像素证据、负向、协议编码）；
 `[7]` 是窗口标题：elf 与 arm64 各一次，独立 Python 客户端
@@ -231,7 +231,7 @@ X server 读回 `WM_PROTOCOLS` 属性（ATOM[]、format=32、含 WM_DELETE_WINDO
 | E2 | `WINEDLLOVERRIDES=winex11.drv=d DISPLAY=:88 …` | `0` | `1400 (0x578)` | 禁用 `winex11.drv` → 复现 1400 |
 | A′ | 同一前缀先跑无 DISPLAY 的 A，再立刻跑 C | `0` | `1400 (0x578)` | 会话被 nodrv 桌面"粘住" |
 
-原始输出（节选；完整日志见 `GFX-WIN-REPORT.md` §2）：
+原始输出（节选；完整日志见 `docs/reports/GFX-WIN-REPORT.md` §2）：
 
 ```text
 # A（无 DISPLAY）
@@ -446,7 +446,7 @@ v5.55 的 elf 端失败**全部**在这张表里，不是 qlmc 的内存写路�
    `dst_y`，最后一次 `GetGeometry` 往返同步。于是 320x240（76800 像素）
    present 返回 0、整窗 `cpu_cs == dc_cs == 88660037`（[7]/[7b]）；
    对照：master 的旧实现对同一 320x240 窗口 `present=-4`（原始输出见
-   `GFX-PRESENT-REPORT.md` §3）。分块大小按 16 位 `length` 字段算
+   `docs/reports/GFX-PRESENT-REPORT.md` §3）。分块大小按 16 位 `length` 字段算
    （65529 像素），**没有**再按 setup 里 server 报的 `max-request-length`
    收敛 —— Xvfb 报 65535 字，与这个假设一致；advertise 更小上限的
    server 未被覆盖。**仍未验证/未做**：把窗口放到屏幕外

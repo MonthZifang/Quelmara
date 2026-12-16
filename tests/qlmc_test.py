@@ -104,6 +104,11 @@ CASES = [
     # 一层）/ 单处自递归 + 位运算 / 多返回 / 嵌套在实参里的递归 / 含 while
     # 与含 defer 的递归反例（形状闸拒绝，保持 OP_CALL）/ 深栈 1500。
     ("rec_inline", "tests/rec_inline.qma"),
+    # v5.62（M20b）：二层自递归内联专项 —— 三处自调用（预算 6 在途中用完，
+    # 部分展开的混合体）/ 两处自调用 + 局部变量 + if 改写返回值 / 单处
+    # 非尾自递归深栈 1200。展开层数不进 stdout，本夹具钉的是第二层合并
+    # 标签 / 结果 vreg / 形参拷贝的语义（差分判据 stage-0 vs qlmc）。
+    ("rec_inline2", "tests/rec_inline2.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),
@@ -1064,7 +1069,7 @@ CASES = [
     # ---- v5.55（S1-B / 候选 0）：`--serial` 的两个并行入口 ----
     # 这两个夹具本身没写任何特殊语法：`parfor_serial` 是普通 parfor、
     # `spawn_serial` 是普通 spawn。注册它们是为了让**默认构建**的产物
-    # 两侧逐字节对拍（`--serial` 产物另由 `S1-REPORT.md` 的 clone 判据锁）。
+    # 两侧逐字节对拍（`--serial` 产物另由 `docs/reports/S1-REPORT.md` 的 clone 判据锁）。
     ("parfor_serial", "tests/parfor_serial.qma"),
     ("spawn_serial", "tests/spawn_serial.qma"),
     # ---- v5.55（A64 块 3）：运行库接线夹具 ----
@@ -1121,7 +1126,7 @@ CASES = [
     # 同址读改写）以及两个改写对照。**默认 stdout 只有 5 行 checksum**，
     # 计时行只在带参数运行时打印，所以是**真差分**（2 元组），不是 qlmc-only。
     # 为什么不是基准：`b28/b23/b59` 的计时区在 v4.177+ 已被改写成裸指针，
-    # 计时区里没有 vec 操作（见 VEC-INLINE-REPORT.md §3），量不到 vec 抽象。
+    # 计时区里没有 vec 操作（见 docs/reports/VEC-INLINE-REPORT.md §3），量不到 vec 抽象。
     ("vec_inline", "tests/vec_inline_test.qma"),
     # ---- v5.59（task-34 A）：XMM6-15 无保存槽的最小复现 ----
     #
@@ -1135,7 +1140,7 @@ CASES = [
     #
     # U01（§7.64）：`v.x + v.y` 两个 f64 字段相加，触发条件是**编译器内部**
     # 的 E_BIN vreg 编号顺序，源码层不可构造。本条是早期警报（正常编译器
-    # 恒为 4/30/8），真正的移位复现实验见 PITFIX-REPORT.md §D。
+    # 恒为 4/30/8），真正的移位复现实验见 docs/reports/PITFIX-REPORT.md §D。
     ("pit_u01_vreg_f64", "tests/pit_u01_vreg_f64.qma"),
     # U02（handoff/S1-BLOCKERS.md C-1）：同块 get → set → get 后 eprint 不许被吞
     # （stderr 判据由 CASES 的 compare_diag 一起比）。
@@ -1164,17 +1169,26 @@ CASES = [
     # 证据。fail-fast 三种形态（`neg`/`over`/`overfrom` 参数）的 rc+stderr
     # A/B 由 tests/auto_vec_test.py 判。
     ("auto_vec_vec", "tests/auto_vec_vec.qma"),
+    # v5.62（自动向量化 v5）：`mem_load64/mem_store64` 拷贝循环 → 批量拷贝
+    # （b23_lcs 的整行回拷；小段 SSE2 movdqu、大段 ERMS rep movsb）。正夹具每段
+    # 配同源 3 语句标量参照逐元素比较；负夹具（各缺一条形状判据）无 AVXM，
+    # 产物与基线逐字节相同。产物 A/B、IR/机器码/性能判据由
+    # tests/auto_vec_copy_test.py 判。
+    ("auto_vec_copy", "tests/auto_vec_copy.qma"),
+    ("auto_vec_copy_nomatch", "tests/auto_vec_copy_nomatch.qma"),
+    # v5.62：`xmm_store` 非 16 字节对齐地址（stage-0 movdqu_mr 前缀 66→F3 修复）。
+    ("xmm_unaligned", "tests/xmm_unaligned.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
     # 三条都是**真差分**（2 元组）：stage-0 没有展开器，qlmc 对匹配形状做
     # 4 倍展开 + 标量尾；两侧 stdout/rc（归一化 stderr）必须逐字节相同。
     # `unroll_probe` 另外是"同一算术的字面量界 vs 变量界"对照：结果必须相等，
-    # 结构证据（irdump 的 ir= 比值）见 UNROLL-REPORT.md。
+    # 结构证据（irdump 的 ir= 比值）见 docs/reports/UNROLL-REPORT.md。
     ("unroll_basic", "tests/unroll_basic.qma"),
     ("unroll_order", "tests/unroll_order.qma"),
     ("unroll_probe", "tests/unroll_probe.qma"),
     # `unroll_bench` 无参只打两个校验和（-10000000 / 100000000000000），
     # 计时行只在带参数时打印 —— 所以是**真差分**（2 元组）。同机 A/B 的
-    # 复现命令与数字见 UNROLL-REPORT.md。
+    # 复现命令与数字见 docs/reports/UNROLL-REPORT.md。
     ("unroll_bench", "tests/unroll_bench.qma"),
     # M19b（task-41）：**运行期上界**（`for i in <字面量>..<形参/局部变量>`）
     # 展开。夹具覆盖 hi=0/1/2/3/4/5/8/9/16/17/18/33 与负上界、体内读 i /
@@ -1188,7 +1202,7 @@ CASES = [
     # 各编一次 PE、stdout + rc 逐字节相同 —— 这正是 cmov 不能改变语义的
     # 直接证据（产物字节会变，所以只能比行为）。
     # 负夹具的**产物**必须逐字节不变（新 opcode 不许在非匹配形状上出现），
-    # 由 IFCONV-REPORT.md 的 A/B 判据钉住。
+    # 由 docs/reports/IFCONV-REPORT.md 的 A/B 判据钉住。
     ("ifconv_basic", "tests/ifconv_basic.qma"),
     ("ifconv_nomatch", "tests/ifconv_nomatch.qma"),
     # P0 回归（task-44）：两臂读目标变量的 if/else 不得 if-conversion。
@@ -1215,7 +1229,7 @@ CASES = [
     # 地址不同 / 缺 else / 值不是比较操作数 / 不同 base / f64 条件。
     # 判据是 stage-0 与 qlmc 各编一次、stdout + rc 逐字节相同 —— 转换改变
     # 了产物字节（内层由 `cmp+jcc+两条 store` 变成 `cmp+cmov+一条 store`），
-    # 所以只能比行为；结构证据与 b23 性能见 STORE-SELECT-REPORT.md。
+    # 所以只能比行为；结构证据与 b23 性能见 docs/reports/STORE-SELECT-REPORT.md。
     ("store_select", "tests/store_select.qma"),
     # ---- v5.59（task-51）：§7.74 的两行能力缺口收口 + 它们解锁的既有夹具 ----
     #
@@ -1234,7 +1248,7 @@ CASES = [
     ("t36_arrparam", "tests/t36_arrparam.qma"),
     # v5.60（task-70）：**调用 codegen 窄清理的行为钉**。三种形态（实参装配
     # `var±const`、自递归调用结果直通唯一消费者、函数体 `mov+add/sub imm`）
-    # 在本版都未达性能门槛/已回退（CALL-CODEGEN-V2-REPORT.md），但夹具保留：
+    # 在本版都未达性能门槛/已回退（docs/reports/CALL-CODEGEN-V2-REPORT.md），但夹具保留：
     # 它把这三类形状的可观察行为钉在差分档里，后续 rec-inline / addr-fold
     # 改动必须继续逐字节一致。覆盖 disp8 边界（-128/127/-129/128）、双实参、
     # 帧槽源、ADD/SUB/MUL/BINI/RET/ARG 六种结果消费者、非调用点函数体形态。
@@ -1246,7 +1260,7 @@ CASES = [
     ("lea_peephole", "tests/lea_peephole.qma"),
     # v5.60（task-83）：常量左置 MUL 的**形状收窄**回归。leav2 把 `3 * n`
     # 交换成单条三操作数 `imul`，b66_integrate 因此慢 10.5%（逐指令证据见
-    # B66-REGRESSION-REPORT.md）；修法是"只有乘数是 2 的幂才交换，其余保留
+    # docs/reports/B66-REGRESSION-REPORT.md）；修法是"只有乘数是 2 的幂才交换，其余保留
     # v5.59 的 CONST + MUL"。本夹具锁住 b66 同形积分循环（acc=999992）、
     # 3/5/7/9/11/16/0/±1/负常量在 INT32/INT64 边界上的左置 vs 右置逐位一致、
     # 归纳变量 `3*i` 形状、仍允许交换的 ADD/AND/OR/XOR，以及乘法结果参与
@@ -1258,7 +1272,7 @@ CASES = [
     # 结果在 op 之后还被读（跨调用/多次使用）、u8/u32 窄宽度、移位量 != 1、
     # 运行时移位计数（CL 路径）。CASES 的判据是 stage-0 与 qlmc 各编一次 PE、
     # stdout + rc 逐字节相同 —— 命中后少发两条 reg-reg mov、产物字节会变，
-    # 所以只能比行为；"非匹配形状产物逐字节不变"由 COPY-COALESCE-REPORT.md
+    # 所以只能比行为；"非匹配形状产物逐字节不变"由 docs/reports/COPY-COALESCE-REPORT.md
     # 的 A/B 记数钉住。
     ("copy_coalesce", "tests/copy_coalesce.qma"),
     # v5.60（task-74）：**64 位 store 值直出**（`_emit_ir_case_stored` 不再无条件
@@ -1272,6 +1286,9 @@ CASES = [
     # 逐位对比（bad=0），并覆盖负向形状（load 用两次、ADD 结果跨 store
     # 存活、读写地址不同、字节访存、f64）与 INT64 回绕。
     ("addrfold", "tests/addrfold.qma"),
+    # v5.62（task-116/125）：A64 网络 gate/udp 两侧可编可跑（tcp 依赖 stage-0 无的 tcp_peer_raw，不登记）
+    ("a64_net_gate", "tests/a64_net_gate.qma"),
+    ("a64_net_udp", "tests/a64_net_udp.qma"),
     # v5.60（task-91）：**print 调用后的临时值必须溢出**（P1 静默错值）。
     # `_opt_cse` 把 `print(a+b)` 与 `return a+b` 里的同一表达式合成一个临时
     # vreg；该 vreg 跨 OP_PRINT（内部发 print 运行库 call）存活时必须溢出
@@ -1309,6 +1326,10 @@ CASES = [
     ("eprint_types", "tests/eprint_types.qma"),
     # v5.61.1（task-107）：stage-0 循环展开行程数（<= 上界少算 1）。
     ("stage0_unroll_trip", "tests/stage0_unroll_trip.qma"),
+    # v5.61.1（task-117，差分模糊 v2 命中）：无载荷 enum **字面量当值用**
+    # 时载荷字未清零 → `e == Sh.Dot` 的整块 16 字节 memcmp 读到栈残值，
+    # 三端（ELF/PE/A64）假阴性。`_lower_expr` 的 E_ENUMCTOR 分支补清零。
+    ("enum_literal_eq", "tests/enum_literal_eq.qma"),
 ]
 
 
@@ -1492,7 +1513,7 @@ NEGATIVE_BOTH_SIDES = [
     #   ④ `vec[f64].get(i)` —— `parfor_f64_get`（`pop()` 同一个分支）；
     #   ⑤ `map[K]f64.get(k)` —— `parfor_f64_mapget`。
     # 行号仍取 `parfor` 区间行（stage-0 的 `s[5]`）；失败方向"拿不准不拒"
-    # 的仍放行清单见 `S2-M01-REPORT.md`。
+    # 的仍放行清单见 `docs/reports/S2-M01-REPORT.md`。
     ("parfor_f64_vecelem", "tests/bad/parfor_f64_vecelem.qma", 1, 2,
      "line 22: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
@@ -3059,7 +3080,7 @@ def main():
 
     # == XMM6-15 保存槽：跨调用 f64 临时值（v5.59 / task-34 A）==
     #
-    # XMM-ALLOC-REPORT.md §6 的最小复现：`inner` 里 `let d = 2.0*3.0` 的
+    # docs/reports/XMM-ALLOC-REPORT.md §6 的最小复现：`inner` 里 `let d = 2.0*3.0` 的
     # 临时值跨 `h()` 调用落 XMM8，但保存槽是在临时值放置**之前**分配的 →
     # 没有保存槽 → 被调函数不保存 XMM6-15，踩掉调用方的 f64 变量。
     #

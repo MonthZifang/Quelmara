@@ -27,7 +27,7 @@
 #                   python3 tools/dev/a64_exec_sweep.py --qlmc <qlmc> --jobs 4
 #                   （v5.61 task-96：A64 内部系统调用号闸 + 执行级全量差分。
 #                     sweep 判据：DIFF/TIMEOUT/EXEC_ERR = 0；编译期拒绝（A64_REJECT）
-#                     与两侧都编不出（SKIP_BOTH）不是红 —— 详见 A64-EXEC-SWEEP.md）
+#                     与两侧都编不出（SKIP_BOTH）不是红 —— 详见 docs/reports/A64-EXEC-SWEEP.md）
 #  10. a64_bss_align python3 tests/a64_bss_align_test.py --self-test
 #                   python3 tests/a64_bss_align_test.py --qlmc <qlmc> [--no-qemu]
 #                   （v5.61 task-105：A64 ELF `.bss` 8 字节对齐 —— 「零堆分配 +
