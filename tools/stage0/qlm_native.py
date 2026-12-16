@@ -588,7 +588,13 @@ class Enc:
 
     def movdqu_mr(self, base, index, scale, disp, x):
         """movdqu [base + index*2^scale + disp], xmm（非对齐存储）"""
-        self.emit(b"\x66", rex(r=x, x=index, b=base), b"\x0f\x7f",
+        # v5.62：前缀必须是 **F3**（movdqu，非对齐）；写成 66 就是 movdqa
+        # （要求 16 字节对齐），而 `xmm_store(addr, x)` 的 addr 来自
+        # `mem_alloc(8/16)` 或带偏移的指针，不保证 16 对齐 —— 实测
+        # `let p = mem_alloc(64); xmm_store(p + 8, 4)` 在 native 与 win 上
+        # 都 SIGSEGV / page fault（`movdqa %xmm4,(%r11)`），qlmc 用 F3 不崩。
+        # 与 `movdqu_rm`（装载）对称。回归夹具 tests/xmm_unaligned.qma。
+        self.emit(b"\xf3", rex(r=x, x=index, b=base), b"\x0f\x7f",
                   modrm_mem(x, base, index, scale, disp))
 
     def cpuid(self):
