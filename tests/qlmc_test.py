@@ -1301,6 +1301,12 @@ CASES = [
     # 每段返回值另用 assert 钉绝对值。**stdout 还由下面的专项按硬编码期望
     # 逐字节比对（PE + ELF 双格）**，所以 print 的字节本身也在判据里。
     ("licm_print_clobber", "tests/licm_print_clobber.qma"),
+    # v5.61（task-109）：**eprint(x) 的类型渲染**。修前 `_bi_lower_eprint` 把
+    # 实参原样当 str 指针传给 `RT_EPRINT`（= `__eprint_str`），`eprint(1)` /
+    # `eprint(true)` / `eprint(1.5)` 三端全崩（ELF SIGSEGV / PE page fault /
+    # arm64 SIGSEGV），只有 `eprint(str)` 可用。本套件同时比 stderr（归一化后），
+    # 正好是该缺陷的判据；另有独立于 stage-0 oracle 的硬编码块（PE+ELF 双格）。
+    ("eprint_types", "tests/eprint_types.qma"),
 ]
 
 
@@ -3141,6 +3147,73 @@ def main():
                 f"{LICM_PRINT_WANT[:80]!r}…（{len(LICM_PRINT_WANT)} 字节），实得 "
                 f"rc={rr.returncode} stdout={rr.stdout[:120]!r} "
                 f"stderr={rr.stderr[-120:]!r}")
+
+    # ---- v5.61（task-109）：eprint(x) 的类型渲染（非 str 曾三端全崩）----
+    # 修前 `_bi_lower_eprint` 把实参原样塞进 `RT_EPRINT`（= `__eprint_str`，
+    # 唯一实参语义是"str 指针"）：`eprint(1)` ELF SIGSEGV / PE page fault /
+    # arm64 SIGSEGV，`eprint(true)` / `eprint(1.5)` 同病；`eprint(str)` 恰好是
+    # 唯一正确形状，而既有夹具只用 str，所以一直没露。stage-0 的 eprint 与
+    # print 同渲染（`qlm_native.py:3424`「与 print 同样的格式化，但写 stderr」），
+    # 修法 = 复用 `_bi_interp_str`（str 恒等 / int→I64FMT / f64→F64FMT /
+    # bool→true|false），str 路径的 IR 与修前逐字节相同。
+    # 这里按**硬编码** stdout + stderr 逐字节钉（PE + ELF 双格），不把 stage-0
+    # 当唯一 oracle；同一夹具在 CASES 里还有一格差分（含 stderr 判据）。
+    print("== eprint(x) 类型渲染（硬编码 stdout+stderr，PE+ELF 双格） ==")
+    EP_OUT = b"21\n22\n23\n0\n1\n2\n3\neprint-types ok\n"
+    EP_ERR = (b"1\n-2\n7\n43\ntrue\nfalse\ntrue\nfalse\n1.5\n2\n1\n"
+              b"plain\nn=7\n21\n22\n23\n0\n1\n2\n3\nbig\n")
+    ep_src = os.path.join(ROOT, "tests", "eprint_types.qma")
+    for ep_tgt, ep_ext in (("win", "exe"), ("elf", "elf")):
+        ep_out = os.path.join(BUILD, f"eprint_types_{ep_tgt}.{ep_ext}")
+        r = subprocess.run(_exe_runner(QLMC) + ["build", ep_src,
+                                                "--target", ep_tgt,
+                                                "-o", ep_out],
+                           cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(ep_out):
+            bad(f"eprint_types（{ep_tgt}）构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            continue
+        os.chmod(ep_out, 0o755)
+        try:
+            rr = subprocess.run([ep_out] if ep_tgt == "elf"
+                                else _exe_runner(ep_out),
+                                capture_output=True, env=_RUN_ENV, timeout=60)
+        except subprocess.TimeoutExpired:
+            bad(f"eprint_types（{ep_tgt}）运行超时")
+            continue
+        # wine 自身的诊断行不算程序输出（与差分判据同一份 strip 规则）
+        ep_stderr = strip_noise_lines(rr.stderr)
+        if (rr.returncode == 0 and rr.stdout == EP_OUT
+                and ep_stderr == EP_ERR.decode()):
+            ok(f"eprint_types（{ep_tgt}）：stdout {len(EP_OUT)} B + stderr "
+               f"{len(EP_ERR)} B 与硬编码期望逐字节相同，rc=0")
+        else:
+            bad(f"eprint_types（{ep_tgt}）：期望 rc=0，stdout={EP_OUT[:60]!r}…"
+                f"（{len(EP_OUT)} B）、stderr={EP_ERR[:60]!r}…（{len(EP_ERR)} B）；"
+                f"实得 rc={rr.returncode} stdout={rr.stdout[:120]!r} "
+                f"stderr={ep_stderr[:200]!r}")
+
+    # 聚合实参：qlmc 必须编译期拒绝（修前是拿句柄当 str 指针 → page fault）。
+    # stage-0 会把聚合句柄当整数打出来（无意义但"能跑"），所以这条**只钉
+    # qlmc 侧**，不进 check_bad 的"两侧同拒"清单（属已知能力差异）。
+    print("== eprint(聚合)：编译期拒绝而不是静默编出崩溃产物 ==")
+    ep_agg_src = os.path.join(BUILD, "eprint_agg_reject.qma")
+    with open(ep_agg_src, "w", encoding="utf-8") as f:
+        f.write("struct S { a: int }\n"
+                "fn main() {\n"
+                "    let s = S { a: 1 }\n"
+                "    eprint(s)\n"
+                "}\n")
+    ep_agg_out = os.path.join(BUILD, "eprint_agg_reject.elf")
+    r = subprocess.run(_exe_runner(QLMC) + ["build", ep_agg_src, "--target", "elf",
+                                           "-o", ep_agg_out],
+                       cwd=ROOT, capture_output=True, text=True)
+    ep_agg_msg = (r.stdout or "") + (r.stderr or "")
+    if r.returncode == 2 and "eprint 只支持" in ep_agg_msg:
+        ok("eprint(聚合)：编译期拒绝 rc=2（不再静默编出崩溃产物）")
+    else:
+        bad(f"eprint(聚合)：期望 rc=2 且诊断含「eprint 只支持」，实得 "
+            f"rc={r.returncode} {ep_agg_msg[-200:]!r}")
 
     for case in CASES:
         name, rel = case[0], case[1]
