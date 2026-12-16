@@ -28,10 +28,10 @@
   夹具变化（stdout 全部相同）；A64 312 夹具 **0 变化**。
 - 冷编不动点：`stage-0 → s1 → s2 → s3`，**s2 == s3**，且与官方链
   `build/qlmc.exe` 自编产物的 md5 互证（见 §8）。
-- 门禁：`gate_all` 24 项**有一轮 24/24 全绿**；另两轮各出现一例负载瞬态
-  （wine 并发构建、性能守卫），各自单跑复现 PASS，详见 §9。新增夹具
-  `tests/rec_inline2.qma` 已注册 `CASES`，`qlmc_test` **779 通过 / 0 失败**
-  （含 PE + ELF 双格 + stage-0 差分）。
+- 门禁：最终 rebase（v5.61.1 + 三端复核）上 `gate_all` **24/24 全绿**
+  （22m14s；qlmc_test **781/0**、elf_diff **308/0**、gfx 全过）；此前两轮
+  各有一例负载瞬态（wine 并发构建、性能守卫）且单跑复现 PASS，详见 §9。
+  新增夹具 `tests/rec_inline2.qma` 已注册 `CASES`（含 PE + ELF 双格 + stage-0 差分）。
 
 ## 1. 机制（`bootstrap/qlmc/qlmc.qma`）
 
@@ -152,7 +152,9 @@ IR 128 / 8 个叶子 CALL。
 rec-inline2-ok
 ```
 
-- `tests/qlmc_test.py`：**779 通过 / 0 失败**（含 `rec_inline2` PE 与 stage-0 输出逐字节相同 40 字节；原有 `rec_inline` 仍 PASS）。
+- `tests/qlmc_test.py`：**781 通过 / 0 失败**（最终轮；第 1 轮 779/0，差值即
+  v5.61.1 追加的 2 个用例）。含 `rec_inline2` PE 与 stage-0 输出逐字节相同
+  40 字节；原有 `rec_inline` 仍 PASS。
 - PE：`stage-0` vs `qlmc` 输出逐字节相同（`149 66012 459 57154 1200 rec-inline2-ok`）。
 - A64：`qlmc --target arm64` 与 `stage-0 --target arm64` 在 qemu 下输出逐字节相同；本版入口 `_cur_arch() != ARCH_X64` 第一行短路，A64 代码路径零改动。
 
@@ -323,13 +325,19 @@ cmp s2.exe s3.exe → 0
 
 ## 9. 门禁
 
-三轮实测（同一编译器 `42c8bf8d`；rebase 只带入 master 的文档/门禁脚本/工具提交）：
+四轮实测（同一编译器 `42c8bf8d`；rebase 只带入 master 的文档/门禁脚本/工具/测试提交）：
 
 | 轮次 | 分支基线 | 结果 | 说明 |
 |---|---|---|---|
 | 第 1 轮 | `19745f0e`（v5.61 release HEAD） | **24 PASS / 0 FAIL / 0 SKIP**（15m45.4s） | 下方逐项表 |
 | 第 2 轮 | `87ebe01c` | 23 PASS / 1 FAIL | `qlmc_test` 的 `substr_neg_lo` 出现**空 stderr 的构建失败**（wine 并发瞬态）；单测复现：编译 rc=0（7168 B）、运行 rc=1 且 stderr 为期望的 fail-fast 文本；本轮其它 23 项 PASS |
 | 第 3 轮 | `88518af6`（含 stage-0 unroll 修复） | 23 PASS / 1 FAIL | `autovec_dot` 的**性能守卫**在并发负载下读 1.14× < 1.2×；单跑复现 **14 PASS / 0 FAIL / 1 SKIP**、纯 SIMD 1.38×（>1.2）；**main 8/8 全 PASS**（qlmc_test **779/0**、elf_diff 307/0、gfx 25/0、bootstrap q1==q2） |
+| **第 4 轮（最终）** | `5e3293c4`（v5.61.1） | **24 PASS / 0 FAIL / 0 SKIP**（22m14.4s） | qlmc_test **781/0**（9m51s）、elf_diff **308/0/4 SKIP**（7m35s）、gfx 全过（3m03s）、bootstrap q1==q2==`42c8bf8d`、aux 10/10、feat 6/6（autovec_dot 14/0、autovec 82/0、ucore 20/0） |
+
+第 4 轮之后 master 又合入 `47785dce`（仅新增 `THREE-END-MERGE-VERIFY.md` 报告，
+无代码/测试/夹具改动）；本分支已 rebase 到该 HEAD，rebase 后重跑
+`check_docs` / `backlog_gen --check` / `check_cases --strict --max-gap 108` /
+`check_status_doc` 四项仍全 PASS（无生成物漂移、无新增缺口）。
 
 两例失败均为**负载/环境瞬态**（wine 并发、计时守卫），各自单跑均复现 PASS，
 没有改判据、没有跳过、没有代码差异；功能门禁在每一轮都由其余轮次覆盖为绿。
