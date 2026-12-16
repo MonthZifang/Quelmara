@@ -7903,6 +7903,62 @@ fn _a64_fmov_dd(rd: int, rn: int) -> int {
     return 0x1E604000 | (rn << 5) | rd
 }
 
+// ---------------------------------------------------------------------------
+// v5.62（task-118）：自动向量化 v4 的 AArch64/NEON 原语（4 条）
+//
+// 与上面 f64 标量原语同源：每个函数只负责一个**精确编码**，寄存器 / 立即数
+// 越界一律 `_a64_fail`（编译期点名，绝不截断）。编码已与 GNU as 逐条对拍，
+// 见 AUTOVEC4-REPORT.md 的编码表：
+//
+//   ldr  q20, [x21, #32]     3dc00ab4
+//   add  v16.2d, v16.2d, v17.2d   4ef18610
+//   addp d16, v16.2d         5ef1ba10
+//   eor  v16.16b, v16.16b, v16.16b  6e301e10
+//
+// 为什么是这几条：A64 没有 SSE2 的 `paddq` 同形 128 位两条 64 位通道相加
+// 是 `ADD Vd.2D`；横向求和是 `ADDP Dd, Vn.2D`；清零向量是 `EOR Vd.16B`；
+// 128 位装载是 `LDR Qn`。全部只用 v16-v31（AAPCS64 调用者保存、且不在
+// qlmc 的 D0-D15 标量池里），所以不需要保存/恢复。
+// ---------------------------------------------------------------------------
+
+/// LDR Qn, [Xm, #imm] —— 128 位向量装载（无符号偏移，imm 为 16 的倍数）。
+/// 31:30 | 29:27 | 26 | 25:24 | 23:22 | 21:10  | 9:5 | 4:0
+/// 11    | 111   | 1  | 01    | 01    | imm12  | Rn  | Rt
+/// imm12 = imm / 16（缩放 16）；imm ∈ [0, 65520]。
+fn _a64_ldr_q(rt: int, rn: int, imm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (imm & 15) != 0 || imm < 0 || imm > 65520 {
+        _a64_fail("LDR Q: 偏移 " + imm.to_str() + " 必须是 [0, 65520] 的 16 的倍数")
+    }
+    return 0x3DC00000 | ((imm >> 4) << 10) | (rn << 5) | rt
+}
+
+/// ADD Vd.2D, Vn.2D, Vm.2D —— 两条 64 位通道逐通道相加（mod 2^64）。
+/// 31:30 | 29 | 28:24 | 23:22 | 21 | 20:16 | 15:10  | 9:5 | 4:0
+/// 0     | 1  | 01110 | 11    | 1  | Rm    | 100001 | Rn  | Rd
+fn _a64_vec_add_2d(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x4EE08400 | (rm << 16) | (rn << 5) | rd
+}
+
+/// ADDP Dd, Vn.2D —— 把 `Vn.2D` 的两个 64 位通道横向相加进标量 `Dd`。
+/// 等价 x86 `OP_AVXV` 收尾的"写 16B 帧槽再 `add lo; add hi`"，但一条指令、
+/// 不占帧槽、也不用内存中转。
+fn _a64_vec_addp_d(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x5EF1B800 | (rn << 5) | rd
+}
+
+/// EOR Vd.16B, Vd.16B, Vd.16B —— 128 位向量清零（Vd = 0）。
+fn _a64_vec_zero_q(rd: int) -> int {
+    _a64_ck_reg(rd)
+    return 0x6E201C00 | (rd << 16) | (rd << 5) | rd
+}
+
 /// FADD Dd, Dn, Dm。
 /// 31:22 | 21:16 | 15:10 | 9:5 | 4:0
 /// 00011110001 | Rm | 001 | Rn | Rd
@@ -16883,7 +16939,10 @@ fn _avx_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 自动向量化入口：命中就发完 IR 返回 1（调用方直接 `return`），
 /// 不命中返回 0 且**不留下任何痕迹**（零 IR、零 vreg、零帧槽）。
 fn _avx_try(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也进入自动向量化（`_emit_ir_a64_avxv` 的
+    // NEON 2×64 位通道）；Mach-O 仍短路。x86-64 判定与产物不变。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：base（可能落槽）+ 32B XMM 保存块 + 16B 横向求和缓冲（6 槽）。
     // 余量不够就不做 ——
@@ -17047,7 +17106,10 @@ fn _avxd_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 点积自动向量化入口：命中就发完 IR 返回 1，不命中返回 0 且**零痕迹**
 /// （零 IR、零 vreg、零帧槽）。
 fn _avxd_try(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也认（发射器用 4 对/轮展开标量——NEON 没有
+    // 64×64 向量乘，见 `_emit_ir_a64_avxd` 的注释）；Mach-O 仍短路。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：2 个基址变量（可能落槽）+ 12 槽缓冲 + 2 个 ADDRF 临时 + 循环变量。
     // 余量不够就不做（宁可标量，也不撞 416 槽上限）。
@@ -17210,7 +17272,10 @@ fn _avxw_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 发射运行期守卫 + 向量段。命中返回 1（调用方随后**继续**执行原 lowering
 /// 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxw_pre(fc: FnCtx, nd: Node) -> int {
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.62（task-118）：AArch64 也认（`_emit_ir_a64_avxw` 的 NEON 主循环）；
+    // Mach-O 仍短路。x86-64 判定与产物不变。
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：6 槽缓冲（XMM4/5 保存 + 横向求和）+ 若干临时值可能落槽。
     // 余量不够就不做 —— 宁可标量，也不能让本来编得过的函数撞 416 槽上限。
@@ -28106,6 +28171,127 @@ fn _emit_ir_a64_syscall(fc: FnCtx, ins: Ir) {
 /// `ALIGN` 的占位注释（实现见 `_emit_ir_a64_align`）。
 /// `JCMPI` 的 dst 是 jcc 码，含 `0x180..0x18F` 的 FLAG_TEST 融合形态。
 
+// ---------------------------------------------------------------------------
+// v5.62（task-118）：自动向量化 v4 —— AArch64 侧的 `OP_AVXV/OP_AVXD/OP_AVXW`
+//
+// 语义与 x86 的 `_emit_avxv` / `_emit_avxd` / `_emit_avxw` **逐位一致**，
+// 只是把 SSE2 换成 NEON（点积例外）：
+//   * `OP_AVXV`（字面量界定长数组归约）：主循环 8 元素/轮 =
+//     4×(ldr q17,[x16,#off] ; add v16.2d,v16.2d,v17.2d)，x16 指针自增 64，
+//     x17 计数 `subs/b.ne`；cnt%8==4 的余块再发 2 条装/加；收尾
+//     `addp d16,v16.2d ; fmov x17,d16`，把两条 64 位通道的和加进 dst。
+//     `add v?.2d` 与 `paddq` 同为 mod 2^64 加法 → 与标量逐位相同。
+//   * `OP_AVXW`（vec[int] 运行期块数）：同上，块数从 vreg 读进 x17（守卫已
+//     保证 >= 1），无编译期余块。
+//   * `OP_AVXD`（int64 点积）：NEON 没有 64×64→64 向量乘（`umull` 只做
+//     32×32→64），32 位拆项要做 6 条以上且每 2 元素 ~15 条，反而不如展开
+//     标量；这里用 **4 对/轮展开标量**（ldr/ldr/mul/add ×4 + 指针/计数），
+//     无向量寄存器。结果与标量 `imul` 逐位相同（mod 2^64）。
+//
+// ## 寄存器约定（全部不进 vloc，无需保存）
+//   x16/x17 = IP0/IP1（`A64_SCR2/A64_SCR`），指针与计数
+//   x0-x3   = 调用者保存槽（本发射器内一次性使用；无调用，不跨 IR）
+//   v16/v17 = 128 位向量（AAPCS64 调用者保存；qlmc 的 f64 只用 D0-D15，
+//             所以 v16+ 恒空闲）
+//
+// ## 帧槽
+// x86 发射器需要 6/12 槽帧缓冲（保存 XMM4/5 + 横向求和）。A64 用 v16/v17 与
+// `addp/fmov` 后**完全不用**这些槽；但 IR 的 `imm` 仍带 `buf`（lowering 是
+// 共用的，多分几槽无害），A64 发射器不读它。
+//
+// ## 为什么不用 x16/x17 之外的已分配寄存器
+// A64 的 vloc 只映射 x19-x23 / x9-x12 / x13-x15（与 D0-D15）；x0-x7 与
+// x16/x17 不在 `_a64_reg_of` 里，是发射器保留暂存。函数体内无调用、无
+// print、无 f64，所以无需保存/恢复。
+// ---------------------------------------------------------------------------
+
+/// `OP_AVXV` 的 A64 发射器（8 元素/轮 NEON 主循环 + 4 元素余块）。
+fn _emit_ir_a64_avxv(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let cnt = ins.imm >> 16
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &a[LO]
+    _a64_put(code, _a64_vec_zero_q(16))         // v16 = {0, 0}
+    let blocks = cnt / 8
+    if blocks > 0 {
+        _a64_mov_imm(code, 17, blocks)          // x17 = 轮数
+        let head = len(code)
+        _a64_put(code, _a64_ldr_q(17, 16, 0))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 16))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 32))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 48))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_add_imm(16, 16, 64, 0))
+        _a64_put(code, _a64_subs_imm(17, 17, 1))
+        let pc = len(code)
+        _a64_put(code, _a64_b_cond(pc, head, 1))        // b.ne head
+    }
+    if (cnt - blocks * 8) == 4 {
+        _a64_put(code, _a64_ldr_q(17, 16, 0))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+        _a64_put(code, _a64_ldr_q(17, 16, 16))
+        _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    }
+    _a64_put(code, _a64_vec_addp_d(16, 16))     // d16 = lane0 + lane1
+    _a64_put(code, _a64_fmov_x_d(17, 16))       // x17 = 横向和
+    _a64_to_reg(fc, 16, ins.dst)
+    _a64_put(code, _a64_add_reg(16, 16, 17, 0))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 16)
+}
+
+/// `OP_AVXW` 的 A64 发射器（运行期块数 = x17，守卫保证 >= 1）。
+fn _emit_ir_a64_avxw(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &v[k]
+    _a64_to_reg(fc, 17, ins.b)                  // x17 = blocks（运行期）
+    _a64_put(code, _a64_vec_zero_q(16))
+    let head = len(code)
+    _a64_put(code, _a64_ldr_q(17, 16, 0))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 16))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 32))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_ldr_q(17, 16, 48))
+    _a64_put(code, _a64_vec_add_2d(16, 16, 17))
+    _a64_put(code, _a64_add_imm(16, 16, 64, 0))
+    _a64_put(code, _a64_subs_imm(17, 17, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+    _a64_put(code, _a64_vec_addp_d(16, 16))
+    _a64_put(code, _a64_fmov_x_d(17, 16))
+    _a64_to_reg(fc, 16, ins.dst)
+    _a64_put(code, _a64_add_reg(16, 16, 17, 0))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 16)
+}
+
+/// `OP_AVXD` 的 A64 发射器（4 对/轮展开标量；见上方说明为什么不用 NEON）。
+fn _emit_ir_a64_avxd(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let cnt = ins.imm >> 16
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &a[LO]
+    _a64_to_reg(fc, 17, ins.b)                  // x17 = &b[LO]
+    _a64_to_reg(fc, 1, ins.dst)                 // x1 = acc
+    _a64_mov_imm(code, 0, cnt / 4)              // x0 = 轮数（cnt 是 4 的倍数）
+    let head = len(code)
+    let mut k = 0
+    while k < 4 {
+        _a64_put(code, _a64_ldr(2, 16, k * 8))
+        _a64_put(code, _a64_ldr(3, 17, k * 8))
+        _a64_put(code, _a64_mul(2, 2, 3))
+        _a64_put(code, _a64_add_reg(1, 1, 2, 0))
+        k = k + 1
+    }
+    _a64_put(code, _a64_add_imm(16, 16, 32, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 32, 0))
+    _a64_put(code, _a64_subs_imm(0, 0, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 1)
+}
+
 /// 未实现的 opcode：**编译期点名 + rc=2**，绝不发占位指令糊过去（施工图 §6.10）。
 ///
 /// ## 文案必须跟**真实放行清单**走（v5.55 修）
@@ -28135,8 +28321,10 @@ fn _a64_unsupported(op: int) {
            + "DIVC/CSUBNS/RETAGG/RETSRET、CALLV/CALLR、SYSCALL/SYSARG、PRINT(bool)")
     eprint("      已放行（块 7）：FBIN/FCMP/ITOF/FTOI/FNEG/F64IMM + f64 搬运/"
            + "落点（MOV/STORE/LOAD/LOADD/LOADX/PARAMSTK/STKARG）+ RT_F64FMT")
+    eprint("      已放行（v5.62 自动向量化）：AVXV/AVXD/AVXW（归约/点积/"
+           + "vec[int] 运行期上界；NEON 2×64 位通道 + 点积 4 对/轮展开标量）")
     eprint("      未放行：白名单外的运行库例程（RT_JOIN/RT_SPAWN/RT_NOWN/… 属块 6/8）、"
-           + "SIMD（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
+           + "显式 SIMD 内建（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
     _die(2)
 }
@@ -28390,6 +28578,16 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     }
     if op == OP_STORE8X {
         return _emit_ir_a64_store8x(fc, ins)
+    }
+    // ---- v5.62（task-118）：自动向量化（AArch64 侧）----
+    if op == OP_AVXV {
+        return _emit_ir_a64_avxv(fc, ins)
+    }
+    if op == OP_AVXD {
+        return _emit_ir_a64_avxd(fc, ins)
+    }
+    if op == OP_AVXW {
+        return _emit_ir_a64_avxw(fc, ins)
     }
     _a64_unsupported(op)
 }
