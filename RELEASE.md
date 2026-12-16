@@ -1,6 +1,6 @@
 # v5.61 交付总览 —— 三端收口与静默错值清剿
 
-> 日期：2026-12-16　基线：v5.60.1 → 本版 `VERSION` = **5.61.0**
+> 日期：2026-12-16　基线：v5.60.1 → 本版 `VERSION` = **5.61.1**
 
 ## 这一版做了什么
 
@@ -70,3 +70,13 @@ printclob 76/76、a64bss+eprint 0/76——**产物不能跨阶段继承，性能
 
 详见 `docs/versions/v5.61.0/CHANGELOG.md`、`FINAL-GATE.md` 附录 F、
 `PERF-HEAD-AUDIT.md`、`B9-ALIGN-REPORT.md`、`THREE-END-GATE.md` 等。
+
+## v5.61.1 补丁（stage-0 循环展开行程数）
+
+差分模糊工具（`tools/dev/opt_diff_fuzz.py`，本版同时加入）首跑即发现 stage-0
+`opt_loop_unroll` 对 `while i <= hi` 少算 1 轮行程且无尾守卫 → 静默错值
+（`while i<=9 { s+=i/9 }` 旧 stage-0 打 4，正解 1）。修法：`g` 条件用
+`hi-lo+1`、其它退出条件不展开；qlmc 编译器零改动（`0a3e920a` 不变）。
+回归夹具 `tests/stage0_unroll_trip.qma` 已登记 CASES。详见
+`docs/versions/v5.61.1/CHANGELOG.md` 与 `OPT-DIFF-FUZZ-REPORT.md`（1000 例
+0 semantic 分叉，修前编译器回放可复现旧红）。
