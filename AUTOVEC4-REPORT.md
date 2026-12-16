@@ -232,8 +232,13 @@ python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline build/qlmc_b
 
 ```text
 python3 tests/qlmc_test.py --qlmc build/qlmc.exe（s2/cac65d52）
-    <待运行完成；本改动只动 A64 分支，x86 产物已由 5.3 判 0 变化>
+    779 通过 / 0 失败（rc=0；日志 /tmp/av4_qlmc_test2.log）
 ```
+
+（跑在**独立 WINEPREFIX** 下：共享 `~/.wine` 时，多个 agent 的 wine 服务进程会
+继承 `subprocess` 的 stdout 管道并让它永不 EOF，`qlmc_test` 会误挂起。这是
+测量环境问题、不是被测代码问题；隔离前缀后一次跑完。）
+
 
 ## 6. 未覆盖边界（诚实清单）
 
