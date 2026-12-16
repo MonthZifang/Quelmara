@@ -34,6 +34,13 @@
 #                     static_word + 原子」组合下非对齐 `ldaxr` 会 SIGBUS；判据 =
 #                     `.bss` 起点/槽位 8 对齐 + 8 个 residue 变体的 qemu 输出与
 #                     x86 逐字节相同。task-105 报告 §6 建议挂进本脚本）
+#  11. a64_net       python3 tests/a64_net_test.py --qlmc <qlmc> [--no-qemu]
+#                   （v5.62 task-116 / A64-3a：阻塞 socket 族 —— tcp listen/
+#                     connect/accept/send/send_n/recv/peer_raw/close 与 udp
+#                     open/bind/sendto/recvfrom；自包含 loopback，三端
+#                     elf / arm64(qemu) / win(wine) stdout 逐字节。负控：
+#                     tcp_send_n_to(poll) 在 A64 上必须编译期点名拒绝。
+#                     缺 qemu 时只到编译/容器/负控层 → SKIP）
 #
 # 判据约定（与 tools/dev/gate_all.py、docs/11-agent-rules.md R4 同口径）：
 #   * 退出码 0 = 没有 FAIL；1 = 有 FAIL；2 = 环境不满足（缺编译器/参数错）。
@@ -83,7 +90,7 @@ LIST=0
 SUMMARY_OUT=""
 
 GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-          a64_f64 a64_exec a64_bss_align)
+          a64_f64 a64_exec a64_bss_align a64_net)
 GATE_TITLES=(
   "A64 运行库接线（qemu-aarch64 对拍）"
   "A64 指令/arch 轴（含门禁自测）"
@@ -95,12 +102,13 @@ GATE_TITLES=(
   "A64 块 7：f64（编码/发射/print，x86 vs qemu 三通道）"
   "A64 执行级差分（内部 syscall 号分叉 + 420 夹具两格执行对拍）"
   "A64 .bss 8 字节对齐（零堆分配 + static_word + 原子，qemu）"
+  "A64 网络 A64-3a：阻塞 socket 族（tcp/udp 三端对拍）"
 )
 # 每项的命令超时（秒）。超时按 FAIL（标 TIMEOUT），不按 SKIP。
 declare -A GATE_TIMEOUTS=(
   [a64_mem]=1200 [a64_arch]=900 [a64_prologue]=900 [gfx]=1800 [ucore_parity]=1800
   [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900 [a64_exec]=1800
-  [a64_bss_align]=900
+  [a64_bss_align]=900 [a64_net]=900
 )
 
 usage() {
@@ -119,7 +127,7 @@ usage() {
   -h, --help         显示本帮助
 
 清单：a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-      a64_f64 a64_exec a64_bss_align
+      a64_f64 a64_exec a64_bss_align a64_net
 退出码：0 = 没有 FAIL（允许显式 SKIP）；1 = 有 FAIL；2 = 环境/参数错误。
 EOF
 }
@@ -431,6 +439,16 @@ parse_counts() {
       C_PASS=$(awk '$1=="SAME"{p+=$2} END{print p+0}' "$log")
       C_FAIL=$(awk '$1=="DIFF"||$1=="TIMEOUT"||$1=="EXEC_ERR"{f+=$2} END{print f+0}' "$log")
       C_SKIP=$(awk '$1=="SKIP_BOTH"||$1=="SKIP_TIMEOUT"{s+=$2} END{print s+0}' "$log")
+      ;;
+    a64_net)
+      # 末行「汇总：PASS=21 FAIL=0 SKIP=0」（a64_net_test.py 的唯一口径）。
+      local line
+      line=$(grep -E '^汇总：PASS=[0-9]+ FAIL=[0-9]+ SKIP=[0-9]+$' "$log" | tail -n 1)
+      if [ -n "$line" ]; then
+        C_PASS=$(printf '%s\n' "$line" | sed -E 's/^汇总：PASS=([0-9]+).*/\1/')
+        C_FAIL=$(printf '%s\n' "$line" | sed -E 's/.* FAIL=([0-9]+).*/\1/')
+        C_SKIP=$(printf '%s\n' "$line" | sed -E 's/.* SKIP=([0-9]+).*/\1/')
+      fi
       ;;
     a64_bss_align)
       # 两段各自一行：「自检：4 通过 / 0 失败」+「汇总：36 通过 / 0 失败 / 0 跳过」
@@ -835,6 +853,36 @@ for id in "${selected[@]}"; do
           G_VERDICT=SKIP
           G_NOTE="缺 qemu-aarch64：8 个 residue 变体的执行级对拍跳过（只验编译/容器层）"
         fi
+      fi
+      ;;
+
+    a64_net)
+      # v5.62（A64-3a）：阻塞 socket 族（tcp/udp）三端判据。
+      #   · 夹具是**自包含 loopback**（同一进程里 listen/connect/accept 或两个
+      #     UDP socket），不依赖外部 client，也不受共享机负载影响；
+      #   · 判据 = 同一编译器编 elf / arm64(qemu) / win(wine) 三端，stdout
+      #     逐字节 + rc 相同；win 缺 wine 时该端由测试自己 SKIP（不计 PASS）；
+      #   · 负控：`tcp_send_n_to`（poll 族，A64 上是 ppoll/timespec 布局）
+      #     必须**编译期点名拒绝**（rc=2、无产物），不许静默编过。
+      if [ "$CAN_RUN_QLMC" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      elif [ "$QEMU_OK" = 0 ]; then
+        run_log "$log" "$PYTHON" tests/a64_net_test.py --qlmc "$QLMC_ABS" --no-qemu
+        G_RC=$?
+        parse_counts "$id" "$log"
+        if [ "$G_RC" -eq 0 ]; then
+          G_VERDICT=SKIP
+          G_NOTE="缺 qemu-aarch64：只跑了编译/容器/负控层，三端执行对拍未验证"
+        else
+          verdict_from_rc
+        fi
+      else
+        run_log "$log" "$PYTHON" tests/a64_net_test.py --qlmc "$QLMC_ABS"
+        G_RC=$?
+        parse_counts "$id" "$log"
+        verdict_from_rc
       fi
       ;;
 

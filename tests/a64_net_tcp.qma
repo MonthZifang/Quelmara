@@ -1,0 +1,58 @@
+// a64_net_tcp —— A64-3a 阻塞 TCP socket 三端判据（自包含 loopback）
+//
+// 同一个进程里做 listen -> connect -> accept -> 双向收发 -> send_n -> peer_raw
+// -> close：不需要外部 client，也不依赖 Python 驱动。
+//
+// 两处刻意的覆盖：
+// 1. `sockaddr_in.sin_addr` 落在 +4（非 8 对齐）—— 这条 IR 会走 A64
+//    `_a64_str_off` 的"偏移不按 8 对齐"兜底路径；v5.62 之前那里把地址
+//    当值写回，bind 收到 inet_addr("4.0.0.128") / EADDRNOTAVAIL。
+// 2. 关闭顺序 = client -> accepted -> listener：主动关的是 client 一侧，
+//    服务端口因此不落 TIME_WAIT，同一端口可以连续跑多个目标（elf/arm64/win）。
+//
+// 判据：`--target elf`（本机）/ `--target arm64`（qemu-aarch64）/
+// `--target win`（wine）三端 stdout 逐字节相同、rc 相同。
+import std.core
+
+fn main() {
+    let port = 39631
+    let lfd = tcp_listen(port)
+    let cfd = tcp_connect("127.0.0.1", port)
+    let afd = tcp_accept(lfd)
+    print("fds-ok=" + (lfd > 2 && cfd > 2 && afd > 2).to_str())
+
+    // client -> server
+    let st = tcp_send(cfd, "ping")
+    let got = tcp_recv(afd, 64)
+    print("c2s=" + st.to_str() + ":" + got)
+
+    // server -> client
+    let s2 = tcp_send(afd, "pong:" + got)
+    let back = tcp_recv(cfd, 64)
+    print("s2c=" + s2.to_str() + ":" + back)
+
+    // 裸指针 + 显式长度（不依赖 str 的头块）
+    let p = str_ptr("raw-6")
+    let sn = tcp_send_n(cfd, p, 5)
+    let raw = tcp_recv(afd, 64)
+    print("sendn=" + sn.to_str() + ":" + raw)
+
+    // peer 端口是 ephemeral，不能断言；只钉 family 与 IP 字节（127.0.0.1）。
+    // `tcp_peer_raw` 返回 20 字节原始视图（str）：[0..2) 端口 / [2] family /
+    // [3] 0 / [4..20) 地址 —— 与 PE / stage-0 逐字节同构（std/net/addr.qma 按此解）。
+    let pr = tcp_peer_raw(afd)
+    let rp = str_ptr(pr)
+    let fam = mem_load8(rp, 2)
+    let ip32 = mem_load32(rp, 4)
+    print("peer=" + (len(pr) == 20 && fam == 2 && ip32 == 16777343).to_str())
+
+    // 超时收（ELF/A64 都走 setsockopt(SO_RCVTIMEO)，不是 poll）：
+    // 对端没有新数据 → 10ms 后返回空串，不挂死。
+    let to = tcp_recv_to(afd, 64, 10)
+    print("recv-to-empty=" + len(to).to_str())
+
+    tcp_close(cfd)
+    tcp_close(afd)
+    tcp_close(lfd)
+    print("tcp-ok")
+}
