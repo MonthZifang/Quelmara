@@ -1,10 +1,16 @@
 # A64-NET-REPORT —— A64-3a 阻塞 socket 族三端打通 + `_a64_str_off` 未对齐 store 静默错值修复
 
 - 任务：task-116（`helper-goal-418dd742-61`）；目标锚：`goal-418dd742`「三端完整测试」+「所有 bug/缺陷修复」。
-- 基线：master `87ebe01c`（编译器 md5 `0a3e920a`）。工作树 `/root/Quelmara/wt-a64net`，分支 `a64net`。
+- 基线：master **`e4514551`（v5.61.1）**。任务起草时的基线是 `87ebe01c`；完成后已 rebase 到
+  `e4514551` 并在新基线上**重跑了全部门禁与 A/B**（本报告数字均为 rebase 后实测）。
+  `bootstrap/qlmc/qlmc.qma` 在 `87ebe01c` 与 `e4514551` 之间**逐字节相同**（v5.61.1 只动
+  stage-0/tests/docs），所以编译器指纹与"产物只按本改动变化"的结论不受 rebase 影响。
+- 工作树 `/root/Quelmara/wt-a64net`，分支 `a64net`。
 - 本分支最终编译器（官方冷编链）：`s2 == s3`，md5 **`789a5e15c546495ee68e30c0c1ef1cdf`**，1,785,856 B
   （stage-0 产物 `s1 = 87c59f24…`，11,828,224 B；s2 由 s1 编、s3 由 s2 编）。
-- 提交：`3786cf9e`（fix `_a64_str_off`）→ `6474459d`（feat socket 族映射）→ `463e11d3`（夹具 + 第 11 级门禁）→ 本文档/台账。
+- 提交（rebase 后）：`5ca44f58`（fix `_a64_str_off`）→ `1b4c3338`（feat socket 族映射）→
+  `172e8b34`（夹具 + 第 11 级门禁）→ `d30fb529`（syscall 闸判据跟新）→ `b7e908a7`
+  （gaps 台账 + 本报告）→ `6219e2f1`（报告单一来源修正）→ `f4981fbb`（rebase 后 BACKLOG 重生成）。
 
 ## 0. 结论
 
@@ -14,9 +20,9 @@
 | 修复 | `_a64_str_off` 兜底路径：值在 x16 时把地址就地算进基址 rn（x17），值不动；不可能组合显式 `_a64_fail`。x86-64/PE 发射器一行未动 |
 | 能力缺口（A64-3a） | `_a64_sysno` 补 9 个阻塞 socket 族映射；`tcp_listen/connect/accept/send/send_n/recv/recv_to/peer_raw/close`、`udp_open/bind/sendto/recvfrom/recvfrom_to` 在 A64 上可用 |
 | 三端判据 | 同一编译器编 `elf` / `arm64`(qemu) / `win`(wine)，TCP 与 UDP 夹具 stdout **逐字节相同**、rc 相同：`tests/a64_net_test.py` **21 通过 / 0 失败 / 0 跳过** |
-| A64 执行级全量扫描 | 432 夹具：**DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**；修前 `A64_REJECT` 102 → **92**，`SAME` 244 → **253**（12 项移动逐条归因见 §5） |
-| x86-64 产物红线 | 508 夹具 × `{ELF, PE}`：**0 changed / 0 回归**（ELF 427 同 + 81 两侧同拒；PE 443 同 + 65 两侧同拒） |
-| A64 产物红线 | 508 夹具：250 逐字节相同、0 changed；9 个 `NEW_COMPILES` 全部是网络夹具（预期）；其余 249 两侧同拒 |
+| A64 执行级全量扫描 | 433 夹具：**DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**；修前 `A64_REJECT` 101 → **92**，`SAME` 248 → **254**（9 项移动，全部是网络夹具，逐条见 §5） |
+| x86-64 产物红线 | 509 夹具 × `{ELF, PE}`：**0 changed / 0 回归**（ELF 428 同 + 81 两侧同拒；PE 444 同 + 65 两侧同拒） |
+| A64 产物红线 | 509 夹具：251 逐字节相同、0 changed；9 个 `NEW_COMPILES` 全部是网络夹具（预期）；其余 249 两侧同拒 |
 | 门禁 | `run_a64_gates.sh` **11 级**（清单 10→11）；自举 `s2==s3`；`qlmc_test` / `check_docs` / `check_cases` / `check_bad` / `backlog_gen --check` 见 §7 |
 | 边界 | A64-3b（poll/epoll/eventfd/timerfd）仍**编译期点名拒绝**；`tcp_send_n_to` 仍拒绝；IPv6/多线程网络未覆盖 |
 
@@ -163,19 +169,22 @@ tcp-ok
 
 `win` 端经 wine（Linux）实测同一输出；A64 端经 `qemu-aarch64` 实测。
 
-## 5. A64 执行级全量扫描（`tools/dev/a64_exec_sweep.py`，432 夹具）
+## 5. A64 执行级全量扫描（`tools/dev/a64_exec_sweep.py`，433 夹具）
+
+同一份夹具、同一台机器，分别用 master 编译器（`0a3e920a`，由其自身源码冷编的
+ELF 编译器，保证与 master 源码一致）与本分支编译器（`789a5e15`）各扫一遍：
 
 | 状态 | master 编译器 `0a3e920a` | 本分支 `789a5e15` |
 |---|---:|---:|
-| SAME | 244 | **253** |
+| SAME | 248 | **254** |
 | ENV_DIFF（非红） | 2 | 2 |
-| A64_REJECT | 102 | **92** |
-| ELF_REJECT | 1 | 0 |
-| SKIP_BOTH | 82 | 81 |
+| A64_REJECT | 101 | **92** |
+| ELF_REJECT | 0 | 0 |
+| SKIP_BOTH | 81 | 81 |
 | SKIP_TIMEOUT | 1 | 4 |
 | **DIFF / TIMEOUT / EXEC_ERR** | **0 / 0 / 0** | **0 / 0 / 0** |
 
-逐项移动（12 项，全部归因）：
+逐项移动（9 项，全部是网络夹具，无第三类）：
 
 | 夹具 | 移动 | 归因 |
 |---|---|---|
@@ -184,18 +193,21 @@ tcp-ok
 | `selfhost/s83_tcp_connect_fail` | A64_REJECT → SAME | TCP 族映射（失败路径 rc 两侧一致） |
 | `t61_udp` / `t192_qlmc_udp_send` | A64_REJECT → SAME | UDP 族映射 |
 | `t186_qlmc_tcp` / `t187_qlmc_peer` / `t188_qlmc_udp` | A64_REJECT → SKIP_TIMEOUT | 夹具等外部 Python client，单跑两侧都阻塞 → **SKIP_TIMEOUT 不是红** |
-| `t150_flag_loop` / `t153_interp_fn` / `t155_interp_struct` | （见备注） | **并发负载下的编译超时假象**：两个编译器分别单跑这 3 项均 `SAME`（`--only t150_ --only t153_ --only t155_`，各 3/3 SAME），本轮改动与它们无关 |
 
-## 6. x86-64 / A64 产物红线（508 夹具 × 3 目标，同一 cwd）
+（起草时的一次旧口径扫描里 `t150/t153/t155` 曾因并发负载下的编译超时出现
+A64_REJECT/SKIP_BOTH 假象；rebase 后的正式扫描中这两台编译器各 433 例全部
+SAME，无误报，故不再列入本表。）
 
-对 `bench/speed/quelmara` + `tests` + `tests/selfhost` + `examples` 共 508 个
+## 6. x86-64 / A64 产物红线（509 夹具 × 3 目标，同一 cwd）
+
+对 `bench/speed/quelmara` + `tests` + `tests/selfhost` + `examples` 共 509 个
 `.qma`，用同一源码分别以 master 源码自编的 ELF 编译器与本分支编译器产物逐字节比：
 
 | 目标 | SAME（逐字节） | CHANGED | 两侧同拒 | 新编译通过 |
 |---|---:|---:|---:|---:|
-| `--target elf` | **427** | **0** | 81 | 0 |
-| `--target win` | **443** | **0** | 65 | 0 |
-| `--target arm64` | **250** | **0** | 249 | **9** |
+| `--target elf` | **428** | **0** | 81 | 0 |
+| `--target win` | **444** | **0** | 65 | 0 |
+| `--target arm64` | **251** | **0** | 249 | **9** |
 
 9 个 A64 `NEW_COMPILES` 全部是本轮打通的网络夹具：`a64_net_tcp`、`a64_net_udp`、
 `t61_udp`、`t186_qlmc_tcp`、`t187_qlmc_peer`、`t188_qlmc_udp`、`t192_qlmc_udp_send`、
@@ -206,7 +218,7 @@ tcp-ok
 ### 7.1 `run_a64_gates.sh` 11 级（本分支编译器 `789a5e15`）
 
 ```text
-== 汇总：11 PASS / 0 FAIL / 0 SKIP ==（总耗时 127.76s）
+== 汇总：11 PASS / 0 FAIL / 0 SKIP ==（总耗时 122.96s）
   a64_mem        41 通过 / 0 失败 / 0 跳过
   a64_arch       22 通过 / 0 失败
   a64_prologue    5 通过 / 0 失败 / 0 跳过
@@ -215,7 +227,7 @@ tcp-ok
   a64_str2int    48 通过 / 0 失败 / 0 跳过
   toml_serial    64 通过 / 0 失败
   a64_f64        44 通过 / 0 失败 / 0 跳过
-  a64_exec      253 SAME / 0 红（85 SKIP 为 A64_REJECT/SKIP_*）
+  a64_exec      254 SAME / 0 红（85 SKIP 为 A64_REJECT/SKIP_*）
   a64_bss_align  40 通过 / 0 失败
   a64_net        21 通过 / 0 失败 / 0 跳过   ← 本轮新增（第 11 级）
 ```
@@ -229,7 +241,7 @@ tcp-ok
 
 | 门禁 | 结果 |
 |---|---|
-| `tests/qlmc_test.py`（PE+ELF 双格，`--qlmc build/qlmc.exe`） | **777 通过 / 0 失败**（rc=0；含 `-j1` vs `-j4` 产物逐字节） |
+| `tests/qlmc_test.py`（PE+ELF 双格，`--qlmc build/qlmc.exe`） | **779 通过 / 0 失败**（rc=0；含 `-j1` vs `-j4` 产物逐字节） |
 | `tools/dev/check_docs.py` | PASS（无过期断言 / 索引完整 / 数字单一来源） |
 | `tools/dev/check_cases.py --strict --max-gap 108` | PASS（缺口 108 ≤ 基线 108） |
 | `tools/dev/check_bad.py` | PASS（110 个负向用例两侧按预期编不过，41 条两侧同文） |
@@ -287,7 +299,7 @@ python3 tools/dev/backlog_gen.py --check
 
 ```text
 ----------------------------------------------------
-777 通过 / 0 失败
+779 通过 / 0 失败
 EXIT=0
 ```
 
