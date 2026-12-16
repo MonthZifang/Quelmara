@@ -28,6 +28,12 @@
 #                   （v5.61 task-96：A64 内部系统调用号闸 + 执行级全量差分。
 #                     sweep 判据：DIFF/TIMEOUT/EXEC_ERR = 0；编译期拒绝（A64_REJECT）
 #                     与两侧都编不出（SKIP_BOTH）不是红 —— 详见 A64-EXEC-SWEEP.md）
+#  10. a64_bss_align python3 tests/a64_bss_align_test.py --self-test
+#                   python3 tests/a64_bss_align_test.py --qlmc <qlmc> [--no-qemu]
+#                   （v5.61 task-105：A64 ELF `.bss` 8 字节对齐 —— 「零堆分配 +
+#                     static_word + 原子」组合下非对齐 `ldaxr` 会 SIGBUS；判据 =
+#                     `.bss` 起点/槽位 8 对齐 + 8 个 residue 变体的 qemu 输出与
+#                     x86 逐字节相同。task-105 报告 §6 建议挂进本脚本）
 #
 # 判据约定（与 tools/dev/gate_all.py、docs/11-agent-rules.md R4 同口径）：
 #   * 退出码 0 = 没有 FAIL；1 = 有 FAIL；2 = 环境不满足（缺编译器/参数错）。
@@ -77,7 +83,7 @@ LIST=0
 SUMMARY_OUT=""
 
 GATE_IDS=(a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-          a64_f64 a64_exec)
+          a64_f64 a64_exec a64_bss_align)
 GATE_TITLES=(
   "A64 运行库接线（qemu-aarch64 对拍）"
   "A64 指令/arch 轴（含门禁自测）"
@@ -88,11 +94,13 @@ GATE_TITLES=(
   "统一核心 G5：Quelmara.toml [core] 单核（clone + 逐字节）"
   "A64 块 7：f64（编码/发射/print，x86 vs qemu 三通道）"
   "A64 执行级差分（内部 syscall 号分叉 + 420 夹具两格执行对拍）"
+  "A64 .bss 8 字节对齐（零堆分配 + static_word + 原子，qemu）"
 )
 # 每项的命令超时（秒）。超时按 FAIL（标 TIMEOUT），不按 SKIP。
 declare -A GATE_TIMEOUTS=(
   [a64_mem]=1200 [a64_arch]=900 [a64_prologue]=900 [gfx]=1800 [ucore_parity]=1800
   [a64_str2int]=900 [toml_serial]=1200 [a64_f64]=900 [a64_exec]=1800
+  [a64_bss_align]=900
 )
 
 usage() {
@@ -111,7 +119,7 @@ usage() {
   -h, --help         显示本帮助
 
 清单：a64_mem a64_arch a64_prologue gfx ucore_parity a64_str2int toml_serial
-      a64_f64 a64_exec
+      a64_f64 a64_exec a64_bss_align
 退出码：0 = 没有 FAIL（允许显式 SKIP）；1 = 有 FAIL；2 = 环境/参数错误。
 EOF
 }
@@ -423,6 +431,15 @@ parse_counts() {
       C_PASS=$(awk '$1=="SAME"{p+=$2} END{print p+0}' "$log")
       C_FAIL=$(awk '$1=="DIFF"||$1=="TIMEOUT"||$1=="EXEC_ERR"{f+=$2} END{print f+0}' "$log")
       C_SKIP=$(awk '$1=="SKIP_BOTH"||$1=="SKIP_TIMEOUT"{s+=$2} END{print s+0}' "$log")
+      ;;
+    a64_bss_align)
+      # 两段各自一行：「自检：4 通过 / 0 失败」+「汇总：36 通过 / 0 失败 / 0 跳过」
+      local p f
+      p=$(grep -E '^(自检|汇总)：[0-9]+ 通过 / [0-9]+ 失败' "$log" |
+        sed -E 's/^[^：]+：([0-9]+) 通过.*/\1/' | awk '{s+=$1} END{print s+0}')
+      f=$(grep -E '^(自检|汇总)：[0-9]+ 通过 / [0-9]+ 失败' "$log" |
+        sed -E 's/.* 通过 \/ ([0-9]+) 失败.*/\1/' | awk '{s+=$1} END{print s+0}')
+      if [ -n "$p" ]; then C_PASS=$p; C_FAIL=$f; fi
       ;;
   esac
 }
@@ -781,6 +798,42 @@ for id in "${selected[@]}"; do
         if [ "$G_VERDICT" = FAIL ] && [ "$rc2" -eq 2 ] && [ "$rc1" -eq 0 ]; then
           G_VERDICT=SKIP
           G_NOTE="a64_exec_sweep 环境不满足（rc=2：缺 wine/qemu/夹具）"
+        fi
+      fi
+      ;;
+
+    a64_bss_align)
+      # v5.61（task-105）：A64 ELF `.bss` 起点的 8 字节对齐。程序只用
+      # `static_word(i)` + 原子、完全不做堆分配时 `.bss` 起点没有对齐保证，
+      # `&bss[32]+i*8` 非 8 对齐 → qemu/真机 `ldaxr` 直接 SIGBUS（实测
+      # qemu rc=-7）。判据：`.bss` 起点/`static_word` 槽 8 对齐 + 8 个
+      # residue 变体的 qemu stdout 与 x86 逐字节相同。
+      # 缺 qemu 时执行级判据整层消失，只验编译/容器层 → 降级跑 + SKIP
+      # （与 a64_f64 / a64_str2int 同一降级口径，不假绿）。
+      if [ "$CAN_RUN_QLMC" = 0 ]; then
+        G_VERDICT=SKIP
+        G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
+        printf '[SKIP] %s\n' "$G_NOTE" >>"$log"
+      else
+        run_log "$log" "$PYTHON" tests/a64_bss_align_test.py --self-test
+        rc1=$?
+        if [ "$QEMU_OK" = 0 ]; then
+          run_log "$log" "$PYTHON" tests/a64_bss_align_test.py \
+            --qlmc "$QLMC_ABS" --no-qemu
+        else
+          run_log "$log" "$PYTHON" tests/a64_bss_align_test.py --qlmc "$QLMC_ABS"
+        fi
+        rc2=$?
+        G_RC=0
+        [ "$rc1" -ne 0 ] && G_RC=$rc1
+        [ "$rc2" -ne 0 ] && G_RC=$rc2
+        [ "$rc1" -eq 124 ] && G_RC=124
+        [ "$rc2" -eq 124 ] && G_RC=124
+        parse_counts "$id" "$log"
+        verdict_from_rc
+        if [ "$G_VERDICT" = PASS ] && [ "$QEMU_OK" = 0 ]; then
+          G_VERDICT=SKIP
+          G_NOTE="缺 qemu-aarch64：8 个 residue 变体的执行级对拍跳过（只验编译/容器层）"
         fi
       fi
       ;;
