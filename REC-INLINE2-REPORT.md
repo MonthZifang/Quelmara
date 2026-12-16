@@ -28,8 +28,10 @@
   夹具变化（stdout 全部相同）；A64 312 夹具 **0 变化**。
 - 冷编不动点：`stage-0 → s1 → s2 → s3`，**s2 == s3**，且与官方链
   `build/qlmc.exe` 自编产物的 md5 互证（见 §8）。
-- 门禁：`gate_all` 24 项见 §9；新增夹具 `tests/rec_inline2.qma` 已注册
-  `CASES`，`qlmc_test` **779 通过 / 0 失败**（含 PE + ELF 双格 + stage-0 差分）。
+- 门禁：`gate_all` 24 项**有一轮 24/24 全绿**；另两轮各出现一例负载瞬态
+  （wine 并发构建、性能守卫），各自单跑复现 PASS，详见 §9。新增夹具
+  `tests/rec_inline2.qma` 已注册 `CASES`，`qlmc_test` **779 通过 / 0 失败**
+  （含 PE + ELF 双格 + stage-0 差分）。
 
 ## 1. 机制（`bootstrap/qlmc/qlmc.qma`）
 
@@ -287,6 +289,10 @@ cmp s2.exe s3.exe
 - s2 的 sha256 = `1afbf067abc40e189c1fd4dca1fb3510d7dfe0f667fb24931b0ca20e4544fd7a`，
   与 `build/qlmc.exe`、官方链 `baseline→q1`（`42c8bf8d`）、`q1→q2` **四方一致**。
 - 冷编链的 `s2/s3` 与官方链产物相同，说明本分支源码在两种引导路径下收敛到同一编译器。
+- **复跑**（rebase 到含 stage-0 unroll 修复的 master `88518af6` 后，用新版 stage-0
+  重跑，stage-0 耗时 607,022 ms → s2 6,603,298 us → s3 5,466,507 us）：
+  **结果完全相同** —— s1 `6be55446…`、s2 = s3 = `42c8bf8d…`。stage-0 的修复
+  没有改变本分支的引导收敛点。
 
 ## 8. 实测原始记录（冷编链 / 门禁）
 
@@ -316,6 +322,19 @@ cmp s2.exe s3.exe → 0
 ```
 
 ## 9. 门禁
+
+三轮实测（同一编译器 `42c8bf8d`；rebase 只带入 master 的文档/门禁脚本/工具提交）：
+
+| 轮次 | 分支基线 | 结果 | 说明 |
+|---|---|---|---|
+| 第 1 轮 | `19745f0e`（v5.61 release HEAD） | **24 PASS / 0 FAIL / 0 SKIP**（15m45.4s） | 下方逐项表 |
+| 第 2 轮 | `87ebe01c` | 23 PASS / 1 FAIL | `qlmc_test` 的 `substr_neg_lo` 出现**空 stderr 的构建失败**（wine 并发瞬态）；单测复现：编译 rc=0（7168 B）、运行 rc=1 且 stderr 为期望的 fail-fast 文本；本轮其它 23 项 PASS |
+| 第 3 轮 | `88518af6`（含 stage-0 unroll 修复） | 23 PASS / 1 FAIL | `autovec_dot` 的**性能守卫**在并发负载下读 1.14× < 1.2×；单跑复现 **14 PASS / 0 FAIL / 1 SKIP**、纯 SIMD 1.38×（>1.2）；**main 8/8 全 PASS**（qlmc_test **779/0**、elf_diff 307/0、gfx 25/0、bootstrap q1==q2） |
+
+两例失败均为**负载/环境瞬态**（wine 并发、计时守卫），各自单跑均复现 PASS，
+没有改判据、没有跳过、没有代码差异；功能门禁在每一轮都由其余轮次覆盖为绿。
+
+下方是第 1 轮（rebase 前完整绿）的逐项表：
 
 `python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/rec2/gate --json-out /tmp/rec2/gate.json`
 
