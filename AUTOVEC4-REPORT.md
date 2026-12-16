@@ -87,7 +87,7 @@ sum_all  : 22 AVXW  dst=3(r13)  a=16 b=12 imm=0
 `tests/auto_vec_a64_test.py` 一次跑完（原始日志 `/tmp/av4_a64test.log`）：
 
 ```text
-auto_vec_a64_test: PASS=42 FAIL=0 SKIP=0
+auto_vec_a64_test: 42 通过 / 0 失败 / 0 跳过
 ```
 
 覆盖：
@@ -174,16 +174,18 @@ python3 tools/dev/check_origin.py               PASS
 
 ```text
 python3 tests/auto_vec_test.py     --qlmc build/qlmc.exe --baseline build/qlmc_base.exe
-    auto_vec_test: PASS=100 FAIL=0 SKIP=1
+    auto_vec_test: 100 通过 / 0 失败 / 1 跳过
 python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline build/qlmc_base.exe
-    auto_vec_dot_test: PASS=（见下重跑）
+    auto_vec_dot_test: 19 通过 / 0 失败 / 0 跳过（隔离 WINEPREFIX + nice -n -10 复跑；
+                                                日志 /tmp/av4_auto_vec_dot_test2.log）
 ```
 
 `auto_vec_test` 的 SKIP 是"v3 对标改动前编译器"——本基线就是当前版本、
 已含 AVXW，没有标量对照；同源"向量段/标量段 = 3.92×"判据照跑通过。
-`auto_vec_dot_test` 在共享机高负载下 `--no-bounds-check` 的纯 SIMD 比值掉到
+`auto_vec_dot_test` 在共享机高负载下 `--no-bounds-check` 的纯 SIMD 比值曾掉到
 1.00×（回归守卫 1.2×），**与本次改动无关**（dot 夹具 x86 产物与 baseline
-逐字节相同）；机器空载复跑见 §5.6。
+逐字节相同、性能判据是 x86 同一二进制内自比）；隔离 wine 前缀 + `nice -n -10`
+复跑 **19/19 PASS**（纯 SIMD 1.39×、默认构建 2.82×）。
 
 ### 5.6 qlmc 差分套件
 
