@@ -20686,7 +20686,16 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
             // 所以"这一处 CONST 的值"就是它**在任何读取点的值**。变量是否
             // 落在帧槽（vpin=1）不影响这条推理 —— 位置固定只意味着它住在
             // 内存里，不意味着值会变。
-            if ndef.get(ins.dst) == 1 {
+            //
+            // v5.62（task-127，**P0 静默错值修复**）：上面最后一句对
+            // **取址逃逸**的帧槽变量不成立 —— `&y` 传给被调后，被调可以
+            // 写穿指针改掉槽里的值，`ndef == 1` 只保证本函数只写一次。
+            // 实测 `fn poke(x: &int) { x = x + 1 }` +
+            // `let mut y = -8; poke(y); print(y / 2)` 旧编译器折成
+            // `-8/2 = -4`（正确 -3）、`y*2` 折成 -16（正确 -14）、
+            // `y%3` 折成 -2（正确 -1），三端静默错值。
+            // `_nn_escaped` 是既有判据（nn 分析一直用它挡别名），这里补上。
+            if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                 cok.set(ins.dst, 1)
                 cval.set(ins.dst, ins.imm)
             }
@@ -20703,7 +20712,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                     // 于是"let 变量当除数"永远变不成 OP_DIVC（实测
                     // b69_hash_fib 就卡在这里：cap 是 let 变量，两次取模
                     // 都落到 idiv，3.83× 是全部基准里最差的一项）。
-                    if ndef.get(ins.dst) == 1 {
+                    if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                         cok.set(ins.dst, 1)
                         cval.set(ins.dst, cval.get(ins.a))
                     }
@@ -20718,7 +20727,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                     if _fold_bin(op, cval.get(ins.a), cval.get(ins.b), out) == 1 {
                         let v = out.get(0)
                         ir.set(i, Ir { op: OP_CONST, dst: ins.dst, a: 0, b: 0, imm: v })
-                        if ndef.get(ins.dst) == 1 {
+                        if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                             cok.set(ins.dst, 1)
                             cval.set(ins.dst, v)
                         }
@@ -20751,7 +20760,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                 if _fold_un(op, cval.get(ins.a), out) == 1 {
                     let v = out.get(0)
                     ir.set(i, Ir { op: OP_CONST, dst: ins.dst, a: 0, b: 0, imm: v })
-                    if ndef.get(ins.dst) == 1 {
+                    if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                         cok.set(ins.dst, 1)
                         cval.set(ins.dst, v)
                     }

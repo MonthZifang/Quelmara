@@ -1,0 +1,177 @@
+// tests/b13_div_exact.qma —— **精确整除强度削减**（v5.62 / task-127）
+//
+// 形状（不靠 @simd，编译器自己认）：
+//     if x % 2^k == 0 { ... x / 2^j ... }      ; 1 <= j <= k
+// 命中的守卫是 `_opt_and_test` 融合出的 FLAG_TEST 形态（`test x, 2^k-1; jne`），
+// 落空块里 `x / 2^j` 折成单条 `sar`、`x % 2^j` 折成常量 0。
+//
+// 为什么这对任意符号都成立：x 是 2^j 的倍数时，向零截断的有符号除法与算术
+// 右移**逐位相同**（含负数：-4/2 == -2 == -4>>1；-8/4 == -2 == -8>>2）。
+// 这与 `_opt_divc_unsigned`（只证非负）互补：b13 的 `while n != 1` 证不出
+// 非负，但偶数分支里 n 必是 2 的倍数。
+//
+// 本夹具每段都配 assert 钉期望值（不只靠 stage-0 差分），覆盖：
+//   * b13 形状（if 偶数 → n/2，else → 3n+1）与循环携带（while n != 1）；
+//   * 负数被除数（-8/2、-7/2 走原路径、-64/4/-64/8/-64/16）；
+//   * 0 次循环（n == 1）、单次、1 万次大循环的校验和；
+//   * x % 4 == 0 块里同时有 x/2、x/4、x/8（j < k 的子幂）；
+//   * x % 4 == 0 块里 x % 4 恒 0、x % 2 恒 0（MOD → 常量）；
+//   * 负向不匹配（产物必须与基线逐字节相同）：x % 3 == 0（非 2 的幂）、
+//     x % 2 != 0（除法在 taken 分支）、x 取址逃逸（别名可能改 x）。
+module b13_div_exact
+
+// ---------------- ① b13 形状：if 偶数 → x/2，否则 3x+1 ----------------
+
+fn step(x: int) -> int {
+    let mut y = 0
+    if x % 2 == 0 { y = x / 2 } else { y = x * 3 + 1 }
+    return y
+}
+
+// 除法结果落**另一个**变量（dst != a），且同一块里连续多次除法。
+fn step_multi(x: int) -> int {
+    let mut y = 0
+    if x % 8 == 0 { y = x / 2 + x / 4 + x / 8 } else { y = -1 }
+    return y
+}
+
+// ---------------- ② 循环携带：b13 的真实热循环 ----------------
+
+fn collatz_len(n0: int) -> int {
+    let mut n = n0
+    let mut c = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        c = c + 1
+    }
+    return c
+}
+
+// ---------------- ③ 2 的幂族：j <= k ----------------
+
+fn div_pow(x: int) -> int {
+    let mut r = 0
+    if x % 16 == 0 { r = x / 2 + x / 4 + x / 8 + x / 16 } else { r = -1 }
+    return r
+}
+
+fn mod_pow(x: int) -> int {
+    let mut r = 0
+    if x % 16 == 0 { r = x % 2 + x % 4 + x % 8 + x % 16 } else { r = -2 }
+    return r
+}
+
+// ---------------- ④ 负向：非 2 的幂（x % 3 == 0）----------------
+
+fn div3(x: int) -> int {
+    let mut r = 0
+    if x % 3 == 0 { r = x / 3 } else { r = -3 }
+    return r
+}
+
+// ---------------- ⑤ 负向：守卫是 != 0（除法在 taken 分支）----------------
+
+fn div2_odd(x: int) -> int {
+    let mut r = 0
+    if x % 2 != 0 { r = x / 2 } else { r = -4 }
+    return r
+}
+
+// ---------------- ⑥ 负向：x 取址逃逸（别名写可能把 x 改成奇数）----------------
+
+fn poke(x: &int) {
+    x = x + 1
+}
+
+fn escaped_case(n: int) -> int {
+    let mut x = n
+    let mut r = 0
+    if x % 2 == 0 {
+        poke(x)
+        r = x / 2
+    } else {
+        r = -5
+    }
+    return r
+}
+
+fn main() {
+    // ① 偶数/奇数/负偶数/负奇数/0。
+    assert(step(8) == 4, "8/2")
+    assert(step(7) == 22, "7*3+1")
+    assert(step(-8) == -4, "-8/2 向零截断")
+    assert(step(-7) == -20, "-7*3+1")
+    assert(step(0) == 0, "0/2")
+    print(step(8))
+    print(step(7))
+    print(step(-8))
+    print(step(-7))
+    print(step(0))
+
+    // ② 0 次循环（n == 1）、单次（2）、几次。
+    assert(collatz_len(1) == 0, "0 次循环")
+    assert(collatz_len(2) == 1, "2 -> 1")
+    assert(collatz_len(3) == 7, "3 的 Collatz 行程 7")
+    assert(collatz_len(27) == 111, "27 的 Collatz 行程 111")
+    print(collatz_len(1))
+    print(collatz_len(2))
+    print(collatz_len(3))
+    print(collatz_len(27))
+
+    // ③ 大循环（1 万次）校验和。
+    let mut sum = 0
+    let mut i = 1
+    while i <= 10000 {
+        sum = sum + collatz_len(i)
+        i = i + 1
+    }
+    assert(sum == 849666, "1..10000 Collatz 行程和")
+    print(sum)
+
+    // ④ 2 的幂族：j < k 的子幂也被证明。
+    assert(step_multi(64) == 32 + 16 + 8, "64*(1/2+1/4+1/8)")
+    assert(step_multi(-64) == -32 - 16 - 8, "负偶数子幂")
+    assert(step_multi(20) == -1, "20 不是 8 的倍数")
+    print(step_multi(64))
+    print(step_multi(-64))
+    print(step_multi(20))
+
+    assert(div_pow(64) == 32 + 16 + 8 + 4, "64 的 2/4/8/16 商")
+    assert(div_pow(-64) == -32 - 16 - 8 - 4, "负偶数 2/4/8/16 商")
+    assert(div_pow(40) == -1, "40 不是 16 的倍数")
+    print(div_pow(64))
+    print(div_pow(-64))
+    print(div_pow(40))
+
+    // ⑤ MOD → 常量 0（x 是 16 的倍数 ⇒ 对 2/4/8/16 的余数全 0）。
+    assert(mod_pow(64) == 0, "16 的倍数余数全 0")
+    assert(mod_pow(-80) == 0, "负数列同样全 0")
+    assert(mod_pow(31) == -2, "31 不是 16 的倍数")
+    print(mod_pow(64))
+    print(mod_pow(-80))
+    print(mod_pow(31))
+
+    // ⑥ 负向：非 2 的幂 / 除法在 taken 分支 / 取址逃逸。
+    assert(div3(9) == 3, "9/3")
+    assert(div3(10) == -3, "10 不是 3 的倍数")
+    assert(div3(-9) == -3, "-9/3 向零截断")
+    print(div3(9))
+    print(div3(10))
+    print(div3(-9))
+
+    assert(div2_odd(7) == 3, "7/2 向零截断")
+    assert(div2_odd(8) == -4, "8 走 else")
+    assert(div2_odd(-7) == -3, "-7/2 向零截断")
+    print(div2_odd(7))
+    print(div2_odd(8))
+    print(div2_odd(-7))
+
+    assert(escaped_case(8) == 4, "8 -> poke -> 9/2 == 4")
+    assert(escaped_case(5) == -5, "5 走 else")
+    assert(escaped_case(-8) == -3, "-8 -> poke -> -7/2 == -3")
+    print(escaped_case(8))
+    print(escaped_case(5))
+    print(escaped_case(-8))
+
+    print("b13-div-exact-ok")
+}
