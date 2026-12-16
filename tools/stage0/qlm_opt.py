@@ -985,7 +985,32 @@ def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
             if not _is_imm(guard[2]) and _non_imm_defs(fn, guard[2], h) != 1:
                 continue
 
-            trip = hi_v - lo
+            # 行程数必须按 **guard 的退出条件** 区分严格/闭区间（2026-12-16 修复）。
+            #
+            # 缺陷（2026-12-15 用 tools/dev/opt_diff_fuzz.py 随机差分发现）：
+            # 这里曾经一律取 `trip = hi_v - lo`，只对 `jcc ge`（退出条件
+            # `i >= hi`，即 `while i < hi` / `for i in lo..hi`）成立。对
+            # `while i <= hi` 的降级形态 `jcc g i hi End`（退出条件 `i > hi`）
+            # 真实行程 = hi - lo + 1，少算 1 之后 `(hi-lo) % 4 == 0` 会被误判
+            # 成"整除可无尾展开"，于是每次回边多跑 4 个原迭代，循环总次数
+            # 变成 `4*ceil((trip+3)/4)` —— 多跑最多 3 轮、静默错值：
+            #
+            #   let mut i = 1 ; let mut s = 0
+            #   while i <= 9 { s = s + i / 9  i = i + 1 }   // 正解 1，修前 4
+            #   while i <= 13 { ... }                        // 正解 5，修前 8
+            #   while i <= 20 { h = h + (i*i) % 97 }         // 正解 736，修前 929
+            #
+            # 判据：随机差分（`opt_diff_fuzz.py --only divmod` 覆盖该形状）；
+            # 最小复现与四格判据见 OPT-DIFF-FUZZ-REPORT.md §6。
+            cc = guard[1]
+            if cc == "ge":
+                trip = hi_v - lo            # 严格上界：ivar ∈ [lo, hi)
+            elif cc == "g":
+                trip = hi_v - lo + 1        # `while i <= hi`：ivar ∈ [lo, hi]
+            else:
+                # 其它退出条件（`!=`、`==`、无符号比较）不保证"等差 +1 到上界"，
+                # 行程数不能按 hi-lo 推 → 宁可漏展开，也不许错展开。
+                continue
             if trip <= 0 or trip % factor != 0 or trip < max(factor, min_trip):
                 continue
 
