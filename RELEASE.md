@@ -1,57 +1,64 @@
-# v5.60 交付总览 —— 性能第三版：自递归内联 / 条件存储 / store 直出 / 寻址折叠
+# v5.61 交付总览 —— 三端收口与静默错值清剿
 
-> 日期：2026-12-15　基线：v5.59.0 → 本版 `VERSION` = **5.60.0**
+> 日期：2026-12-16　基线：v5.60.1 → 本版 `VERSION` = **5.61.0**
 
-## 一、这一版拿到的性能（同机 ELF，min-of-5，相对 v5.59 发布编译器）
+## 这一版做了什么
 
-| 基准 | 改前（v5.59） | 本版 | 变化 | 对 C |
-|---|---|---|---|---|
-| b81_bit_reverse | 43.9 ms | **30.8** | −29% | 1.09~1.12× |
-| b77_rec_fib | 0.70 | **0.54** | −23% | ~2.4× |
-| b3_recursion | 7.63 | **5.95** | −22% | ~2.4× |
-| b59_mat_vec | 0.22 | **0.18** | −19% | ~1.2× |
-| b23_lcs | 8.05 | **6.8** | −15% | ~2.0× |
-| b72_sort_insert | 25.7 | **21.5** | −15% | 1.24× |
-| b18_insertion | 1.63 s | **1.40 s** | −13% | 1.27× |
-| b28_matrix | 38.0 | **33.8** | −11% | 1.29× |
-| b65_random_walk | 7.8 | **6.7** | −9% | 1.4× |
-| b3（复测） | — | 6.3 | — | 2.4× |
+主线不是新优化，而是**把三端与优化器里的静默错值成批清掉**，并把三端测试补齐。
+每一条修复都带三端差分夹具 + 旧编译器对照（旧编译器在夹具上真红、新编译器转绿）。
 
-全量对照（v560gate，76 项交替 4 趟）：**16 项确认提速、74 项无 >5% 回归**；
-两条确认回归中 **b58（+6×）已由 recfix 修复**（0.89ms = 0.73× C），
-**b66（+7~13%）仍未修**（task-83）。
+### P0 静默错值（全部修完）
 
-## 二、新增能力
+| 缺陷 | 症状 | 修法 |
+|---|---|---|
+| qlmc 无块作用域（M12） | 块内 `let` 遮蔽后读错外层；循环变量泄漏；`let x=x+1` 自引用 | lowering 接入 `_scope_pop`；`S_LET` 先降初值后登记；stage-0 同步块作用域 |
+| LICM 外提值跨 `print` 未溢出 | `print(t); s+=t` 循环第二轮起读垃圾（`22 1 1 24`） | cp[]/LICM/load-hoist 三处清单补 `OP_PRINT`/`OP_SYSCALL` |
+| `OP_ZERO` 不在跨调用屏障 | CSE 跨聚合零初始化复用临时值（大整数） | 三处清单补 `OP_ZERO` |
+| `OP_PRINT` 不在 CSE 屏障 | `print(a+b); return a+b` 错值 | `_opt_cse` 把 PRINT/SYSCALL 当屏障 |
+| 聚合字面量缺省字段未初始化 | PE 读栈垃圾、结构比较假阴性 | 缺失字段显式 `STORE 0`；enum 载荷清零 |
+| A64 内部系统调用号未分叉 | sleep→unlinkat、wall→mlock、文件 I/O 全坏、网络静默 exit(2) | 网络族编译期拒绝；时间/文件 I/O 按 AArch64 号分叉 |
+| `eprint(int/bool/f64)` | 三端全部段错误/页错误 | 按运行期类型渲染后再走 `RT_EPRINT` |
 
-- **自递归单层内联（M20）**：fib 同形两处自调用各展一层；`--no-rec-inline`。
-- **条件存储选择**：`if a cmp b {store a} else {store b}`（同 base/off）→
-  cmov + 单 store；整块 `{let a..; let b..; if..}` 形态避免帧槽往返。
-- **64 位 store 值直出**：值在 GPR 时不再强制 `mov rcx`。
-- **内层寻址折叠**：`imul d,[ea]`、`add [ea],x`、R12 可作 SIB index。
-- **shift→op copy coalescing**：`t=v<<1` + 后继 op → 原地 `add R,R`。
-- **LEA 强度削减 v2**：常量左置交换 + `add/sub imm→lea`。
+### 性能回归修复
 
-## 三、P0 修复（v5.60 集成期引入，均已收口）
+- **b66_integrate +10.5%**（leav2 常量左置）：MUL 交换收窄到 0/-1/2 的幂。
+- **b9_json +8.4%**（循环对齐敏感性）：max-skip 超限时退到 8 字节边界。
+- **ELF `.bss+8` 自旋锁跨 64B 行**（历史缺陷）：split-lock 让 b5 慢 55×，
+  按 `(bss+8)%64` 补 8 字节对齐，b5 恢复。
+- **A64 `.bss` 非 8 对齐**：static_word+原子（ldaxr/stlxr）在 qemu 上 SIGBUS，
+  按需补 pad（只影响需要原子且无 alloc 的程序）。
 
-1. 条件存储首版 `<`/`>=` 方向错（静默错值）→ 一行修法 + 4 条回归。
-2. recinline RET0 隐式零返回不再被误报缺 return。
-3. recinline 破坏尾部自递归→循环改写（deep 1e6 爆栈）→ 加 `_tail_body` +
-   单自调用 guard；`test_qlmc_tail` 全 PASS，b58 恢复。
+### 测试与门禁基建
 
-## 四、门禁（发布 HEAD，编译器 `3d4f1fba…`）
+- `gate_all` 从 18 项扩到 **24 项**（新增 feat 层 6 项：irdump/bench_gate/tail/
+  auto_vec/auto_vec_dot/ucore）；CI 增 `featgates` job。
+- `run_a64_gates.sh` 增第 9 级 `a64_exec`（A64 执行级差分，qemu 逐字节）。
+- `tests/run_win_tests.py` 在 Linux+wine 真跑 PE 用例（332 通过 / 0 失败 / 20 跳过）。
+- `tests/emitdiff.py` 并发非重入修复（pid+随机目录，3 份并发全过）。
+- `tests/t197_qlmc_thread.qma` 竞态修复（elf_diff 唯一偶发红清零）。
+- stage-0 聚合 `==`/`!=` 改结构比较（07-gaps §7.6 收口）。
 
-`gate_all` 18 项 **17 PASS + 1 环境假红**（std_elf_lib 里 std/serialize 并发
-超时；单跑 65/65 PASS）= 实际全绿；`qlmc_test` **754/0**；`elf_diff`
-**297 通过 / 4 跳过 / 0 失败**；`gfx_test` **25/0/1**；自举不动点
-build==s2==s3；A64 聚合 A/B **252/252 逐字节相同、0 变化**；aux 10/10。
+## 性能（合入态，同机 ELF；详见 docs/versions/v5.61.0/CHANGELOG.md）
 
-## 五、诚实边界
+b81 −30~32%、b77 −23%、b3 −22%、b18 −15%、b72 −14%、b23 −12%、b28 −8~11%；
+b66/b9/b5 回归全部收口；全量对照中位 1.07×、几何 1.08×；>2× 仅 b3 2.4×、
+b77 2.3×、b23 2.0×。
 
-- b66_integrate +7~13%（task-83 未修）；b3/b77 仍需二层递归内联（L 级）；
-  b23 ~2×（store 端口）；b13 1.4×；b28 1.29×（剩余 3 条为循环级基址强度削减）。
-- vec push 快路径实测 −0.8%，判定不值得做，已从 backlog 划掉。
+## 门禁
+
+`gate_all` 24 项（8 main + 10 aux + 6 feat）、`run_a64_gates` 9 级、A64 执行级
+扫描（`a64_exec_sweep`，DIFF=0）、Linux+wine 的 PE 套件、自举不动点
+（s2==s3）、`check_docs/check_cases/check_bad/check_frame_slots` 全绿；
+精确计数只写在 `docs/06-status.md` 与 `docs/versions/v5.61.0/CHANGELOG.md`
+（数字单一来源）。
+
+## 未完成（v5.62 候选）
+
+- b3/b77 仍 2.4×：需二层递归内联（L 级，形状闸与 recfix 同源）。
+- b23 2.0×（store 端口受限）；b13 1.4×；b28 1.29×（循环级基址强度削减）。
+- A64 网络族（A64-3：socket 198/…/ppoll 73、epoll_wait→epoll_pwait）仍是显式拒绝。
+- 优化器差分模糊（task-107）作为常备工具继续猎捕残余静默错值。
 - 自动向量化仍只覆盖整数归约/点积/vec[int]；A64/NEON、f64、AVX2 未做。
 
-详见 `docs/versions/v5.60/CHANGELOG.md`、`PERF-V560-GATE.md`、
-`V560-MERGE-VERIFY.md`、`POST-MERGE-EVIDENCE.md`、`THREE-END-GATE.md`、
-`MASTER-HEAD-VERIFY.md`、`PERF-V560-RECFIX-VERIFY.md`、`FINAL-GATE.md` 附录 E。
+详见 `docs/versions/v5.61.0/CHANGELOG.md`、`FINAL-GATE.md` 附录 F、
+`PERF-HEAD-AUDIT.md`、`B9-ALIGN-REPORT.md`、`THREE-END-GATE.md` 等。
