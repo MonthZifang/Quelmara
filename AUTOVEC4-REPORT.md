@@ -156,6 +156,18 @@ product_ab: PASS（x86 产物逐字节不变）
 
 （`两侧同拒` = 该夹具在 PE/ELF 本就编不过；不是本次改动引入。）
 
+A64 侧同样做了 411 夹具的产物 A/B（基线 vs 本分支，`--target arm64`）：
+
+```text
+same=244  both_rejected=165  changed=2  capdiff=0
+CHANGED tests/auto_vec_mul.qma
+CHANGED tests/auto_vec_sum.qma
+```
+
+——**只有两个本来就该变**的夹具（它们的归约循环命中 AVXV），且这两个正是
+`a64_exec` sweep 里执行级 `SAME` 的两个；其余 244 个可编产物逐字节不变，
+0 个能力分叉。原始输出 `/tmp/av4_a64ab.log`。
+
 ### 5.4 文本/文档门禁
 
 ```text
@@ -168,6 +180,16 @@ python3 tools/dev/backlog_gen.py --check        PASS（源码行号位移后已�
 python3 tools/dev/backlog_status.py             PASS：311 条 / 五元组 / 总数
 python3 tools/dev/check_names.py                PASS
 python3 tools/dev/check_origin.py               PASS
+```
+
+`gate_all` 的分层复跑（A64-only 改动，未跑全部 24 项；x86 产物的等价性由 5.3 的
+411×2 逐字节 A/B 覆盖）：
+
+```text
+python3 tools/dev/gate_all.py --only aux    == 汇总：10 PASS / 0 FAIL / 0 SKIP ==
+python3 tools/dev/gate_all.py --only feat   == 汇总：6 PASS / 0 FAIL / 0 SKIP ==
+                                            （irdump / bench_gate / qlmc_tail /
+                                              auto_vec_dot / auto_vec / ucore）
 ```
 
 ### 5.5 自动向量化既有判据（x86）
@@ -187,7 +209,14 @@ python3 tests/auto_vec_dot_test.py --qlmc build/qlmc.exe --baseline build/qlmc_b
 逐字节相同、性能判据是 x86 同一二进制内自比）；隔离 wine 前缀 + `nice -n -10`
 复跑 **19/19 PASS**（纯 SIMD 1.39×、默认构建 2.82×）。
 
-### 5.6 qlmc 差分套件
+### 5.6 确定性/编译选项（A64）
+
+同一份 `av4_sum.qma` 用 `--target arm64` 分别以 `--check-opt` / `--serial` /
+`-j1` / `-j4` 编译，四个产物 md5 **完全相同**（`ca441c28fd49fc5eb3bf82fd401356f5`）；
+`--check-opt` 的 IR 读—改写自检在 A64 的 AVXV/AVXD/AVXW 上也通过（dot/vec 夹具各一次）。
+
+### 5.7 qlmc 差分套件
+
 
 ```text
 python3 tests/qlmc_test.py --qlmc build/qlmc.exe（s2/cac65d52）
@@ -205,7 +234,9 @@ python3 tests/qlmc_test.py --qlmc build/qlmc.exe（s2/cac65d52）
    先给出"逐位相同"的论证（例如固定顺序的向量-标量混合），不能拿整数口径套。
 4. **AVX2 加宽**未做（本机 Haswell 无 AVX2）。
 5. **A64 性能未计时**：qemu-aarch64 的墙钟不含真实微架构意义；本报告只给
-   指令形状（11 条/8 元素）与产物规模，不做 A64 耗时/加速比声明。
+   指令形状（11 条/8 元素）与产物规模，不做 A64 耗时/加速比声明。主循环目前是
+   **单向量累加器**（`v16`）的依赖链；真机上用 2 个累加器（v16/v18）交错装载
+   可以再藏一部分延迟——留待有 A64 硬件的下一轮，避免在 qemu 上无依据地调。
 6. **显式 SIMD 内建**（`xmm_*`/`aesenc` 等）在 A64 仍编译期拒绝（块 9 范围），
    本改动只自动生成 NEON，不新增用户可见 SIMD API。
 7. **CI 接线**：`tests/auto_vec_a64_test.py` 目前可独立跑；未改
