@@ -1,0 +1,968 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""opt_diff_fuzz.py —— 优化器差分模糊：随机**合法**程序，stage-0 与 qlmc 逐字节差分
+
+为什么存在
+==========
+这个项目的缺陷几乎全是"**静默错值**"，而不是崩溃：优化器（LICM/hoist、CSE、
+unroll、autovec、inline、rec-inline、store-select、copy-coalescing、块作用域）
+动了一个值，程序仍然跑完、rc=0，只是打印的数字变了。历史上一串 P0 都是这么
+被抓到的，而且**每一次都是人肉构造最小复现**：
+
+  * CSE 跨 `print`（task-91，`tests/cse_print_clobber.qma`）
+  * 聚合零初始化跨调用 CSE（`zerobar`，`tests/cse_zero_barrier.qma`）
+  * LICM 外提值跨 `print`（task-101，`tests/licm_print_clobber.qma`）
+  * 块作用域遮蔽 / 循环变量泄漏（`scope`，`tests/scope_blocks.qma`）
+  * 聚合字面量缺省字段未清零（`aggfix`，PE 读栈垃圾）
+
+人肉构造的覆盖面 = 人想到的形状。`tests/qlmc_test.py` 的 CASES 只差分**登记过**
+的夹具（`diff_sweep.py` 的教训：`s51_fs`/`s57_parfor` 就是"夹具存在但没登记"
+躲过门禁的）。本工具换个方法：**每次随机拼一个合法程序**，两侧各编一次、各跑
+一次，比较 stdout + 退出码。不依赖登记、不依赖"人想到"。
+
+判据（与 `tools/dev/diff_sweep.py` 同口径：stage-0 是语义 oracle）
+====================================================================
+每个随机程序（mutant）跑两格：
+
+    ① stage-0 → ELF native（`tools/stage0/qlm_cli.py build --target native`），直接 exec
+    ② qlmc    → ELF       （`build/qlmc.exe build --target elf`），直接 exec
+
+分类（**只有第 1 类是红**）：
+
+    semantic   双方都编过、都跑完，但 stdout 或 rc 不一致   → 静默错值 / 语义分叉
+    capability 一侧编过、另一侧拒绝                        → 能力分叉（单列，不计红）
+    timeout    运行超时 / 崩溃（负 rc）                    → 单列（可能是生成器 bug）
+    both_reject 两侧都拒绝                                 → 正常（生成器偶尔拼出非法形状）
+    pass       两侧都编过且逐字节一致                      → 通过
+
+生成器覆盖面（每个 mutant 从形状池里随机抽 2–4 个 kernel 拼装）
+====================================================================
+* `licm`       循环内不变式算术（`kk * A + B`），含"外提值再进函数调用"变体
+* `licm_nest`  两层 while，不变式在外层、内层每轮使用
+* `cse`        同一子表达式连续求值两次（含 `%`、`mem_load64` 重复读）
+* `unroll`     常量界 `for`（span 4/5/8/9/13/20/21，lo 非零，体内 if/else）
+* `autovec`    `[N]int` 常量界归约（整段 / 子区间 / span%8 尾）+ 变量上界对照
+* `vec_reduce` `vec[int]` 运行期上界两语句形状（autovec v3）+ 三语句非匹配对照
+* `store_sel`  `if x > y { mem_store64(p,k,x) } else { mem_store64(p,k,y) }` 单 store 形态
+* `inline`     小叶子 helper 在循环里被反复调用
+* `rec`        朴素 `fib` 自递归（rec-inline 形状）
+* `bits`       移位 / 异或 / 或 链（copy-coalescing、常量左置）
+* `divmod`     常量除数与取模（magic multiply 与零守卫消除）
+* `ifconv`     `if x > y { m = x } else { m = y }` 标量 if-conversion
+* `scope`      if/while/for 体内 `let` 遮蔽 + 嵌套同名循环变量 + 块外读外层
+* `clobber`    循环体内 `print`（`--print-in-loop` 才开；已知 task-101 家族，
+               单独计数，不算"新发现"）
+
+**不覆盖**：f64、聚合（struct/enum/match）、字符串/IO、线程/parfor、defer、闭包。
+它们的随机生成成本高，且现有夹具/门禁已覆盖；本工具先啃"整数标量 + 访存 +
+优化器交叉"这一片（历史 P0 密度最高的一片）。
+
+用法
+====
+    # 冒烟（20 例；本机实测 ~2 秒，CI 机 < 2 分钟）
+    python3 tools/dev/opt_diff_fuzz.py --n 20
+
+    # 正式一轮（600 例；默认 -j 6，可按核数调）
+    python3 tools/dev/opt_diff_fuzz.py --n 600 --seed 0 --jobs 6
+
+    # 复现分叉（把落盘的源码直接再跑一次）
+    python3 tools/dev/opt_diff_fuzz.py --file build/optfuzz/fail/m000123.qma
+
+    # 只跑某几类形状 / 打开 print-in-loop 家族
+    python3 tools/dev/opt_diff_fuzz.py --n 100 --only licm,cse --print-in-loop
+
+    # 生成器确定性：两个独立进程各落盘 200 例，逐字节 diff 必须为空
+    python3 tools/dev/opt_diff_fuzz.py --emit /tmp/e1 --n 200
+    python3 tools/dev/opt_diff_fuzz.py --emit /tmp/e2 --n 200
+    diff -r /tmp/e1 /tmp/e2
+
+    # 三端扩展：PE（wine）/ arm64（qemu-aarch64），oracle 都是 stage-0
+    python3 tools/dev/opt_diff_fuzz.py --n 100 --pe
+    python3 tools/dev/opt_diff_fuzz.py --n 100 --a64
+
+退出码：0 = 没有 semantic 分叉；1 = 有；2 = 环境问题（缺编译器）。
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PY = sys.executable
+STAGE0_CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
+DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
+DEFAULT_WORK = os.path.join(ROOT, "build", "optfuzz")
+
+
+# ---------------------------------------------------------------------------
+# 0. 小工具
+# ---------------------------------------------------------------------------
+def _md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git_head():
+    try:
+        return subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return "?"
+
+
+def _run(argv, timeout, cwd=None):
+    """返回 (rc, stdout_bytes, stderr_text)。超时 rc=None。"""
+    try:
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=cwd)
+        return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return None, b"", "<timeout>"
+    except OSError as e:
+        return -1, b"", f"<oserror {e}>"
+
+
+# ---------------------------------------------------------------------------
+# 1. 程序生成器
+# ---------------------------------------------------------------------------
+POOL_ARR_VAL = list(range(-500, 501, 7))     # 固定取值池，保证可复现
+UNROLL_SPANS = [4, 5, 8, 9, 12, 13, 16, 20, 21]
+
+
+class Gen:
+    """一个 mutant 的生成上下文。所有随机性都来自 `self.rng`，因此同 seed 可复现。"""
+
+    def __init__(self, rng, feats, print_in_loop=False):
+        self.rng = rng
+        self.feats = feats
+        self.print_in_loop = print_in_loop
+        self.helpers = []        # [(name, code)]
+        self.fib_needed = False
+
+    # -- 取值助手 ----------------------------------------------------------
+    def c(self, lo=1, hi=9):
+        return self.rng.randint(lo, hi)
+
+    def arr(self, n):
+        return [self.rng.choice(POOL_ARR_VAL) for _ in range(n)]
+
+    def arr_lit(self, n):
+        return "[" + ", ".join(str(v) for v in self.arr(n)) + "]"
+
+    # -- 每个 kernel 一个 fn -------------------------------------------------
+    def _licm(self, idx, sig):
+        # q 是形参（非常量）：`q * A + B` 才是真正的不变式，才会被 _opt_licm 外提。
+        a, b = self.c(2, 9), self.c(0, 40)
+        n = self.c(2, 40)
+        seed = self.c(0, 30)
+        L = [sig,
+             f"    let mut i = 0",
+             f"    let mut s = {seed}",
+             f"    let n = {n}",
+             f"    while i < n {{",
+             f"        let t = q * {a} + {b}"]
+        # 已知 clobber 形状（task-101）：`let t = ...` 之后**立即** print(t)，
+        # 外提值在 R8 里被 __print_i64 改写，第二轮起 t 读垃圾。
+        if self.print_in_loop and self.rng.random() < 0.7:
+            L.append("        print(t)")
+        if self.rng.random() < 0.5:
+            L.append(f"        if t > {self.c(0, 50)} {{ s = s + t }} else {{ s = s - 1 }}")
+        else:
+            L.append("        s = s + t")
+        L += ["        i = i + 1", "    }", f"    return s + i", "}", ""]
+        return "\n".join(L)
+
+    def _licm_nest(self, idx, sig):
+        a, b = self.c(1, 6), self.c(0, 20)
+        outer, inner = self.c(2, 9), self.c(1, 7)
+        seed = self.c(0, 20)
+        L = [sig,
+             "    let mut i = 0",
+             f"    let mut s = {seed}",
+             f"    while i < {outer} {{",
+             f"        let inv = q * {a} + {b}",
+             "        let mut j = 0",
+             f"        while j < {inner} {{",
+             f"            s = s + inv + j * {self.c(1, 5)}",
+             "            j = j + 1",
+             "        }",
+             "        i = i + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _cse(self, idx, sig):
+        x, y = f"q * {self.c(1, 6)} + {self.c(1, 20)}", self.c(1, 40)
+        a, b, c = self.c(2, 9), self.c(2, 9), self.c(3, 30)
+        L = [sig,
+             f"    let x = {x}",
+             f"    let y = {y}",
+             f"    let p = (x * {a} + y * {b}) % {c}"]
+        if self.print_in_loop and self.rng.random() < 0.8:
+            # CSE 跨 print：两次重复求值之间夹一条 print，合并后的临时值
+            # 若留在临时池（R8-R11）会被 __print_i64 改写（task-91 家族）。
+            L.append("    print(p)")
+        L += [f"    let qq = (x * {a} + y * {b}) % {c}",
+             "    let mut s = p + qq",
+             f"    let r = (x * {a} + y * {b}) % {c}",
+             "    s = s + r",
+             f"    if p == qq {{ s = s + 1000 }} else {{ s = s - 1000 }}",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _unroll(self, idx, sig):
+        span = self.rng.choice(UNROLL_SPANS)
+        lo = self.rng.choice([0, 0, 2, 3, 12])
+        hi = lo + span
+        a, b = self.c(2, 9), self.c(0, 9)
+        seed = self.c(0, 30)
+        L = [sig,
+             f"    let mut s = {seed}",
+             f"    for i in 0..{span} {{ s = s + i * {a} + {b} }}",
+             f"    let mut t = 0",
+             f"    for i in {lo}..{hi} {{",
+             "        if i % 3 == 0 { t = t + i } else { t = t - 1 }",
+             "        s = s + t",
+             "    }",
+             f"    let mut u = 0",
+             f"    for i in 0..{self.rng.choice([2, 3])} {{",
+             "        if i > 0 { u = u + i } else { u = u + 5 }",
+             "    }",
+             "    return s + u",
+             "}", ""]
+        return "\n".join(L)
+
+    def _autovec(self, idx, sig):
+        n = self.rng.choice([8, 12, 16, 20, 24, 29, 32])
+        seed = self.c(0, 40)
+        lo = self.rng.choice([0, 1, 2, 5])
+        hi = self.rng.choice([n, n - 1, n - 5]) if n > 8 else n
+        if hi <= lo:
+            hi = n
+        L = [sig,
+             f"    let a = {self.arr_lit(n)}",
+             f"    let mut s = {seed}",
+             f"    for i in 0..{n} {{ s = s + a[i] }}",
+             f"    let mut sub = 0",
+             f"    for i in {lo}..{hi} {{ sub = sub + a[i] }}",
+             f"    let mut var = 0",
+             f"    let m = {n}",
+             "    for i in 0..m { var = var + a[i] }",
+             "    return s + sub * 3 + var",
+             "}", ""]
+        return "\n".join(L)
+
+    def _vec_reduce(self, idx, sig):
+        n = self.rng.choice([8, 16, 24, 31, 40])
+        a, b, c = self.c(1, 9), self.c(0, 99), self.c(7, 97)
+        seed = self.c(0, 30)
+        k0 = self.rng.choice([0, 0, 1, 2])
+        L = [sig,
+             f"    let n = {n}",
+             "    let v = vec[int].new(n + 4)",
+             "    let mut i = 0",
+             f"    while i < n {{ v.push((i * {a} + {b}) % {c})  i = i + 1 }}",
+             f"    let mut acc = {seed}",
+             f"    let mut k = {k0}",
+             "    while k < n {",
+             "        acc = acc + v.get(k)",
+             "        k = k + 1",
+             "    }",
+             "    let mut acc2 = 0",
+             "    let mut zz = 0",
+             "    k = 0",
+             "    while k < n {",
+             "        acc2 = acc2 + v.get(k)",
+             "        k = k + 1",
+             "        zz = zz",
+             "    }",
+             "    return acc + acc2 * 2",
+             "}", ""]
+        return "\n".join(L)
+
+    def _store_sel(self, idx, sig):
+        n = self.rng.choice([8, 12, 17, 24])
+        a, b, c = self.c(1, 9), self.c(0, 40), self.c(7, 97)
+        d, e, f = self.c(1, 9), self.c(0, 40), self.c(7, 97)
+        cmp_op = self.rng.choice([">", ">", ">="])
+        L = [sig,
+             f"    let n = {n}",
+             "    let v = vec[int].new(n + 4)",
+             "    let mut i = 0",
+             "    while i <= n { v.push(0)  i = i + 1 }",
+             "    let p = mem_load64(v, 0)",
+             "    let mut k = 0",
+             "    while k < n {",
+             f"        let x = (k * {a} + {b}) % {c}",
+             f"        let y = (k * {d} + {e}) % {f}",
+             f"        if x {cmp_op} y {{ mem_store64(p, k, x) }} else {{ mem_store64(p, k, y) }}",
+             "        k = k + 1",
+             "    }",
+             "    let mut s = 0",
+             "    k = 0",
+             "    while k < n { s = s + mem_load64(p, k)  k = k + 1 }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _inline(self, idx, sig):
+        n = self.c(8, 30)
+        L = [sig,
+             "    let mut i = 0",
+             "    let mut s = 0",
+             f"    while i < {n} {{",
+             f"        let u = h0(i) + h1(i + {self.c(1, 5)})"]
+        if self.print_in_loop and self.rng.random() < 0.8:
+            L.append("        print(u)")
+        L += ["        s = s + u",
+             "        i = i + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _rec(self, idx, sig):
+        self.fib_needed = True
+        m = self.c(10, 18)
+        L = [sig,
+             "    let mut i = 0",
+             "    let mut s = 0",
+             f"    while i <= {m} {{",
+             "        s = s + fib(i)",
+             "        i = i + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _bits(self, idx, sig):
+        n = self.c(6, 30)
+        s1, s2 = self.c(0, 6), self.c(0, 6)
+        k = self.c(1, 9)
+        L = [sig,
+             "    let mut i = 0",
+             "    let mut s = 0",
+             f"    while i < {n} {{",
+             f"        let x = i << {s1}",
+             f"        let y = i >> {s2}",
+             f"        let t = (x ^ y) | (q * (i + {self.c(1, 5)}))"]
+        if self.print_in_loop and self.rng.random() < 0.8:
+            L.append("        print(t)")
+        L += ["        s = s + t",
+             "        i = i + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _divmod(self, idx, sig):
+        n = self.c(4, 25)
+        d = self.c(3, 9)
+        a, b = self.c(2, 9), self.c(0, 40)
+        var_d = self.c(3, 9)
+        L = [sig,
+             "    let mut i = 1",
+             "    let mut s = 0",
+             # 除数是**字面量**才会走"magic multiply + 去零守卫"窄优化；
+             # 末尾再用一个变量除数的控制段，确认不匹配路径仍是标量 idiv。
+             f"    while i <= {n} {{",
+             f"        let m = (i * {a} + {b}) % {d}"]
+        if self.print_in_loop and self.rng.random() < 0.8:
+            L.append("        print(m)")
+        L += ["        s = s + m",
+             f"        s = s - i / {d}",
+             "        i = i + 1",
+             "    }",
+             "    let mut j = 1",
+             f"    let dd = {var_d}",
+             f"    while j <= {n} {{",
+             "        s = s + (j * 3 + 7) % dd",
+             "        j = j + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _ifconv(self, idx, sig):
+        n = self.c(6, 30)
+        a, b, c = self.c(1, 9), self.c(0, 30), self.c(7, 60)
+        d, e, f = self.c(1, 9), self.c(0, 30), self.c(7, 60)
+        L = [sig,
+             "    let mut i = 0",
+             "    let mut s = 0",
+             f"    while i < {n} {{",
+             f"        let x = (i * {a} + {b}) % {c}",
+             f"        let y = (i * {d} + {e}) % {f}",
+             "        let mut m = 0",
+             # `_ifconv_try` 只认"一边是 int32 字面量"或"条件是 bool 变量"；
+             # 两变量比较**不**转换（qlmc.qma `_ifconv_try` 的条件形状）。
+             f"        if x > {self.c(0, 40)} {{ m = x }} else {{ m = y }}",
+             "        let mut q = 0",
+             f"        if y < {self.c(0, 40)} {{ q = x * 2 }} else {{ q = y - 3 }}",
+             "        s = s + m + q",
+             "        i = i + 1",
+             "    }",
+             "    return s",
+             "}", ""]
+        return "\n".join(L)
+
+    def _scope(self, idx, sig):
+        a = f"q * {self.c(1, 5)} + {self.c(1, 60)}"
+        b, c = f"q + {self.c(1, 60)}", self.c(1, 60)
+        d = self.c(1, 9)
+        L = [sig,
+             f"    let x = {a}",
+             "    let mut s = 0",
+             f"    if q > 0 {{ let x = {b}  s = s + x }}",
+             "    s = s + x",
+             f"    let k = {c}",
+             "    let mut i = 0",
+             "    while i < 3 {",
+             f"        let k = i + {d}",
+             "        s = s + k",
+             "        i = i + 1",
+             "    }",
+             "    s = s + k",
+             "    for i in 0..3 { s = s + i }",
+             "    for i in 0..2 { for i in 0..3 { s = s + i } }",
+             "    return s + i",
+             "}", ""]
+        return "\n".join(L)
+
+    # 形参个数 > 0 的 kernel：实参从 main 的 `w` 传入，**不是编译期常量**。
+    # 这是 LICM/hoist 覆盖率的关键：如果不变式只用局部常量（`let kk = 3`），
+    # 常量折叠会把 `kk * 8 + 30` 直接折成 54，`_opt_licm` 无事可做 —— 生成器
+    # 的"LICM 覆盖"就变成假的（2026-12-15 实测：整批 clobber 家族 0 分叉，
+    # 原因就是这条，用 stage-0 与 lmc 都能看到 CONST 54）。
+    NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1}
+
+    KERNELS = {
+        "licm": "_licm", "nest": "_licm_nest", "cse": "_cse", "unroll": "_unroll",
+        "autovec": "_autovec", "vec": "_vec_reduce", "store": "_store_sel",
+        "inline": "_inline", "rec": "_rec", "bits": "_bits", "divmod": "_divmod",
+        "ifconv": "_ifconv", "scope": "_scope",
+    }
+
+    # -- 拼装一个完整程序 ----------------------------------------------------
+    def program(self, nkern):
+        names = sorted(self.feats) if self.feats else sorted(self.KERNELS)
+        # `--only` 可能把形状池缩到比 nkern 还小：先压到池子大小，否则死循环
+        nkern = min(nkern, len(names))
+        picked = self.rng.sample(names, nkern)
+        want_inline = "inline" in picked
+        if want_inline and not self.helpers:
+            a0, b0 = self.c(1, 9), self.c(0, 20)
+            a1, b1 = self.c(1, 9), self.c(0, 20)
+            self.helpers = [
+                ("h0", f"fn h0(x: int) -> int {{\n    return x * {a0} + {b0}\n}}\n"),
+                ("h1", f"fn h1(x: int) -> int {{\n    return x * {a1} - {b1}\n}}\n"),
+            ]
+        body = []
+        for i, nm in enumerate(picked):
+            npar = self.NPARAMS.get(nm, 0)
+            ps = ", ".join(["q: int"] * npar) if npar else ""
+            sig = f"fn k{i}({ps}) -> int {{"
+            body.append(getattr(self, self.KERNELS[nm])(i, sig))
+        head = "module fuzz_m{}\n".format(self.rng.randrange(1 << 30))
+        parts = [head]
+        if self.fib_needed:
+            parts.append("fn fib(n: int) -> int {\n"
+                         "    if n < 2 { return n }\n"
+                         "    return fib(n - 1) + fib(n - 2)\n}\n")
+        for _n, code in self.helpers:
+            parts.append(code)
+        parts.extend(body)
+        # main 里先算一个**编译器看不穿**的实参 `w`（走 vec 运行期 .get），
+        # 保证被调函数的形参不是编译期常量 —— 否则 inline 之后又会被折叠。
+        call = []
+        for nm in picked:
+            npar = self.NPARAMS.get(nm, 0)
+            call.append("(" + ", ".join(["w"] * npar) + ")" if npar else "()")
+        main = ["fn main() {",
+                "    let vv = vec[int].new(4)",
+                "    let mut j0 = 0",
+                "    while j0 < 2 { vv.push(11 + j0 * 7)  j0 = j0 + 1 }",
+                "    let w = vv.get(0) + vv.get(1) - 7"]
+        for i in range(len(picked)):
+            main.append(f"    print(k{i}{call[i]})")
+        if len(picked) > 1:
+            main.append(f"    let mut t = k0{call[0]}")
+            for i in range(1, len(picked)):
+                main.append(f"    t = t + k{i}{call[i]}")
+            main.append("    print(t)")
+        main.append("}")
+        parts.append("\n".join(main) + "\n")
+        return "\n".join(parts), picked
+
+
+def gen_source(seed, feats=None, print_in_loop=False, nkern=None):
+    """按 seed 生成 (源码, 形状列表, rng_md5)。同 seed 必须逐字节相同。"""
+    rng = random.Random(seed)
+    feats = [f for f in (feats or []) if f in Gen.KERNELS] or None
+    g = Gen(rng, feats, print_in_loop=print_in_loop)
+    nk = nkern if nkern else rng.randint(2, 4)
+    src, picked = g.program(nk)
+    digest = hashlib.md5(src.encode()).hexdigest()
+    return src, picked, digest
+
+
+# ---------------------------------------------------------------------------
+# 2. 差分执行
+# ---------------------------------------------------------------------------
+class Runner:
+    def __init__(self, qlmc, work, jobs=1, pe=False, a64=False,
+                 compile_timeout=120.0, run_timeout=10.0, keep_fail=True,
+                 feats=None, print_in_loop=False):
+        self.qlmc = qlmc
+        self.work = work
+        self.jobs = jobs
+        self.pe = pe
+        self.a64 = a64
+        self.compile_timeout = compile_timeout
+        self.run_timeout = run_timeout
+        self.keep_fail = keep_fail
+        self.wine = shutil.which("wine")
+        self.qemu = shutil.which("qemu-aarch64")
+        self.fail_dir = os.path.join(work, "fail")
+        self.feats = feats
+        self.print_in_loop = print_in_loop
+
+    # -- 单格 ----------------------------------------------------------------
+    def compile_stage0(self, src, out, target):
+        return _run([PY, STAGE0_CLI, "build", src, "--target", target, "-o", out],
+                    self.compile_timeout, cwd=ROOT)
+
+    def compile_qlmc(self, src, out, target):
+        argv = [self.qlmc, "build", src, "--target", target, "-o", out]
+        if self.wine and self.qlmc.lower().endswith(".exe"):
+            argv = [self.wine] + argv
+        return _run(argv, self.compile_timeout, cwd=ROOT)
+
+    def _prep_exec(self, path):
+        try:
+            os.chmod(path, 0o755)
+        except OSError:
+            pass
+
+    def _exec(self, path, arm64=False):
+        self._prep_exec(path)
+        if arm64:
+            # A64 格：静态 ELF，qemu-user 直接跑（与 a64_exec_sweep.py 同口径）
+            if not self.qemu:
+                return None, b"", "<no qemu-aarch64>"
+            return _run([self.qemu, path], self.run_timeout)
+        if self.pe:
+            # PE 格：Linux 上没有原生 PE 执行器，用 wine 跑（stderr 噪声不比）
+            if not self.wine:
+                return None, b"", "<no wine>"
+            return _run([self.wine, path], self.run_timeout)
+        return _run([path], self.run_timeout)
+
+    # -- 编译两格（one() 与最小化共用同一判据）-------------------------------
+    def compile_pair(self, src_path, d):
+        """按当前 mode 编译 (oracle, 被测)，返回 (s0, q, rc0, rcq, e0, eq)。
+
+        三格都以 **stage-0 为语义 oracle**（与 tools/dev/diff_sweep.py 同口径）：
+          elf : stage-0 --target native vs qlmc --target elf
+          pe  : stage-0 --target win    vs qlmc --target pe    （wine 跑）
+          a64 : stage-0 --target native vs qlmc --target arm64 （qemu 跑）
+        a64 格不能让 qlmc ELF 当 oracle —— 那只是"同一后端实现的两个架构"，
+        测不出对语言语义的偏离。
+        """
+        if self.a64:
+            s0 = os.path.join(d, "s0.elf")
+            rc0, _, e0 = self.compile_stage0(src_path, s0, "native")
+            q = os.path.join(d, "q.a64")
+            rcq, _, eq = self.compile_qlmc(src_path, q, "arm64")
+        elif self.pe:
+            s0 = os.path.join(d, "s0.exe")
+            rc0, _, e0 = self.compile_stage0(src_path, s0, "win")
+            q = os.path.join(d, "q.exe")
+            rcq, _, eq = self.compile_qlmc(src_path, q, "pe")
+        else:
+            s0 = os.path.join(d, "s0.elf")
+            rc0, _, e0 = self.compile_stage0(src_path, s0, "native")
+            q = os.path.join(d, "q.elf")
+            rcq, _, eq = self.compile_qlmc(src_path, q, "elf")
+        return s0, q, rc0, rcq, e0, eq
+
+    # -- 一个 mutant ---------------------------------------------------------
+    def one(self, idx, seed, src=None, feats=None, print_in_loop=False):
+        feats = feats or self.feats
+        print_in_loop = print_in_loop or self.print_in_loop
+        if src is None:
+            src, picked, _ = gen_source(seed, feats, print_in_loop)
+        else:
+            picked = ["<file>"]
+        d = os.path.join(self.work, "run", f"m{idx:06d}")
+        os.makedirs(d, exist_ok=True)
+        fsrc = os.path.join(d, "case.qma")
+        with open(fsrc, "w", encoding="utf-8") as f:
+            f.write(src)
+        rec = {"idx": idx, "seed": seed, "features": picked, "src": fsrc}
+
+        s0, q, rc0, rcq, e0, eq = self.compile_pair(fsrc, d)
+        # 能力分叉先复跑一次：共享机 / 6 路并发 wine 下偶发"编译侧假失败"
+        # （实测 600 例里有 1 例 qlmc 报"找不到 case.qma"，单独复跑 3/3 绿；
+        #   与 tools/dev/diff_sweep.py 的 --retry 同口径，只在 XOR 失败时复跑）。
+        if (rc0 != 0) != (rcq != 0):
+            s0, q, rc0, rcq, e0, eq = self.compile_pair(fsrc, d)
+        if rc0 != 0 and rcq != 0:
+            rec.update(kind="both_reject", detail=(e0.strip().splitlines() or [""])[-1])
+            return rec
+        if rc0 != 0 or rcq != 0:
+            rec.update(kind="capability", detail=("stage0" if rc0 != 0 else "qlmc") + " 拒绝："
+                                                   + ((e0 if rc0 != 0 else eq).strip().splitlines() or [""])[-1])
+            return rec
+        r0 = self._exec(s0, arm64=False)
+        rq = self._exec(q, arm64=self.a64)
+        if r0[0] is None or rq[0] is None or r0[0] < 0 or rq[0] < 0:
+            # 运行超时 / 负 rc：单次复跑（超时是"进程被 kill"，重跑即可；
+            # 真挂死会两次都超时，仍判 timeout —— 复跑只滤调度/负载噪声）。
+            r0 = self._exec(s0, arm64=False)
+            rq = self._exec(q, arm64=self.a64)
+        if r0[0] is None or rq[0] is None or r0[0] < 0 or rq[0] < 0:
+            rec.update(kind="timeout", detail=f"rc0={r0[0]} rcq={rq[0]}")
+            return rec
+        if r0[0] != rq[0] or r0[1] != rq[1]:
+            rec.update(kind="semantic", rc0=r0[0], rcq=rq[0],
+                       out0=r0[1].decode("utf-8", "replace"),
+                       outq=rq[1].decode("utf-8", "replace"))
+            return rec
+        rec.update(kind="pass", out=r0[1].decode("utf-8", "replace")[:200])
+        return rec
+
+    # -- 批量 ----------------------------------------------------------------
+    def batch(self, cases):
+        """cases: [(idx, seed)]；并发执行，返回 rec 列表（按 idx 保序）。"""
+        results = {}
+        total = len(cases)
+        done = [0, 0]  # done, semantic
+        lock_t0 = time.time()
+
+        def work(item):
+            idx, seed = item
+            try:
+                rec = self.one(idx, seed)
+            except Exception as e:  # 生成器/环境异常不能吞掉，但要落成记录
+                rec = {"idx": idx, "seed": seed, "kind": "harness_error", "detail": repr(e)}
+            results[idx] = rec
+            done[0] += 1
+            if rec["kind"] == "semantic":
+                done[1] += 1
+            if done[0] % 50 == 0 or done[0] == total:
+                el = time.time() - lock_t0
+                print(f"  … {done[0]}/{total}  semantic={done[1]}  {el:.0f}s", flush=True)
+            return rec
+
+        if self.jobs <= 1:
+            for item in cases:
+                work(item)
+        else:
+            with ThreadPoolExecutor(max_workers=self.jobs) as ex:
+                list(ex.map(work, cases))
+        return [results[i] for i, _ in cases if i in results]
+
+
+# ---------------------------------------------------------------------------
+# 3. 最小化（ddmin：只在"两侧都编过且仍分叉"时接受简化）
+# ---------------------------------------------------------------------------
+def _still_diverges(runner, src, idx):
+    with tempfile.TemporaryDirectory() as d:
+        fsrc = os.path.join(d, "c.qma")
+        with open(fsrc, "w", encoding="utf-8") as f:
+            f.write(src)
+        s0, q, rc0, rcq, _e0, _eq = runner.compile_pair(fsrc, d)
+        if rc0 != 0 or rcq != 0:
+            return False
+        r0 = runner._exec(s0)
+        rq = runner._exec(q, arm64=runner.a64)
+        if r0[0] is None or rq[0] is None or r0[0] < 0 or rq[0] < 0:
+            return False
+        return r0[0] != rq[0] or r0[1] != rq[1]
+
+
+def minimize(runner, src, idx=0, max_rounds=200):
+    """贪心删行 ddmin。任何一步只要"仍两侧编过且仍分叉"就接受。"""
+    lines = src.splitlines(keepends=True)
+    changed = True
+    rounds = 0
+    while changed and rounds < max_rounds:
+        changed = False
+        i = 0
+        while i < len(lines) and rounds < max_rounds:
+            cand = lines[:i] + lines[i + 1:]
+            text = "".join(cand)
+            rounds += 1
+            if _still_diverges(runner, text, idx):
+                lines = cand
+                changed = True
+            else:
+                i += 1
+    return "".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 3.5 覆盖证明：随机程序到底有没有命中文档里说的那些优化器
+# ---------------------------------------------------------------------------
+def _irdump(runner, src, fn, target="elf"):
+    """对给定源码 dump 一个函数的 IR 文本；失败返回 None。"""
+    with tempfile.TemporaryDirectory() as d:
+        fsrc = os.path.join(d, "c.qma")
+        with open(fsrc, "w", encoding="utf-8") as f:
+            f.write(src)
+        argv = [runner.qlmc, "irdump", fsrc, fn, "--target", target]
+        if runner.wine and runner.qlmc.lower().endswith(".exe"):
+            argv = [runner.wine] + argv
+        rc, out, _err = _run(argv, 60)
+        return out.decode("utf-8", "replace") if rc == 0 else None
+
+
+def _ir_facts(txt):
+    """从 irdump 文本里抽可判定事实（粗判，用于覆盖率统计，不作为正确性判据）。"""
+    if not txt:
+        return {}
+    lines = txt.splitlines()
+    m = re.search(r"ir=(\d+)", lines[0]) if lines else None
+    facts = {"ir": int(m.group(1)) if m else 0,
+             "avxv": "AVXV" in txt, "avxd": "AVXD" in txt, "avxw": "AVXW" in txt,
+             "cmovc": "CMOVC" in txt,
+             "calls": sum(1 for ln in lines if " CALL " in ln or " CALLRT " in ln),
+             "jcjmp": sum(1 for ln in lines if " JCMP" in ln)}
+    # `_opt_licm` 的外提标记：第一条循环头（LAB ... imm=1）之前出现了 BINI
+    head = None
+    for i, ln in enumerate(lines):
+        if " LAB " in ln and "imm=1" in ln:
+            head = i
+            break
+    facts["hoist"] = head is not None and any(
+        "BINI" in ln for ln in lines[:head])
+    return facts
+
+
+def coverage(runner, n_per_shape, seed, target="elf"):
+    """每个形状生成 n 例，统计"优化器命中率"。命中率≈0 说明 fuzz 覆盖是假的。"""
+    print(f"{'shape':<10}{'N':>4}{'hoist':>7}{'AVXV':>7}{'AVXW':>7}"
+          f"{'CMOVC':>7}{'CALL=0':>8}{'avg_ir':>8}")
+    for sh in sorted(Gen.KERNELS):
+        hoist = avxv = avxw = cmovc = call0 = 0
+        irs = []
+        ok = 0
+        for i in range(n_per_shape):
+            src, _f, _d = gen_source(seed + i, [sh], print_in_loop=False, nkern=1)
+            txt = _irdump(runner, src, "k0", target)
+            f = _ir_facts(txt) if txt else None
+            if not f:
+                continue
+            ok += 1
+            hoist += 1 if f["hoist"] else 0
+            avxv += 1 if f["avxv"] else 0
+            avxw += 1 if f["avxw"] else 0
+            cmovc += 1 if f["cmovc"] else 0
+            call0 += 1 if f["calls"] == 0 else 0
+            irs.append(f["ir"])
+        if not ok:
+            print(f"{sh:<10}{0:>4}{'--':>8}")
+            continue
+        pct = lambda v: f"{100 * v // ok:>6}%"
+        # hoist 判据（BINI 在首个 LAB1 之前）只对带循环的 licm/nest 有意义；
+        # 其它形状没有循环头，标 `--` 免得被误读。
+        hp = pct(hoist) if sh in ("licm", "nest") else f"{'--':>7}"
+        print(f"{sh:<10}{ok:>4}{hp}{pct(avxv)}{pct(avxw)}"
+              f"{pct(cmovc)}{pct(call0)}{sum(irs) // len(irs):>8}")
+
+
+# ---------------------------------------------------------------------------
+# 4. CLI
+# ---------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description="优化器差分模糊（stage-0 vs qlmc）")
+    ap.add_argument("--n", type=int, default=400, help="mutant 例数（默认 400）")
+    ap.add_argument("--seed", type=int, default=0, help="起始 seed（默认 0）")
+    ap.add_argument("--jobs", "-j", type=int, default=6, help="并发数（默认 6）")
+    ap.add_argument("--qlmc", default=DEFAULT_QLMC, help="qlmc 产物（默认 build/qlmc.exe）")
+    ap.add_argument("--work", default=DEFAULT_WORK, help="工作目录（默认 build/optfuzz）")
+    ap.add_argument("--only", default="", help="只生成这些 kernel 形状（逗号分隔）")
+    ap.add_argument("--print-in-loop", action="store_true",
+                    help="打开循环内 print（clobber 家族，已知 task-101，不算新发现）")
+    ap.add_argument("--file", help="复现单个已落盘源码（与 --n 互斥）")
+    ap.add_argument("--pe", action="store_true",
+                    help="PE 两格（stage-0 --target win vs qlmc --target pe，wine 跑）")
+    ap.add_argument("--a64", action="store_true",
+                    help="A64 两格（oracle=stage-0 native vs 被测=qlmc arm64，qemu-aarch64 跑）")
+    # 分叉落盘默认带最小化（ddmin 贪心删语句）；大量已知红做对照时用 --no-minimize 提速。
+    ap.add_argument("--minimize", dest="minimize", action="store_true", default=True,
+                    help="对 semantic 分叉自动 ddmin（默认开）")
+    ap.add_argument("--no-minimize", dest="minimize", action="store_false",
+                    help="关闭自动最小化")
+    ap.add_argument("--no-keep", action="store_true", help="不落盘分叉源码")
+    ap.add_argument("--coverage", type=int, default=0, metavar="N",
+                    help="每个形状生成 N 例统计优化器命中率（证明 fuzz 覆盖不是假的）")
+    ap.add_argument("--selfcheck", action="store_true",
+                    help="生成器确定性自检：同 seed 两次生成必须逐字节相同")
+    ap.add_argument("--emit", metavar="DIR",
+                    help="只把 n 份随机源码写到 DIR（不编译；用于跨进程确定性自检）")
+    ap.add_argument("--json-out", help="把结果写成 JSON")
+    args = ap.parse_args()
+
+    feats = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
+    if feats:
+        bad_names = [f for f in feats if f not in Gen.KERNELS]
+        if bad_names:
+            print(f"未知形状：{bad_names}；可选：{sorted(Gen.KERNELS)}", file=sys.stderr)
+            return 2
+
+    if not os.path.isfile(STAGE0_CLI):
+        print(f"找不到 stage-0 CLI：{STAGE0_CLI}", file=sys.stderr)
+        return 2
+
+    # 生成器确定性自检 / 落盘源码不需要编译器（先跑，方便在 CI/无编译器机器上验生成器）
+    if args.emit:
+        os.makedirs(args.emit, exist_ok=True)
+        digests = []
+        for i in range(args.n):
+            src, _picked, dg = gen_source(args.seed + i, feats, args.print_in_loop)
+            with open(os.path.join(args.emit, f"m{i:06d}.qma"), "w", encoding="utf-8") as f:
+                f.write(src)
+            digests.append(dg)
+        with open(os.path.join(args.emit, "MANIFEST.md5"), "w", encoding="utf-8") as f:
+            f.write("".join(d + "\n" for d in digests))
+        print(f"生成 {args.n} 例 -> {args.emit}（清单 {args.emit}/MANIFEST.md5）")
+        return 0
+
+    if args.selfcheck:
+        ok = True
+        for s in range(30):
+            a, _p, _ = gen_source(s, print_in_loop=False)
+            b, _p, _ = gen_source(s, print_in_loop=False)
+            if a != b:
+                print(f"  [FAIL] seed {s} 两次生成不同", file=sys.stderr)
+                ok = False
+        print("生成器确定性自检：" + ("PASS（30 seeds 逐字节相同）" if ok else "FAIL"))
+        return 0 if ok else 1
+
+    if not os.path.isfile(args.qlmc):
+        print(f"找不到编译器：{args.qlmc}", file=sys.stderr)
+        return 2
+
+    if args.coverage:
+        os.makedirs(args.work, exist_ok=True)
+        runner = Runner(args.qlmc, args.work, jobs=1)
+        print(f"== 优化器覆盖率 == HEAD={_git_head()} qlmc md5={_md5(args.qlmc)}")
+        coverage(runner, args.coverage, args.seed)
+        return 0
+
+    os.makedirs(args.work, exist_ok=True)
+    runner = Runner(args.qlmc, args.work, jobs=args.jobs, pe=args.pe, a64=args.a64,
+                    keep_fail=not args.no_keep, feats=feats,
+                    print_in_loop=args.print_in_loop)
+    mode = "a64" if args.a64 else ("pe" if args.pe else "elf")
+    if args.file:
+        print(f"== opt_diff_fuzz --file ==  HEAD={_git_head()}  qlmc={args.qlmc} "
+              f"md5={_md5(args.qlmc)}  file={args.file}  mode={mode}")
+    else:
+        print(f"== opt_diff_fuzz ==  HEAD={_git_head()}  qlmc={args.qlmc} "
+              f"md5={_md5(args.qlmc)}  n={args.n} seed={args.seed} jobs={args.jobs} "
+              f"mode={mode}")
+
+    t0 = time.time()
+    if args.file:
+        with open(args.file, encoding="utf-8") as f:
+            src = f.read()
+        rec = runner.one(0, -1, src=src)
+        print(json.dumps({k: v for k, v in rec.items() if k != "src"},
+                         ensure_ascii=False, indent=2))
+        if rec["kind"] == "semantic":
+            print("--- stage-0 stdout ---\n" + rec["out0"])
+            print("--- qlmc    stdout ---\n" + rec["outq"])
+            return 1
+        return 0
+
+    cases = [(i, args.seed + i) for i in range(args.n)]
+    recs = runner.batch(cases)
+
+    # 统计
+    kinds = {}
+    for r in recs:
+        kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+    print("\n=== 汇总 ===")
+    for k in ("pass", "semantic", "capability", "timeout", "both_reject", "harness_error"):
+        print(f"  {k:<14} {kinds.get(k, 0)}")
+    el = time.time() - t0
+    print(f"  总计 {len(recs)} 例，{el:.1f}s（{el / max(1, len(recs)) * 1000:.0f} ms/例）")
+
+    fails = [r for r in recs if r["kind"] in ("semantic", "timeout")]
+    if fails:
+        if args.no_keep:
+            print(f"\n=== 分叉 {len(fails)} 例（--no-keep：不落盘，源在 {runner.work}/run/）===")
+            fails = []
+    if fails:
+        os.makedirs(runner.fail_dir, exist_ok=True)
+        print(f"\n=== 分叉 {len(fails)} 例 ===")
+        for r in fails[:20]:
+            base = os.path.join(runner.fail_dir, f"m{r['idx']:06d}")
+            shutil.copyfile(r["src"], base + ".qma")
+            r["saved"] = base + ".qma"
+            print(f"  [{r['kind']}] seed={r['seed']} features={r['features']} -> {base}.qma")
+            if r["kind"] == "semantic":
+                print(f"      rc: stage0={r['rc0']} qlmc={r['rcq']}")
+                print("      stage0 stdout: " + r["out0"][:160].replace("\n", " | "))
+                print("      qlmc   stdout: " + r["outq"][:160].replace("\n", " | "))
+        if args.minimize:
+            print("\n=== 最小化 ===")
+            for r in fails:
+                if r["kind"] != "semantic":
+                    continue
+                with open(r["src"], encoding="utf-8") as f:
+                    src = f.read()
+                small = minimize(runner, src, r["idx"])
+                path = os.path.join(runner.fail_dir, f"m{r['idx']:06d}.min.qma")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(small)
+                r["min"] = path
+                print(f"  m{r['idx']:06d}: {len(src.splitlines())} 行 -> "
+                      f"{len(small.splitlines())} 行 -> {path}")
+    else:
+        print("\n无 semantic / timeout 分叉。")
+
+    caps = {r["detail"] for r in recs if r["kind"] == "capability"}
+    if caps:
+        print(f"\n=== 能力分叉（单列，不计红）{len(caps)} 种 ===")
+        for c in sorted(caps)[:10]:
+            print("  " + c[:200])
+
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump({"head": _git_head(), "qlmc": args.qlmc, "qlmc_md5": _md5(args.qlmc),
+                       "n": args.n, "seed": args.seed, "kinds": kinds,
+                       "elapsed_s": round(el, 1), "cases": recs}, f,
+                      ensure_ascii=False, indent=1)
+        print(f"JSON -> {args.json_out}")
+
+    # 退出码：0 = 没有 semantic 分叉（判据本身）；1 = 有 semantic；2 = 本次跑
+    # 出现了 harness_error（生成/执行框架自身异常，结果不可信 —— 不能当绿）。
+    # timeout 属于"单列观察项"（共享机负载噪声），按任务口径不计红，但要吼一声。
+    if any(r["kind"] == "harness_error" for r in recs):
+        print("WARNING：出现 harness_error，本次结果不可信", file=sys.stderr)
+        return 2
+    if kinds.get("timeout"):
+        print(f"WARNING：{kinds['timeout']} 例 timeout/崩溃（单列，不计 semantic 红）",
+              file=sys.stderr)
+    return 1 if any(r["kind"] == "semantic" for r in recs) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
