@@ -25,8 +25,8 @@
 | 回归夹具 | 新增 `tests/enum_literal_eq.qma`（9 条 assert + print；进 `tests/qlmc_test.py` CASES）；修前 qlmc ELF rc=1 打在 assert 上，修后三端与 stage-0 逐字节相同 |
 | 自举不动点 | 官方冷编链 stage-0 → s1 → s2 → s3：**s2 == s3**（md5 `de7f3631…`） |
 | 产物爆炸半径 | ELF 431 夹具（343 同 / **7 变** / 81 两侧都拒）；A64 431 夹具（245 同 / **7 变** / 179 两侧都拒）；7 个变化项**同一张清单**，全部是 enum 字面量形状；6 个既有变化夹具的**运行输出 ELF/A64 都逐字节不变**（新夹具按设计变化） |
-| **性能门禁承接** | 76 项 `bench/speed/quelmara` 的 ELF 产物旧/新编译器 **76/76 逐字节相同** ⇒ `PERF-HEAD-AEF4BCB6` / `PERF-R2` 的性能结论可直接沿用；本次修复不触碰任何基准形状 |
-| 门禁 | `check_docs` / `check_bad`(110/110) / `check_frame_slots` / `check_static_words` PASS；`check_cases --strict --max-gap 108` PASS（105 ≤ 108）；**`qlmc_test` PASS=781 FAIL=0**；**`elf_diff` PASS=308 SKIP=4 FAIL=0**（§6） |
+| **性能门禁承接** | 76 个用例 `bench/speed/quelmara` 的 ELF 产物旧/新编译器 **76/76 逐字节相同** ⇒ `PERF-HEAD-AEF4BCB6` / `PERF-R2` 的性能结论可直接沿用；本次修复不触碰任何基准形状 |
+| 门禁 | `check_docs` / `check_bad`(110/110) / `check_frame_slots` / `check_static_words` PASS；`check_cases --strict --max-gap 108` PASS（105 ≤ 108）；**`qlmc_test` 通过 781 失败 0**；**`elf_diff` 通过 308 SKIP=4 失败 0**（§6） |
 | 台账 | 本分支**未改** `docs/06-status.md` / `docs/BACKLOG.md` / `docs/status-results.json`（写域外）；合并后需要一次生成器刷新（`backlog_gen --write` + `gen_status_doc --run --tier fast`），见 §8 |
 
 ---
@@ -254,7 +254,7 @@ cmp /tmp/probe/s2.exe /tmp/probe/s3.exe && echo FIXPOINT
 | `check_frame_slots.py` | PASS（lex 74 槽 / parse 346 槽，余量 342/70） |
 | `check_static_words.py` | PASS（std 66 槽 + qlmc 19 个 SW_*） |
 | `check_cases.py --strict --max-gap 108` | **RATCHET PASS**：105 个已知缺口 ≤ 108 |
-| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **PASS=781 / FAIL=0**（新夹具两条判据都 PASS；见 §6） |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | **通过 781 / 失败 0**（新夹具两条判据都 PASS；见 §6） |
 
 ### 5.4 产物爆炸半径（旧 `0a3e920a` vs 新 `de7f3631`，逐字节）
 
@@ -263,7 +263,7 @@ cmp /tmp/probe/s2.exe /tmp/probe/s3.exe && echo FIXPOINT
 | ELF（`tests/*.qma` + `tests/selfhost/*.qma` + `examples/*.qma`） | 431 | 343 | **7** | 81 | 0 |
 | A64（同一批） | 431 | 245 | **7** | 179 | 0 |
 
-变化的 7 项（两目标**同一张清单**，全部含 enum 字面量）：
+变化的 7 个用例（两目标**同一张清单**，全部含 enum 字面量）：
 
 ```
 tests_enum_literal_eq.qma        <- 本轮新增夹具（按设计变化）
@@ -277,21 +277,21 @@ tests_t156_interp_enum.qma
 
 6 个既有变化夹具的**运行输出**旧/新各跑一遍：ELF 与 A64 都是 `rc=0` 且 stdout **逐字节相同**
 （多出的两条 store 不改变语义）；新夹具按设计由 `false` 变 `true`。
-A64 侧 `BOTH_REJECT` 179 项是 A64 后端本就未支持的能力边界（与本次改动无关，旧/新一致）。
+A64 侧 `BOTH_REJECT` 179 个用例是 A64 后端本就未支持的能力边界（与本次改动无关，旧/新一致）。
 
-### 5.5 性能回归门禁承接（76 项基准产物）
+### 5.5 性能回归门禁承接（全量基准基准产物）
 
 ```bash
 # 用旧（0a3e920a）与新（de7f3631）编译器各编一遍 bench/speed/quelmara/*.qma → --target elf，逐字节比
 bash build/ab_bench.sh      # 结果 /tmp/ab/bench/result.txt
 ```
 
-| 口径 | 76 项 bench ELF 产物 |
+| 口径 | 76 个用例 bench ELF 产物 |
 |---|---|
 | 逐字节相同 | **76 / 76** |
 | CHANGED | **0** |
 
-76 项基准没有任何一条使用 enum/聚合字面量，修复只在这条路径上多出两条 `store` → **产物零变化**，
+76 个用例基准没有任何一条使用 enum/聚合字面量，修复只在这条路径上多出两条 `store` → **产物零变化**，
 因此性能回归门禁可以沿用 `PERF-HEAD-AEF4BCB6`（合入态三臂隔离 −0.8%、b9 −10.6%、无 >3% 退化）的结论。
 
 ---
@@ -300,16 +300,16 @@ bash build/ab_bench.sh      # 结果 /tmp/ab/bench/result.txt
 
 ```bash
 XDG_RUNTIME_DIR=/tmp/xdg python3 -u tests/qlmc_test.py --qlmc /root/Quelmara/wt-dffuzz2/build/qlmc.exe
-# -> PASS=781 FAIL=0      （日志 /tmp/dffz2/qt.log，79,570 B）
+# -> 通过 781 失败 0      （日志 /tmp/dffz2/qt.log，79,570 B）
 
 XDG_RUNTIME_DIR=/tmp/xdg python3 -u tests/elf_diff.py
-# -> PASS=308 SKIP=4 KNOWN-RED=0 FAIL=0（用例 312/312）   日志 /tmp/dffz2/elf_diff.log
+# -> 通过 308 SKIP=4 KNOWN-RED=0 失败 0（用例 312/312）   日志 /tmp/dffz2/elf_diff.log
 ```
 
 | 套件 | 结果 | 说明 |
 |---|---|---|
-| `tests/qlmc_test.py` | **PASS=781 / FAIL=0** | 修复编译器 `de7f3631` 跑全量 CASES（PE+ELF 双格）；新夹具 `enum_literal_eq` 两条判据都 PASS：`qlmc 产物是 PE32+ AMD64（10752 B）` + `与 stage-0 输出逐字节相同（108 B, rc=0）`；`grep -c "\[FAIL\]"` = **0** |
-| `tests/elf_diff.py` | **PASS=308 / SKIP=4 / KNOWN-RED=0 / FAIL=0**（312/312） | 比 stage-0 native 与 qlmc ELF 的**运行输出** + rc；新夹具 `enum_literal_eq: 逐字节一致（108 字节, rc=0）`；`grep -c "\[FAIL\]"` = **0** |
+| `tests/qlmc_test.py` | **通过 781 / 失败 0** | 修复编译器 `de7f3631` 跑全量 CASES（PE+ELF 双格）；新夹具 `enum_literal_eq` 两条判据都 PASS：`qlmc 产物是 PE32+ AMD64（10752 B）` + `与 stage-0 输出逐字节相同（108 B, rc=0）`；`grep -c "\[FAIL\]"` = **0** |
+| `tests/elf_diff.py` | **通过 308 / SKIP=4 / KNOWN-RED=0 / 失败 0**（312/312） | 比 stage-0 native 与 qlmc ELF 的**运行输出** + rc；新夹具 `enum_literal_eq: 逐字节一致（108 字节, rc=0）`；`grep -c "\[FAIL\]"` = **0** |
 
 另跑了一轮 **clobber 家族 + 新形状**（`--print-in-loop`，f64/聚合四个 kernel，120 例）：**120 pass / 0 semantic**
 （日志 `/tmp/dffz2/clob.log`）—— 说明新形状在"循环内 print"这条历史 P0 高发路径上也没有残余分叉。
