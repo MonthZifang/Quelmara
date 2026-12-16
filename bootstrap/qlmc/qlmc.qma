@@ -38621,6 +38621,21 @@ fn _a64_sysno(num: int) -> int {
     if num == 87 { return 35 }       // unlink → unlinkat(dirfd, path, 0)
     if num == 228 { return 113 }     // clock_gettime
     if num == 257 { return 56 }      // openat（同签名）
+    // v5.62（A64-3a）：**阻塞 socket 族**（AArch64 号与 x86-64 完全不同，但
+    // 六个实参的寄存器布局相同 —— OP_SYSARG 的槽序在 A64 发射器里映射到
+    // x0..x5，见 `_emit_ir_a64_syscall`）。poll/epoll/eventfd/timerfd 仍留
+    // 在拒绝族里（A64-3b）：ppoll 的参数字节布局与 poll 不同（timespec 不是
+    // 毫秒）、epoll_event 在 A64 上是 16 字节且 data 在 +8（x86-64 是
+    // packed 12 字节 / +4），不先做这两处布局分叉就发射 = 静默错值。
+    if num == 41 { return 198 }      // socket
+    if num == 42 { return 203 }      // connect
+    if num == 43 { return 202 }      // accept
+    if num == 44 { return 206 }      // sendto
+    if num == 45 { return 207 }      // recvfrom
+    if num == 49 { return 200 }      // bind
+    if num == 50 { return 201 }      // listen
+    if num == 52 { return 205 }      // getpeername
+    if num == 54 { return 208 }      // setsockopt
     return 0 - 1
 }
 
