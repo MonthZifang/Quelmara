@@ -1,0 +1,50 @@
+// v5.61.1（task-107）：stage-0 循环展开行程数修复的回归夹具。
+// 旧 stage-0 对 `while i <= hi` 的 4x 展开按 hi-lo 算行程（少 1），且无尾守卫，
+// 每次回边最多多跑 3 轮 → 静默错值（`while i<=9 { s+=i/9 }` 旧 stage-0 打 4，正解 1）。
+// 这里用多种上界/步长/嵌套形状把行程钉死；qlmc 一直是对的，算两侧同判据。
+fn sum_le(hi: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i <= hi {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+fn count_le(lo: int, hi: int, step: int) -> int {
+    let mut i = lo
+    let mut c = 0
+    while i <= hi {
+        c = c + 1
+        i = i + step
+    }
+    return c
+}
+
+fn main() {
+    // 0..=9 → 45；0..=10 → 55；0..=3 → 6；0..=0 → 1 轮 0
+    print(sum_le(9))
+    print(sum_le(10))
+    print(sum_le(3))
+    print(sum_le(0))
+    // 边界：空行程（lo > hi）
+    print(count_le(5, 4, 1))
+    // 多种行程：<=9 步 1 → 10；<=10 步 2 → 6；<=20 步 3 → 7；<=99 步 7 → 15
+    print(count_le(0, 9, 1))
+    print(count_le(0, 10, 2))
+    print(count_le(0, 20, 3))
+    print(count_le(0, 99, 7))
+    // 嵌套 <= 循环：外 0..=4，内 0..=3，内层每轮加 1 → 5*4=20
+    let mut o = 0
+    let mut t = 0
+    while o <= 4 {
+        let mut j = 0
+        while j <= 3 {
+            t = t + 1
+            j = j + 1
+        }
+        o = o + 1
+    }
+    print(t)
+}

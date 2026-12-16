@@ -1307,6 +1307,8 @@ CASES = [
     # arm64 SIGSEGV），只有 `eprint(str)` 可用。本套件同时比 stderr（归一化后），
     # 正好是该缺陷的判据；另有独立于 stage-0 oracle 的硬编码块（PE+ELF 双格）。
     ("eprint_types", "tests/eprint_types.qma"),
+    # v5.61.1（task-107）：stage-0 循环展开行程数（<= 上界少算 1）。
+    ("stage0_unroll_trip", "tests/stage0_unroll_trip.qma"),
 ]
 
 
