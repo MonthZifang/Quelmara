@@ -158,7 +158,7 @@ tcp-ok
 == 负控（tests/a64_net_gate.qma） ==
   [PASS] gate: elf 仍可编
   [PASS] gate: arm64 rc=2 / 点名 A64-3 / 点名 poll / 不产生产物
-汇总：PASS=21 FAIL=0 SKIP=0
+汇总：21 通过 / 0 失败 / 0 跳过
 ```
 
 `win` 端经 wine（Linux）实测同一输出；A64 端经 `qemu-aarch64` 实测。
@@ -207,17 +207,17 @@ tcp-ok
 
 ```text
 == 汇总：11 PASS / 0 FAIL / 0 SKIP ==（总耗时 127.76s）
-  PASS a64_mem       PASS=41 FAIL=0 SKIP=0
-  PASS a64_arch      PASS=22 FAIL=0
-  PASS a64_prologue  PASS=5 FAIL=0 SKIP=0
-  PASS gfx           PASS=25 FAIL=0 SKIP=1
-  PASS ucore_parity  PASS=10 FAIL=0
-  PASS a64_str2int   PASS=48 FAIL=0 SKIP=0
-  PASS toml_serial   PASS=64 FAIL=0
-  PASS a64_f64       PASS=44 FAIL=0 SKIP=0
-  PASS a64_exec      PASS=253 FAIL=0 SKIP=85    ← sweep 253 SAME / 0 红
-  PASS a64_bss_align PASS=40 FAIL=0
-  PASS a64_net       PASS=21 FAIL=0 SKIP=0     ← 本轮新增（第 11 级）
+  a64_mem        41 通过 / 0 失败 / 0 跳过
+  a64_arch       22 通过 / 0 失败
+  a64_prologue    5 通过 / 0 失败 / 0 跳过
+  gfx            25 通过 / 0 失败 / 1 跳过
+  ucore_parity   10 通过 / 0 失败
+  a64_str2int    48 通过 / 0 失败 / 0 跳过
+  toml_serial    64 通过 / 0 失败
+  a64_f64        44 通过 / 0 失败 / 0 跳过
+  a64_exec      253 SAME / 0 红（85 SKIP 为 A64_REJECT/SKIP_*）
+  a64_bss_align  40 通过 / 0 失败
+  a64_net        21 通过 / 0 失败 / 0 跳过   ← 本轮新增（第 11 级）
 ```
 
 `a64_exec` 第一段 `tests/a64_syscall_gate_test.py` 本轮同步改为
@@ -287,7 +287,7 @@ python3 tools/dev/backlog_gen.py --check
 
 ```text
 ----------------------------------------------------
-PASS=777 FAIL=0
+777 通过 / 0 失败
 EXIT=0
 ```
 
