@@ -1309,6 +1309,10 @@ CASES = [
     ("eprint_types", "tests/eprint_types.qma"),
     # v5.61.1（task-107）：stage-0 循环展开行程数（<= 上界少算 1）。
     ("stage0_unroll_trip", "tests/stage0_unroll_trip.qma"),
+    # v5.61.1（task-117，差分模糊 v2 命中）：无载荷 enum **字面量当值用**
+    # 时载荷字未清零 → `e == Sh.Dot` 的整块 16 字节 memcmp 读到栈残值，
+    # 三端（ELF/PE/A64）假阴性。`_lower_expr` 的 E_ENUMCTOR 分支补清零。
+    ("enum_literal_eq", "tests/enum_literal_eq.qma"),
 ]
 
 

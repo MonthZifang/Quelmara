@@ -13062,6 +13062,32 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             fc.vty.set(a1, TY_INT)
             _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
             _ir_emit(fc, OP_STORE, 0, a1, pv, 8)
+        } else {
+            // v5.61.1（task-117，差分模糊 v2 命中）：**枚举字面量当"值"用**时，
+            // 无载荷变体也必须把载荷字显式清零。
+            //
+            // 与 `_lower_into_agg` 的 E_ENUMCTOR 分支（v5.61 收 §7.6b 的同一
+            // 修法）对应：那条修的是 `let x = Shape.Dot` / `x = Shape.Dot`
+            // （变量初始化/赋值），本条修的是**字面量直接出现在表达式里**的
+            // 路径（比较操作数、实参、`return` 值……）。两处都是"开一块 16
+            // 字节区域 [tag][载荷]"，帧槽由 `_st_units` 单调分配、**不保证为
+            // 零** —— 只写 tag 时载荷字保留栈残值，结构比较（整块 16 字节
+            // `RT_MEMCMP`）就会给出假阴性。
+            //
+            // 最小复现（三端 ELF/PE/A64 一致错）：
+            //   enum Sh { Dot, Circle(r: int) }
+            //   fn cmp() -> bool { let mut e = Sh.Circle(r: 9)  e = Sh.Dot
+            //                      return e == Sh.Dot }   // 期望 true，实际 false
+            // 条件是字面量所在栈区已被前一次调用（更深帧）写成非零：现在
+            // `dirty(3); cmp()` 即稳定复现；只调 `cmp()` 时栈区碰巧为 0，
+            // 所以历史上没被 `aggeq_defaults` 抓到（那个夹具只比两个变量）。
+            let z = _vnew(fc)
+            fc.vty.set(z, TY_INT)
+            _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+            let a1 = _vnew(fc)
+            fc.vty.set(a1, TY_INT)
+            _ir_emit(fc, OP_ADDRF, a1, a0, 0, 8)
+            _ir_emit(fc, OP_STORE, 0, a1, z, 8)
         }
         return a0
     }
