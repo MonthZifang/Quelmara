@@ -1164,6 +1164,13 @@ CASES = [
     # 证据。fail-fast 三种形态（`neg`/`over`/`overfrom` 参数）的 rc+stderr
     # A/B 由 tests/auto_vec_test.py 判。
     ("auto_vec_vec", "tests/auto_vec_vec.qma"),
+    # v5.62（自动向量化 v5）：`mem_load64/mem_store64` 拷贝循环 → 批量拷贝
+    # （b23_lcs 的整行回拷；小段 SSE2 movdqu、大段 ERMS rep movsb）。正夹具每段
+    # 配同源 3 语句标量参照逐元素比较；负夹具（各缺一条形状判据）无 AVXM，
+    # 产物与基线逐字节相同。产物 A/B、IR/机器码/性能判据由
+    # tests/auto_vec_copy_test.py 判。
+    ("auto_vec_copy", "tests/auto_vec_copy.qma"),
+    ("auto_vec_copy_nomatch", "tests/auto_vec_copy_nomatch.qma"),
     # v5.62：`xmm_store` 非 16 字节对齐地址（stage-0 movdqu_mr 前缀 66→F3 修复）。
     ("xmm_unaligned", "tests/xmm_unaligned.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
