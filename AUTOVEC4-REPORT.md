@@ -133,6 +133,16 @@ build/qlmc.exe = s2                               md5 cac65d52…
 PASS：stage-2 可用且与 stage-1 逐字节等价
 ```
 
+官方链实际产物 md5（`--keep` 保留在 `build/bootstrap/`）：
+
+```text
+stage1.exe      8569e75710c858862219a728fa7fc7c7   （= 手工 s1，注释级改动不影响）
+stage2.exe      cac65d52003b9595e58fae0d51eee826
+stage3.exe      cac65d52003b9595e58fae0d51eee826   （[3] 不动点）
+stage3_j1.exe   cac65d52003b9595e58fae0d51eee826   （[3.5] -j auto == -j1）
+build/qlmc.exe  cac65d52003b9595e58fae0d51eee826   （= stage2）
+```
+
 ### 5.2 A64 十级门禁（`run_a64_gates.sh`，编译器 `cac65d52`）
 
 ```text
