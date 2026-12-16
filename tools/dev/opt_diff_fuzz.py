@@ -52,10 +52,18 @@ unroll、autovec、inline、rec-inline、store-select、copy-coalescing、块作
 * `scope`      if/while/for 体内 `let` 遮蔽 + 嵌套同名循环变量 + 块外读外层
 * `clobber`    循环体内 `print`（`--print-in-loop` 才开；已知 task-101 家族，
                单独计数，不算"新发现"）
+* `f64arith`   f64 字面量/变量四则、六种比较、一元负、`to_int`、`print(f64)`、
+               循环携带 f64 累加（XMM 分配/生命周期类）
+* `f64loop`    f64 不变量跨 `print` 外提（clobber 家族）+ f64 阈值跨循环比较
+               （`while v >= big`，即 XMM 分配缺陷的最小形状）
+* `aggstruct`  struct 全/缺省字段字面量、字段读/写、struct 形参/返回、
+               `==`/`!=` 结构比较、大整数字段、循环内 struct 局部（零屏障/CSE 类）
+* `aggenum`    无载荷 + 单载荷 enum（`Circle(r: int)`）、`match` 各分支、
+               循环内重新赋值后 match、载荷相等比较（aggzero 类）
 
-**不覆盖**：f64、聚合（struct/enum/match）、字符串/IO、线程/parfor、defer、闭包。
-它们的随机生成成本高，且现有夹具/门禁已覆盖；本工具先啃"整数标量 + 访存 +
-优化器交叉"这一片（历史 P0 密度最高的一片）。
+**不覆盖**：字符串/IO、线程/parfor、defer、闭包、泛型。它们的随机生成成本高，
+且现有夹具/门禁已覆盖；本工具先啃"整数标量 + 访存 + f64 + 聚合 + 优化器交叉"
+这一片（历史 P0 密度最高的一片）。
 
 用法
 ====
@@ -149,6 +157,11 @@ class Gen:
         self.print_in_loop = print_in_loop
         self.helpers = []        # [(name, code)]
         self.fib_needed = False
+        # v5.61.1（task-117）：聚合形状的**共享声明**（struct/enum + 辅助 fn）。
+        # 同一次 mutant 里 aggstruct 与 aggenum 可能同时被抽中，声明只许出现一次。
+        self.decls = []
+        self._need_struct = False
+        self._need_enum = False
 
     # -- 取值助手 ----------------------------------------------------------
     def c(self, lo=1, hi=9):
@@ -442,18 +455,194 @@ class Gen:
              "}", ""]
         return "\n".join(L)
 
+    # -- v5.61.1（task-117）：f64 / 聚合形状 --------------------------------
+    #
+    # 为什么补这两族：历史 P0 里 aggzero（聚合缺省字段未清零，PE 读栈垃圾）、
+    # XMM 分配（f64 局部跨循环静默错值）、eprint 类型（三端崩溃）都落在
+    # "f64 / 聚合"这一片，而 v1 生成器明确不覆盖它们。这里按**两编译器都合法**
+    # 的最小子集生成（f64 字面量四则/比较/to_int/print；struct 全/缺省字段字面量、
+    # 字段读写、struct 形参返回、结构比较；无载荷 + 单载荷 enum + match），
+    # 随机参数全部来自 self.rng，保证同 seed 逐字节可复现。
+    def _agg_decls(self):
+        """按需产出共享聚合声明（同一次 mutant 只产出一次）。"""
+        if self._need_struct and "struct St" not in "".join(self.decls):
+            self.decls.append(
+                "struct St { a: int, b: int, c: int }\n"
+                "fn st_mk(a: int, b: int) -> St {\n"
+                "    return St { a: a, b: b, c: 0 }\n"
+                "}\n"
+                "fn st_tot(p: St) -> int {\n"
+                "    return p.a * 3 + p.b * 5 + p.c * 7\n"
+                "}\n")
+        if self._need_enum and "enum Sh" not in "".join(self.decls):
+            self.decls.append(
+                "enum Sh { Dot, Circle(r: int), Sq(s: int), Nul }\n"
+                "fn sh_pick(e: Sh) -> int {\n"
+                "    return match e {\n"
+                "        Sh.Dot => 11\n"
+                "        Sh.Circle(r) => r + 100\n"
+                "        Sh.Sq(s) => s * 2 + 200\n"
+                "        Sh.Nul => 999\n"
+                "    }\n"
+                "}\n")
+
+    def _f64arith(self, idx, sig):
+        m1 = self.rng.choice(["1.5", "2.25", "0.75", "3.5", "1.25"])
+        m2 = self.rng.choice(["2.0", "4.0", "8.0"])
+        k1 = self.rng.choice(["0.5", "1.5", "2.5"])
+        k2 = self.rng.choice(["0.25", "1.25", "3.75"])
+        n = self.c(2, 8)
+        L = [sig,
+             f"    let a = 0.5 * q + {k2}",
+             f"    let b = a * {m1} - {k1}",
+             f"    let c = b / {m2}",
+             "    let d = -c",
+             "    print(a)",
+             "    print(b)",
+             "    print(c)",
+             "    print(d)",
+             "    print(a < b)",
+             "    print(a > b)",
+             "    print(a <= b)",
+             "    print(b >= c)",
+             "    print(a == b)",
+             "    print(d != c)",
+             "    print(to_int(a * 2.0))",
+             "    let mut s = 0.0",
+             "    let mut i = 0",
+             f"    while i < {n} {{",
+             f"        let t = a * {m1} + b"]
+        if self.print_in_loop and self.rng.random() < 0.7:
+            L.append("        print(t)")
+        L += ["        s = s + t",
+              "        i = i + 1",
+              "    }",
+              "    return s + c",
+              "}", ""]
+        return "\n".join(L)
+
+    def _f64loop(self, idx, sig):
+        m = self.rng.choice(["2.5", "3.5", "1.25"])
+        k = self.rng.choice(["0.5", "1.25", "2.75"])
+        n = self.c(2, 6)
+        L = [sig,
+             f"    let a = 0.5 * q + {k}",
+             f"    let big = a * {m} + {k}",
+             # 外提值（循环不变量）跨 print：task-101 的 clobber 家族，f64 版。
+             "    print(big)",
+             "    let mut s = 0.0",
+             "    let mut i = 0",
+             f"    while i < {n} {{",
+             "        s = s + big"]
+        if self.print_in_loop and self.rng.random() < 0.7:
+            L.append("        print(s)")
+        L += ["        i = i + 1",
+              "    }",
+              # XMM 分配缺陷的最小形状：阈值 `big` 跨循环使用（task-27）。
+              "    let mut v = big * 4.0",
+              "    let mut cnt = 0",
+              "    while v >= big {",
+              "        v = v - big * 0.5",
+              "        cnt = cnt + 1",
+              "        print(v)",
+              "        if cnt > 12 { break }",
+              "    }",
+              "    return s + v + 1.0 * cnt",
+              "}", ""]
+        return "\n".join(L)
+
+    def _aggstruct(self, idx, sig):
+        self._need_struct = True
+        self._agg_decls()
+        a1, b1 = self.c(1, 9), self.c(0, 40)
+        c1 = self.c(0, 30)
+        n = self.c(2, 6)
+        a2, b2 = self.c(1, 7), self.c(0, 20)
+        kk = self.c(1, 9)
+        pv = self.c(1, 50)
+        L = [sig,
+             f"    let p1 = St {{ a: q * {a1} + {b1}, b: {c1}, c: {self.c(1, 9)} }}",
+             f"    let p2 = st_mk(q + {self.c(1, 9)}, {self.c(0, 20)})",
+             "    print(st_tot(p1))",
+             "    print(st_tot(p2))",
+             "    print(p1 == p2)",
+             # 缺省字段字面量：b/c 必须清零，且参与结构比较（aggzero 类）。
+             f"    let part = St {{ a: {pv} }}",
+             "    print(part.b)",
+             "    print(part.c)",
+             f"    print(part == St {{ a: {pv} }})",
+             "    let mut acc = st_tot(p1)",
+             "    let mut i = 0",
+             f"    while i < {n} {{",
+             f"        let loc = St {{ a: i * {a2} + {b2}, b: q + i, c: 0 }}",
+             "        let t = st_tot(loc)"]
+        if self.print_in_loop and self.rng.random() < 0.7:
+            L.append("        print(t)")
+        L += ["        acc = acc + t",
+              "        i = i + 1",
+              "    }",
+              f"    let big = St {{ a: 4294967296, b: {self.c(0, 9)}, c: 3 }}",
+              "    acc = acc + st_tot(big)",
+              "    acc = acc + st_tot(St { a: -9223372036854775807, b: 1, c: 1 })",
+              "    let mut m = p1",
+              f"    m.c = m.c + {kk}",
+              f"    m.b = {self.c(0, 30)}",
+              "    acc = acc + st_tot(m)",
+              "    let cp = m",
+              "    print(cp == m)",
+              "    print(m.c >= 1)",
+              "    return acc",
+              "}", ""]
+        return "\n".join(L)
+
+    def _aggenum(self, idx, sig):
+        self._need_enum = True
+        self._agg_decls()
+        a, b = self.c(1, 5), self.c(0, 9)
+        n = self.c(3, 9)
+        c, d = self.c(1, 4), self.c(0, 12)
+        e = self.c(1, 9)
+        L = [sig,
+             "    let mut e = Sh.Dot",
+             "    let mut i = 0",
+             "    let mut s = 0",
+             f"    while i < {n} {{",
+             f"        if i % 3 == 0 {{ e = Sh.Dot }} else {{ if i % 3 == 1 "
+             f"{{ e = Sh.Circle(r: i * {a} + {b}) }} else {{ e = Sh.Sq(s: i + {e}) }} }}",
+             "        s = s + sh_pick(e)"]
+        if self.print_in_loop and self.rng.random() < 0.7:
+            L.append("        print(s)")
+        L += ["        i = i + 1",
+              "    }",
+              "    print(e == Sh.Dot)",
+              "    print(Sh.Circle(r: 5) == Sh.Circle(r: 5))",
+              "    print(Sh.Circle(r: 5) == Sh.Sq(s: 5))",
+              f"    let mut z = Sh.Circle(r: q * {c} + {d})",
+              "    print(sh_pick(z))",
+              "    z = Sh.Nul",
+              "    print(sh_pick(z))",
+              "    print(z == Sh.Nul)",
+              "    return s + sh_pick(z)",
+              "}", ""]
+        return "\n".join(L)
+
     # 形参个数 > 0 的 kernel：实参从 main 的 `w` 传入，**不是编译期常量**。
     # 这是 LICM/hoist 覆盖率的关键：如果不变式只用局部常量（`let kk = 3`），
     # 常量折叠会把 `kk * 8 + 30` 直接折成 54，`_opt_licm` 无事可做 —— 生成器
     # 的"LICM 覆盖"就变成假的（2026-12-15 实测：整批 clobber 家族 0 分叉，
     # 原因就是这条，用 stage-0 与 lmc 都能看到 CONST 54）。
-    NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1}
+    NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1,
+               "f64arith": 1, "f64loop": 1, "aggstruct": 1, "aggenum": 1}
+
+    # kernel 返回类型：f64 形状直接 `print(f64)`（走 RT_F64FMT），其余按 int。
+    RET_TY = {"f64arith": "f64", "f64loop": "f64"}
 
     KERNELS = {
         "licm": "_licm", "nest": "_licm_nest", "cse": "_cse", "unroll": "_unroll",
         "autovec": "_autovec", "vec": "_vec_reduce", "store": "_store_sel",
         "inline": "_inline", "rec": "_rec", "bits": "_bits", "divmod": "_divmod",
-        "ifconv": "_ifconv", "scope": "_scope",
+        "ifconv": "_ifconv", "scope": "_scope", "f64arith": "_f64arith",
+        "f64loop": "_f64loop", "aggstruct": "_aggstruct", "aggenum": "_aggenum",
     }
 
     # -- 拼装一个完整程序 ----------------------------------------------------
@@ -474,10 +663,14 @@ class Gen:
         for i, nm in enumerate(picked):
             npar = self.NPARAMS.get(nm, 0)
             ps = ", ".join(["q: int"] * npar) if npar else ""
-            sig = f"fn k{i}({ps}) -> int {{"
+            rt = self.RET_TY.get(nm, "int")
+            sig = f"fn k{i}({ps}) -> {rt} {{"
             body.append(getattr(self, self.KERNELS[nm])(i, sig))
         head = "module fuzz_m{}\n".format(self.rng.randrange(1 << 30))
         parts = [head]
+        # 聚合形状的共享声明（struct/enum + 辅助 fn）必须在 kernel 之前。
+        for d in self.decls:
+            parts.append(d)
         if self.fib_needed:
             parts.append("fn fib(n: int) -> int {\n"
                          "    if n < 2 { return n }\n"
@@ -495,14 +688,20 @@ class Gen:
                 "    let vv = vec[int].new(4)",
                 "    let mut j0 = 0",
                 "    while j0 < 2 { vv.push(11 + j0 * 7)  j0 = j0 + 1 }",
-                "    let w = vv.get(0) + vv.get(1) - 7"]
-        for i in range(len(picked)):
-            main.append(f"    print(k{i}{call[i]})")
-        if len(picked) > 1:
-            main.append(f"    let mut t = k0{call[0]}")
-            for i in range(1, len(picked)):
-                main.append(f"    t = t + k{i}{call[i]}")
-            main.append("    print(t)")
+                "    let w = vv.get(0) + vv.get(1) - 7",
+                "    let mut ti = 0",
+                "    let mut tf = 0.0"]
+        # 每个 kernel 先落局部再 print：f64 kernel 的结果与 int 分开累加
+        # （同一行里混 int/f64 加法两侧都不合法）。
+        for i, nm in enumerate(picked):
+            main.append(f"    let r{i} = k{i}{call[i]}")
+            main.append(f"    print(r{i})")
+            if self.RET_TY.get(nm, "int") == "f64":
+                main.append(f"    tf = tf + r{i}")
+            else:
+                main.append(f"    ti = ti + r{i}")
+        main.append("    print(ti)")
+        main.append("    print(tf)")
         main.append("}")
         parts.append("\n".join(main) + "\n")
         return "\n".join(parts), picked
