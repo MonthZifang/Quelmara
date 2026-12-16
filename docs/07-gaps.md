@@ -5636,8 +5636,11 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   `tests/a64_syscall_gate_test.py`（闸的 7 条边界）；`tools/dev/run_a64_gates.sh`
   第 9 级 `a64_exec`（420 夹具两格执行对拍，红判据 = DIFF/TIMEOUT/EXEC_ERR 为 0）。
   修复报告：`A64-SYSCALL-FIX-REPORT.md`。
-- **未做**：A64 网络运行库（A64-3：socket=198/…/poll→ppoll）与 `epoll_wait`→
-  `epoll_pwait` 的参数差异 —— 现在是**显式拒绝**，不是静默错值。
+- **未做（A64-3b）**：`poll`→`ppoll`（timeout 是 timespec 不是毫秒）、
+  `epoll_create1/ctl/wait`（`epoll_wait` 在 AArch64 上只有 `epoll_pwait` 6 参
+  形态，且 `struct epoll_event` 是 16 字节 / data@+8，与 x86-64 packed 12 / +4
+  不同）、eventfd/timerfd —— 仍**显式拒绝**，不是静默错值。
+  **A64-3a（阻塞 socket 族 tcp/udp）已在 v5.62 打通**，见 §7.84。
 
 ### 7.79 ✅ 已修（v5.61）：`OP_ZERO` 不在分配器「跨调用」屏障清单 → CSE 跨聚合零初始化静默错值
 
@@ -5933,3 +5936,51 @@ stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF
   句柄值不同，无法差分），qlmc 改为一律编译期拒绝 —— 这是**有意的口径差**，
   不进 `check_bad` 的"两侧同拒"清单；`eprint` 的多实参/零实参仍由内建实参个数
   闸门（`check_builtin_arity`）拒绝，本版未改。
+
+### 7.84 ✅ 已修（v5.62，task-116）：A64 网络 A64-3a 阻塞 socket 族 + `_a64_str_off` 未对齐 8 字节 store 把地址当值写回
+
+**症状**：`--target arm64` 上 `tcp_*`/`udp_*` 内建仍在 `_a64_syscall_gate`
+编译期点名拒绝（A64-3 能力缺口）。打通时又踩出一条**静默错值**：A64 产物里
+`sockaddr_in.sin_addr`（+4，非 8 对齐）被写成**栈地址本身**，`bind` 收到
+`inet_addr("4.0.0.128")` → `EADDRNOTAVAIL`，rc=2 但无诊断。
+
+**根因（两条独立）**：
+
+1. `_a64_str_off` 的兜底路径（偏移非 8 对齐 / >32760）用 x16 暂存"基址+偏移"：
+   `add x16, x17, #4; str x16, [x16]`。而 `_emit_ir_a64_stored` 的值寄存器
+   恰好也是 x16（先 `_a64_to_reg(SCR2, 值)`、再 `_a64_to_reg(SCR, 基址)`）
+   → 地址把值踩掉，随后 `str x16,[x16]` 把地址写回内存。8 字节已对齐的
+   STORED 走 imm 形态，所以只有 +4 这类布局命中。
+2. `_a64_sysno` 没有 socket 族映射（x86-64 号原样写进 `x8`，AArch64 上是
+   另一个系统调用），所以此前只能整族拒绝。
+
+**修法**（`bootstrap/qlmc/qlmc.qma`，x86-64/PE 发射器一行未动）：
+
+- `_a64_str_off`：值在 x16 时把地址**就地算进基址寄存器 rn**（x17），值不动；
+  值与基址同在 x16 的不可能组合显式 `_a64_fail`（不静默错值）。
+- `_a64_sysno` 补 9 个映射（参数布局与 x86-64 相同，OP_SYSARG 槽序由 A64
+  发射器装进 x0..x5）：socket 41→198、bind 49→200、listen 50→201、
+  accept 43→202、connect 42→203、getpeername 52→205、sendto 44→206、
+  recvfrom 45→207、setsockopt 54→208。
+- 仍拒绝（A64-3b）：poll/epoll/eventfd/timerfd（见 §7.78 末尾）。其中
+  `tcp_recv_to` / `udp_recvfrom_to` 走 `setsockopt(SO_RCVTIMEO)`，**已随
+  setsockopt 映射一起可用**；只有 `tcp_send_n_to` 仍走 poll，继续点名拒绝。
+
+**判据**：
+
+- `tests/a64_net_tcp.qma`（listen→connect→accept→双向 send/recv→send_n→
+  peer_raw→recv_to 超时→close）与 `tests/a64_net_udp.qma`（两个 UDP socket
+  的 bind/sendto/recvfrom + recvfrom_to 超时）：`--target elf` /
+  `--target arm64`（qemu-aarch64）/ `--target win`（wine）三端 stdout 逐字节
+  相同、rc 相同（`tests/a64_net_test.py`：21 通过 / 0 失败 / 0 跳过）。
+- 负控 `tests/a64_net_gate.qma`：`tcp_send_n_to`（poll）在 A64 上必须 rc=2、
+  stderr 点名 A64-3、**不产生产物**。
+- `tools/dev/run_a64_gates.sh` 清单 10→11 级（`a64_net`，缺 qemu 记 SKIP）。
+- A64 执行级全量扫描（432 夹具）：DIFF/TIMEOUT/EXEC_ERR = 0；相对修前
+  A64_REJECT 102→92、SAME 244→253（移动的 12 项逐条归因：9 项网络夹具
+  转 SAME 或双侧等待，见报告；3 项是本机负载下的编译超时假象，双编译器
+  单跑均 SAME）。
+- x86-64 产物 A/B：508 个夹具 × {ELF, PE} 与修前编译器逐字节相同（A64
+  分支专用代码，见报告计数）。
+
+- 完整报告：`A64-NET-REPORT.md`。
