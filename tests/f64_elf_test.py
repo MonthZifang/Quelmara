@@ -276,6 +276,10 @@ def main():
         ledger.record("arm64 无 M30 字面量拒绝", True, "编译通过")
         qemu = shutil.which(args.qemu)
         if qemu:
+            # qemu-aarch64 对**没有可执行位**的 ELF 会静默 rc=1（stdout/stderr 全空），
+            # 看起来像 A64 运行时炸了；它其实根本没启动程序。qlmc 写产物默认 0644，
+            # 所以跑之前必须 chmod（与 a64_mem_test.py 的同类判据一致）。
+            os.chmod(out64, 0o755)
             rr = run([qemu, out64])
             ledger.record("arm64 qemu 实跑 stdout == GOLDEN", rr.stdout == GOLDEN,
                           f"rc={rr.returncode}")
