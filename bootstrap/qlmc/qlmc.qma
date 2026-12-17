@@ -20745,11 +20745,22 @@ fn _opt_inplace(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
     }
     let n = len(ir)
     let nv = len(fc.vloc)
+    // v5.63（task-5 hotfix）：`use` / `ndef` / `vty` / `vpin` / `vstart` 的长度
+    // 在个别 IR（`--no-bounds-check` 下 b7_sort/b55_hash_chain）与 `vloc`
+    // **不同步**：下游 pass 可能只按 `nv` 判据，读到短数组就 fail-fast。
+    // 这里统一取长度并逐项夹住，失败方向是"这一处不改写"，语义安全。
+    let nu = len(use)
+    let nd = len(ndef)
+    let nvt = len(fc.vty)
+    let nvp = len(fc.vpin)
+    let nvs = len(fc.vstart)
     let mut i = 1
     while i < n {
         let mv = ir.get(i)
         if mv.op == OP_MOV && mv.a > 0 && mv.dst > 0 && mv.dst != mv.a &&
-           mv.a < nv && mv.dst < nv {
+           mv.a < nv && mv.dst < nv &&
+           mv.a < nu && mv.a < nd && mv.a < nvt && mv.a < nvp &&
+           mv.dst < nvt && mv.dst < nvp && mv.dst < nvs {
             let a = mv.a
             let v = mv.dst
             if fc.vpin.get(a) == 0 && ndef.get(a) == 1 && use.get(a) == 1 &&
@@ -20789,6 +20800,10 @@ fn _opt_inplace(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
 
 fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
     let nv = len(fc.vloc)
+    let nu = len(use)
+    let nd = len(ndef)
+    let nvt = len(fc.vty)
+    let nvp = len(fc.vpin)
     let n = len(ir)
     let mut i = 0
     while i + 1 < n {
@@ -20819,6 +20834,8 @@ fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
             let t = d1.dst
             let v = d2.dst
             if t > 0 && t < nv && v > 0 && v < nv && t != v &&
+               t < nu && t < nd && t < nvt && t < nvp &&
+               v < nu && v < nd && v < nvt && v < nvp &&
                fc.vpin.get(t) == 0 && ndef.get(t) == 1 && use.get(t) == 1 &&
                _ty_is_agg(fc.vty.get(t)) == 0 && fc.vty.get(t) == TY_INT &&
                _ty_is_agg(fc.vty.get(v)) == 0 && fc.vty.get(v) == TY_INT &&
