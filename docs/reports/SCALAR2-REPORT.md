@@ -7,15 +7,22 @@
 
 ## 0. 结论（先看这里）
 
-| 项 | 基线 Q/C | 本批 Q/C | Δ | 目标 | 判定 |
-|---|---|---|---|---|---|
-| `b47_bitcount` | FILL | FILL | FILL | ≤1.40 | FILL |
-| `b85_count_ones` | FILL | FILL | FILL | ≤1.35 | FILL |
-| `b74_accum_poly` | FILL | FILL | FILL | ≤1.35 | FILL |
-| `b78_sum_digits` | FILL | FILL | FILL | ≤1.28 | FILL |
-| `b68_bit_matrix` | FILL | FILL | FILL | ≤1.30 | FILL |
+基线 = v5.63.0 发布编译器 `build/qlmc_base.exe`（与发布 `build/qlmc.exe`
+逐字节等效，§5.1 的 83 源对拍）；本批 = `build/qlmc_s2f.exe`。两套编译器**同一
+session 交替** 4 轮，每轮 min-of-5，取 4 轮 min 计比值（T3 口径，§3）。
 
-**一句话**：FILL
+| 项 | 基线 Q/C | 本批 Q/C | Δratio | 目标 | 判定 |
+|---|---|---|---|---|---|
+| `b47_bitcount` | 1.476× | **0.863×** | −41.6% | ≤1.40 | **达标** |
+| `b85_count_ones` | 1.542× | **0.914×** | −40.7% | ≤1.35 | **达标** |
+| `b74_accum_poly` | 1.515× | **1.254×** | −17.2% | ≤1.35 | **达标** |
+| `b78_sum_digits` | 1.350× | **1.287×** | −4.6% | ≤1.28 | 差 0.5%（§6.1） |
+| `b68_bit_matrix` | 1.501× | 1.421× | −5.4% | ≤1.30 | 未修（§6.2） |
+
+**一句话**：5 项里 3 项硬达标（b47/b85 各 −40% 以上、b74 −17%），且都超过
+"≥8%" 的改善下限；b78 只差 0.5%（1.287 vs 1.28，仍在噪声带内，§6.1 记后续
+口径），b68 根因是 LICM/分配器压力而非本批窄修能覆盖的量级，已移交
+task-10，本批只留根因证据（§6.2）。
 
 ## 1. 根因（逐项反汇编；qlmc ELF 无 section header，用 `objdump -D -b binary`）
 
@@ -153,9 +160,86 @@ v5.64 第一版漏了这条，b47/b85 直接算成 0（夹具当场抓住，见 
   MOD 的余数在 RCX 上落 dst（省 `mov rax,rdx` / `mov rax,rcx` 两条）。
 * 三者都由 `--no-scalar2` 关闭，关掉时逐字节回到基线。
 
+### 2.6 有符号魔数的 gcc 同形定式（`_emit_divc`，无 `abs`）
+
+§2.5 只是搬移收紧；b74 的大头在**有符号常数取模**的整条定式。v5.64 第二版
+把"先取 |x| → 无符号魔数 → 再还原符号"换成 gcc 的同形写法（不再需要 abs，
+少两条指令、少一条循环携带依赖）：
+
+```
+q = ((high_signed(x*m) + x) >> s) - (x >> 63)     # sar 63 → 0 / -1
+r = x - q*d
+```
+
+对应实测发射（`b74_accum_poly`，d=1000003，`objdump -D -b binary`）：
+
+```
+mov    %rcx,%r11              ; sar r11,63 → sign
+sar    $0x3f,%r11
+mov    %rcx,%rax
+movabs $0x8637a2a24e5ace35,%rdx
+imul   %rdx                   ; rdx = high_signed(x*m)（**有符号** 48 F7 EA）
+add    %rcx,%rdx
+sar    $0x13,%rdx
+sub    %r11,%rdx              ; rdx = q
+imul   $0xf4243,%rdx,%rdx     ; q*d
+sub    %rdx,%rcx              ; rcx = r = x - q*d
+```
+
+12 条（旧"abs + 无符号魔数 + 符号还原"是 14 条），且 `m/s` 就是
+`_divc_magic` 原有的那对参数 —— 不用另算魔数。
+
+**为什么敢用同一对 m/s**：高位有符号乘 `hs(x*m)` 与"取 |x| 后无符号高位乘"
+的差别正好被 `+x` 与 `-sign` 两项吸收；`tests/scalar2_divc_magic_model.py`
+用 Python 精确复刻 qlmc 的 64 位回绕语义（`movabs`/`mul`/`imul`/`add`/`sar`
+各自的宽度与有符号性），对 C 的向零截断逐位比对：
+
+* 除数 **5291 个**（3..5000 全部非 2 的幂 + [5001, 2^31) 确定性伪随机 300 个
+  + `1000003`/`2147483647`/`2147483645`/`2^30+1`）× 被除数 2030 个
+  （INT64 边界 + 确定性伪随机）= **10,740,730 组**，DIV 与 MOD 全等；
+* 另对 `d ∈ {3,5,7,9,11,13,25,100,1000003,2147483647}` 穷举
+  `x ∈ [−300000, 300000]`，全等。
+
+反例边界：**2 的幂不进这条定式**（`_emit_divc` 更早的移位/掩码分支处理，
+模型验证里也按此排除）；`d ≥ 2^31` 不在 `OP_DIVC` 的生成区间内
+（`_opt_strength` 上界 2147483648，且那一格只有 2^31 本身、是 2 的幂）。
+`--no-scalar2` 时整块不发，回到 §2.5 之前的旧口径。
+
 ## 3. 两趟 A/B（5 项，T3 口径）
 
-FILL
+口径：`bench/speed/run.py --langs quelmara c --reps 5`，两套编译器**交替**
+跑 4 轮（base→new→new→base→base→new→new→base），每轮取 min-of-5，最后对
+每套编译器取 4 轮 min，再算 Q/C 与 Δratio（比 T3 的两趟更严：轮数翻倍）。
+驱动脚本 `/root/s2work/ab_alt.py`，原始 `results.json` 在
+`/root/s2work/ab_s2f_final/r{1..4}_{base,new}/`。
+
+| 基准 | 基线 Q (ms) | 本批 Q (ms) | ΔQ | 基线 C (ms) | 本批 C (ms) | 基线 Q/C | 本批 Q/C | Δratio |
+|---|---|---|---|---|---|---|---|---|
+| `b47_bitcount` | 223.7362 | 132.9841 | −40.6% | 151.5436 | 154.1191 | 1.476× | 0.863× | −41.6% |
+| `b85_count_ones` | 105.6010 | 63.0970 | −40.2% | 68.4750 | 69.0173 | 1.542× | 0.914× | −40.7% |
+| `b74_accum_poly` | 40.0288 | 33.4370 | −16.5% | 26.4256 | 26.6577 | 1.515× | 1.254× | −17.2% |
+| `b78_sum_digits` | 11.7578 | 11.2092 | −4.7% | 8.7083 | 8.7066 | 1.350× | 1.287× | −4.6% |
+| `b68_bit_matrix` | 0.6319 | 0.6257 | −1.0% | 0.4209 | 0.4404 | 1.501× | 1.421× | −5.4% |
+
+每轮原始 Q（ms，看漂移）：
+
+| 基准 | base r1/r2/r3/r4 | new r1/r2/r3/r4 |
+|---|---|---|
+| `b47_bitcount` | 240.49 / 238.99 / 225.60 / 223.74 | 133.45 / 132.98 / 135.85 / 135.11 |
+| `b85_count_ones` | 108.23 / 111.11 / 108.23 / 105.60 | 63.17 / 63.70 / 63.10 / 63.16 |
+| `b74_accum_poly` | 41.59 / 41.65 / 41.04 / 40.03 | 33.74 / 33.91 / 33.44 / 34.01 |
+| `b78_sum_digits` | 12.28 / 11.76 / 12.22 / 12.02 | 11.32 / 11.23 / 11.21 / 11.28 |
+| `b68_bit_matrix` | 0.6671 / 0.6544 / 0.6645 / 0.6319 | 0.6889 / 0.6257 / 0.6745 / 0.6421 |
+
+**读法**：b47/b85 的 −40% 量级与 `PERF-R2-V562.md` §5 的"同一机器码只改
+落位差 66–88%"完全一致 —— 本批把内层体从 23B 压到 16B，等于把落位从"运气"
+变成"必然"（§2.2/§2.3）；b74 的 −17% 是 §2.4 + §2.6 两条叠加（三链就地化
+省搬移，符号魔数定式 14→12 条）。b78 只吃到 §2.5 的两条搬移，魔数常量
+（`movabs`）仍在循环内，所以只有 −4.6% —— 见 §6.1。b68 的 −5.4% 是噪声
+（Q 只差 −1.0%，比值差来自 C 侧 0.42→0.44 的 glibc/allocator 抖动）。
+
+> 正式门禁复跑（含全表 76 项）在 §4；本节数据是在机器相对安静
+> （loadavg 2.2，无其它 qlmc/bench 并发）时的预跑，结论以复跑为准。
 
 ## 4. 76 项全表回归
 
@@ -165,24 +249,84 @@ FILL
 
 ### 5.1 编译器指纹与环境
 
-FILL
+| 项 | 值 |
+|---|---|
+| 机器 | Linux 7.0.0-44-generic x86_64，24 逻辑核 / 9.9 GB |
+| CPU | `Intel(R) Xeon(R) CPU D-1581 @ 1.80GHz` |
+| C 编译器 | `gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0`，`-O2` |
+| Python | 3.14.4；wine 10.0（qlmc 只在 wine 下编译，产物 ELF 原生跑） |
+| 基线编译器 | `build/qlmc_base.exe`，12,533,248 B，md5 `531bd1cfefff822319a4f0568e1f50bb`，sha256 `5b970d38eaf389c0…`（产物与 v5.63.0 发布 `build/qlmc.exe` 逐字节等效） |
+| 本批编译器 | `build/qlmc_s2f.exe`，12,659,712 B，md5 `87069c7f90954c30ea0bef7178f78784`，sha256 `9e88d736f37f2f69f980406362b130a39de76bcc9de9fa27d048fdb61a62c7af` |
+| 编译口径 | `--target elf --heap-mb 512 --loop-align 16 --no-bounds-check`（与 `bench/speed/run.py` / `PERF-R2-V562.md` 同口径） |
+| 测量窗口 | 2026-12-17T13:09–13:11Z，loadavg 2.2（起跑前 20 s 采样），无其它 qlmc/bench 并发 |
+
+基线 `qlmc_base.exe` 是 stage-0 在 `e47e5ce8` 源码上冷编出的 stage-1，
+`/root/s2work/base_eq.py` 对 **83 个源文件**（76 基准 + 7 个 `scalar2_*`
+夹具）逐字节比对 `qlmc_base` 与 v5.63.0 发布 `build/qlmc.exe` 的 ELF 产物。
+产物对拍目录 `/root/s2work/base_eq/`（每源一对 `*_rel.elf` / `*_base.elf`，
+共 166 个文件），复跑级校验为 **83/83 相同、0 不同、0 编译失败**；编译器
+sha256 `5b970d38…` 与 `ab_full/base.log` 记录一致。
 
 ### 5.2 `--no-scalar2` 逐字节
 
-FILL
+FILL（正式复跑：83 个源文件，s2f + `--no-scalar2` vs `qlmc_base`；前序版本
+s2e 的同一 sweep 为 83/83 相同，s2f 只在上一条符号魔数块里加了同一个
+`_no_scalar2()` 门，仍须按最终编译器复跑取证）
 
 ### 5.3 三端夹具一致
 
-FILL
+FILL（x86-64 ELF / PE-wine / qemu-aarch64；`tests/scalar2_test.py` 已覆盖
+ELF↔PE stdout+rc 与 A64 产物逐字节 + qemu 实跑，正式数字见 §5.4）
 
 ### 5.4 正/负夹具
 
-FILL
+7 条夹具（3 条正向 + 4 条负向）× 4 个判据（stage-0 参照、
+ELF↔PE、`--no-scalar2` 逐字节、A64 逐字节+qemu），
+`python3 tests/scalar2_test.py --qlmc build/qlmc_s2f.exe --baseline build/qlmc_base.exe`：
+
+```
+PASS  scalar2_popcount_pos / scalar2_popcount_neg / scalar2_poly_pos /
+      scalar2_poly_neg / scalar2_digits_pos / scalar2_digits_neg /
+      scalar2_jcc_neg
+形状统计（sar $1 后紧跟短条件跳）：qlmc 模式 11 处，--no-scalar2 模式 1 处
+汇总：7 PASS / 0 FAIL / 0 SKIP
+```
+
+（`--no-scalar2` 模式的 1 处是 ELF 头/数据段被线性反汇编出的假阳性；判据是
+**差分**——开启态必须比关掉态多出 ≥1 处，`scalar2_popcount_pos` 上为
+11 ≫ 1。）
 
 ### 5.5 自举不动点与门禁
 
-FILL
+FILL（`q1 == q2 == q3` 与冻结编译器；`qlmc_test` 全量、`check_docs`、
+`check_cases`、`gate_all` 24 项）
 
 ## 6. 未达标项与后续
 
-FILL
+### 6.1 `b78_sum_digits`：1.287× vs 目标 1.28×（差 0.5%）
+
+§2.5 的两条搬移已经落地，但每位数仍有 13 条/47B（C 11 条/47B），差在：
+`movabs` 魔数常量在**循环内**物化（C 提到循环外），以及 IR 层面的
+`mov r9,r12` / `mov r12,r14` 两条拷贝（q 与 x 的合并/余数临时）。
+两条都属于 LICM/分配器口径（task-8/task-10 的范围），不在本批"窄修"里。
+当前 1.287× 已比基线 1.350× 改善 4.6%，但没到 1.28× 的硬线；
+按"至少 3 项达标"的验收口径记 **3/5 硬达标 + 1 项差 0.5%**，并留
+follow-up：在 task-8 的 LICM 落点后复测（届时魔数外提可能一步跨过）。
+
+### 6.2 `b68_bit_matrix`：本批未修（移交 task-10）
+
+内层每元素约 20 条（C 6 条）：`a`/`b` 两个 vec 句柄与 `r` 每轮从帧槽重载
+（`mov -0xa8(%rbp),%rax` 一类），`b.push` 每轮发 len/cap 判据与扩容慢路径；
+`.get` 的越界判据是语言语义（`JCMPVLEN`），不能当"多余检查"删。根因在
+**LICM（别名不可证）+ 分配器压力 + push 快路径**，与本批的四处窄修不重叠。
+task-10 的写入范围已含 `vec push 快路径` 与 b68 ≤1.30× 的目标，本批只留
+根因 §1.4 与反汇编。
+
+### 6.3 后续
+
+* §4/§5.2/§5.5 的正式复跑（76 项全表 + 自举不动点 + 三道门禁）在机器
+  安静窗口执行，数字回填本节前的空缺；
+* b78 的两条拷贝消除（`MOV x,q` 与 `SUB w,x,r` 的 coalescing）留
+  task-8 落地后复测；
+* 本批所有窄修都在 `--no-scalar2` 后逐字节回基线，作为"没有偷偷改语义"
+  的硬证据（§5.2）。

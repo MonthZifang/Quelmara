@@ -179,6 +179,7 @@
 | [`S2-WIDEN-REPORT.md`](reports/S2-WIDEN-REPORT.md) |
 | [`S32-THREAD-REPORT.md`](reports/S32-THREAD-REPORT.md) |
 | [`SCALAR-OPT-REPORT.md`](reports/SCALAR-OPT-REPORT.md) |
+| [`SCALAR2-REPORT.md`](reports/SCALAR2-REPORT.md) |
 | [`SCOPE-BLOCKS-REPORT.md`](reports/SCOPE-BLOCKS-REPORT.md) |
 | [`STAGE0-AGGEQ-REPORT.md`](reports/STAGE0-AGGEQ-REPORT.md) |
 | [`STAGE0-CFIX-REPORT.md`](reports/STAGE0-CFIX-REPORT.md) |

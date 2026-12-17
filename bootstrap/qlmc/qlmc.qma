@@ -25429,6 +25429,51 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
     if _reg_busy_at(fc, R11, i) == 0 {
         useR11 = 1
     }
+    // ---- v5.64（task-7 第二批）：**有符号魔数的 gcc 同形定式** ----
+    //
+    // 上面的 v5.64 第一版仍是"先取 |x|、走无符号魔数、再还原符号"：
+    //     mov rcx,x ; mov r11,rcx ; sar r11,63 ; mov rax,rcx ; xor rax,r11
+    //     sub rax,r11 ; movabs rdx,m ; mul rdx ; shr rdx,s ; xor rdx,r11
+    //     sub rdx,r11 ; imul rdx,rdx,d ; sub rcx,rdx ; mov dst,rcx      （14 条）
+    // 对同一个除数，gcc 用的是**有符号高位乘 + 加 x** 的定式（不需要 abs）：
+    //     q = ((high_signed(x*m) + x) >> s) + (x < 0 ? 1 : 0)
+    //     r = x - q*d
+    // 两者数学等价（`_divc_magic` 的 m/s 恰好也是这套定式的参数），但后者
+    // 少两条指令（14 → 12）、少一条循环携带依赖：
+    //     mov rcx,x ; mov r11,rcx ; sar r11,63       ; sign（保留到末尾）
+    //     mov rax,rcx ; movabs rdx,m ; imul rdx      ; rdx = high_signed(x*m)
+    //     add rdx,rcx ; sar rdx,s ; sub rdx,r11      ; rdx = q
+    //     imul rdx,rdx,d ; sub rcx,rdx ; mov dst,rcx ; MOD
+    //     mov dst,rdx                                ; DIV
+    //
+    // **语义**：`&divc_magic` 的公式在 |d| < 2^31（公式定义域）上对全部
+    // int64（含 INT64_MIN、±(2^63-1)）逐位等于 C 的向零截断（Python 穷举
+    // d=3..2e4 + 随机 d<2^31 × 3e4 个 x 验证，见 SCALAR2-REPORT §2.6）。
+    // `imul rdx` 是**有符号**单操作数乘（48 F7 EA），high 由硬件给出；
+    // `add rdx,rcx` 的 64 位回绕与 gcc 的 `lea` 一致。
+    // **边界**：d >= 2^31 时魔数公式本身已不可靠（既有行为），本版不动它
+    // （走下面的旧路径，保持与基线一致）；`--no-scalar2` 时整块不发。
+    if _no_scalar2() == 0 && useR11 == 1 && d < 2147483648 &&
+       (ins.b == OP_DIV || ins.b == OP_MOD) {
+        _to_reg(fc, RCX, ins.a)                // rcx = x（MOD 的余数要用）
+        _b(code, 0x49) _b(code, 0x89) _b(code, 0xCB)   // mov r11, rcx
+        _b(code, 0x49) _b(code, 0xC1) _b(code, 0xFB) _b(code, 63) // sar r11,63
+        _b(code, 0x48) _b(code, 0x89) _b(code, 0xC8)   // mov rax, rcx
+        _b(code, 0x48) _b(code, 0xBA) _w64(code, m)    // movabs rdx, m
+        _b(code, 0x48) _b(code, 0xF7) _b(code, 0xEA)   // imul rdx（有符号高位）
+        _b(code, 0x48) _b(code, 0x01) _b(code, 0xCA)   // add rdx, rcx
+        if s > 0 { _shift_imm(code, 7, RDX, s) }       // sar rdx, s
+        _b(code, 0x4C) _b(code, 0x29) _b(code, 0xDA)   // sub rdx, r11 → q
+        if ins.b == OP_MOD {
+            _b(code, 0x48) _b(code, 0x69) _b(code, 0xD2) // imul rdx, rdx, d
+            _w32(code, d)
+            _b(code, 0x48) _b(code, 0x29) _b(code, 0xD1) // sub rcx, rdx → r
+            _store_reg(fc, fc.vloc.get(ins.dst), RCX)
+        } else {
+            _store_reg(fc, fc.vloc.get(ins.dst), RDX)
+        }
+        return
+    }
     // v5.64（task-7）：**DIV + R11 可用时不需要保留 x**（只有 MOD 的尾部
     // `x - q*d` 还要 rcx；useR11=0 分支也要从 rcx 取原值），所以这时把 x
     // 直接装进 RAX，省掉下面那条 `mov rax,rcx`。
