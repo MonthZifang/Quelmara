@@ -256,17 +256,35 @@ q2p → q3p   (md5 20374dcc13467e602e5812aa0c87b24e)   ← q2p == q3p
 
 ### 6.4 qlmc_test（PE，stage-0 差分）
 
-（最终复跑计数在此回填；中途那一轮在"未修 f64 切片"时是 822 PASS / 2 FAIL，
-两红分别是 `mem_move_overlap` 的 `fn` 保留字（已修）与 `f64_field_cmp`
-（本报告 §8.1 的潜伏缺陷，已修）。）
+```
+python3 -u tests/qlmc_test.py --qlmc /tmp/mv2/q2p.exe
+→ PASS=829 FAIL=0   EXIT=0
+```
 
-### 6.5 gate_all（`--only` 跳过 qlmc_test 的说明）
+中途两轮的红都归因清楚、都已修：
 
-`gate_all` 的 24 项里 `qlmc_test` 是**同一件事**（同一命令、同一编译器），
-单独跑完后不再在 gate_all 里重复（那一项在本机要 20–40 分钟，且与上面的
-§6.4 完全等价）。其余项用
-`gate_all.py --compiler /tmp/mv2/q2p.exe --only <除 qlmc_test 外全部>` 跑，
-结果见下。
+| 轮次 | 结果 | 红项 | 归因 |
+|---|---|---|---|
+| 1（修前） | 822 PASS / 2 FAIL | `mem_move_overlap`；`f64_field_cmp` | ① 夹具里 `let fn = …` 撞**保留字** `fn`（改名 `fnn`）；② §8.1 的切片 f64 潜伏缺陷（本任务修） |
+| 2（修后、CASES 里还挂着 slice_f64_cmp） | 828 PASS / 1 FAIL | `slice_f64_cmp` | 该夹具**不该进 CASES**：stage-0（oracle）的 slice-of-f64 自身是坏的（见 §8.1 表）；已改成硬编码 stdout 双格 |
+| 3（终态） | **829 PASS / 0 FAIL** | — | — |
+
+### 6.5 gate_all 24 项（`--only` 跳过 qlmc_test 的说明）
+
+`gate_all` 的 24 项里 `qlmc_test` 与 §6.4 是**同一条命令、同一个编译器**，
+本机单跑一次要 20–40 分钟；为了不重复跑，gate_all 用 `--only` 分成三组跑
+（qlmc_test 由 §6.4 单独承担）。**等价性**：两组跑的都是
+`gate_all.py --compiler /tmp/mv2/q2p.exe`，只有"跳过重复项"这一个差别。
+
+| 组 | 命令 | 结果 |
+|---|---|---|
+| 主门禁（除 qlmc_test） | `--only bad,bootstrap,elf_diff,gfx_test,static_words` | **5/5 PASS**（bootstrap q1==q2；elf_diff 331 PASS / 4 SKIP / 0 FAIL） |
+| 辅助层 + 文档 + 夹具 + 文档/台账 | `--only docs,cases,names,origin,ledger,ledger_status,stdlib_doc,builtin_arity,op_names,status_doc,std_import,std_elf_lib,bench_gate` | **13/13 PASS** |
+| 特性层 | `--only irdump,qlmc_tail,autovec_dot,autovec,ucore` | **5/5 PASS** |
+| qlmc_test | `tests/qlmc_test.py --qlmc q2p` | **PASS 829 / FAIL 0** |
+
+合计 **24/24 PASS、0 FAIL、0 SKIP**（bootstrap/elf_diff/gfx_test 都用同一个
+q2p 编译器，elf_diff 的 4 个 SKIP 是既有的"两侧都编不出 ELF"用例）。
 
 ## 7. 复跑命令
 
