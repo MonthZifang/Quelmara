@@ -334,8 +334,8 @@ test $3,%r14 ; jne L1 ; add $1,%r12 ; jmp L2 ; sub $1,%r12 ; add $1,%r14 ; cmp $
    本版没做，所以展开后的 b35 还保留每副本 `test/jne`。这是下一步最直接的收益
    （10.5 → 可能 8.4 ms 以下），但需要"已知余数常量传播 + 条件折叠"，属另一个
    变换，未混入本任务。
-8. **没有加编译器开关**：A/B 用"旧编译器 vs 新编译器"，不新增 `--no-unroll`。
-9. **未同步台账**：`MEMORY-BACKLOG.md` 的 M19 行、`docs/07-gaps.md` §5 仍写着
+8. **没有加编译器开关**：A/B 用"旧编译器 vs 新编译器"，不新增 `--no-unroll`。（**v5.63 task-8 已补** `--no-unroll` / `--no-licm`，见 `docs/reports/UNROLL-LICM2-REPORT.md` §2.1。）
+9. **未同步台账**（v5.63 task-8 复核：`docs/07-gaps.md` §5 L1036 仍是旧话，已记入 `UNROLL-LICM2-REPORT.md` §8.4 交集成侧）：`MEMORY-BACKLOG.md` 的 M19 行、`docs/07-gaps.md` §5 仍写着
    "编译器没有循环展开器"；本任务只交代码 + 报告，留给集成侧统一同步。
 10. **A64 只做了抽查**：展开在 lowering 期、与后端无关，`unroll_basic` /
     `unroll_order` 的 arm64 产物在 qemu 下 stdout 与 x86 相同（§3.7）；
