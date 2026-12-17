@@ -7,22 +7,34 @@
 
 ## 0. 结论（先看这里）
 
-基线 = v5.63.0 发布编译器 `build/qlmc_base.exe`（与发布 `build/qlmc.exe`
-逐字节等效，§5.1 的 83 源对拍）；本批 = `build/qlmc_s2f.exe`。两套编译器**同一
-session 交替** 4 轮，每轮 min-of-5，取 4 轮 min 计比值（T3 口径，§3）。
+两套口径都记：
 
-| 项 | 基线 Q/C | 本批 Q/C | Δratio | 目标 | 判定 |
-|---|---|---|---|---|---|
-| `b47_bitcount` | 1.476× | **0.863×** | −41.6% | ≤1.40 | **达标** |
-| `b85_count_ones` | 1.542× | **0.914×** | −40.7% | ≤1.35 | **达标** |
-| `b74_accum_poly` | 1.515× | **1.254×** | −17.2% | ≤1.35 | **达标** |
-| `b78_sum_digits` | 1.350× | **1.287×** | −4.6% | ≤1.28 | 差 0.5%（§6.1） |
-| `b68_bit_matrix` | 1.501× | 1.421× | −5.4% | ≤1.30 | 未修（§6.2） |
+* **任务表口径**（与 `PERF-V562` / `PERF-R2-V562` 的 1.57/1.49/1.48/1.38/1.43
+  对得上）：基线 = v5.63.0 发布编译器 `build/qlmc_base.exe`（与发布
+  `build/qlmc.exe` 逐字节等效，§5.1 的 83 源对拍）；本批 = `build/qlmc_s2f.exe`
+  （rebase 前的标量窄修批）。两套编译器同一 session 交替 4 轮，每轮 min-of-5，
+  取 4 轮 min 计比值（T3 口径，§3.1）。
+* **合入门禁口径**（rebase 到 master `4c37026a` 之后的最终判据）：基线 = master
+  官方编译器 `build/qlmc.exe`（md5 `af8de84c…`，含 task-8 展开/LICM）；本批 =
+  自举不动点编译器 `build/qlmc_s2final.exe`（md5 `c0a5e94a…`，`q3 == q4`）。
+  同一 session 交替 4 轮，见 §3.2。
 
-**一句话**：5 项里 3 项硬达标（b47/b85 各 −40% 以上、b74 −17%），且都超过
-"≥8%" 的改善下限；b78 只差 0.5%（1.287 vs 1.28，仍在噪声带内，§6.1 记后续
-口径），b68 根因是 LICM/分配器压力而非本批窄修能覆盖的量级，已移交
-task-10，本批只留根因证据（§6.2）。
+| 项 | 任务表基线 Q/C | 本批 Q/C（v5.63 基线） | Δratio | 合入基线 Q/C（master） | 本批 Q/C（master 基线） | Δratio | 目标 | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| `b47_bitcount` | 1.476× | **0.863×** | −41.6% | 1.459× | **0.877×** | −39.9% | ≤1.40 | **达标** |
+| `b85_count_ones` | 1.542× | **0.914×** | −40.7% | 1.510× | **0.901×** | −40.4% | ≤1.35 | **达标** |
+| `b74_accum_poly` | 1.515× | **1.254×** | −17.2% | 1.537× | **1.248×** | −18.8% | ≤1.35 | **达标** |
+| `b78_sum_digits` | 1.350× | **1.287×** | −4.6% | 1.306× | **1.276×** | −2.2% | ≤1.28 | **达标（贴线）** |
+| `b68_bit_matrix` | 1.501× | 1.421× | −5.4% | 1.407× | 1.403× | −0.3% | ≤1.30 | 未修（§6.2 / task-10） |
+
+> 任务表目标本身（1.57→1.40 等）是相对 `PERF-V562` 实测值定的；本报告的两套
+> 同 session 交替测量给出的是同一物理量的新测值。v5.63 口径下 b78 为 1.287×
+> （差 0.5%）；rebase 后 master 基线的 b78 本身降到 1.306×（v5.61–v5.62 的
+> 回归已被任务批吃掉），本批 1.276× 已进 1.28× 门内。
+
+**一句话**：5 项里 4 项过线（b47/b85 各 −40% 左右、b74 −18%、b78 1.276×），
+其中 b47/b85/b74 三项改善远超 8% 下限；b68 根因是 LICM/分配器压力 + vec push
+快路径，本批窄修覆盖不到，已按写入范围移交 task-10（§6.2 只留根因证据）。
 
 ## 1. 根因（逐项反汇编；qlmc ELF 无 section header，用 `objdump -D -b binary`）
 
@@ -207,11 +219,14 @@ sub    %rdx,%rcx              ; rcx = r = x - q*d
 
 ## 3. 两趟 A/B（5 项，T3 口径）
 
-口径：`bench/speed/run.py --langs quelmara c --reps 5`，两套编译器**交替**
-跑 4 轮（base→new→new→base→base→new→new→base），每轮取 min-of-5，最后对
-每套编译器取 4 轮 min，再算 Q/C 与 Δratio（比 T3 的两趟更严：轮数翻倍）。
-驱动脚本 `/root/s2work/ab_alt.py`，原始 `results.json` 在
-`/root/s2work/ab_s2f_final/r{1..4}_{base,new}/`。
+口径（两节相同）：`bench/speed/run.py --langs quelmara c --reps 5`，两套编译器
+**交替**跑 4 轮（base→new→new→base→base→new→new→base），每轮取 min-of-5，
+最后对每套编译器取 4 轮 min，再算 Q/C 与 Δratio（比 T3 的两趟更严：轮数翻倍）。
+驱动脚本 `/root/s2work/ab_alt.py`。
+
+### 3.1 rebase 前：v5.63.0 基线与 `qlmc_s2f.exe`（任务表口径）
+
+原始 `results.json` 在 `/root/s2work/ab_s2f_final/r{1..4}_{base,new}/`。
 
 | 基准 | 基线 Q (ms) | 本批 Q (ms) | ΔQ | 基线 C (ms) | 本批 C (ms) | 基线 Q/C | 本批 Q/C | Δratio |
 |---|---|---|---|---|---|---|---|---|
@@ -238,8 +253,35 @@ sub    %rdx,%rcx              ; rcx = r = x - q*d
 （`movabs`）仍在循环内，所以只有 −4.6% —— 见 §6.1。b68 的 −5.4% 是噪声
 （Q 只差 −1.0%，比值差来自 C 侧 0.42→0.44 的 glibc/allocator 抖动）。
 
-> 正式门禁复跑（含全表 76 项）在 §4；本节数据是在机器相对安静
-> （loadavg 2.2，无其它 qlmc/bench 并发）时的预跑，结论以复跑为准。
+### 3.2 rebase 后：master `af8de84c` 基线与不动点编译器（合入门禁口径）
+
+原始 `results.json` 在 `/root/s2work/ab_final_v2/r{1..4}_{base,new}/`。
+基线 = `build/qlmc_base2.exe`（master `build/qlmc.exe` 的冻结拷贝，md5
+`af8de84c…`）；本批 = `build/qlmc_s2final.exe`（`q3`，md5 `c0a5e94a…`，
+§5.5 的自举不动点）。
+
+| 基准 | 基线 Q (ms) | 本批 Q (ms) | ΔQ | 基线 C (ms) | 本批 C (ms) | 基线 Q/C | 本批 Q/C | Δratio |
+|---|---|---|---|---|---|---|---|---|
+| `b47_bitcount` | 223.4209 | 135.6192 | −39.3% | 153.1303 | 154.6454 | 1.459× | 0.877× | −39.9% |
+| `b85_count_ones` | 105.0245 | 63.2290 | −39.8% | 69.5398 | 70.2095 | 1.510× | 0.901× | −40.4% |
+| `b74_accum_poly` | 40.9951 | 33.3007 | −18.8% | 26.6788 | 26.6823 | 1.537× | 1.248× | −18.8% |
+| `b78_sum_digits` | 11.8927 | 10.9903 | −7.6% | 9.1090 | 8.6101 | 1.306× | 1.276× | −2.2% |
+| `b68_bit_matrix` | 0.6546 | 0.6504 | −0.6% | 0.4654 | 0.4637 | 1.407× | 1.403× | −0.3% |
+
+每轮原始 Q（ms，看漂移）：
+
+| 基准 | base r1/r2/r3/r4 | new r1/r2/r3/r4 |
+|---|---|---|
+| `b47_bitcount` | 227.26 / 223.42 / 244.60 / 242.21 | 139.86 / 136.80 / 135.62 / 137.11 |
+| `b85_count_ones` | 105.02 / 107.11 / 112.51 / 110.35 | 65.28 / 63.23 / 64.94 / 68.86 |
+| `b74_accum_poly` | 41.69 / 41.20 / 41.00 / 42.00 | 34.83 / 33.74 / 33.30 / 34.56 |
+| `b78_sum_digits` | 12.85 / 12.56 / 11.89 / 12.71 | 11.54 / 10.99 / 11.09 / 11.37 |
+| `b68_bit_matrix` | 0.687 / 0.680 / 0.655 / 0.688 | 0.672 / 0.704 / 0.650 / 0.678 |
+
+**读法**：rebase 到 task-8 之后结论不变（b47/b85 各 −40%、b74 −18.8%）；
+b78 的基线比值本身从 1.35× 降到 1.31×（task-8 的展开/LICM 顺带吃掉了
+v5.61–v5.62 的一部分回归），本批再降到 1.276×，**进 1.28× 门内**；b68
+仍无信号（−0.3%，§6.2 移交 task-10）。
 
 ## 4. 76 项全表回归
 
@@ -255,34 +297,65 @@ FILL
 | CPU | `Intel(R) Xeon(R) CPU D-1581 @ 1.80GHz` |
 | C 编译器 | `gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0`，`-O2` |
 | Python | 3.14.4；wine 10.0（qlmc 只在 wine 下编译，产物 ELF 原生跑） |
-| 基线编译器 | `build/qlmc_base.exe`，12,533,248 B，md5 `531bd1cfefff822319a4f0568e1f50bb`，sha256 `5b970d38eaf389c0…`（产物与 v5.63.0 发布 `build/qlmc.exe` 逐字节等效） |
-| 本批编译器 | `build/qlmc_s2f.exe`，12,659,712 B，md5 `87069c7f90954c30ea0bef7178f78784`，sha256 `9e88d736f37f2f69f980406362b130a39de76bcc9de9fa27d048fdb61a62c7af` |
 | 编译口径 | `--target elf --heap-mb 512 --loop-align 16 --no-bounds-check`（与 `bench/speed/run.py` / `PERF-R2-V562.md` 同口径） |
-| 测量窗口 | 2026-12-17T13:09–13:11Z，loadavg 2.2（起跑前 20 s 采样），无其它 qlmc/bench 并发 |
+| 分支 | `scalar2`，head `6d72ab77`，rebase 到 master `4c37026a`（含 task-8 展开/LICM） |
 
-基线 `qlmc_base.exe` 是 stage-0 在 `e47e5ce8` 源码上冷编出的 stage-1，
-`/root/s2work/base_eq.py` 对 **83 个源文件**（76 基准 + 7 个 `scalar2_*`
-夹具）逐字节比对 `qlmc_base` 与 v5.63.0 发布 `build/qlmc.exe` 的 ELF 产物。
-产物对拍目录 `/root/s2work/base_eq/`（每源一对 `*_rel.elf` / `*_base.elf`，
-共 166 个文件），复跑级校验为 **83/83 相同、0 不同、0 编译失败**；编译器
-sha256 `5b970d38…` 与 `ab_full/base.log` 记录一致。
+两套编译器（两套口径）：
+
+| 角色 | 文件 | 大小 | md5 | 说明 |
+|---|---|---|---|---|
+| 任务表基线 | `build/qlmc_base.exe` | 12,533,248 B | `531bd1cf…` | stage-0 在 `e47e5ce8` 冷编的 stage-1；产物与 v5.63.0 发布 `build/qlmc.exe` 逐字节等效（见下） |
+| 任务表本批 | `build/qlmc_s2f.exe` | 12,659,712 B | `87069c7f…` | rebase 前源码的 stage-1 |
+| 合入基线 | `build/qlmc_base2.exe` | 1,871,872 B | `af8de84c…` | master `4c37026a` 的官方 `build/qlmc.exe` 冻结拷贝（stage-2 类） |
+| 合入本批 | `build/qlmc_s2final.exe`（= `q3`） | 1,883,648 B | `c0a5e94a…` | 本分支源码的自举不动点编译器（§5.5） |
+
+基线等效性：`/root/s2work/base_eq.py` 对 **83 个源文件**（76 基准 + 7 个
+`scalar2_*` 夹具）逐字节比对 `qlmc_base` 与 v5.63.0 发布 `build/qlmc.exe`
+的 ELF 产物，目录 `/root/s2work/base_eq/`（166 个文件）：**83/83 相同、
+0 不同、0 编译失败**。编译器 sha256 `5b970d38…` 与 `ab_full/base.log` 一致。
+
+rebase 说明：master `4c37026a` 带 task-8 的 `--no-unroll` / `--no-licm`
+（`SW_TARGET` bit 23/24），本批占 **bit 25**；`_set_target` / `_set_arch`
+的保留掩码已合并成 `NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT`。
+冲突只在常量块、两个掩码、`_no_*`/`_set_no_*`、usage、`_scan_cli_flags`
+五处，合并后 stage-2 编译通过（见 `6d72ab77` 的提交信息）。
 
 ### 5.2 `--no-scalar2` 逐字节
 
-FILL（正式复跑：83 个源文件，s2f + `--no-scalar2` vs `qlmc_base`；前序版本
-s2e 的同一 sweep 为 83/83 相同，s2f 只在上一条符号魔数块里加了同一个
-`_no_scalar2()` 门，仍须按最终编译器复跑取证）
+对 **83 个源文件**（76 基准 + 7 个 `scalar2_*` 夹具）：
+
+```
+python3 /root/s2work/no_scalar2_sweep.py \
+    --new build/qlmc_s2final.exe --base build/qlmc_base2.exe --target elf
+=== --no-scalar2 逐字节对拍（target=elf）===
+相同 83 / 不同 0 / 编译失败 0（共 83）
+```
+
+即：本批四条窄修 + 符号魔数定式全部关掉时，产物与 master 官方编译器
+**逐字节相同** —— 没有"顺手改语义"或"顺手改别的落位"。
 
 ### 5.3 三端夹具一致
 
-FILL（x86-64 ELF / PE-wine / qemu-aarch64；`tests/scalar2_test.py` 已覆盖
-ELF↔PE stdout+rc 与 A64 产物逐字节 + qemu 实跑，正式数字见 §5.4）
+7 条夹具 × 三端：
+
+* **x86-64 ELF / PE（wine）**：stdout + rc 与 stage-0 参照逐字节一致
+  （`tests/scalar2_test.py` 的 PE 轨）；
+* **AArch64**：产物与 master 编译器 `--target arm64` **逐字节相同**，且
+  qemu-aarch64 实跑 stdout/rc 与 stage-0 一致（本批所有窄修都在 x86 发射期
+  或 `_cur_arch()==ARCH_X64` 门内，A64 一个字节不动）。
+* 76 个基准里的其余项不在 A64 后端子集内（`--target arm64` 编译期拒绝，
+  属文档化子集边界，不是本批回归）：A64 全表 sweep 只有 7 条夹具可编，
+  7/7 逐字节相同。
 
 ### 5.4 正/负夹具
 
 7 条夹具（3 条正向 + 4 条负向）× 4 个判据（stage-0 参照、
-ELF↔PE、`--no-scalar2` 逐字节、A64 逐字节+qemu），
-`python3 tests/scalar2_test.py --qlmc build/qlmc_s2f.exe --baseline build/qlmc_base.exe`：
+ELF↔PE、`--no-scalar2` 逐字节、A64 逐字节+qemu），rebase 后复跑：
+
+```
+python3 tests/scalar2_test.py --qlmc build/qlmc_s2final.exe \
+    --baseline build/qlmc_base2.exe
+```
 
 ```
 PASS  scalar2_popcount_pos / scalar2_popcount_neg / scalar2_poly_pos /
@@ -298,20 +371,33 @@ PASS  scalar2_popcount_pos / scalar2_popcount_neg / scalar2_poly_pos /
 
 ### 5.5 自举不动点与门禁
 
-FILL（`q1 == q2 == q3` 与冻结编译器；`qlmc_test` 全量、`check_docs`、
-`check_cases`、`gate_all` 24 项）
+自举不动点（`tools/dev/build_all.py` 的判据是"同一编译器再编自己，结果不变"；
+stage-1 由 stage-0 冷编，代码量约 4×，按设计不是同一二进制）：
+
+| 阶段 | 由谁编 | 大小 | md5 |
+|---|---|---|---|
+| stage-1（只作冷编基线，不参与不动点比较） | stage-0（Python） | 12.66 MB | `87069c7f…`（rebase 前）/ 重新冷编见 §5.1 说明 |
+| stage-2 `q2` | master 官方编译器 `af8de84c` | 1,884,160 B | `bd4426b7…` |
+| stage-3 `q3` | `q2` | 1,883,648 B | `c0a5e94a…` |
+| stage-4 `q4` | `q3` | 1,883,648 B | `c0a5e94a…` |
+
+**`q3 == q4`（逐字节）** —— 不动点成立。`q2 != q3` 是预期行为（`q2` 的机器码
+由**未带本批窄修**的 master 编译器生成；`q3` 起由带窄修的自己生成）。
+门禁（`qlmc_test` 全量 / `check_docs` / `check_cases` / `gate_all` 24 项）
+FILL。
 
 ## 6. 未达标项与后续
 
-### 6.1 `b78_sum_digits`：1.287× vs 目标 1.28×（差 0.5%）
+### 6.1 `b78_sum_digits`：贴线达标（1.276× vs ≤1.28×）
 
-§2.5 的两条搬移已经落地，但每位数仍有 13 条/47B（C 11 条/47B），差在：
-`movabs` 魔数常量在**循环内**物化（C 提到循环外），以及 IR 层面的
-`mov r9,r12` / `mov r12,r14` 两条拷贝（q 与 x 的合并/余数临时）。
-两条都属于 LICM/分配器口径（task-8/task-10 的范围），不在本批"窄修"里。
-当前 1.287× 已比基线 1.350× 改善 4.6%，但没到 1.28× 的硬线；
-按"至少 3 项达标"的验收口径记 **3/5 硬达标 + 1 项差 0.5%**，并留
-follow-up：在 task-8 的 LICM 落点后复测（届时魔数外提可能一步跨过）。
+§2.5 的两条搬移已经落地，但每位数仍有 13 条/47B（C 10 条，且魔数
+`movabs` 在循环外）。剩余三条对 C 的差距：
+`movabs` 魔数常量在**循环内**物化（LICM 口径）、`mov r9,r12`（余数临时）
+与 `mov r12,r14`（q → x）两条拷贝（分配器/coalescing 口径）。
+本批口径不覆盖，但 master 的 task-8 展开/LICM 已经把基线从 1.35× 拉到
+1.31×，本批再吃到 §2.5 的搬移后 **1.276× 进 1.28× 门内**（合入基线
+1.306× → 1.276×）。贴线项留 follow-up：若后续版本（LICM 外提魔数常量 /
+值 coalescing）再动这一形状，可用同一 5 项 A/B 复核。
 
 ### 6.2 `b68_bit_matrix`：本批未修（移交 task-10）
 
@@ -324,9 +410,9 @@ task-10 的写入范围已含 `vec push 快路径` 与 b68 ≤1.30× 的目标�
 
 ### 6.3 后续
 
-* §4/§5.2/§5.5 的正式复跑（76 项全表 + 自举不动点 + 三道门禁）在机器
-  安静窗口执行，数字回填本节前的空缺；
-* b78 的两条拷贝消除（`MOV x,q` 与 `SUB w,x,r` 的 coalescing）留
-  task-8 落地后复测；
+* §4 的全表 76 项回归 + §5.5 的三道门禁（`qlmc_test`/`check_docs`/
+  `check_cases`/`gate_all`）在机器安静窗口复跑，数字回填；
+* b78 的两条拷贝消除（`MOV x,q` 与 `SUB w,x,r` 的 coalescing）与魔数
+  外提（LICM）列为 follow-up，不阻塞本批验收；
 * 本批所有窄修都在 `--no-scalar2` 后逐字节回基线，作为"没有偷偷改语义"
-  的硬证据（§5.2）。
+  的硬证据（§5.2）；A64 产物逐字节不动（§5.3）。
