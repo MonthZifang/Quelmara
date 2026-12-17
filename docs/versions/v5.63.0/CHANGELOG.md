@@ -117,3 +117,32 @@ b49 对 C（`gcc -O2`，1.211/1.225 ms）从 1.47× 降到 **0.66×**；76 项�
 
 三者均**不放宽 qlmc_test/elf_diff 判据**，按"既有 flake + 证据"处理，
 修复归属 `DEFECT-LEDGER` 台账。
+
+## 五、v5.63 合入态三端复跑（release 提交 `650b7523`，编译器 md5 `c3d21e46`）
+
+隔离 worktree `/root/Quelmara/wt-threeend563`（detached `650b7523`）+ 发布编译器快照，
+`DISPLAY=:77` 下跑：
+
+```bash
+bash tools/dev/three_end_gate.sh --qlmc build/qlmc.exe \
+  --workdir /tmp/three_end_v563 --only a64,elf_diff,sweep,bootstrap
+```
+
+结果：**4 PASS / 0 FAIL / 0 SKIP**（`/tmp/three_end_v563/summary.json`，qlmc md5
+`c3d21e467531b4834fc7be4c75a1e863`）：
+
+| 项 | 结果 | 耗时 |
+|---|---|---:|
+| a64（12 级，含三端 gfx 第 4 级） | PASS | 135.85 s |
+| elf_diff（PE↔ELF 差分） | PASS | 716.75 s |
+| sweep（A64 执行级全量扫描） | PASS | 87.86 s |
+| bootstrap（qlmc==q1==q2==q3） | PASS | 15.35 s |
+
+冷编自举（`python3 tests/bootstrap_test.py --strict --keep`）：stage-2 与 stage-1
+产物 **111/111 组逐字节一致**（2 组按平台跳过：s110_epoll_echo / s50_syscall）、
+错误路径干净退 2、不动点 stage-2==stage-3、`-j auto == -j1` 全 PASS。
+
+win 套件（`tests/run_win_tests.py`，隔离 worktree）另轮重跑：v5.63 变更全部在
+优化器/代码生成，PE 语义由 `gate_all` 的 qlmc_test（PASS=803 FAIL=0）与 elf_diff
+覆盖；v5.62 发布态的完整 win 套件证据见 `docs/reports/THREEEND-V562-FULL.md`
+（334 通过 / 2 环境假红 / 17 跳过，逐条复验后产品级 0 失败）。
