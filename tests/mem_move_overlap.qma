@@ -1,0 +1,104 @@
+// tests/mem_move_overlap.qma —— v5.62（task-120）：`mem_move` 反向语义矩阵
+//
+// `mem_move(dst, src, n)` 的契约是**反向批量拷贝**（docs/02-language.md：
+// 用于 `dst > src` 且重叠的后移；前向/不重叠用 `mem_copy`）。x86-64 的
+// `__memmove` 在 v5.62 起从"每轮 8 字节"改成"每轮 32 字节 movdqu + 16B/8B/
+// 字节尾"，方向与语义**不变**。本夹具用"手写反向字节循环"当参照：
+//   expect[doff+i] = expect[src+i]（i 从 n-1 递减，读到的是已被覆盖后的值）
+// 这就是反向语义的精确定义，两个编译器都必须逐字节落在这个参照上。
+//
+// 判据：stage-0 native 与 qlmc 的 stdout/rc 逐字节相同（进 qlmc_test CASES），
+// 且 fails 必须为 0。
+fn main() {
+    let cap = 8192
+    let p = mem_alloc(cap)
+    let tmp = mem_alloc(cap)
+    let expect = mem_alloc(cap)
+    let mut checks = 0
+    let mut fails = 0
+    let mut i = 0
+    while i < cap {
+        mem_store8(p, i, (i * 29 + 5) % 251)
+        i = i + 1
+    }
+    // 尺寸：0..80 全覆盖 + 32B/16B/8B 块的交界 + 大块
+    let sizes = vec[int].new(8)
+    sizes.push(100)
+    sizes.push(255)
+    sizes.push(256)
+    sizes.push(257)
+    sizes.push(511)
+    sizes.push(512)
+    sizes.push(1000)
+    sizes.push(4096)
+    // 偏移表：反向语义只对 |delta| >= 8 与 delta >= 0 是可移植的
+    // （|delta| < 8 的 dst<src 落在"8 字节块反向"与"逐字节反向"的分歧上，
+    //  两个后端都未定义该组合，不锁）。
+    let deltas = vec[int].new(8)
+    deltas.push(0 - 64)
+    deltas.push(0 - 33)
+    deltas.push(0 - 16)
+    deltas.push(0 - 8)
+    deltas.push(0)
+    deltas.push(1)
+    deltas.push(8)
+    deltas.push(33)
+    deltas.push(64)
+    let mut n = 0
+    while n <= 80 {
+        let mut di = 0
+        while di < len(deltas) {
+            i = 0
+            while i < cap { mem_store8(tmp, i, mem_load8(p, i))  mem_store8(expect, i, mem_load8(p, i))  i = i + 1 }
+            let doff = 512 + deltas.get(di)
+            mem_move(mem_ptr(p, doff), mem_ptr(p, 512), n)
+            // 参照：反向逐字节
+            let mut k = n - 1
+            while k >= 0 {
+                mem_store8(expect, doff + k, mem_load8(expect, 512 + k))
+                k = k - 1
+            }
+            let mut j = 0
+            let mut ok = 1
+            while j < cap {
+                if mem_load8(p, j) != mem_load8(expect, j) { ok = 0 }
+                j = j + 1
+            }
+            checks = checks + 1
+            if ok == 0 { fails = fails + 1 }
+            di = di + 1
+        }
+        n = n + 1
+    }
+    // 大尺寸（对齐偏移，覆盖 32B 主循环的多轮）
+    let mut si = 0
+    while si < len(sizes) {
+        let nn = sizes.get(si)
+        i = 0
+        while i < cap { mem_store8(tmp, i, mem_load8(p, i))  mem_store8(expect, i, mem_load8(p, i))  i = i + 1 }
+        mem_move(mem_ptr(p, 576), mem_ptr(p, 512), nn)
+        let mut k = nn - 1
+        while k >= 0 {
+            mem_store8(expect, 576 + k, mem_load8(expect, 512 + k))
+            k = k - 1
+        }
+        let mut j = 0
+        let mut ok = 1
+        while j < cap {
+            if mem_load8(p, j) != mem_load8(expect, j) { ok = 0 }
+            j = j + 1
+        }
+        checks = checks + 1
+        if ok == 0 { fails = fails + 1 }
+        si = si + 1
+    }
+    // n == 0：一个字节都不动
+    mem_store8(p, 0, 77)
+    mem_move(mem_ptr(p, 4), mem_ptr(p, 0), 0)
+    checks = checks + 1
+    if mem_load8(p, 0) != 77 { fails = fails + 1 }
+    if mem_load8(p, 4) != mem_load8(tmp, 4) { fails = fails + 1 }
+    print(checks)
+    print("FAILS")
+    print(fails)
+}

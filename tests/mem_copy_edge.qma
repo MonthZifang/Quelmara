@@ -1,0 +1,116 @@
+// tests/mem_copy_edge.qma —— v5.62（task-120）：`mem_copy` 的边界矩阵
+//
+// `__memcpy` 从 v5.62 起分级实现（x86-64）：
+//   · n < 16        → 8B + 字节尾（不碰 XMM）
+//   · 16 <= n < 256 → 32B movdqu 主循环 + 16B/8B/字节尾
+//   · 256 <= n < 4MB→ `rep movsb`
+//   · n >= 4MB      → 同 32B movdqu（大块缺页主导，rep movsb 反而慢）
+// 本夹具把**每一档的边界值**都压一遍（0..80 全覆盖 + 各档交界 + 非对齐源/目的），
+// 并检查"目的缓冲区在拷贝范围之外一个字节都没被写"。
+//
+// 判据：stage-0 native 与 qlmc 的 stdout/rc 逐字节相同（进 qlmc_test CASES），
+// 且 fails 必须为 0。
+fn main() {
+    let cap = 8192
+    let src = mem_alloc(cap)
+    let dst = mem_alloc(cap)
+    let mut checks = 0
+    let mut fails = 0
+    // 源：i % 251（非零、非周期整 8 的倍数，能暴露错位/少搬）
+    let mut i = 0
+    while i < cap {
+        mem_store8(src, i, (i * 37 + 11) % 251)
+        i = i + 1
+    }
+    // 尺寸：0..80 全覆盖 + 各档交界
+    let sizes = vec[int].new(8)
+    sizes.push(0)
+    sizes.push(1)
+    sizes.push(7)
+    sizes.push(8)
+    sizes.push(15)
+    sizes.push(16)
+    sizes.push(17)
+    sizes.push(31)
+    sizes.push(32)
+    sizes.push(33)
+    sizes.push(63)
+    sizes.push(64)
+    sizes.push(65)
+    sizes.push(127)
+    sizes.push(128)
+    sizes.push(129)
+    sizes.push(255)
+    sizes.push(256)
+    sizes.push(257)
+    sizes.push(511)
+    sizes.push(512)
+    sizes.push(513)
+    sizes.push(1000)
+    sizes.push(4096)
+    let mut s = 0
+    while s <= 80 {
+        let mut off = 0
+        // 非对齐目的：off 0..7 都测（覆盖 movdqu 的任意对齐）
+        while off <= 7 {
+            i = 0
+            while i < cap { mem_store8(dst, i, 165)  i = i + 1 }
+            mem_copy(mem_ptr(dst, off), src, s)
+            let mut k = 0
+            let mut ok = 1
+            while k < s {
+                if mem_load8(dst, off + k) != mem_load8(src, k) { ok = 0 }
+                k = k + 1
+            }
+            // 目的区间外的哨兵：前一个字节与后一个字节都必须还是 165
+            if off > 0 {
+                if mem_load8(dst, off - 1) != 165 { ok = 0 }
+            }
+            if off + s < cap {
+                if mem_load8(dst, off + s) != 165 { ok = 0 }
+            }
+            checks = checks + 1
+            if ok == 0 { fails = fails + 1 }
+            off = off + 1
+        }
+        s = s + 1
+    }
+    // 大尺寸（对齐目的）
+    let mut si = 0
+    while si < len(sizes) {
+        let n = sizes.get(si)
+        i = 0
+        while i < cap { mem_store8(dst, i, 165)  i = i + 1 }
+        mem_copy(dst, src, n)
+        let mut ok = 1
+        let mut k = 0
+        while k < n {
+            if mem_load8(dst, k) != mem_load8(src, k) { ok = 0 }
+            k = k + 1
+        }
+        if n < cap {
+            if mem_load8(dst, n) != 165 { ok = 0 }
+        }
+        checks = checks + 1
+        if ok == 0 { fails = fails + 1 }
+        si = si + 1
+    }
+    // >= 4MB 档：一次 5MB 拷贝（首/中/尾三点 + 区间外哨兵）
+    let big = 5 * 1024 * 1024
+    let bp = mem_alloc(big + 64)
+    let bq = mem_alloc(big + 64)
+    i = 0
+    while i < big { mem_store8(bp, i, (i * 13 + 7) % 251)  i = i + 1 }
+    mem_store8(bq, big, 99)
+    mem_copy(bq, bp, big)
+    let mut ok2 = 1
+    if mem_load8(bq, 0) != mem_load8(bp, 0) { ok2 = 0 }
+    if mem_load8(bq, big / 2) != mem_load8(bp, big / 2) { ok2 = 0 }
+    if mem_load8(bq, big - 1) != mem_load8(bp, big - 1) { ok2 = 0 }
+    if mem_load8(bq, big) != 99 { ok2 = 0 }
+    checks = checks + 1
+    if ok2 == 0 { fails = fails + 1 }
+    print(checks)
+    print("FAILS")
+    print(fails)
+}

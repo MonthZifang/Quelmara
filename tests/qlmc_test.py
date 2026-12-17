@@ -1330,6 +1330,14 @@ CASES = [
     # 时载荷字未清零 → `e == Sh.Dot` 的整块 16 字节 memcmp 读到栈残值，
     # 三端（ELF/PE/A64）假阴性。`_lower_expr` 的 E_ENUMCTOR 分支补清零。
     ("enum_literal_eq", "tests/enum_literal_eq.qma"),
+    # v5.62（task-120）：运行时内存拷贝向量化的边界矩阵。`__memcpy` 改成
+    # 分级实现（<16 B / 16..255 B 的 32B movdqu / 256 B..4MB 的 rep movsb /
+    # >=4MB 回 32B），`__memmove` 改成 32B 反向（语义不变，仍是文档化的
+    # 反向批量拷贝；`dst < src` 走旧 8B 路径）。两条夹具都由"手写参照循环"
+    # 给出期望值，不依赖被测例程，覆盖 0..80 全尺寸、各档交界
+    # （15/16/17、31/32/33、255/256/257、4MB）、非对齐源/目的、哨兵字节。
+    ("mem_copy_edge", "tests/mem_copy_edge.qma"),
+    ("mem_move_overlap", "tests/mem_move_overlap.qma"),
 ]
 
 

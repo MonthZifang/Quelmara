@@ -44096,43 +44096,159 @@ fn _gen_die(ctx: Ctx) {
     _ret(code)
 }
 
-/// __memcpy(rdi = dst, rsi = src, rcx = n)
+/// v5.62（task-120）：**向量化块拷贝** —— `__memcpy(r8 = dst, r9 = src, rcx = n)`。
+///
+/// v4.50 起的实现是 8 字节标量循环（每 8 字节 6 条指令：load/store/2×add/dec/test），
+/// 本机实测 200KB 拷贝吞吐只有 9.6 GB/s（glibc memmove 是 15.1 GB/s）。b79_binary_tree
+/// 的插入后移是 GB 级别的拷贝，而 `mem_copy` / 聚合拷贝 / `vec` 扩容 / `__str_cat`
+/// 全走这里 —— 它是"向量/容器访存"这条线上最大的单点。
+///
+/// 分级（阈值用本机实测标定，数字见 MEMVEC-REPORT.md）：
+///   · `n >= 256`      → `rep movsb`（ERMS 快串；200KB 14.7 GB/s，64KB 17.5 GB/s）
+///   · `16 <= n < 256` → 32B `movdqu` 主循环（2×16B）+ 16B 位 + 8B 位 + 字节尾
+///   · `n < 16`        → 8B 位 + 字节尾，**不碰 XMM**（短串拷贝不为保存付代价）
+///
+/// 语义与旧实现逐字节等价：`n == 0` 一个字节都不动；尾部按 `n & 7` 逐字节；
+/// 全程 `movdqu`（**不要求对齐**）。`rcx` 在块循环里只被 `and 7` / `test cl` 读，
+/// 块数用 `rax`/`r11` 另存 —— 避免 v4.50 那版"块数塞 rax 又被字节尾 `mov al,[r9]`
+/// 写坏"的坑（`__memmove` 旁注释记过同款事故）。
+///
+/// 寄存器纪律（v2.51）：`rsi`/`rdi` 是变量寄存器，`rep movsb` 前 push、后 pop
+/// （与 `__str_cat` 同款；两个 push 共 16 B，栈对齐不变）；`r10`/`r11` 是发射器
+/// 保留的暂存，永不持有 vreg。XMM0/XMM1 只用在 >=16B 路径上，按 `__zero`（v4.58）
+/// 同款保存/恢复（`sub rsp,0x28` 后无任何调用，栈对齐无要求）。
 fn _gen_memcpy(ctx: Ctx) {
     let code: vec[int] = ctx.code
     let labs: vec[int] = ctx.labs
     ctx.rt_pos.set(RT_MEMCPY, len(code))
-    // v4.50：**8 字节块拷贝**。原实现是逐字节循环（每字节 7 条指令：
-    // load+store+2*inc+dec+test+jnz），100 万字节就是 700 万条指令。
-    //
-    // 新实现：
-    //   1. qwords = n / 8：`rep movsq`（每 8 字节 1 条微指令）
-    //   2. 尾部 = n % 8：逐字节搬（最多 7 字节）
-    //
-    // 寄存器约定（v2.51）：**rsi/rdi 是变量寄存器，绝不能碰**。
-    // `rep movsq` 用 rsi/rdi/rcx —— 必须换成 r9/r8/rax 自己推。
-    // 改用普通 8 字节 load/store 循环（每 8 字节 5 条指令，仍比逐字节快 5.6 倍）：
-    //   mov rax, [r9] ; mov [r8], rax ; add r9,8 ; add r8,8 ; dec rax...
-    // 其实更好：用 r10/r11 做游标（发射器保留、永不持有 vreg），ret 前不用恢复。
-    let lq = _newlab(labs)
-    let lb = _newlab(labs)
-    let ldone = _newlab(labs)
-    let lunused1 = _newlab(labs)           // 变体 J：+2 标签测容量边界
-    let lunused2 = _newlab(labs)
-    // rcx = 字节数。先算 qword 数：rax = rcx >> 3
+    let lx = _newlab(labs)       // 32B 主循环体
+    let l16 = _newlab(labs)      // 16B 位
+    let l8 = _newlab(labs)       // 8B 位
+    let lbt = _newlab(labs)      // 字节尾（XMM 路径）
+    let lbl = _newlab(labs)      // 字节循环体（XMM 路径）
+    let lrest = _newlab(labs)    // 恢复 xmm + add rsp + ret
+    let ldone = _newlab(labs)    // 直接 ret
+    let lbig = _newlab(labs)     // rep movsb
+    let lxmm = _newlab(labs)     // SSE 路径入口
+    let l8a = _newlab(labs)      // 8B 位（n < 16 的无 XMM 路径）
+    let lba = _newlab(labs)      // 字节尾（n < 16）
+    let lblA = _newlab(labs)     // 字节循环体（n < 16）
+    // n == 0 → 直接返回（旧实现同口径：一个字节都不碰）
+    _b(code, 0x48)                         // test rcx, rcx
+    _b(code, 0x85)
+    _b(code, 0xC9)
+    let pz = _jcc(code, 0x84)              // jz .done
+    _addfix(ctx.fixes, pz, ldone, 1)
+    // n < 16 → 8B + 字节尾（不碰 XMM）
+    _cmp_imm(code, RCX, 16)                // n < 16 → 短路径
+    let p16z = _jcc(code, 0x82)            // jb .l8a
+    _addfix(ctx.fixes, p16z, l8a, 1)
+    // 256 <= n < 4MB → rep movsb；其余（16..255 与 >=4MB）走 SSE 32B。
+    // 上界不能省：>=4MB 的拷贝在"目标页全新"的真实场景里是缺页主导，
+    // 实测 rep movsb 反而比 32B SSE 慢 8~10%（b31/b87 的 100MB 拷贝）。
+    _cmp_imm(code, RCX, 256)
+    let pxs = _jcc(code, 0x82)             // jb .lxmm（16..255 → SSE）
+    _addfix(ctx.fixes, pxs, lxmm, 1)
+    _cmp_imm(code, RCX, 4194304)
+    let pbb = _jcc(code, 0x82)             // jb .big（rep movsb）
+    _addfix(ctx.fixes, pbb, lbig, 1)
+    // --- SSE 路径入口（16..255 与 >=4MB）---
+    _setlab(labs, code, lxmm)
+    // ---- >= 16B：保存 xmm0/xmm1 ----
+    _sub_rsp(code, 0x28)
+    _b(code, 0xF3)                         // movdqu [rsp], xmm0
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x04)
+    _b(code, 0x24)
+    _b(code, 0xF3)                         // movdqu [rsp+16], xmm1
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x4C)
+    _b(code, 0x24)
+    _b(code, 0x10)
+    // rax = rcx >> 5（32B 块数）
     _b(code, 0x48)                         // mov rax, rcx
     _b(code, 0x89)
     _b(code, 0xC8)
-    _b(code, 0x48)                         // shr rax, 3
+    _b(code, 0x48)                         // shr rax, 5
     _b(code, 0xC1)
     _b(code, 0xE8)
-    _b(code, 0x03)
+    _b(code, 0x05)
     _b(code, 0x48)                         // test rax, rax
     _b(code, 0x85)
     _b(code, 0xC0)
-    let p0 = _jcc(code, 0x84)              // jz .bytail（没有整块）
-    _addfix(ctx.fixes, p0, lb, 1)
-    // --- qword 循环：rax = 块数 ---
-    _setlab(labs, code, lq)
+    let pxz = _jcc(code, 0x84)             // jz .b16
+    _addfix(ctx.fixes, pxz, l16, 1)
+    // --- 32B 主循环：一次 2×16B ---
+    _setlab(labs, code, lx)
+    _b(code, 0xF3)                         // movdqu xmm0, [r9]
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x01)
+    _b(code, 0xF3)                         // movdqu xmm1, [r9+16]
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x49)
+    _b(code, 0x10)
+    _b(code, 0xF3)                         // movdqu [r8], xmm0
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x00)
+    _b(code, 0xF3)                         // movdqu [r8+16], xmm1
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x48)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // add r9, 32
+    _b(code, 0x83)
+    _b(code, 0xC1)
+    _b(code, 0x20)
+    _b(code, 0x49)                         // add r8, 32
+    _b(code, 0x83)
+    _b(code, 0xC0)
+    _b(code, 0x20)
+    _b(code, 0x48)                         // dec rax
+    _b(code, 0xFF)
+    _b(code, 0xC8)
+    let px = _jcc(code, 0x85)              // jnz .xloop
+    _addfix(ctx.fixes, px, lx, 1)
+    // --- 16B 位（rcx 的 bit4；块数在 rax，rcx 全程未被改写）---
+    _setlab(labs, code, l16)
+    _b(code, 0xF6)                         // test cl, 16
+    _b(code, 0xC1)
+    _b(code, 0x10)
+    let p16 = _jcc(code, 0x84)             // jz .b8
+    _addfix(ctx.fixes, p16, l8, 1)
+    _b(code, 0xF3)                         // movdqu xmm0, [r9]
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x01)
+    _b(code, 0xF3)                         // movdqu [r8], xmm0
+    _b(code, 0x41)
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x00)
+    _b(code, 0x49)                         // add r9, 16
+    _b(code, 0x83)
+    _b(code, 0xC1)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // add r8, 16
+    _b(code, 0x83)
+    _b(code, 0xC0)
+    _b(code, 0x10)
+    // --- 8B 位 ---
+    _setlab(labs, code, l8)
+    _b(code, 0xF6)                         // test cl, 8
+    _b(code, 0xC1)
+    _b(code, 0x08)
+    let p8 = _jcc(code, 0x84)              // jz .btail
+    _addfix(ctx.fixes, p8, lbt, 1)
     _b(code, 0x4D)                         // mov r10, [r9]
     _b(code, 0x8B)
     _b(code, 0x11)
@@ -44147,28 +44263,15 @@ fn _gen_memcpy(ctx: Ctx) {
     _b(code, 0x83)
     _b(code, 0xC0)
     _b(code, 0x08)
-    _b(code, 0x48)                         // dec rax
-    _b(code, 0xFF)
-    _b(code, 0xC8)
-    let p1 = _jcc(code, 0x85)              // jnz .qloop
-    _addfix(ctx.fixes, p1, lq, 1)
-    // --- 尾部：rcx &= 7 ---
-    //
-    // v4.290：**标签 lb 必须打在掩码之前** —— `jz .bytail`（没有整 qword 时）
-    // 跳到 lb 会跳过 `and rcx,7`，于是尾部按 n 而不是 n&7 逐字节搬，
-    // n>=8 时**多搬 n 字节**（37 → 搬 69），越界踩坏相邻堆块。
-    // 这就是 t40_mem「free list reuse」失败的来源。
-    _setlab(labs, code, lb)
+    // --- 字节尾 ---
+    _setlab(labs, code, lbt)
     _b(code, 0x48)                         // and rcx, 7
     _b(code, 0x83)
     _b(code, 0xE1)
     _b(code, 0x07)
-    // --- 字节循环 ---
-    _b(code, 0x48)                         // test rcx, rcx
-    _b(code, 0x85)
-    _b(code, 0xC9)
-    let p2 = _jcc(code, 0x84)              // jz .done
-    _addfix(ctx.fixes, p2, ldone, 1)
+    let pj = _jcc(code, 0x84)              // jz .restore
+    _addfix(ctx.fixes, pj, lrest, 1)
+    _setlab(labs, code, lbl)
     _b(code, 0x41)                         // mov al, [r9]
     _b(code, 0x8A)
     _b(code, 0x01)
@@ -44184,47 +44287,349 @@ fn _gen_memcpy(ctx: Ctx) {
     _b(code, 0x48)                         // dec rcx
     _b(code, 0xFF)
     _b(code, 0xC9)
-    let p3 = _jcc(code, 0x85)              // jnz .bloop
-    _addfix(ctx.fixes, p3, lb, 1)
+    let pb2 = _jcc(code, 0x85)             // jnz .bloop
+    _addfix(ctx.fixes, pb2, lbl, 1)
+    // --- 恢复 xmm + ret ---
+    _setlab(labs, code, lrest)
+    _b(code, 0xF3)                         // movdqu xmm0, [rsp]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x04)
+    _b(code, 0x24)
+    _b(code, 0xF3)                         // movdqu xmm1, [rsp+16]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x4C)
+    _b(code, 0x24)
+    _b(code, 0x10)
+    _add_rsp(code, 0x28)
+    _ret(code)
+    // --- 大块：rep movsb（ERMS；rsi/rdi 是变量寄存器，进出各保存一次）---
+    _setlab(labs, code, lbig)
+    _b(code, 0x56)                         // push rsi
+    _b(code, 0x57)                         // push rdi
+    _mov_rr(code, RSI, R9)                 // mov rsi, r9
+    _mov_rr(code, RDI, R8)                 // mov rdi, r8
+    _b(code, 0xF3)                         // rep movsb
+    _b(code, 0xA4)
+    _b(code, 0x5F)                         // pop rdi
+    _b(code, 0x5E)                         // pop rsi
+    _ret(code)
+    // --- n < 16 的无 XMM 路径：8B 位 + 字节尾 ---
+    _setlab(labs, code, l8a)
+    _b(code, 0xF6)                         // test cl, 8
+    _b(code, 0xC1)
+    _b(code, 0x08)
+    let p8a = _jcc(code, 0x84)             // jz .btaila
+    _addfix(ctx.fixes, p8a, lba, 1)
+    _b(code, 0x4D)                         // mov r10, [r9]
+    _b(code, 0x8B)
+    _b(code, 0x11)
+    _b(code, 0x4D)                         // mov [r8], r10
+    _b(code, 0x89)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // add r9, 8
+    _b(code, 0x83)
+    _b(code, 0xC1)
+    _b(code, 0x08)
+    _b(code, 0x49)                         // add r8, 8
+    _b(code, 0x83)
+    _b(code, 0xC0)
+    _b(code, 0x08)
+    _setlab(labs, code, lba)
+    _b(code, 0x48)                         // and rcx, 7
+    _b(code, 0x83)
+    _b(code, 0xE1)
+    _b(code, 0x07)
+    let pja = _jcc(code, 0x84)             // jz .done
+    _addfix(ctx.fixes, pja, ldone, 1)
+    _setlab(labs, code, lblA)
+    _b(code, 0x41)                         // mov al, [r9]
+    _b(code, 0x8A)
+    _b(code, 0x01)
+    _b(code, 0x41)                         // mov [r8], al
+    _b(code, 0x88)
+    _b(code, 0x00)
+    _b(code, 0x49)                         // inc r9
+    _b(code, 0xFF)
+    _b(code, 0xC1)
+    _b(code, 0x49)                         // inc r8
+    _b(code, 0xFF)
+    _b(code, 0xC0)
+    _b(code, 0x48)                         // dec rcx
+    _b(code, 0xFF)
+    _b(code, 0xC9)
+    let pb3 = _jcc(code, 0x85)             // jnz .bloopa
+    _addfix(ctx.fixes, pb3, lblA, 1)
     _setlab(labs, code, ldone)
     _ret(code)
 }
 
-/// v4.227：`__memmove(r8 = dst, r9 = src, rcx = n)` —— **反向**批量拷贝。
+/// v5.62（task-120）：`__memmove(r8 = dst, r9 = src, rcx = n)` —— **反向向量化拷贝**。
 ///
-/// 与 `__memcpy` 逐条对称，只是把两个游标先推到 `dst+n` / `src+n`，
-/// 然后**往前**走。为什么必须反向：调用方是 b79 的插入排序后移
-/// （`keys[pos+1..n+1] = keys[pos..n]`），`dst > src` 且区间重叠；前向拷贝
-/// 会在读到 `src[i]` 之前就把它覆盖掉（实测校验和从 1 变成别的值）。
+/// 语义**不变**（v4.227 起就是"反向批量拷贝"，见 `docs/02-language.md`：
+/// `mem_move` 用于 `dst > src` 且区间重叠的后移；前向/不重叠用 `mem_copy`）。
+/// 本版只换实现：游标先推到 `dst+n` / `src+n`，从高往低每次搬 32 字节
+/// （2×`movdqu`）+ 16B 位 + 8B 位 + 字节尾。旧实现是同样方向但每轮只搬 8 字节
+/// （每 8 字节 6 条指令），b79_binary_tree 的插入后移（平均 100KB/次、总计 GB 级）
+/// 全靠这个例程。
 ///
-/// 寄存器约定与 `__memcpy` 一致：实参 r8/r9/rcx，内部用 r10 当中转
-/// （发射器保留、永不持有 vreg，所以不用保存）；**绝不碰 rsi/rdi**。
+/// 为什么保留"无条件反向"而**不**改成 libc memmove 的方向判定：反向是**文档化
+/// 契约**（`02-language.md` 第 942 行），stage-0 与 A64 后端都按同形实现
+/// （`tests/a64_memmove.qma` 逐字节锁住）。改成方向判定等于改语言语义，要同时动
+/// 两个后端 + 文档 + 夹具，不在本任务（性能）范围内 —— 已在报告 §未做里登记。
+///
+/// **方向分派（v5.62 实测踩出来的）**：`dst < src` 时"反向 8 字节块"与
+/// "反向 32 字节块"结果**不同**（|delta| < 块宽时，块内 load→store 等价于前向
+/// 拷，而 8 字节块等价于逐字节反向）。`tests/selfhost/s49_memmove.qma` 第 2 段
+/// 锁的正是 `dst < src` 的**旧**结果（stage-0 与旧 qlmc 都是那个值）。所以：
+///   · `dst >= src`（文档用途：插入后移；b79 的热路径）→ 32B `movdqu` 反向；
+///   · `dst <  src` → **原样保留旧 8 字节反向实现**（一个字节的语义都不变）。
+/// 这样 32B 化只作用于"插入后移"，其余形状与旧编译器逐位等价。
+///
+/// 寄存器纪律与 `__memcpy` 一致（见其注释）：实参 r8/r9/rcx；rax/rdx 做尾端游标；
+/// r10/r11 是发射器保留的暂存；XMM0/XMM1 只用在 >=16B 路径并按 `__zero` 同款
+/// 保存/恢复；**不碰 rsi/rdi**。
 fn _gen_memmove(ctx: Ctx) {
     let code: vec[int] = ctx.code
     let labs = ctx.labs
-    // A64 目标：`_gen_memmove` 在 `main` 里是**用户函数拼接之后**才调用的
-    // （v4.227 为了 x86 布局效应把它挪到末尾），而块 3 的 A64 版
-    // `__memmove` 在 `_a64_emit_late_runtime` 里更早发射。这里如果再
-    // `rt_pos.set`，就会把 A64 的位置**覆盖回 x86 死字节** —— 实测
-    // `bl __memmove` 的 target-pc 不是 4 的倍数（落进 x86 指令流）。
-    // x86 目标的 bookkeeping 完全不变。
+    // A64 目标：本函数在 x86 上是被 `main` 末尾调用的（v4.227 的布局效应），
+    // A64 的 `__memmove` 由 `_a64_gen_memcpy_a64` 在更早的 A64 运行库段发射。
+    // v5.59 起 x86 例程对 A64 整段跳过，这里再兜一次底：绝不覆盖 A64 的 rt_pos。
     if _cur_arch() != ARCH_A64 {
         ctx.rt_pos.set(RT_MEMMOVE, len(code))
     }
-    let lq = _newlab(labs)          // 进入 qword 段
-    let lqq = _newlab(labs)         // qword 循环体
-    let lb = _newlab(labs)
-    let ldone = _newlab(labs)
-    // 空拷贝直接返回（n == 0 时"游标推到末尾"仍是 dst/src 本身，安全，
-    // 但省掉两条加法与一次分支判断）。
+    let lret = _newlab(labs)        // 直接 ret
+    let lold = _newlab(labs)        // dst < src：旧 8B 反向路径
+    let lq = _newlab(labs)          // （旧路径）进入 qword 段
+    let lqq = _newlab(labs)         // （旧路径）qword 循环体
+    let lb = _newlab(labs)          // （旧路径）字节尾
+    let ldone = _newlab(labs)       // （旧路径）出口
+    let l32 = _newlab(labs)         // 32B 反向主循环体
+    let l16 = _newlab(labs)
+    let l8 = _newlab(labs)
+    let lbt = _newlab(labs)
+    let lbl = _newlab(labs)
+    let lrest = _newlab(labs)
+    let l8a = _newlab(labs)         // n < 16：无 XMM
+    let lba = _newlab(labs)
+    let lblA = _newlab(labs)
+    // n == 0 → 直接返回（旧实现同口径：一个字节都不动）
     _b(code, 0x48)                         // test rcx, rcx
     _b(code, 0x85)
     _b(code, 0xC9)
-    let pz = _jcc(code, 0x84)              // jz .done
-    _addfix(ctx.fixes, pz, ldone, 1)
-    // 块数存进 **r11**（发射器保留、永不持有 vreg）。不能用 rax：
-    // 字节尾部要 `mov al, [r9]`，会把它清掉 —— 第一版就是栽在这里，
-    // n=11 这类"尾部非空且块数非零"的输入会读到被污染的块数。
+    let pz = _jcc(code, 0x84)              // jz .ret
+    _addfix(ctx.fixes, pz, lret, 1)
+    // dst < src → 旧 8B 反向路径（语义逐位保持；见函数头注释）
+    _alu_rr(code, 0x39, R8, R9)            // cmp r8, r9
+    let plt = _jcc(code, 0x82)             // jb .old
+    _addfix(ctx.fixes, plt, lold, 1)
+    // n < 16 → 无 XMM 路径（短串拷贝不为保存付代价）
+    _cmp_imm(code, RCX, 16)
+    let p16z = _jcc(code, 0x82)            // jb .l8a
+    _addfix(ctx.fixes, p16z, l8a, 1)
+    // ---- >= 16B：保存 xmm0/xmm1 ----
+    _sub_rsp(code, 0x28)
+    _b(code, 0xF3)                         // movdqu [rsp], xmm0
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x04)
+    _b(code, 0x24)
+    _b(code, 0xF3)                         // movdqu [rsp+16], xmm1
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x4C)
+    _b(code, 0x24)
+    _b(code, 0x10)
+    // 游标推到尾后一位：rax = dst+n，rdx = src+n
+    _mov_rr(code, RAX, R8)                 // mov rax, r8
+    _alu_rr(code, 0x01, RAX, RCX)          // add rax, rcx
+    _mov_rr(code, RDX, R9)                 // mov rdx, r9
+    _alu_rr(code, 0x01, RDX, RCX)          // add rdx, rcx
+    // r11 = rcx >> 5（32B 块数；rcx 全程不再被改写，尾部用 test cl / and rcx,7）
+    _mov_rr(code, R11, RCX)                // mov r11, rcx
+    _b(code, 0x49)                         // shr r11, 5
+    _b(code, 0xC1)
+    _b(code, 0xEB)
+    _b(code, 0x05)
+    _b(code, 0x4D)                         // test r11, r11
+    _b(code, 0x85)
+    _b(code, 0xDB)
+    let pbz = _jcc(code, 0x84)             // jz .l16
+    _addfix(ctx.fixes, pbz, l16, 1)
+    _setlab(labs, code, l32)
+    _b(code, 0x48)                         // sub rax, 32
+    _b(code, 0x83)
+    _b(code, 0xE8)
+    _b(code, 0x20)
+    _b(code, 0x48)                         // sub rdx, 32
+    _b(code, 0x83)
+    _b(code, 0xEA)
+    _b(code, 0x20)
+    _b(code, 0xF3)                         // movdqu xmm0, [rdx]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x02)
+    _b(code, 0xF3)                         // movdqu xmm1, [rdx+16]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x4A)
+    _b(code, 0x10)
+    _b(code, 0xF3)                         // movdqu [rax], xmm0
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x00)
+    _b(code, 0xF3)                         // movdqu [rax+16], xmm1
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x48)
+    _b(code, 0x10)
+    _b(code, 0x49)                         // dec r11
+    _b(code, 0xFF)
+    _b(code, 0xCB)
+    let pbl = _jcc(code, 0x85)             // jnz .l32
+    _addfix(ctx.fixes, pbl, l32, 1)
+    _setlab(labs, code, l16)
+    _b(code, 0xF6)                         // test cl, 16
+    _b(code, 0xC1)
+    _b(code, 0x10)
+    let pb16 = _jcc(code, 0x84)            // jz .l8
+    _addfix(ctx.fixes, pb16, l8, 1)
+    _b(code, 0x48)                         // sub rax, 16
+    _b(code, 0x83)
+    _b(code, 0xE8)
+    _b(code, 0x10)
+    _b(code, 0x48)                         // sub rdx, 16
+    _b(code, 0x83)
+    _b(code, 0xEA)
+    _b(code, 0x10)
+    _b(code, 0xF3)                         // movdqu xmm0, [rdx]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x02)
+    _b(code, 0xF3)                         // movdqu [rax], xmm0
+    _b(code, 0x0F)
+    _b(code, 0x7F)
+    _b(code, 0x00)
+    _setlab(labs, code, l8)
+    _b(code, 0xF6)                         // test cl, 8
+    _b(code, 0xC1)
+    _b(code, 0x08)
+    let pb8 = _jcc(code, 0x84)             // jz .lbt
+    _addfix(ctx.fixes, pb8, lbt, 1)
+    _b(code, 0x48)                         // sub rax, 8
+    _b(code, 0x83)
+    _b(code, 0xE8)
+    _b(code, 0x08)
+    _b(code, 0x48)                         // sub rdx, 8
+    _b(code, 0x83)
+    _b(code, 0xEA)
+    _b(code, 0x08)
+    _b(code, 0x4C)                         // mov r10, [rdx]
+    _b(code, 0x8B)
+    _b(code, 0x12)
+    _b(code, 0x4C)                         // mov [rax], r10
+    _b(code, 0x89)
+    _b(code, 0x10)
+    _setlab(labs, code, lbt)
+    _b(code, 0x48)                         // and rcx, 7
+    _b(code, 0x83)
+    _b(code, 0xE1)
+    _b(code, 0x07)
+    let pbj = _jcc(code, 0x84)             // jz .lrest
+    _addfix(ctx.fixes, pbj, lrest, 1)
+    _setlab(labs, code, lbl)
+    _b(code, 0x48)                         // dec rax
+    _b(code, 0xFF)
+    _b(code, 0xC8)
+    _b(code, 0x48)                         // dec rdx
+    _b(code, 0xFF)
+    _b(code, 0xCA)
+    _b(code, 0x44)                         // mov r10b, [rdx]
+    _b(code, 0x8A)
+    _b(code, 0x12)
+    _b(code, 0x44)                         // mov [rax], r10b
+    _b(code, 0x88)
+    _b(code, 0x10)
+    _b(code, 0x48)                         // dec rcx
+    _b(code, 0xFF)
+    _b(code, 0xC9)
+    let pbl2 = _jcc(code, 0x85)            // jnz .lbl
+    _addfix(ctx.fixes, pbl2, lbl, 1)
+    _setlab(labs, code, lrest)
+    _b(code, 0xF3)                         // movdqu xmm0, [rsp]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x04)
+    _b(code, 0x24)
+    _b(code, 0xF3)                         // movdqu xmm1, [rsp+16]
+    _b(code, 0x0F)
+    _b(code, 0x6F)
+    _b(code, 0x4C)
+    _b(code, 0x24)
+    _b(code, 0x10)
+    _add_rsp(code, 0x28)
+    _ret(code)
+    // --- n < 16：无 XMM 的反向 8B + 字节尾 ---
+    _setlab(labs, code, l8a)
+    _mov_rr(code, RAX, R8)                 // mov rax, r8
+    _alu_rr(code, 0x01, RAX, RCX)          // add rax, rcx
+    _mov_rr(code, RDX, R9)                 // mov rdx, r9
+    _alu_rr(code, 0x01, RDX, RCX)          // add rdx, rcx
+    _b(code, 0xF6)                         // test cl, 8
+    _b(code, 0xC1)
+    _b(code, 0x08)
+    let p8a = _jcc(code, 0x84)             // jz .lba
+    _addfix(ctx.fixes, p8a, lba, 1)
+    _b(code, 0x48)                         // sub rax, 8
+    _b(code, 0x83)
+    _b(code, 0xE8)
+    _b(code, 0x08)
+    _b(code, 0x48)                         // sub rdx, 8
+    _b(code, 0x83)
+    _b(code, 0xEA)
+    _b(code, 0x08)
+    _b(code, 0x4C)                         // mov r10, [rdx]
+    _b(code, 0x8B)
+    _b(code, 0x12)
+    _b(code, 0x4C)                         // mov [rax], r10
+    _b(code, 0x89)
+    _b(code, 0x10)
+    _setlab(labs, code, lba)
+    _b(code, 0x48)                         // and rcx, 7
+    _b(code, 0x83)
+    _b(code, 0xE1)
+    _b(code, 0x07)
+    let pja = _jcc(code, 0x84)             // jz .ret
+    _addfix(ctx.fixes, pja, lret, 1)
+    _setlab(labs, code, lblA)
+    _b(code, 0x48)                         // dec rax
+    _b(code, 0xFF)
+    _b(code, 0xC8)
+    _b(code, 0x48)                         // dec rdx
+    _b(code, 0xFF)
+    _b(code, 0xCA)
+    _b(code, 0x44)                         // mov r10b, [rdx]
+    _b(code, 0x8A)
+    _b(code, 0x12)
+    _b(code, 0x44)                         // mov [rax], r10b
+    _b(code, 0x88)
+    _b(code, 0x10)
+    _b(code, 0x48)                         // dec rcx
+    _b(code, 0xFF)
+    _b(code, 0xC9)
+    let pja2 = _jcc(code, 0x85)            // jnz .lblA
+    _addfix(ctx.fixes, pja2, lblA, 1)
+    _setlab(labs, code, lret)
+    _ret(code)
+    // ---- dst < src：旧 8 字节反向实现（原样搬运，行为逐位不变）----
+    _setlab(labs, code, lold)
+    _b(code, 0x48)                         // test rcx, rcx
+    _b(code, 0x85)
+    _b(code, 0xC9)
+    let pzo = _jcc(code, 0x84)             // jz .done
+    _addfix(ctx.fixes, pzo, ldone, 1)
+    // 块数存进 r11（rax 会被字节尾的 `mov al,[r9]` 清掉）
     _b(code, 0x49)                         // mov r11, rcx
     _b(code, 0x89)
     _b(code, 0xCB)
@@ -44232,17 +44637,15 @@ fn _gen_memmove(ctx: Ctx) {
     _b(code, 0xC1)
     _b(code, 0xEB)
     _b(code, 0x03)
-    // 游标推到末尾：r8 += rcx; r9 += rcx（此后 r8/r9 指向"尾后一位"）
+    // 游标推到末尾：r8 += rcx; r9 += rcx
     _b(code, 0x49)                         // add r8, rcx
     _b(code, 0x01)
     _b(code, 0xC8)
     _b(code, 0x49)                         // add r9, rcx
     _b(code, 0x01)
     _b(code, 0xC9)
-    // **先做字节尾部、再做 qword 块**：尾部就是最后 (n & 7) 个字节，
-    // 从 r8-1 往回到 r8-(n&7)；之后 r8/r9 正好落在 qword 块的尾后一位。
-    // 反过来做（先前向推 r8 -= 8*qwords）在 n<8 时会把尾部算错位。
-    _b(code, 0x48)                         // and rcx, 7  → 尾部字节数
+    // 先做字节尾、再做 qword 块（顺序与旧实现一致）
+    _b(code, 0x48)                         // and rcx, 7
     _b(code, 0x83)
     _b(code, 0xE1)
     _b(code, 0x07)
@@ -44258,7 +44661,7 @@ fn _gen_memmove(ctx: Ctx) {
     _b(code, 0x49)                         // dec r9
     _b(code, 0xFF)
     _b(code, 0xC9)
-    _b(code, 0x45)                         // mov r10b, [r9]（用 r10 中转，不碰 rax）
+    _b(code, 0x45)                         // mov r10b, [r9]
     _b(code, 0x8A)
     _b(code, 0x11)
     _b(code, 0x45)                         // mov [r8], r10b
