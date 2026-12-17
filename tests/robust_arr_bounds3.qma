@@ -1,0 +1,8 @@
+// 运行期下标越界（v5.65 / task-14）：三端（x86 ELF / PE / qemu-aarch64）都必须
+// fail-fast —— `quelmara: index out of bounds (fail-fast)` + rc=1。
+// 下标用 `len(args())` 参与计算，保证是**运行期值**（编译期常量会被折叠/拒绝）。
+fn main() {
+    let a: [3]int = [10, 20, 30]
+    let i = len(args()) + 3
+    print(a[i])
+}

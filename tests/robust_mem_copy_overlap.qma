@@ -1,0 +1,31 @@
+// `mem_copy` 的重叠语义（v5.65 / task-14 审计）：实现是 **memmove 语义**
+// （dst>src 反向搬、dst<src 正向搬），所以重叠区拷贝结果是确定的
+// （不是 C memcpy 的 UB）。这条夹具把两个方向的结果都钉住。
+fn main() {
+    let n = 16
+    let p = mem_alloc(n)
+    let mut i = 0
+    while i < n {
+        mem_store8(p, i, i + 1)
+        i = i + 1
+    }
+    mem_copy(p + 2, p, 8)          // dst > src：必须是反向搬
+    let mut j = 0
+    while j < 10 {
+        print(mem_load8(p, j))
+        j = j + 1
+    }
+    // dst < src：正向搬，结果 = 原串左移
+    let q = mem_alloc(n)
+    let mut k = 0
+    while k < n {
+        mem_store8(q, k, k + 1)
+        k = k + 1
+    }
+    mem_copy(q, q + 2, 8)
+    let mut m = 0
+    while m < 8 {
+        print(mem_load8(q, m))
+        m = m + 1
+    }
+}

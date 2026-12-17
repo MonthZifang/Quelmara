@@ -1,0 +1,16 @@
+// f64 -> int 的边界**契约固定**（v5.65 / task-14）：
+// NaN / +Inf / -Inf / ±2^63 全部按 x86 `cvttsd2si` 的饱和结果 INT64_MIN 处理，
+// 三端（含 qemu-aarch64）必须逐字节相同 —— 这是**已定档语义**，不是"未定义"：
+// `tests/a64_f64.qma` / `tests/f64_elf.qma` 早就钉住同样的值。
+fn main() {
+    let z = 0.0
+    let nan = z / z
+    let pinf = 1.0 / z
+    let ninf = 0.0 - pinf
+    let p63 = 9223372036854775807.0
+    print(nan)
+    print(nan.to_int())
+    print(pinf.to_int())
+    print(ninf.to_int())
+    print(p63.to_int())
+}

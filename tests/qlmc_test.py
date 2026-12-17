@@ -1412,6 +1412,33 @@ CASES = [
     ("scalar2_digits_pos", "tests/scalar2_digits_pos.qma"),
     ("scalar2_digits_neg", "tests/scalar2_digits_neg.qma"),
     ("scalar2_jcc_neg", "tests/scalar2_jcc_neg.qma"),
+    # ---- v5.65（task-14）：**运行时边界/漏洞审计夹具** ----
+    #
+    # 每条都钉一个"运行期必须 fail-fast"或"必须是已定档语义"的边界，
+    # 判据仍是 CASES 的 stdiff（stage-0 vs qlmc：stdout + rc + 归一化 stderr
+    # 逐字节相同）。三端（x86 ELF / PE / qemu-aarch64）另由
+    # `tools/dev/a64_exec_sweep.py` 与本节 §"三端 fail-fast" 段复核。
+    #
+    # ① 下标越界三类（数组 / vec / substr）：rc=1 + 诊断，不是静默读越界内存。
+    ("robust_arr_bounds3", "tests/robust_arr_bounds3.qma"),
+    ("robust_vec_bounds", "tests/robust_vec_bounds.qma"),
+    ("robust_substr_bounds", "tests/robust_substr_bounds.qma"),
+    # ② 堆耗尽：1 GB 申请超过两侧上限 → OOM 诊断 + rc=1。
+    #    **修前** PE 是页故障（wine 崩在 ntdll）、ELF 是静默 exit 3。
+    ("robust_oom_alloc", "tests/robust_oom_alloc.qma"),
+    # ③ 巨型 vec 申请（2e8 元素 = 1.6 GB）走同一条 OOM 出口。
+    ("robust_oom_vec_new", "tests/robust_oom_vec_new.qma"),
+    # ④ f64 -> int 的边界**契约**（NaN/Inf/±2^63 → INT64_MIN）：
+    #    这是已定档语义（`tests/a64_f64.qma` 同口径），不是"未定义行为"。
+    ("robust_f64_toint_edge", "tests/robust_f64_toint_edge.qma"),
+    # ⑤ **正向对照**：uint64 上界内的字面量必须继续被接受（`0xFFFF…FF` = -1）。
+    #    新增的"超大常量拒绝"判据只能拒"连 64 位都装不下"的。
+    ("robust_int_wrap_ok", "tests/robust_int_wrap_ok.qma"),
+    # ⑥ `mem_copy` 的重叠语义 = memmove（两方向结果都钉住），不是 C memcpy 的 UB。
+    ("robust_mem_copy_overlap", "tests/robust_mem_copy_overlap.qma"),
+    # ⑦ **正向对照**：源文件必须是合法 UTF-8，但字符串字面量里的 `\xNN`
+    #    仍要能产出任意原始字节（`str` 是字节串）。
+    ("robust_utf8_runtime", "tests/robust_utf8_runtime.qma"),
 ]
 
 
@@ -1611,6 +1638,17 @@ NEGATIVE_BOTH_SIDES = [
     ("parfor_f64_mapget", "tests/bad/parfor_f64_mapget.qma", 1, 2,
      "line 17: parfor 归约变量必须是 int（s 是 f64）：f64 求和要定求和顺序，"
      "并行分块会让结果与串行不逐位相同——请改成 `for` 串行，或把累加器改成 int"),
+    # ---- v5.65（task-14）：**输入健壮性**的嵌套深度上限 ----
+    #
+    # 判据与其它负向用例相同（两侧 rc 各自按惯例、去掉 CLI 前缀后正文逐字
+    # 相同），但这一条的历史形状是**两侧都没有诊断**：
+    #   * qlmc 3000 层括号 → 16 MB 栈耗尽，**静默退出 1**（连 `_die` 都没跑到）；
+    #   * stage-0 约 70 层括号 → Python `RecursionError` traceback。
+    # 修法：两侧都在**递归下降之前**做一遍 O(n) 的 token 扫描（`MAX_NEST_DEPTH`）。
+    ("robust_nest_expr", "tests/bad/robust_nest_expr.qma", 1, 2,
+     "line 5: 嵌套层次过深（括号/前缀运算符，上限 512 层）"),
+    ("robust_nest_block", "tests/bad/robust_nest_block.qma", 1, 2,
+     "line 516: 嵌套层次过深（括号/前缀运算符，上限 512 层）"),
 ]
 
 # v5.55（§4.16 第 1 条 / P0）：**只锁“两侧都拒绝”，不要求逐字相同**。
@@ -2490,6 +2528,184 @@ def main():
             bad(f"运行期除零 {op}：期望两侧 rc=1 且 stderr 一致；实得 "
                 f"s0 rc={r0.returncode} {r0.stderr[-120:]!r} / "
                 f"qlmc rc={r1.returncode} {r1.stderr[-120:]!r}")
+
+    # ------------------------------------------------------------------
+    # v5.65（task-14）：**输入健壮性 / 运行时边界漏洞**（生成式坏输入）
+    #
+    # 为什么这些用例**不落成 `tests/robust_bad*.qma` 文件**：
+    # `tests/lexdiff.py` / `parsediff.py` / `bodydiff.py` 会把 `tests/**/*.qma`
+    # 当"合法源码"整份扫一遍（token / 声明 / body 的 oracle 对拍），而这些
+    # 用例的前提恰恰是"词法与解析必须拒绝" —— 落进 tests/ 会把三道词法/语法
+    # 门禁变成假红。所以按仓库既有惯例（`_write_snip` 写 build/）在运行期
+    # 生成，只在这里断言。**能同时是合法程序的**边界（越界/OOM/f64 契约）
+    # 已经落成 `tests/robust_*.qma` 并进 CASES 差分档。
+    # ------------------------------------------------------------------
+    print("== 输入健壮性：嵌套/字面量/UTF-8 必须 fail-fast（v5.65） ==")
+
+    def _robust_reject(tag, text, want_sub, want_rc=(1, 2), raw=False):
+        """把坏输入写进 build/，两侧各编一次：必须都拒绝、都给同一条正文。
+
+        判据三条（缺一不可）：
+          * 两侧 rc 各自符合惯例（stage-0 1 / qlmc 2）；
+          * 两侧**都没有产物**（"拒绝"不能只体现在退出码上）；
+          * 去掉 CLI 前缀后的正文**逐字相同**且含 `want_sub`。
+        """
+        path = os.path.join(BUILD, "robust_gen_" + tag + ".qma")
+        if raw:
+            with open(path, "wb") as f:
+                f.write(text)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        o0 = os.path.join(BUILD, "robust_gen_" + tag + "_s0.exe")
+        o1 = os.path.join(BUILD, "robust_gen_" + tag + "_q.exe")
+        for _o in (o0, o1):
+            if os.path.exists(_o):
+                os.remove(_o)
+        rc0, se0, have0 = _try_build("s0", path, o0)
+        rc1, se1, have1 = _try_build("q", path, o1)
+        b0, b1 = _diag_body(se0), _diag_body(se1)
+        if (rc0 == want_rc[0] and rc1 == want_rc[1] and not have0 and not have1
+                and b0 == b1 and want_sub in b0):
+            ok(f"{tag}：两侧都 fail-fast（rc={rc0}/{rc1}、无产物）且正文逐字相同"
+               f"「{b0[:56]}」")
+        else:
+            bad(f"{tag}：期望 rc={want_rc}、无产物、正文都含 {want_sub!r} 且逐字相同；"
+                f"实得 stage0 rc={rc0} have={have0} {b0[:110]!r} / "
+                f"qlmc rc={rc1} have={have1} {b1[:110]!r}")
+
+    _NEST_MAX = 512
+    # ① 表达式嵌套 600 层（> 上限）——修前 qlmc 是**静默退出 1**（栈耗尽）
+    _robust_reject("nest_expr",
+                   "fn main() {\n    let x = " + "(" * (600) + "1" +
+                   ")" * (600) + "\n    print(x)\n}\n", "嵌套层次过深")
+    # ② 未闭合的 600 层括号：同样是递归深度（不只有"配平"才算）
+    _robust_reject("nest_unclosed",
+                   "fn main() {\n    let x = " + "(" * (600) + "1\n}\n",
+                   "嵌套层次过深")
+    # ③ 语句嵌套 600 层 if 块（parse_block↔parse_stmt 递归）
+    _robust_reject("nest_block",
+                   "fn main() {\n" + "    if 1 == 1 {\n" * 600 +
+                   "        print(1)\n" + "    }\n" * 600 + "}\n",
+                   "嵌套层次过深")
+    # ④ 前缀运算符链 600 个 `-`（unary 自递归）
+    _robust_reject("nest_prefix",
+                   "fn main() {\n    print(" + "-" * 600 + "1)\n}\n",
+                   "嵌套层次过深")
+    # ⑤ 超过 64 位的整型字面量：**静默回绕**是修前的行为（10^38 → 687399551400673279）
+    _robust_reject("int_lit_dec",
+                   "fn main() {\n    print(99999999999999999999999999999999999999)\n}\n",
+                   "整数常量超出 64 位范围")
+    _robust_reject("int_lit_hex",
+                   "fn main() {\n    print(0x10000000000000000)\n}\n",
+                   "整数常量超出 64 位范围")
+    _robust_reject("int_lit_bin",
+                   "fn main() {\n    print(0b1" + "0" * 64 + ")\n}\n",
+                   "整数常量超出 64 位范围")
+    _robust_reject("int_lit_oct",
+                   "fn main() {\n    print(0o2" + "0" * 21 + ")\n}\n",
+                   "整数常量超出 64 位范围")
+    # ⑥ 源码不是合法 UTF-8（修前 qlmc **编过**并把裸字节搬进产物字符串）
+    _robust_reject("utf8_str", b'fn main() {\n    print("\xff\xfe")\n}\n',
+                   "源文件不是合法的 UTF-8", raw=True)
+    _robust_reject("utf8_cmt", b"fn main() {\n    let x = 1 // \xc3\n    print(x)\n}\n",
+                   "源文件不是合法的 UTF-8", raw=True)
+    _robust_reject("utf8_overlong", b"fn main() {\n    print(1)\n}\n// \xc0\xaf\n",
+                   "源文件不是合法的 UTF-8", raw=True)
+
+    # ⑦ **正向对照**：512 层以内必须照常编过、跑出正确值（判据不能误伤正常源码）
+    ok_src = os.path.join(BUILD, "robust_gen_ok_400.qma")
+    with open(ok_src, "w", encoding="utf-8") as f:
+        f.write("fn main() {\n    let x = " + "(" * 400 + "1" + ")" * 400 +
+                "\n    print(x)\n}\n")
+    o0 = os.path.join(BUILD, "robust_gen_ok_400_s0.exe")
+    o1 = os.path.join(BUILD, "robust_gen_ok_400_q.exe")
+    rc0, se0, have0 = _try_build("s0", ok_src, o0)
+    rc1, se1, have1 = _try_build("q", ok_src, o1)
+    if rc0 == 0 and rc1 == 0 and have0 and have1:
+        ok("嵌套 400 层（< 512 上限）：两侧照常编过（判据不误伤正常源码）")
+    else:
+        bad(f"嵌套 400 层应照常编过：s0 rc={rc0} have={have0} / qlmc rc={rc1} "
+            f"have={have1} {(se0 + se1)[-160:]!r}")
+
+    # ⑧ `--out` 指到**目录**（不可写目标）：两端都必须"一条诊断 + rc=1"，
+    #    不许 Python traceback。修前 stage-0 直接抛 IsADirectoryError 栈。
+    print("== CLI 边界：--out 不可写 / import 路径注入（v5.65） ==")
+    out_dir = os.path.join(BUILD, "robust_out_is_dir")
+    os.makedirs(out_dir, exist_ok=True)
+    src_ok = _write_snip("robust_out_probe", "fn main() {\n    print(1)\n}\n")
+    r0 = subprocess.run([PY, CLI, "build", src_ok, "--target", "win", "-o", out_dir],
+                        capture_output=True, text=True)
+    r1 = subprocess.run(_exe_runner(QLMC) + ["build", src_ok, "-o", out_dir],
+                        capture_output=True, text=True, env=_RUN_ENV)
+    tb = "Traceback (most recent call last)"
+    e0 = r0.stdout + r0.stderr
+    e1 = r1.stdout + r1.stderr
+    if (r0.returncode != 0 and r1.returncode != 0
+            and tb not in e0 and tb not in e1
+            and "产物写入失败" in e0 and "fail-fast" in e1):
+        ok("--out 是目录：两侧 rc!=0 + 一条诊断（无 traceback）"
+           f"「{e0.strip().splitlines()[-1][:60]}」")
+    else:
+        bad("--out 是目录：期望两侧 rc!=0、无 traceback、各自一条诊断；实得 "
+            f"s0 rc={r0.returncode} {e0.strip()[-120:]!r} / "
+            f"qlmc rc={r1.returncode} {e1.strip()[-120:]!r}")
+
+    # ⑨ import 路径注入：`..` 与绝对路径必须在**词法层**就被拒
+    #    （否则 import 名会被拼进路径再读盘 —— 路径遍历）。
+    for tag, line in (("dotdot", "import ../../etc/passwd"),
+                      ("abs", "import /etc/hostname")):
+        src = _write_snip("robust_imp_" + tag,
+                          line + "\nfn main() {\n    print(1)\n}\n")
+        o0 = os.path.join(BUILD, "robust_imp_" + tag + "_s0.exe")
+        o1 = os.path.join(BUILD, "robust_imp_" + tag + "_q.exe")
+        for _o in (o0, o1):
+            if os.path.exists(_o):
+                os.remove(_o)
+        rc0, se0, have0 = _try_build("s0", src, o0)
+        rc1, se1, have1 = _try_build("q", src, o1)
+        if rc0 != 0 and rc1 != 0 and not have0 and not have1:
+            ok(f"import 路径注入（{tag}）：两侧都拒绝、无产物")
+        else:
+            bad(f"import 路径注入（{tag}）应被拒：s0 rc={rc0} have={have0} / "
+                f"qlmc rc={rc1} have={have1} {(se0 + se1)[-120:]!r}")
+
+    # ⑩ 句柄误用：double-close / 关掉之后再用 —— 必须是**确定的错误值**，不许崩。
+    #    （`std.fs` 是 PE 专有：ELF 侧 `@ffi` 声明期就拒绝，所以只跑 PE 差分。）
+    print("== stdlib 运行时边界：fs 句柄误用（v5.65） ==")
+    fs_src = _write_snip("robust_fs_double_close",
+                         'import std.fs\n'
+                         'fn main() {\n'
+                         '    let path = "build/robust_fs_double_close.tmp"\n'
+                         '    let h = fs_open(path, "w")\n'
+                         '    print(h != -1)\n'
+                         '    print(fs_write(h, "hello"))\n'
+                         '    print(fs_close(h))\n'
+                         '    print(fs_close(h))\n'
+                         '    print(len(fs_read(h, 8)))\n'
+                         '}\n')
+    o0 = os.path.join(BUILD, "robust_fs_dc_s0.exe")
+    o1 = os.path.join(BUILD, "robust_fs_dc_q.exe")
+    rc0, se0, have0 = _try_build("s0", fs_src, o0)
+    rc1, se1, have1 = _try_build("q", fs_src, o1)
+    _FS_WANT = b"true\n5\n0\n-1\n0\n"
+    if not (rc0 == 0 and rc1 == 0 and have0 and have1):
+        bad(f"fs double-close 夹具应编过：s0 rc={rc0} / qlmc rc={rc1} "
+            f"{(se0 + se1)[-160:]!r}")
+    else:
+        for _p in (o0, o1):
+            try:
+                os.chmod(_p, 0o755)
+            except OSError:
+                pass
+        a = subprocess.run(_exe_runner(o0), capture_output=True, env=_RUN_ENV)
+        b = subprocess.run(_exe_runner(o1), capture_output=True, env=_RUN_ENV)
+        if a.returncode == 0 and b.returncode == 0 and a.stdout == b.stdout == _FS_WANT:
+            ok("fs double-close / 关闭后再读：两侧 rc=0 且输出确定"
+               "（close 0 次成功、再关 -1、读回 0 字节）")
+        else:
+            bad(f"fs double-close：期望两侧输出 {_FS_WANT!r}；实得 "
+                f"s0 rc={a.returncode} {a.stdout!r} / qlmc rc={b.returncode} {b.stdout!r}")
 
     # ---- v4.322：ELF 网络内建的正/负例（"能编能跑"不是"编过就算"）----
     print("== ELF UDP：std 模块编得过 / v6 明确拒绝 / IR 无 CALLIAT ==")

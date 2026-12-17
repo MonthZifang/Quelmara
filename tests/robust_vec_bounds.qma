@@ -1,0 +1,15 @@
+// vec 的三条越界读/写/切片都必须 fail-fast（v5.65 / task-14 回归固定）：
+//   get(i) / set(i) / v[lo..hi] -> `quelmara: vec index out of bounds (fail-fast)` + rc=1
+// 一条夹具只钉一个失败点（fail-fast 会退出进程），所以用 args() 选阶段。
+fn main() {
+    let k = len(args()) + 2
+    let v = vec[int].new(4)
+    v.push(11)
+    v.push(22)
+    if k == 2 {
+        print(v.get(k))
+    } else {
+        v.set(k, 99)
+        print(v.get(0))
+    }
+}

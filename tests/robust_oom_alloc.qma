@@ -1,0 +1,12 @@
+// 堆耗尽（v5.65 / task-14）：请求 1 GB 超过两侧的堆上限
+// （qlmc 默认 256 MB；stage-0 默认 `[memory] heap_limit_mb = 512`），
+// 必须 **fail-fast**：stderr `quelmara: heap_limit_mb exceeded (fail-fast)` + rc=1。
+//
+// 三端口径（x86 ELF / PE / qemu-aarch64）必须逐字节相同。
+// 修前：PE **页故障**（wine 崩在 ntdll 读 -1）、ELF 与 A64 **静默 exit 3**、
+// 且 stderr 一个字都没有 —— 同一份坏输入三种表现，是"三端诊断一致"要收的典型。
+fn main() {
+    print(1)
+    let p = mem_alloc(1000000000)
+    print(p)
+}
