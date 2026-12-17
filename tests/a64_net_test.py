@@ -269,10 +269,11 @@ def main():
                         detail += (f"\n       elf={ge.stdout!r}"
                                    f"\n       arm64={ga.stdout!r}")
                     led.record("gate: poll 双端 stdout/rc 逐字节", same, detail)
-                    led.record("gate: poll 对端收到数据",
-                               b"recv=poll-path-ok" in ge.stdout
-                               and b"recv=poll-path-ok" in ga.stdout,
-                               "loopback 未收回消息")
+                    got = (b"recv=poll-path-ok" in ge.stdout
+                           and b"recv=poll-path-ok" in ga.stdout)
+                    led.record("gate: poll 对端收到数据", got,
+                               "loopback 真收回 recv=poll-path-ok" if got
+                               else "loopback 未收回消息（ppoll 静默返回 0？）")
 
     print(f"\n汇总：PASS={led.ok} FAIL={led.bad} SKIP={led.skip}")
     if led.bad:
