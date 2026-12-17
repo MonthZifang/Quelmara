@@ -46,8 +46,8 @@ def collect():
     a_lines, b_lines = {}, {}
     files = sorted(glob.glob("tests/*.qma") + glob.glob("examples/*.qma"))
     # stage-0：astbody 一次跑全量
-        r = subprocess.run([sys.executable, ASTBODY] + files,
-                           capture_output=True, text=True, errors="replace")
+    r = subprocess.run([sys.executable, ASTBODY] + files,
+                       capture_output=True, text=True, errors="replace")
     for ln in r.stdout.splitlines():
         if not ln.startswith(("tests/", "examples/")):
             continue
