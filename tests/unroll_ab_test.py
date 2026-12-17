@@ -56,8 +56,9 @@ PRODUCERS = {
     "ADDR",
 }
 ARITH = {"BINI", "ADD", "SUB", "MUL", "NEG", "BNOT", "AND", "OR", "XOR", "SHL", "SAR", "SHR"}
+TEMP_REGS = {6, 7, 8, 9}      # 临时池 RSI/RDI/R8/R9；命名变量落 callee-saved
 IR_LINE = re.compile(
-    r"^\s*(\d+)\s+([A-Z][A-Z0-9]*)\s+dst=(\d+)\([^)]*\)\s+a=(\d+)\s+b=(\d+)\s+imm=(-?\d+)")
+    r"^\s*(\d+)\s+([A-Z][A-Z0-9]*)\s+dst=(\d+)\(([^)]*)\)\s+a=(\d+)\s+b=(\d+)\s+imm=(-?\d+)")
 
 
 def is_elf(path):
@@ -127,8 +128,10 @@ def parse_ir(text):
     for line in text.splitlines():
         m = IR_LINE.match(line)
         if m:
+            r = m.group(4).strip()
             ins.append(dict(idx=int(m.group(1)), op=m.group(2), dst=int(m.group(3)),
-                            a=int(m.group(4)), b=int(m.group(5)), imm=int(m.group(6))))
+                            reg=int(r[1:]) if r.startswith("r") and r[1:].isdigit() else -1,
+                            a=int(m.group(5)), b=int(m.group(6)), imm=int(m.group(7))))
     return ins
 
 
@@ -165,7 +168,8 @@ def clobber_scan(text):
         ins = parse_ir(blk)
         if not ins:
             continue
-        for head, back in loop_regions(ins):
+        regs = loop_regions(ins)
+        for head, back in regs:
             region = ins[head:back + 1]
             has_barrier = any(x["op"] in ("PRINT", "SYSCALL") for x in region)
             if not has_barrier:
@@ -176,10 +180,20 @@ def clobber_scan(text):
                     reads.add(x["a"])
                 if x["b"] > 0:
                     reads.add(x["b"])
-            # 只看"算术/装载生产者"且在循环头之前定义的 dst
-            for x in ins[:head]:
-                if x["op"] in PRODUCERS and x["dst"] > 0 and x["dst"] in reads:
-                    bad.append((name, head, x["dst"], x["op"]))
+            # 只看**临时寄存器**里的算术/装载生产者：命名变量落 callee-saved
+            # （r13/r14/r15...），不靠 LICM 外提；落临时池（r6..r9）的才可能是
+            # 被直接提前到预头、跨 print 存活的那类值。
+            # 另外排除"在外层循环体内算的"：那是外层循环的正常计算，不是
+            # 为**本层**循环外提的（hoist_nested 的反例）。
+            enclosing = [(h2, b2) for (h2, b2) in regs if h2 < head and back < b2]
+            for p, x in enumerate(ins[:head]):
+                if x["op"] not in PRODUCERS or x["dst"] <= 0 or x["dst"] not in reads:
+                    continue
+                if x["reg"] not in TEMP_REGS:
+                    continue
+                if any(h2 < p < b2 for (h2, b2) in enclosing):
+                    continue
+                bad.append((name, head, x["dst"], x["op"]))
     return bad
 
 
@@ -265,6 +279,15 @@ def main():
             f"inv_arith --no-licm IR: 预头 BINI={d_nol[0]} / 循环体 BINI={d_nol[1]}（期望 0 / >=4）")
 
     # E. clobber 扫描
+    fake_bad = """=== fn bad  ir=5  vregs=5  frame=32B ===
+  0  PARAM  dst=1(r3)  a=0  b=0  imm=0
+  1  BINI  dst=4(r8)  a=1  b=5  imm=3
+  2  LAB  dst=0(  -  )  a=0  b=0  imm=1
+  3  PRINT  dst=0(  -  )  a=4  b=0  imm=0
+  4  JCMP  dst=140(  -  )  a=1  b=1  imm=1
+"""
+    say(len(clobber_scan(fake_bad)) == 1,
+        "clobber 扫描器自检：合成违例（预头 BINI 被带 PRINT 的循环读取）应报 1 处")
     rz = irdump(args.qlmc, FIXTURES["licm_clobber"])
     if rz is None:
         fails.append("licm_print_clobber irdump 失败")
