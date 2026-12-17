@@ -28,7 +28,7 @@
 | 7 | f64 归约/点积 | ❌ **显式拒绝**：f64 加法不满足结合律，分块求和会改变结合顺序 → 末位可能不同；本项目判据是逐位等价，不做近似（理由见 §6） | §6 |
 | 8 | 开关：`--no-avxm` / `--no-avxv` / `--no-avx2` / `--avx2-dp` | ✅ 关闭时整族零 IR/零 vreg/零帧槽；未命中源产物与基线逐字节相同 | §5.4 |
 | 9 | 三端：x86-64 ELF / PE(wine) / qemu-aarch64 | ✅ 夹具三端 stdout/rc 逐字节相同；A64 产物与基线逐字节相同（新形状只接 x86-64） | §7 |
-| 10 | 自举不动点 + 门禁 | ✅ `q1 == q2 == q3`（md5 `0625542f`）；`gate_all` 结果见 §8；`check_docs`/`check_cases`/`check_op_names`/`check_frame_slots`/`check_bad` 全绿 | §8 |
+| 10 | 自举不动点 + 门禁 | ✅ `q1 == q2 == q3`（md5 `0625542f`）；分支侧 `gate_all` 23/24 PASS（唯一红是 BACKLOG 漂移，重生成后单项复跑 PASS）；**最终 24/24 由 lead 在合并树跑**（§8.4） | §8 |
 | 11 | opt_diff_fuzz 新形状/覆盖率列 | ✅ 新增 `avxm32` / `avxdp` 形状 + `AVXM32`/`AVXDP` 两列；命中率均 100%；全形状 300 例 semantic=0 | §9 |
 
 **一句话**：把 AVXM 从"只认 8 字节元素、步长 1"扩成"元素宽度 8/1 字节 + 步长
@@ -462,9 +462,37 @@ md5(q1) == md5(q2) == md5(q3) == 0625542f844d1357916f7bbc3dee2a96
 | 产物同一性（76 项 × 5 开关组合） | ✅ 见 §5.4 |
 | 测试语料同一性 | ✅ 见 §5.4 |
 
-### 8.3 gate_all 证书
+### 8.3 gate_all 证书（分支侧证据）
 
-TBD（24 项逐项结果；本分支 `--workdir /tmp/gate_task9`，隔离 WINEPREFIX）
+命令（隔离 `WINEPREFIX=/tmp/wine_t9`，避免与 lead 的发布门禁抢 `~/.wine`）：
+
+```
+python3 tools/dev/gate_all.py --compiler build/qlmc_new.exe --workdir /tmp/gate_task9
+```
+
+**分支侧完整跑一次：24 项里 23 PASS / 1 FAIL**，唯一红的 `ledger` 是"报告
+§8 结构在重生成 `docs/BACKLOG.md` 之后又改了"造成的**台账漂移**（不是代码
+问题）。重生成 BACKLOG 后单项复跑：
+
+```
+python3 tools/dev/gate_all.py --compiler build/qlmc_new.exe --workdir /tmp/gate_ledger --only ledger
+→ PASS rc=0
+```
+
+| 层 | 项 | 结果 |
+|---|---|---|
+| main | docs / cases / static_words / bad / qlmc_test / bootstrap / elf_diff / gfx_test | 8/8 PASS（`qlmc_test` 全量差分**零失败**，含本轮 3 个新夹具；`bootstrap` q1==q2 PASS；`elf_diff`、`gfx_test` PASS） |
+| aux | names / origin / ledger_status / stdlib_doc / builtin_arity / op_names / status_doc / std_import / std_elf_lib | 9/9 PASS |
+| aux | ledger | 完整跑时 FAIL（BACKLOG 漂移）→ `--write` 重生成 + `--only ledger` **PASS** |
+| feat | irdump / bench_gate / qlmc_tail / autovec_dot / autovec / ucore | 6/6 PASS |
+
+### 8.4 最终 24/24 由 lead 在合并树跑
+
+按 lead 的发布流程，**最终 `gate_all` 24/24 在合并树统一执行**（本分支的
+第二次干净全跑在 `[5/24] qlmc_test` 阶段被 lead 叫停：当时三个 agent 的
+`qlmc_test` 同时跑、共享 CPU 已把门禁拖到 15+ 分钟无进展）。分支侧能提供
+的等价证据已列在 §8.1–§8.3：自举不动点、24 项里的 23 项 PASS、ledger 单项
+复跑 PASS、以及本报告 §5–§7、§9 的专项判据。合并后 lead 跑 24/24 即可。
 
 ## 9. 优化器差分模糊（opt_diff_fuzz）
 
@@ -562,4 +590,4 @@ python3 tools/dev/check_frame_slots.py
 | `6b6da2cb` | test(qlmc): 夹具/判据/opt_diff_fuzz 两形状与两列、CASES 登记 |
 | `16c46d46` | docs(reports): AUTOVEC7 主体（形状/守卫/机器码/三类实测/f64 拒绝）+ 重生成 BACKLOG |
 | `c07f95c2` | perf(qlmc): AVX2 分支小块闸（CPUID 被劫持 → 小块走 SSE2）+ 负向夹具适配 v5.64 新正向形状 |
-| 本报告的收尾提交 | docs(reports): 全表/产物同一性/三端/门禁证书 + §8.3 gate_all 结果 |
+| 本报告的收尾提交 | docs(reports): 全表/产物同一性/三端/门禁证书（分支侧 23/24 + ledger 单项复跑） |
