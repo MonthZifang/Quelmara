@@ -47409,7 +47409,11 @@ fn _scan_cli_flags(a: []str) {
     let mut arch = 0
     let mut ser = 0
     let mut ni = 0
-    let mut nl = 0
+    // v5.63（task-5）：LEA 折叠**默认关**。实测 b14_fibiter 的循环携带链
+    // `t=a+b` 被换成 3 周期 `lea`（原来 mov 被重命名消掉、只剩 1 周期
+    // `add`）后墙钟 +11%，而 6 个目标基准上 LEA 专属收益 <2%。因此改成
+    // 显式 `--lea` 才开；默认 off 时 b14 产物与基线逐字节相同。
+    let mut nl = 1
     let mut np = 0
     while i < len(a) {
         if a[i] == "--serial" {
@@ -47422,6 +47426,9 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-lea" {
             nl = 1
+        }
+        if a[i] == "--lea" {
+            nl = 0
         }
         if a[i] == "--no-inplace" {
             np = 1
@@ -48541,6 +48548,11 @@ fn main() {
         }
         if a[i] == "--no-lea" {
             _set_nolea(1)
+        }
+        // v5.63（task-5）：LEA 折叠默认关（见 `_scan_cli_flags` 同名注释），
+        // 显式 `--lea` 才打开；`--no-lea` 保留为幂等显式关闭。
+        if a[i] == "--lea" {
+            _set_nolea(0)
         }
         if a[i] == "--no-inplace" {
             _set_noinplace(1)
