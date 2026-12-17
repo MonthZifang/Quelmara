@@ -48965,6 +48965,7 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-licm" {
             ncl = 1
+        }
         if a[i] == "--no-scalar2" {
             ns = 1
         }
