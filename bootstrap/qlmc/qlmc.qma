@@ -12259,6 +12259,26 @@ fn _ty_maybe_f64(fc: FnCtx, nid: int) -> bool {
             }
         }
     }
+    // v5.64（task-10）：**切片元素**（`slice[i]`）先按切片编码取元素类型。
+    //
+    // `TY_SLICE + elem`（0x20000+elem）落在 `_ty_of_expr` 的 E_INDEX 分支
+    // "`>= TY_VEC && < TY_ARRAY`" 区间里，被当成 **vec 类型码**去查 vec
+    // 元素表：`ti = ty - TY_VEC` 远超表长 → 返回 -1（不是 TY_INT）。
+    // 于是 `fsl[0] < fsl[1]`（f64 切片）走**整数比较**——对正数靠 IEEE
+    // 位序单调"碰巧正确"，负数/NaN/跨符号就是静默错值。
+    //
+    // 实测（v5.64）：基础提交 92c3798a 上 s103_f64_field_cmp 的最后一个检查
+    // `arr[0..2][0] < arr[0..2][1]` 反汇编是 `cmp r15,r13`（不是 ucomisd），
+    // 只因为两边都是正数、位模式有序才打出 1；本轮 task-10 的 push/循环改动
+    // 让 r15/r13 的取值变了，同一份代码立刻打出 0。修在这一处（只影响
+    // "f64 比较要不要走 ucomisd"的判定）而不是改 `_ty_of_expr`，是为了让
+    // 波及面最小：其它 E_INDEX 消费方保持原样。
+    if nd.op == E_INDEX {
+        let bty = _ty_of_expr(fc, nd.a)
+        if bty >= TY_SLICE && bty < TY_SLICE + TY_STRUCT {
+            return (bty - TY_SLICE) == TY_F64
+        }
+    }
     // v4.320：兜底（E_FIELD / E_INDEX / E_SLICE / E_CALL / E_METHOD / …）。
     // 递归只往下走、不会回到同一节点，所以没有循环风险。
     return _ty_of_expr(fc, nid) == TY_F64
