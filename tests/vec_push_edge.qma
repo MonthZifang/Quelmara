@@ -1,0 +1,138 @@
+// tests/vec_push_edge.qma —— v5.64（task-10）：`vec.push` 快路径的边界矩阵
+//
+// v5.64 起 `vec.push` 的 lowering 把"写元素 + len+1"发**两份**（tail
+// duplication）：快路径直接用 `JCMP` 之前读到的 len/data（不跨任何调用），
+// 慢路径在 `_vec_grow_body` 之后重读。本夹具钉住**语义一格没变**：
+//   · 从 `new(0)` 开始连续 push → 跨多次扩容（cap 0→4→8→…），元素顺序不丢；
+//   · 恰好 push 到 `new(n)` 的容量、再超一格 → 走冷路径，旧元素完整保留；
+//   · push / set / get 交错；clear 之后重新 push；
+//   · `vec[str]` / `vec[f64]` / 结构体元素（聚合元素走 OP_COPY 那条尾巴）；
+//   · 嵌套循环里 push（b68_bit_matrix 的形状）。
+//
+// 判据：stage-0 与 qlmc 的 stdout/rc 逐字节相同（进 qlmc_test CASES），
+// 且 fails 必须为 0。
+struct P { x: int, y: int }
+
+fn main() {
+    let mut checks = 0
+    let mut fails = 0
+
+    // 1) new(0) 起连续 100 次 push：扩容策略（cap*2，下限 4）跨 6 次翻倍
+    let v = vec[int].new(0)
+    let mut i = 0
+    while i < 100 {
+        v.push(i * 3 + 1)
+        i = i + 1
+    }
+    checks = checks + 1
+    if v.len() != 100 { fails = fails + 1 }
+    i = 0
+    while i < 100 {
+        if v.get(i) != i * 3 + 1 { fails = fails + 1 }
+        i = i + 1
+    }
+
+    // 2) 恰好填满 new(256)，再 push 两格（b68_bit_matrix 的形状）
+    let w = vec[int].new(256)
+    i = 0
+    while i < 256 { w.push(i)  i = i + 1 }
+    checks = checks + 1
+    if w.len() != 256 { fails = fails + 1 }
+    w.push(256)
+    w.push(257)
+    checks = checks + 1
+    if w.len() != 258 { fails = fails + 1 }
+    if w.get(0) != 0 { fails = fails + 1 }
+    if w.get(127) != 127 { fails = fails + 1 }
+    if w.get(255) != 255 { fails = fails + 1 }
+    if w.get(256) != 256 { fails = fails + 1 }
+    if w.get(257) != 257 { fails = fails + 1 }
+
+    // 3) push / set / get 交错（快路径与 set 共享同一个数据块）
+    let s = vec[int].new(4)
+    s.push(1)
+    s.push(2)
+    s.set(0, 10)
+    s.push(3)
+    checks = checks + 1
+    if s.len() != 3 { fails = fails + 1 }
+    if s.get(0) != 10 { fails = fails + 1 }
+    if s.get(1) != 2 { fails = fails + 1 }
+    if s.get(2) != 3 { fails = fails + 1 }
+
+    // 4) clear 之后重新 push：长度归零、数据块保留、从 0 号位开始写
+    s.clear()
+    checks = checks + 1
+    if s.len() != 0 { fails = fails + 1 }
+    s.push(7)
+    s.push(8)
+    checks = checks + 1
+    if s.len() != 2 { fails = fails + 1 }
+    if s.get(0) != 7 { fails = fails + 1 }
+    if s.get(1) != 8 { fails = fails + 1 }
+
+    // 5) vec[str].push：句柄元素（非聚合，8 字节值）
+    let vs = vec[str].new(2)
+    vs.push("aa")
+    vs.push("bb")
+    vs.push("cc")
+    checks = checks + 1
+    if vs.len() != 3 { fails = fails + 1 }
+    if vs.get(0) != "aa" { fails = fails + 1 }
+    if vs.get(2) != "cc" { fails = fails + 1 }
+
+    // 6) vec[f64].push：值住 XMM，push 尾巴走同一路径
+    let vf = vec[f64].new(1)
+    vf.push(1.5)
+    vf.push(2.25)
+    vf.push(0.0)
+    checks = checks + 1
+    if vf.len() != 3 { fails = fails + 1 }
+    if vf.get(0) != 1.5 { fails = fails + 1 }
+    if vf.get(1) != 2.25 { fails = fails + 1 }
+    if vf.get(2) != 0.0 { fails = fails + 1 }
+
+    // 7) 聚合元素（结构体）：push 尾巴是整体 OP_COPY，不是 8 字节 store
+    let vp = vec[P].new(1)
+    vp.push(P { x: 1, y: 2 })
+    vp.push(P { x: 3, y: 4 })
+    vp.push(P { x: 5, y: 6 })
+    checks = checks + 1
+    if vp.len() != 3 { fails = fails + 1 }
+    let p0 = vp.get(0)
+    let p2 = vp.get(2)
+    if p0.x != 1 { fails = fails + 1 }
+    if p0.y != 2 { fails = fails + 1 }
+    if p2.x != 5 { fails = fails + 1 }
+    if p2.y != 6 { fails = fails + 1 }
+
+    // 8) 嵌套循环里 push（内层 push、外层读另一个 vec）：b68 的形状
+    let n = 40
+    let src = vec[int].new(n)
+    i = 0
+    while i < n { src.push((i * 7 + 3) % 4)  i = i + 1 }
+    let dst = vec[int].new(n * n)
+    let mut r = 0
+    while r < n {
+        let mut c = 0
+        while c < n {
+            dst.push(src.get((c + r) % n) * 2 + r)
+            c = c + 1
+        }
+        r = r + 1
+    }
+    checks = checks + 1
+    if dst.len() != n * n { fails = fails + 1 }
+    r = 0
+    while r < n {
+        let mut c = 0
+        while c < n {
+            if dst.get(r * n + c) != src.get((c + r) % n) * 2 + r { fails = fails + 1 }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    print(checks)
+    print("FAILS")
+    print(fails)
+}

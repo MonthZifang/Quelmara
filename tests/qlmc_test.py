@@ -1353,8 +1353,11 @@ CASES = [
     # 反向批量拷贝；`dst < src` 走旧 8B 路径）。两条夹具都由"手写参照循环"
     # 给出期望值，不依赖被测例程，覆盖 0..80 全尺寸、各档交界
     # （15/16/17、31/32/33、255/256/257、4MB）、非对齐源/目的、哨兵字节。
+    # v5.64（task-10）：`dst < src` 三分支与分级档位精确边界（32B/2MB/4MB）；
+    # push 尾复制（tail duplication）后 len/元素/扩容/clear/聚合元素语义不变。
     ("mem_copy_edge", "tests/mem_copy_edge.qma"),
     ("mem_move_overlap", "tests/mem_move_overlap.qma"),
+    ("vec_push_edge", "tests/vec_push_edge.qma"),
     # v5.62（task-127）：精确整除强度削减 + **取址逃逸常量源 P0**。形状是
     # `if x % 2^k == 0 { ... x / 2^j ... }`（1 <= j <= k）：守卫融合成
     # FLAG_TEST 后落空块里的 DIVC/MODC 折成单条 `sar` / 常量 0（x 是 2^j 的

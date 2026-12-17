@@ -7,6 +7,14 @@
 //   expect[doff+i] = expect[src+i]（i 从 n-1 递减，读到的是已被覆盖后的值）
 // 这就是反向语义的精确定义，两个编译器都必须逐字节落在这个参照上。
 //
+// v5.64（task-10）起 `__memmove` 按 **方向 × 重叠** 三分支（见
+// bootstrap/qlmc/qlmc.qma 的 `_gen_memmove` 头注释）：
+//   ① `dst >= src`            → 反向 32B（文档用途，语义与旧实现相同）
+//   ② `dst <  src` 且不重叠    → 前向批量（尾调用 `__memcpy`）
+//   ③ `dst <  src` 且重叠      → 旧 8 字节反向（|delta| < 8 的分歧不锁）
+// ② 与"反向逐字节"结果相同（两段互不覆盖，读到的都是原始字节），所以本夹具
+// 的参照对三条分支都成立；文末另加一段 ②/③ 的边界矩阵。
+//
 // 判据：stage-0 native 与 qlmc 的 stdout/rc 逐字节相同（进 qlmc_test CASES），
 // 且 fails 必须为 0。
 fn main() {
@@ -91,6 +99,80 @@ fn main() {
         checks = checks + 1
         if ok == 0 { fails = fails + 1 }
         si = si + 1
+    }
+    // ---- v5.64（task-10）：`dst < src` 的重叠/不重叠边界矩阵 ----
+    //
+    // delta = src - dst（负数即 dst < src）。矩阵同时扫过三类边界：
+    //   · |delta| = 8（旧 8 字节反向还能定义重叠语义的最小值）；
+    //   · 不重叠 → 重叠的**精确边界** `dst + n == src`（delta = -4096、n = 4096）
+    //     与它两侧（delta = -4095 重叠 1 字节、delta = -8192 完全分离）；
+    //   · 跨 `__memcpy` 分级档位（16/32/256/4096）。
+    // 参照仍是"反向逐字节"：不重叠时它等于前向，重叠时它就是旧实现。
+    let fcap = 16384
+    let fp = mem_alloc(fcap)
+    let ftmp = mem_alloc(fcap)
+    let fexp = mem_alloc(fcap)
+    i = 0
+    while i < fcap {
+        mem_store8(fp, i, (i * 53 + 17) % 253)
+        mem_store8(ftmp, i, mem_load8(fp, i))
+        mem_store8(fexp, i, mem_load8(fp, i))
+        i = i + 1
+    }
+    let fdel = vec[int].new(9)
+    fdel.push(0 - 8)
+    fdel.push(0 - 16)
+    fdel.push(0 - 32)
+    fdel.push(0 - 64)
+    fdel.push(0 - 256)
+    fdel.push(0 - 1024)
+    fdel.push(0 - 4095)
+    fdel.push(0 - 4096)
+    fdel.push(0 - 8192)
+    let fsz = vec[int].new(12)
+    fsz.push(0)
+    fsz.push(1)
+    fsz.push(7)
+    fsz.push(8)
+    fsz.push(15)
+    fsz.push(16)
+    fsz.push(31)
+    fsz.push(32)
+    fsz.push(33)
+    fsz.push(255)
+    fsz.push(256)
+    fsz.push(4096)
+    let sb = 8192
+    let mut fi = 0
+    while fi < len(fdel) {
+        let dd = 0 - fdel.get(fi)
+        let db = sb - dd
+        let mut nj = 0
+        while nj < len(fsz) {
+            let fn = fsz.get(nj)
+            i = 0
+            while i < fcap {
+                mem_store8(fp, i, mem_load8(ftmp, i))
+                mem_store8(fexp, i, mem_load8(ftmp, i))
+                i = i + 1
+            }
+            mem_move(mem_ptr(fp, db), mem_ptr(fp, sb), fn)
+            let mut fk = fn - 1
+            while fk >= 0 {
+                mem_store8(fexp, db + fk, mem_load8(fexp, sb + fk))
+                fk = fk - 1
+            }
+            let mut fj = 0
+            let mut fok = 1
+            while fj < fcap {
+                if mem_load8(fp, fj) != mem_load8(fexp, fj) { fok = 0 }
+                fj = fj + 1
+            }
+            checks = checks + 1
+            if fok == 0 { fails = fails + 1 }
+            nj = nj + 1
+        }
+        fi = fi + 1
     }
     // n == 0：一个字节都不动
     mem_store8(p, 0, 77)

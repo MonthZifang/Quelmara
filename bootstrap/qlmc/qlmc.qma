@@ -24064,6 +24064,58 @@ fn _nn_lcg_prefix(ir: vec[Ir], h: int, e: int, j: int, p1: int, p2: int) -> int 
     return 1
 }
 
+/// v5.64（task-10）：归纳变量的**多写**放宽 —— 回答"每一处写都保非负"。
+///
+/// 原来的 `_nn_loop_induct` 只认"全函数恰好两处写"（入口 CONST + 循环内一次
+/// `v += step`），因为它在**全函数**范围标 nn/ub。b23_lcs 的内层循环变量 `c`
+/// 有两段独立的计数循环（DP 段 `c=1…c<=n`、整行回拷段 `c=0…c<=n`），一共
+/// 4 处写，整条归纳被拒 → `(c*11+5) % 4` 退回有符号模链（每格 6 条指令、
+/// ~10 拍延迟链）。实测这 4 处写是本项唯一卡点（同一程序把 `% 4` 改成 `& 3`
+/// 快 17%，而 `& 3` 只有在被除数非负时等价）。
+///
+/// 判据（**只回答非负性**，不碰上界）：`v` 的每一处写都是
+///   · `CONST imm >= 0`，或
+///   · `v = v + 正步长`（`OP_BINI v,ADD,k>0` 或 `OP_ADD v, v, const>0`）。
+/// 于是任何执行路径上 `v >= 0`：入口由某处 CONST 建立，之后每处 `v+k`
+/// 在 `v >= 0` 时保号。调用点仍有"入口定义是 CONST 且 0<=lo<=maxv"
+/// "循环体内唯一写是这条步进""回边唯一""守卫 hi 不变"四条判据，
+/// 所以循环体内的 ivar 还额外有 `<= maxv + step`。
+///
+/// **多写时只派生循环内单定义临时值**（不把 nn/ub 标到 ivar 自身）——
+/// 那样就不需要给**其它**循环也证上界，也不会把"局部事实"冒充全函数事实。
+fn _nn_ivar_defs_ok(fc: FnCtx, ndef: vec[int], safe: vec[int],
+                    ivar: int) -> int {
+    let ir = fc.ir
+    let nv = len(fc.vloc)
+    let n = len(ir)
+    let mut seen = 0
+    let mut i = 0
+    while i < n {
+        let w = ir.get(i)
+        if w.dst == ivar && _opt_writes(w.op) == 1 {
+            seen = seen + 1
+            if w.op == OP_CONST {
+                if w.imm < 0 { return 0 }
+            } else if w.op == OP_BINI {
+                // `v = v * k` 之类不在白名单里 —— 只认加正步长。
+                if w.b != OP_ADD || w.imm <= 0 || w.a != ivar { return 0 }
+            } else if w.op == OP_ADD {
+                if w.a != ivar || w.b <= 0 || w.b >= nv ||
+                   ndef.get(w.b) != 1 { return 0 }
+                let sd = _nn_safe_def(ndef, safe, w.b)
+                if sd < 0 { return 0 }
+                let sc = ir.get(sd)
+                if sc.op != OP_CONST || sc.imm <= 0 { return 0 }
+            } else {
+                return 0
+            }
+        }
+        i = i + 1
+    }
+    if seen < 1 || seen != ndef.get(ivar) { return 0 }
+    return 1
+}
+
 /// v4.132：窄计数循环归纳变量非负/上界证明（普通 `while i < hi { ... i=i+step }`）。
 ///
 /// 核心定理（与 stage-0 `analyze_ranges` 的循环归纳同判据）：
@@ -24162,8 +24214,17 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                         }
                         k = k + 1
                     }
+                    // v5.64（task-10）：`ndef == 2` 之外再放行"多写但每处写都
+                    // 保非负"的归纳变量（见 `_nn_ivar_defs_ok`）。多写时只派生
+                    // 循环内单定义临时值，**不**把 nn/ub 标到 ivar 自身。
+                    let mut ivar_two = 0
+                    if ndef.get(ivar) == 2 { ivar_two = 1 }
+                    let mut ivar_ok = ivar_two
+                    if ivar_ok == 0 && _nn_ivar_defs_ok(fc, ndef, safe, ivar) == 1 {
+                        ivar_ok = 1
+                    }
                     if sp >= 0 && ivar > 0 && ivar < nv &&
-                       ivar < len(ndef) && ndef.get(ivar) == 2 {
+                       ivar < len(ndef) && ivar_ok == 1 {
                         // hi 的解析：JCMPI 常量，或 JCMP 的 b 在循环前有唯一 CONST 定义。
                         let mut hi = hi_val
                         if hi < 0 && hi_v > 0 && hi_v < nv {
@@ -24265,10 +24326,12 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                 // 被取址（地址逃逸）一律拒绝。
                                 if ok == 1 && _nn_escaped(fc, ivar) == 1 { ok = 0 }
                                 if ok == 1 {
-                                    nn.set(ivar, 1)
-                                    ub.set(ivar, maxv + step)
-                                    // 让标记循环认这个"循环内被改写但已归纳证明"的变量。
-                                    safe.set(ivar, ep + 1)
+                                    if ivar_two == 1 {
+                                        nn.set(ivar, 1)
+                                        ub.set(ivar, maxv + step)
+                                        // 让标记循环认这个"循环内被改写但已归纳证明"的变量。
+                                        safe.set(ivar, ep + 1)
+                                    }
                                     // 派生值：i*i / 3*i / i+step 等单定义临时值的
                                     // 定义被 _nn_safe 挡掉，这里单独补 nn/ub。
                                     // 区间上界用 i 而不是 i+1：回边本身不定义任
@@ -35524,6 +35587,38 @@ fn _vec_elem_addr(fc: FnCtx, data: int, i: int, stride: int) -> int {
     return a
 }
 
+/// `vec.push` 的**尾巴**：把 `x` 写进 `data[len]`，再把长度 +1 落回头块。
+///
+/// v5.64（task-10）：从 `_lower_method` 的 push 分支里抽出来，供**快/慢两条
+/// 路径各发一份**（tail duplication）。抽函数不是为了复用，是为了压
+/// `_lower_method` 的局部变量数 —— 那边本来就贴着 `SLOT_TEMP` 上限，
+/// 在分支里新增 6 个局部变量会让自举 stage-2 编不过自己（§4.1 的老坑；
+/// `_foreach_load_elem` / `_bi_substr` 是同一处理）。
+///
+/// 入参 `len`/`data` 是**调用方已经读好**的值：快路径用 `JCMP` 前读的
+/// `len0`/`data0`（不跨调用），慢路径用扩容后重读的。语义与原先汇合点
+/// 之后的写法逐指令相同（ADDRX → STORE/COPY → ADD → ADDRF → STORE）。
+fn _vec_push_store(fc: FnCtx, hp: int, x: int, len: int, data: int,
+                   stride: int, eagg: int) {
+    let addr = _vec_elem_addr(fc, data, len, stride)
+    if eagg == 1 {
+        // 聚合元素：槽里存的是**值**，不是指针 → 整块拷进去
+        _ir_emit(fc, OP_COPY, 0, addr, x, stride)
+    } else {
+        _ir_emit(fc, OP_STORE, 0, addr, x, 8)
+    }
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    let nl = _vnew(fc)
+    fc.vty.set(nl, TY_INT)
+    _ir_emit(fc, OP_ADD, nl, len, one, 0)
+    let ah = _vnew(fc)
+    fc.vty.set(ah, TY_INT)
+    _ir_emit(fc, OP_ADDRF, ah, hp, 0, 8)
+    _ir_emit(fc, OP_STORE, 0, ah, nl, 8)
+}
+
 /// `for x in vec[T]` 的单轮元素装载：把第 `idx` 个元素搬进循环变量 `iv`。
 ///
 /// v4.265（收分叉 ⑨）：按**元素类型**分派，与 `vec.get` 同一套口径 ——
@@ -43234,33 +43329,37 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         }
         x = _pin(fc, x)
         let hp = _pin(fc, h)
-        // 常见路径只要"比较一次"：满了才进冷路径（_vec_grow_body 自己重读头字段）
+        // v5.64（task-10）：**快路径尾复制（tail duplication）**。
+        //
+        // v5.62 的形状是"比较一次 → 满了进冷路径 → **汇合点之后重读**
+        // len/data → 写元素 → len+1 落头"。重读看着聪明（保证不跨调用、
+        // 不用 phi），代价是**快路径每元素白付两次 load**：len/data 在
+        // `JCMP` 之前就已经读出来了，汇合点又把它们从 vec 头读到另外两个
+        // vreg 里。b68_bit_matrix 的 push 每元素因此多 2 条 load（实测
+        // 内层 18 条里占 2 条，且两条都压在 store/load 端口上）。
+        //
+        // 现在把"写元素 + len+1"发**两份**：快路径直接用 JCMP 前读到的
+        // `len0`/`data0`（不跨任何调用，寄存器不会溢出），慢路径在
+        // `_vec_grow_body` 之后重读并再发一份。**语义一格没变**：
+        //   · 满/不满的判据同一条 `len < cap`（`jge` 进冷路径）；
+        //   · 扩容策略仍是 `_vec_grow_body` 的 cap*2、下限 4；
+        //   · 计数器与数据块的更新顺序、失败路径全部照旧。
+        // 代价：每个 push 点多 ~30 字节代码与 3 个短命 vreg（不落帧槽 ——
+        // 分配器按活跃区间复用临时槽），慢路径多两条 MOV。
         let len0 = _vec_field(fc, hp, 8)
         let cap0 = _vec_field(fc, hp, 16)
-        let lpush = _newlab(fc.labs)
-        _ir_emit(fc, OP_JCMP, 0x8C, len0, cap0, lpush)   // jl：还有空间
+        let data0 = _vec_field(fc, hp, 0)
+        let lslow = _newlab(fc.labs)
+        let lend = _newlab(fc.labs)
+        _ir_emit(fc, OP_JCMP, 0x8D, len0, cap0, lslow)   // jge（满）→ 冷路径
+        _vec_push_store(fc, hp, x, len0, data0, stride, eagg)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lslow)
         _vec_grow_body(fc, hp, stride)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lpush)
-        // 扩容会换数据块，所以 len/data 在汇合点之后重新读（顺带保证不跨调用）
-        let len = _vec_field(fc, hp, 8)
-        let data = _vec_field(fc, hp, 0)
-        let addr = _vec_elem_addr(fc, data, len, stride)
-        if eagg {
-            // 聚合元素：槽里存的是**值**，不是指针 → 整块拷进去
-            _ir_emit(fc, OP_COPY, 0, addr, x, stride)
-        } else {
-            _ir_emit(fc, OP_STORE, 0, addr, x, 8)
-        }
-        let one = _vnew(fc)
-        fc.vty.set(one, TY_INT)
-        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-        let nl = _vnew(fc)
-        fc.vty.set(nl, TY_INT)
-        _ir_emit(fc, OP_ADD, nl, len, one, 0)
-        let ah = _vnew(fc)
-        fc.vty.set(ah, TY_INT)
-        _ir_emit(fc, OP_ADDRF, ah, hp, 0, 8)
-        _ir_emit(fc, OP_STORE, 0, ah, nl, 8)
+        // 扩容换过数据块：慢路径重读头字段再发同一段尾巴
+        _vec_push_store(fc, hp, x, _vec_field(fc, hp, 8), _vec_field(fc, hp, 0),
+                        stride, eagg)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
         _ir_emit(fc, OP_CONST, d, 0, 0, 0)
@@ -45956,6 +46055,14 @@ fn _gen_memcpy(ctx: Ctx) {
     // 256 <= n < 4MB → rep movsb；其余（16..255 与 >=4MB）走 SSE 32B。
     // 上界不能省：>=4MB 的拷贝在"目标页全新"的真实场景里是缺页主导，
     // 实测 rep movsb 反而比 32B SSE 慢 8~10%（b31/b87 的 100MB 拷贝）。
+    //
+    // v5.64（task-10）：**>= 4MB 的 NT store 分支实测为负收益，未合入**。
+    // 完整实现（16B 对齐前缀 + 32B `movntdq` 主循环 + `sfence`）在本轮
+    // 真的跑过：热页 8..64MB 快 36~44%，但 b31/b87 的"目的页全新"形态
+    // 反而慢 14~17%（100MB 单拷 70→82 ms；微基准 fresh 80→90 ms），
+    // 原因是首次触摸的缺页+清零开销主导，NT 的写合并缓冲在缺页边界上
+    // 还要额外冲刷。判据是**真实基准**，所以整段撤回，数字留在
+    // docs/reports/MEMVEC2-REPORT.md 的边界矩阵里。
     _cmp_imm(code, RCX, 256)
     let pxs = _jcc(code, 0x82)             // jb .lxmm（16..255 → SSE）
     _addfix(ctx.fixes, pxs, lxmm, 1)
@@ -46189,13 +46296,23 @@ fn _gen_memcpy(ctx: Ctx) {
 /// （`tests/a64_memmove.qma` 逐字节锁住）。改成方向判定等于改语言语义，要同时动
 /// 两个后端 + 文档 + 夹具，不在本任务（性能）范围内 —— 已在报告 §未做里登记。
 ///
-/// **方向分派（v5.62 实测踩出来的）**：`dst < src` 时"反向 8 字节块"与
-/// "反向 32 字节块"结果**不同**（|delta| < 块宽时，块内 load→store 等价于前向
-/// 拷，而 8 字节块等价于逐字节反向）。`tests/selfhost/s49_memmove.qma` 第 2 段
-/// 锁的正是 `dst < src` 的**旧**结果（stage-0 与旧 qlmc 都是那个值）。所以：
+/// **方向 × 重叠 三分支（v5.62 起，v5.64/task-10 补齐 ②）**：
+///
 ///   · `dst >= src`（文档用途：插入后移；b79 的热路径）→ 32B `movdqu` 反向；
-///   · `dst <  src` → **原样保留旧 8 字节反向实现**（一个字节的语义都不变）。
-/// 这样 32B 化只作用于"插入后移"，其余形状与旧编译器逐位等价。
+///   · `dst <  src` 且 `dst + n <= src`（**不重叠**）→ 尾调用 `__memcpy`
+///     走前向批量拷贝。两段互不覆盖，所以"前向批量 == 逐字节前向 ==
+///     反向逐字节"，语义与旧实现**逐字节相同**，只是不再一格一格搬。
+///     v5.62 把整条 `dst < src` 都留在旧 8 字节循环里，实测 1KB 前移
+///     97 ns，而同一长度的 `mem_copy` 只要 34 ns（2.9×）—— 那是白丢的。
+///   · `dst <  src` 且**重叠**（`dst + n > src`）→ **原样保留旧 8 字节反向**。
+///     |delta| < 8 时"反向 8 字节块"与"逐字节反向"本来就不等价，
+///     `tests/selfhost/s49_memmove.qma` 第 2 段锁的正是旧结果
+///     （stage-0 与旧 qlmc 都是那个值）；改它等于改语言语义。
+///     加法进位（指针回绕）也保守走这条老路。
+///
+/// 尾调用用 `jmp` + `FK_RT(RT_MEMCPY)`：实参约定两边完全一样（r8/r9/rcx），
+/// `__memcpy` 无条件发射（`_gen_memcpy` 在 `_gen_memmove` 之前），所以
+/// 分级阈值/rep movsb/尾部处理全部免费复用，也不会出现两份实现漂移。
 ///
 /// 寄存器纪律与 `__memcpy` 一致（见其注释）：实参 r8/r9/rcx；rax/rdx 做尾端游标；
 /// r10/r11 是发射器保留的暂存；XMM0/XMM1 只用在 >=16B 路径并按 `__zero` 同款
@@ -46224,16 +46341,52 @@ fn _gen_memmove(ctx: Ctx) {
     let l8a = _newlab(labs)         // n < 16：无 XMM
     let lba = _newlab(labs)
     let lblA = _newlab(labs)
+    let lrev = _newlab(labs)        // dst >= src：反向 32B 路径入口
+    let lfwd = _newlab(labs)        // dst < src 且不重叠：转 __memcpy 前向
     // n == 0 → 直接返回（旧实现同口径：一个字节都不动）
     _b(code, 0x48)                         // test rcx, rcx
     _b(code, 0x85)
     _b(code, 0xC9)
     let pz = _jcc(code, 0x84)              // jz .ret
     _addfix(ctx.fixes, pz, lret, 1)
-    // dst < src → 旧 8B 反向路径（语义逐位保持；见函数头注释）
+    // ---- 方向 × 重叠 分派（v5.64 / task-10）----
+    //
+    // 三种形状，语义各不相同：
+    //   ① dst >= src：文档用途（插入后移），反向 32B `movdqu`（v5.62）；
+    //   ② dst <  src 且**不重叠**（dst + n <= src）：两侧字节互不影响，
+    //      前向块拷贝与逐字节前向、与旧 8B 反向**结果逐字节相同**。
+    //      直接 `jmp __memcpy`（尾调用，同一实参约定 r8/r9/rcx）——
+    //      分级阈值、NT store、尾部处理全部免费复用，且不会有两份实现漂移。
+    //   ③ dst <  src 且**重叠**（dst + n > src）：旧 8 字节反向整段保留。
+    //      这个组合的"读到已被覆盖的源"是 stage-0 / 旧 qlmc / s49_memmove
+    //      钉住的既有行为（MEMVEC-REPORT §3），改它等于改语言语义。
+    //
+    // 为什么 ② 值得单独走：v5.62 把 dst<src 整段留在旧 8B 循环里，
+    // 实测 1KB 前移 97 ns，而同一长度的 mem_copy 只要 34 ns（2.9×）。
     _alu_rr(code, 0x39, R8, R9)            // cmp r8, r9
-    let plt = _jcc(code, 0x82)             // jb .old
-    _addfix(ctx.fixes, plt, lold, 1)
+    let pge = _jcc(code, 0x83)             // jae .rev（dst >= src）
+    _addfix(ctx.fixes, pge, lrev, 1)
+    // dst < src：先判重叠 —— r10 = r8 + rcx（dst + n）
+    //   jc .old        —— 加法进位 = 指针回绕，保守交回旧路径
+    //   cmp r10, r9 / jbe .fwd —— dst+n <= src：不重叠，可前向
+    //   否则 jmp .old  —— 重叠：保持旧语义
+    //
+    // **必须用 `mov`+`add` 而不是 `lea`**：`lea` 不动标志位，`jc` 会读到
+    // 上一条 `cmp r8,r9` 的 CF（在 dst<src 分支里恒为 1）→ 前向路径永远
+    // 进不去（v5.64 实测：微基准 1KB 前移一条没快，反汇编才看到）。
+    _mov_rr(code, R10, R8)                 // mov r10, r8
+    _alu_rr(code, 0x01, R10, RCX)          // add r10, rcx
+    let pcy = _jcc(code, 0x82)             // jc .old
+    _addfix(ctx.fixes, pcy, lold, 1)
+    _alu_rr(code, 0x39, R10, R9)           // cmp r10, r9
+    let pbe = _jcc(code, 0x86)             // jbe .fwd
+    _addfix(ctx.fixes, pbe, lfwd, 1)
+    let pold = _jmp(code)                  // jmp .old
+    _addfix(ctx.fixes, pold, lold, 1)
+    _setlab(labs, code, lfwd)
+    let pfw = _jmp(code)                   // jmp __memcpy（FK_RT 尾调用）
+    _addfix(ctx.fixes, pfw, RT_MEMCPY, FK_RT)
+    _setlab(labs, code, lrev)
     // n < 16 → 无 XMM 路径（短串拷贝不为保存付代价）
     _cmp_imm(code, RCX, 16)
     let p16z = _jcc(code, 0x82)            // jb .l8a
