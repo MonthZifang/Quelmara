@@ -1338,6 +1338,14 @@ CASES = [
     # （15/16/17、31/32/33、255/256/257、4MB）、非对齐源/目的、哨兵字节。
     ("mem_copy_edge", "tests/mem_copy_edge.qma"),
     ("mem_move_overlap", "tests/mem_move_overlap.qma"),
+    # v5.62（task-127）：精确整除强度削减 + **取址逃逸常量源 P0**。形状是
+    # `if x % 2^k == 0 { ... x / 2^j ... }`（1 <= j <= k）：守卫融合成
+    # FLAG_TEST 后落空块里的 DIVC/MODC 折成单条 `sar` / 常量 0（x 是 2^j 的
+    # 倍数时向零截断除法与算术右移逐位相同，含负数）。同一夹具钉住 P0：
+    # 取址逃逸的帧槽变量曾被当常量源（`&y` 传进被调后 `y/2` 仍是旧值），
+    # 现在 `_nn_escaped` 挡住三处 `cok.set`。负向段（x%3、x%2!=0、x 取址）
+    # 要求产物与基线逐字节相同。
+    ("b13_div_exact", "tests/b13_div_exact.qma"),
 ]
 
 

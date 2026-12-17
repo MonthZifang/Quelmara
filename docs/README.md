@@ -93,6 +93,7 @@
 | [`A64-F64-DESIGN.md`](reports/A64-F64-DESIGN.md) |
 | [`A64-F64-IMPL-REPORT.md`](reports/A64-F64-IMPL-REPORT.md) |
 | [`A64-GFX-REGRESSION-REPORT.md`](reports/A64-GFX-REGRESSION-REPORT.md) |
+| [`A64-EPOLL-REPORT.md`](reports/A64-EPOLL-REPORT.md) |
 | [`A64-NET-REPORT.md`](reports/A64-NET-REPORT.md) |
 | [`A64-REPORT.md`](reports/A64-REPORT.md) |
 | [`A64-SYSCALL-FIX-REPORT.md`](reports/A64-SYSCALL-FIX-REPORT.md) |
@@ -103,6 +104,7 @@
 | [`AUTOVEC3-REPORT.md`](reports/AUTOVEC3-REPORT.md) |
 | [`AUTOVEC4-REPORT.md`](reports/AUTOVEC4-REPORT.md) |
 | [`AUTOVEC5-REPORT.md`](reports/AUTOVEC5-REPORT.md) |
+| [`B13-DIV-REPORT.md`](reports/B13-DIV-REPORT.md) |
 | [`B66-MERGE-GATE.md`](reports/B66-MERGE-GATE.md) |
 | [`B66-REGRESSION-REPORT.md`](reports/B66-REGRESSION-REPORT.md) |
 | [`B9-ALIGN-REPORT.md`](reports/B9-ALIGN-REPORT.md) |
@@ -193,6 +195,7 @@
 | [`V560-FEATURE-GATES-VERIFY.md`](reports/V560-FEATURE-GATES-VERIFY.md) |
 | [`V560-MERGE-VERIFY.md`](reports/V560-MERGE-VERIFY.md) |
 | [`V560-POST-MERGE-GATE.md`](reports/V560-POST-MERGE-GATE.md) |
+| [`V562-PERF.md`](reports/V562-PERF.md) |
 | [`VEC-INLINE-REPORT.md`](reports/VEC-INLINE-REPORT.md) |
 | [`WIN-WINE-EXEC-REPORT.md`](reports/WIN-WINE-EXEC-REPORT.md) |
 | [`XMM-ALLOC-REPORT.md`](reports/XMM-ALLOC-REPORT.md) |

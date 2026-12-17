@@ -306,6 +306,78 @@ class Gen:
              "}", ""]
         return "\n".join(L)
 
+    def _avxcopy(self, idx, sig):
+        """自动向量化 v5（OP_AVXM）拷贝循环：运行期上界 + 别名/自拷贝/XMM 保存恢复。
+
+        形状与 tests/auto_vec_copy.qma 对齐（两条语句、顺序固定）：
+            while k < B { mem_store64(dst, k, mem_load64(src, k))
+                          k = k + 1 }
+        覆盖：`<`/`<=` 两种比较、非零起点、行内完整拷贝；重叠（右移/左移）与
+        同址自拷贝必须由运行期**别名守卫**交回标量（前向拷贝的"传播语义"会被
+        SIMD 改变）；xmm 变体验证 AVXM 对 XMM4/XMM5 的保存恢复（用户值必须原样）。
+        n 由形参 q 派生 ⇒ 循环上界是运行期值（不是编译期常量），正是 v5 的入口条件。
+        """
+        mode = self.rng.choice(["distinct", "distinct", "distinct",
+                                "overlap_right", "overlap_left", "selfcopy", "xmm"])
+        nmod = self.rng.choice([3, 4, 5, 7, 9, 11])
+        nbase = self.rng.choice([0, 1, 2, 3, 5])
+        start = self.rng.choice([0, 0, 0, 1, 2])
+        op = "<=" if self.rng.random() < 0.35 else "<"
+        seed_a, seed_b = self.c(0, 40), self.c(50, 120)
+        L = [sig,
+             f"    let n = q % {nmod} + {nbase}",
+             "    let m = n + 8"]
+        if mode == "distinct":
+            L += ["    let a = vec[int].new(m)",
+                  f"    avx_fill(a, m, {seed_a})",
+                  "    let b = vec[int].new(m)",
+                  f"    avx_fill(b, m, {seed_b})",
+                  "    let ap = mem_load64(a, 0)",
+                  "    let bp = mem_load64(b, 0)",
+                  f"    let mut k = {start}",
+                  f"    while k {op} n {{ mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }}",
+                  "    return avx_sum(a, m) + avx_sum(b, m) * 7 + k"]
+        elif mode == "xmm":
+            L += ["    let a = vec[int].new(m)",
+                  f"    avx_fill(a, m, {seed_a})",
+                  "    let b = vec[int].new(m)",
+                  f"    avx_fill(b, m, {seed_b})",
+                  "    let p1 = vec[int].new(8)",
+                  f"    avx_fill(p1, 8, {self.c(1, 60)})",
+                  "    let p2 = vec[int].new(8)",
+                  "    avx_fill(p2, 8, 0)",
+                  "    let ap = mem_load64(a, 0)",
+                  "    let bp = mem_load64(b, 0)",
+                  "    let s1 = mem_load64(p1, 0)",
+                  "    let s2 = mem_load64(p2, 0)",
+                  "    xmm_load(4, s1)",
+                  "    xmm_load(5, s1)",
+                  f"    let mut k = {start}",
+                  f"    while k {op} n {{ mem_store64(bp, k, mem_load64(ap, k))  k = k + 1 }}",
+                  "    xmm_store(s2, 4)",
+                  "    xmm_store(s2, 5)",
+                  "    let mut d = 0",
+                  "    let mut i = 0",
+                  "    while i < 16 {",
+                  "        if mem_load8(s1, i) != mem_load8(s2, i) { d = d + 1 }",
+                  "        i = i + 1",
+                  "    }",
+                  "    return avx_sum(a, m) + avx_sum(b, m) * 5 + k * 11 + d * 1000"]
+        else:
+            src = "pp + 8" if mode == "overlap_left" else "pp"
+            dst = {"overlap_right": "pp + 8", "overlap_left": "pp",
+                   "selfcopy": "pp"}[mode]
+            L += ["    let p = vec[int].new(m)",
+                  f"    avx_fill(p, m, {seed_a})",
+                  "    let pp = mem_load64(p, 0)",
+                  f"    let src = {src}",
+                  f"    let dst = {dst}",
+                  f"    let mut k = {start}",
+                  f"    while k {op} n {{ mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }}",
+                  "    return avx_sum(p, m) + k * 13"]
+        L += ["}", ""]
+        return "\n".join(L)
+
     def _store_sel(self, idx, sig):
         n = self.rng.choice([8, 12, 17, 24])
         a, b, c = self.c(1, 9), self.c(0, 40), self.c(7, 97)
@@ -959,6 +1031,7 @@ def _ir_facts(txt):
     m = re.search(r"ir=(\d+)", lines[0]) if lines else None
     facts = {"ir": int(m.group(1)) if m else 0,
              "avxv": "AVXV" in txt, "avxd": "AVXD" in txt, "avxw": "AVXW" in txt,
+             "avxm": "AVXM" in txt,
              "cmovc": "CMOVC" in txt,
              "calls": sum(1 for ln in lines if " CALL " in ln or " CALLRT " in ln),
              "jcjmp": sum(1 for ln in lines if " JCMP" in ln)}
@@ -973,12 +1046,12 @@ def _ir_facts(txt):
     return facts
 
 
-def coverage(runner, n_per_shape, seed, target="elf"):
+def coverage(runner, n_per_shape, seed, target="elf", feats=None):
     """每个形状生成 n 例，统计"优化器命中率"。命中率≈0 说明 fuzz 覆盖是假的。"""
-    print(f"{'shape':<10}{'N':>4}{'hoist':>7}{'AVXV':>7}{'AVXW':>7}"
+    print(f"{'shape':<10}{'N':>4}{'hoist':>7}{'AVXV':>7}{'AVXW':>7}{'AVXM':>7}"
           f"{'CMOVC':>7}{'CALL=0':>8}{'avg_ir':>8}")
-    for sh in sorted(Gen.KERNELS):
-        hoist = avxv = avxw = cmovc = call0 = 0
+    for sh in (sorted(feats) if feats else sorted(Gen.KERNELS)):
+        hoist = avxv = avxw = avxm = cmovc = call0 = 0
         irs = []
         ok = 0
         for i in range(n_per_shape):
@@ -991,6 +1064,7 @@ def coverage(runner, n_per_shape, seed, target="elf"):
             hoist += 1 if f["hoist"] else 0
             avxv += 1 if f["avxv"] else 0
             avxw += 1 if f["avxw"] else 0
+            avxm += 1 if f["avxm"] else 0
             cmovc += 1 if f["cmovc"] else 0
             call0 += 1 if f["calls"] == 0 else 0
             irs.append(f["ir"])
@@ -1001,7 +1075,7 @@ def coverage(runner, n_per_shape, seed, target="elf"):
         # hoist 判据（BINI 在首个 LAB1 之前）只对带循环的 licm/nest 有意义；
         # 其它形状没有循环头，标 `--` 免得被误读。
         hp = pct(hoist) if sh in ("licm", "nest") else f"{'--':>7}"
-        print(f"{sh:<10}{ok:>4}{hp}{pct(avxv)}{pct(avxw)}"
+        print(f"{sh:<10}{ok:>4}{hp}{pct(avxv)}{pct(avxw)}{pct(avxm)}"
               f"{pct(cmovc)}{pct(call0)}{sum(irs) // len(irs):>8}")
 
 
@@ -1082,7 +1156,7 @@ def main():
         os.makedirs(args.work, exist_ok=True)
         runner = Runner(args.qlmc, args.work, jobs=1)
         print(f"== 优化器覆盖率 == HEAD={_git_head()} qlmc md5={_md5(args.qlmc)}")
-        coverage(runner, args.coverage, args.seed)
+        coverage(runner, args.coverage, args.seed, feats=feats)
         return 0
 
     os.makedirs(args.work, exist_ok=True)
