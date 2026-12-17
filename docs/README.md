@@ -138,6 +138,7 @@
 | [`IFCONV-FIX-REPORT.md`](reports/IFCONV-FIX-REPORT.md) |
 | [`IFCONV-REPORT.md`](reports/IFCONV-REPORT.md) |
 | [`INLINE-REPORT.md`](reports/INLINE-REPORT.md) |
+| [`INDUCT-LEA-REPORT.md`](reports/INDUCT-LEA-REPORT.md) |
 | [`LANGDOC-REPORT.md`](reports/LANGDOC-REPORT.md) |
 | [`LEA-V2-REPORT.md`](reports/LEA-V2-REPORT.md) |
 | [`LEDGER-RED-REPORT.md`](reports/LEDGER-RED-REPORT.md) |

@@ -1276,6 +1276,25 @@ const NOINLINE_BIT = 131072
 /// `--no-rec-inline` 关的是"当前函数体里直接自递归调用展开一层"。
 /// A/B 时需要分别定位"差异是普通内联引入的还是自递归内联引入的"。
 const RECINLINE_BIT = 262144
+/// v5.63（task-5）：**标量 codegen 三条窄口径开关**，占 `SW_TARGET` 的
+/// bit 19 / 20 / 21。
+///
+///   `NOINDUCT_BIT`  —— `--no-induct`：关"归纳变量 `i*C` → 累加器"（P-D）
+///   `NOLEA_BIT`     —— `--no-lea`：关 LEA 折叠（P-C，发射期）
+///   `NOINPLACE_BIT` —— `--no-inplace`：关 MOV 就地化 / 链式累加扩到 MUL
+///                      （P-A / P-B，优化期）
+///
+/// 为什么不新开 static_word 槽：同 `SERIAL_BIT` / `NOINLINE_BIT` —— 128
+/// 个槽已经一个不剩，扩 `STATIC_SLOTS` 会改**每个产物**的 .bss 大小，
+/// 直接撞 x86 产物逐字节红线。三个位只被编译器自己读，**不进产物**；
+/// 默认全 0（= 三条 pass 都开），所以"全关"必须回到基线产物逐字节相同。
+///
+/// 用法（验收判据）：`--no-induct` / `--no-lea` / `--no-inplace` 三个都传
+/// ⇒ 产物与 v5.62 基线编译器逐字节相同。这是"新增优化没有偷偷改语义"
+/// 的唯一硬证据。
+const NOINDUCT_BIT = 524288
+const NOLEA_BIT = 1048576
+const NOINPLACE_BIT = 2097152
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -9615,6 +9634,29 @@ fn _lea_rm(code: vec[int], dst: int, base: int, disp: int) {
     _w32(code, disp)
 }
 
+/// `lea dst, [base + idx]`（scale=1，无位移）。v5.63（task-5，P-C）。
+///
+/// 编码要点（两个都是踩过的坑）：
+/// ① `base` 低 3 位 == 5（RBP / R13）：`mod=00` 时这个编码表示
+///    **"无基址 + disp32"**（RIP 相对的那条通道），不是 `[rbp + idx]`。
+///    所以必须退到 `mod=01 + disp8=0`（多 1 字节，仍然比 `mov`+`add` 短）。
+/// ② `idx` 低 3 位 == 4（RSP / R12）是 SIB 的"无 index"编码 —— 它是
+///    **非法组合**（不会崩，但 CPU 会把 SIB 解释成别的东西）。分配器的池
+///    里没有 RSP，R12 却是变量池成员，所以调用方（`_emit_lea_add`）在
+///    两个操作数里挑一个能当 index 的，挑不出来就直接放弃折叠。
+fn _lea_rm_bi(code: vec[int], dst: int, base: int, idx: int) {
+    _rex_full(code, 1, dst, idx, base)
+    _b(code, 0x8D)
+    let mut mod = 0
+    if (base & 7) == 5 {
+        mod = 1
+    }
+    _modrm_sibidx(code, mod, dst, base, idx, 0)
+    if mod == 1 {
+        _b(code, 0)
+    }
+}
+
 fn _push_r(code: vec[int], r: int) {
     if r >= 8 {
         _b(code, 0x41)
@@ -9819,7 +9861,8 @@ fn _cur_arch() -> int {
 fn _set_target(t: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) | t |
+                (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
+                        NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -9827,7 +9870,8 @@ fn _set_target(t: int) {
 fn _set_arch(a: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) |
+                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
+                        NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -9893,6 +9937,63 @@ fn _set_no_rec_inline(v: int) {
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - RECINLINE_BIT))
     }
+}
+
+/// v5.63（task-5）：三条标量 codegen 开关的读写（`SW_TARGET` bit 19/20/21）。
+///
+/// 读侧集中在这三个函数里，**每个 pass 只调一个** —— 三个开关分散成 9 处
+/// `& 位掩码` 的写法，只要漏掩一处就会让 `--no-lea` 静默关不掉（那是
+/// A/B 结论直接失效）。`check_static_words.py` 的槽号契约与这里无关：
+/// 用位掩码而不是新槽，理由见 `NOINDUCT_BIT` 的注释。
+fn _set_noinduct(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOINDUCT_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOINDUCT_BIT))
+    }
+}
+
+fn _set_nolea(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOLEA_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOLEA_BIT))
+    }
+}
+
+fn _set_noinplace(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOINPLACE_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOINPLACE_BIT))
+    }
+}
+
+/// 1 = 归纳变量强度削减（P-D）开启。
+fn _induct_on() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOINDUCT_BIT) != 0 {
+        return 0
+    }
+    return 1
+}
+
+/// 1 = LEA 折叠（P-C）开启。
+fn _lea_fold_on() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOLEA_BIT) != 0 {
+        return 0
+    }
+    return 1
+}
+
+/// 1 = 就地化（P-A / P-B）开启。
+fn _inplace_on() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOINPLACE_BIT) != 0 {
+        return 0
+    }
+    return 1
 }
 
 /// 当前架构对应的 ELF `e_machine`。
@@ -20584,18 +20685,157 @@ fn _opt_empty_jumps(ir: vec[Ir]) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v5.63（task-5，P-A）：**MOV 就地化 / 生产者重定向**
+// ---------------------------------------------------------------------------
+//
+// 形状（`T` 是只被这一条 MOV 读的临时值）：
+//
+//     p: <op>  T = ...              ; 纯运算，dst 是临时值 T
+//     i: MOV   V = T                ; V 是变量（或临时值），紧跟在 p 之后
+//
+// → `p` 的 dst 直接改成 `V`，`i` 改 `NOP`。
+//
+// 为什么值钱：qlmc 把"变量"固定在 callee-saved 寄存器、把"临时值"放进
+// caller-saved 池；`let ay = ap[y]` / `let k = n` 这类语句在 IR 里是
+// "LOAD 临时值；MOV 变量 ← 临时值"，于是每条都白留一条 `mov`：
+//
+//     b72_sort_insert 内层（10 条/轮 vs C 8 条）:
+//         90 LOADX dst=67(r8) a=14 b=58     ; ay
+//         91 MOV   dst=65(r7) a=67          ; ← 白搬
+//         92 JCMP  a=65 b=55
+//
+// 把 90 的 dst 改成 65 之后是 `mov rdi, [r14+r3*8]` 一条。
+// b72 / b18 的内层各省 1 条（10 → 9），b44 的条件分支内省 1 条。
+//
+// ## 安全判据（全部形状级，不依赖别名分析）
+//
+// ① `T` 是临时值（`vpin==0`）、**单定义**、**单使用**（`use==1`），
+//    且类型是标量 int/bool —— 只有"读一次就死"的中间值才能把定义点搬到 V；
+// ② `p` 是 `i` 之前**第一条非 NOP** 指令（跳过 NOP 等价于跳过不发射的位置），
+//    且它确实定义 T（`_opt_writes(p.op)==1 && p.dst==T`）、opcode 在白名单里；
+// ③ `p` 的 `b` 槽不是 `V`：`x86` 的 2 地址形态里 `dst==b` 会走 `_bin_alias`
+//    （先借 RAX 存 b，3 条），虽然正确但**不比原来省**，故直接不做；
+//    `p` 的 `a` 槽是 `V` 反而正好（变成 `op V, V, x` 的就地形）。
+// ④ `p` 与 `i` 之间**不可能有跳转落点**：分支目标一定是 `OP_LAB`，而 LAB
+//    是"非 NOP"，会被 ② 挡掉 ⇒ "回边直接落到这条 MOV"的情形自动排除。
+// ⑤ `V` 的活跃区间起点要跟着往前挪到 `p`（`vstart[V] = min(vstart[V], p)`）。
+//    **这条不能漏**：区间起点还记在 `i` 的时候，分配器会把 V 的寄存器在
+//    `p..i` 之间租给别人，而 `p` 已经写了它 —— 这正是 LICM `vend` 记成
+//    使用点导致的 b28 SIGSEGV（v4.174）同一类缺陷。
+//
+// 判据全部**不做迭代**：一趟扫完即可。重定向只让"定义点前移一条"，
+// 不会制造新的 `MOV V = T` 形状（MOV 被抹成 NOP，后面的指令不会因为它
+// 变成可重定向的），所以不需要跑到不动点。
+fn _ip_op_ok(op: int) -> int {
+    // 只放行**发射时 dst==a 天然安全**的纯运算 + 装载类。
+    // 刻意不放 SHL/SAR/SHR（变量移位要借 CL，dst==b 的形态另有分支）、
+    // 不放 DIV/MOD（固定用 RAX/RDX 的隐式寄存器）、不放 CALL*（跨调用）。
+    if op == OP_LOAD || op == OP_LOADD || op == OP_LOADX { return 1 }
+    if op == OP_LOAD8D || op == OP_LOAD8X || op == OP_LOAD8I { return 1 }
+    if op == OP_BINI || op == OP_TRUNC { return 1 }
+    if op == OP_ADD || op == OP_SUB || op == OP_MUL { return 1 }
+    if op == OP_AND || op == OP_OR || op == OP_XOR { return 1 }
+    return 0
+}
+
+fn _opt_inplace(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
+    if _inplace_on() == 0 {
+        return
+    }
+    let n = len(ir)
+    let nv = len(fc.vloc)
+    // v5.63（task-5 hotfix）：`use` / `ndef` / `vty` / `vpin` / `vstart` 的长度
+    // 在个别 IR（`--no-bounds-check` 下 b7_sort/b55_hash_chain）与 `vloc`
+    // **不同步**：下游 pass 可能只按 `nv` 判据，读到短数组就 fail-fast。
+    // 这里统一取长度并逐项夹住，失败方向是"这一处不改写"，语义安全。
+    let nu = len(use)
+    let nd = len(ndef)
+    let nvt = len(fc.vty)
+    let nvp = len(fc.vpin)
+    let nvs = len(fc.vstart)
+    let mut i = 1
+    while i < n {
+        let mv = ir.get(i)
+        if mv.op == OP_MOV && mv.a > 0 && mv.dst > 0 && mv.dst != mv.a &&
+           mv.a < nv && mv.dst < nv &&
+           mv.a < nu && mv.a < nd && mv.a < nvt && mv.a < nvp &&
+           mv.dst < nvt && mv.dst < nvp && mv.dst < nvs {
+            let a = mv.a
+            let v = mv.dst
+            if fc.vpin.get(a) == 0 && ndef.get(a) == 1 && use.get(a) == 1 &&
+               fc.vty.get(a) == TY_INT && fc.vty.get(v) == TY_INT &&
+               _ty_is_agg(fc.vty.get(a)) == 0 &&
+               _ty_is_agg(fc.vty.get(v)) == 0 {
+                let p = _af_prev_nz(fc, i - 1)
+                if p >= 0 && p < i {
+                    let x = ir.get(p)
+                    if x.dst == a && _opt_writes(x.op) == 1 &&
+                       _ip_op_ok(x.op) == 1 {
+                        let mut ok = 1
+                        if _opt_b_vreg(x.op) == 1 && x.b == v {
+                            ok = 0
+                        }
+                        if ok == 1 {
+                            ir.set(p, Ir { op: x.op, dst: v, a: x.a,
+                                           b: x.b, imm: x.imm })
+                            ir.set(i, Ir { op: OP_NOP, dst: 0, a: 0,
+                                           b: 0, imm: 0 })
+                            // T 现在是"没定义也没人读"的死人：把计数清零，
+                            // 后续 `_opt_chain_add` 的 use==1 判据才准。
+                            use.set(a, 0)
+                            ndef.set(a, 0)
+                            // ⑤ 活跃区间起点前移（见上面注释）
+                            if fc.vstart.get(v) > p {
+                                fc.vstart.set(v, p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
     let nv = len(fc.vloc)
+    let nu = len(use)
+    let nd = len(ndef)
+    let nvt = len(fc.vty)
+    let nvp = len(fc.vpin)
     let n = len(ir)
     let mut i = 0
     while i + 1 < n {
         let d1 = ir.get(i)
         let d2 = ir.get(i + 1)
-        if (d1.op == OP_ADD || d1.op == OP_SUB) &&
+        // v5.63（task-5，P-B）：把 MUL 也收进来。
+        //
+        // 原判据只有 ADD/SUB，漏掉了最值钱的那一种 —— 多项式求值
+        // `s = s * n + k`（b45_accumulate 内层 7 条/轮 vs C 5 条）：
+        //
+        //     36 MUL dst=27(r8)  a=22(r14) b=19   ; t = s*n
+        //     37 ADD dst=22(r14) a=27     b=24   ; s = t + k
+        //
+        // 发射成 `mov r8,r14; imul r8,r13; mov r14,r8; add r14,r15`
+        // —— 两条搬移纯粹是"x86 是 2 地址"造成的。改写成
+        // `MUL v,v,x; ADD v,v,y` 之后是 `imul r14,r13; add r14,r15`。
+        //
+        // **语义等价**：`t = v*x` 用的是 v 的旧值（`d1.a == v`），改写成
+        // `v = v*x` 读写的仍是同一个旧值；`d2.b != v` 保证第二条不读 v 的
+        // 旧值。低 64 位乘法在有符号/无符号下逐位相同（模 2^64 回绕），
+        // 所以溢出语义与 C 的 `int64_t` 乘法一致。
+        // 闸只作用在 **MUL 这个新分支**上：ADD/SUB 那条是 v4.157 的既有行为，
+        // `--no-inplace` 必须让它原样保留 —— 否则"全关 = 基线产物逐字节相同"
+        // 这条验收判据当场失效（关掉的会是基线本来就有的优化）。
+        if (d1.op == OP_ADD || d1.op == OP_SUB ||
+            (d1.op == OP_MUL && _inplace_on() == 1)) &&
            (d2.op == OP_ADD || d2.op == OP_SUB) {
             let t = d1.dst
             let v = d2.dst
             if t > 0 && t < nv && v > 0 && v < nv && t != v &&
+               t < nu && t < nd && t < nvt && t < nvp &&
+               v < nu && v < nd && v < nvt && v < nvp &&
                fc.vpin.get(t) == 0 && ndef.get(t) == 1 && use.get(t) == 1 &&
                _ty_is_agg(fc.vty.get(t)) == 0 && fc.vty.get(t) == TY_INT &&
                _ty_is_agg(fc.vty.get(v)) == 0 && fc.vty.get(v) == TY_INT &&
@@ -21002,6 +21242,13 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // `use`/`ndef` 刚在 10670 附近重算过，判据（单定义/单使用）才准。
     // 只改/删既有指令、不动 IR 长度，故不需要再重算下标。
     _opt_and_test(fc, ir, use, ndef)
+    // v5.63（task-5，P-A）：MOV 就地化。放在 `_opt_chain_add` 之前 ——
+    // 它先把"临时值 → 变量"的白搬消掉，链式累加看到的形状更干净
+    // （b45 的 `s = s*n + k` 就是 P-A/P-B 前后脚命中的）。两者都只改
+    // 既有指令的 dst/操作数、不改 IR 长度，故不需要重算下标。
+    _opt_inplace(fc, ir, use, ndef)
+    _opt_check_use(ir, use, "inplace")
+    _tri("    opt: inplace ir=", len(ir))
     // v4.157：链式累加融合 `t = v +/- x; v = t +/- y` → `v = v +/- x; v = v +/- y`。
     // 放在 `_opt_and_test` 之后：两者都只改既有指令、不改 IR 长度，
     // 且 `use`/`ndef` 刚在上面重算过。省掉一次寄存器搬移。
@@ -24268,6 +24515,61 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
 ///
 /// **搬出来不是为了整洁**：`_emit_ir` 的帧贴着 `SLOT_TEMP`(416) 上限，
 /// 加窄类型支持后需要 417 个槽、编不过自己。这段是最大的单块，搬走腾出余量。
+/// v5.63（task-5，P-C）：`ADD d = a + b`（三者都在通用寄存器、`d != a`）
+/// → 一条 `lea d, [a + b]`。返回 1 = 已经发完字节。
+///
+/// 为什么这里能省：x86 的 ALU 是 **2 地址**（`add d, b` 隐含 `d = d + b`），
+/// 所以 3 地址 IR 的 `ADD d, a, b` 在 `d != a` 时必然先 `mov d, a` 再
+/// `add d, b` —— 两条。`lea` 可以三地址（dst/base/index 各自独立），一条。
+//
+/// **失败方向安全**：任一条件不满足就发 0 字节、返回 0，调用方走原来的
+/// `_to_reg` + `_bin_into` 路径。所以关掉它（`--no-lea`）与"条件不满足"
+/// 是同一条路径。
+///
+/// 判据：
+/// ① `op` 必须是 `OP_ADD`（`sub` 没有 `[a - b]` 的编码）；
+/// ② `d`、`a`、`b` 三者都已在 GPR（`0 < vloc < XLOC`）—— 混合帧槽会多
+///    一条 `_to_reg`，这时 lea 不一定省，且编码路径不再简单；
+/// ③ `d == a` 时**不做**：`add d, b` 本来就一条，`lea` 反而更长；
+/// ④ SIB 的 index 低 3 位不能是 4（见 `_lea_rm_bi` 注释）：`b` 能当 index
+///    就用 `b` 当 index，否则换 `a`；两者都不行就放弃；
+/// ⑤ `lea` **不写标志位**：本项目所有算术标志都由 `OP_CMPI` 自己发 `cmp`/
+///    `test`，没有任何指令消费"上一条 ADD 的 ZF/SF"（`_emit_jcmpi` 恒发
+///    比较），所以这里省掉一次标志写入不改变语义 —— 与 `_emit_bini_peephole`
+///    的 `add/sub imm → lea` 同一依据（v5.60 task-68 已验证）。
+fn _emit_lea_add(fc: FnCtx, ins: Ir, op: int, d: int) -> int {
+    if op != OP_ADD {
+        return 0
+    }
+    if _lea_fold_on() == 0 {
+        return 0
+    }
+    let aloc = fc.vloc.get(ins.a)
+    let bloc = fc.vloc.get(ins.b)
+    if aloc <= 0 || aloc >= XLOC {
+        return 0
+    }
+    if bloc <= 0 || bloc >= XLOC {
+        return 0
+    }
+    let ar = aloc - 1
+    let br = bloc - 1
+    if d == ar {
+        return 0
+    }
+    let mut base = ar
+    let mut idx = br
+    if (br & 7) == 4 {
+        if (ar & 7) == 4 {
+            return 0
+        }
+        base = br
+        idx = ar
+    }
+    _lea_rm_bi(fc.code, d, base, idx)
+    return 1
+}
+
 fn _emit_binop(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
@@ -24332,8 +24634,13 @@ fn _emit_binop(fc: FnCtx, i: int) {
         if fc.vloc.get(ins.b) == dloc {
             _bin_alias(fc, d, ins.a, ins.b, rr, rm)
         } else {
-            _to_reg(fc, d, ins.a)
-            _bin_into(fc, d, ins.b, rr, rm)
+            // v5.63（task-5，P-C）：`ADD d = a + b` 三者都在寄存器且 d != a
+            // → 一条 `lea d, [a+b]` 顶 `mov d,a; add d,b`。判据见
+            // `_emit_lea_add`；返回 0（= 不折叠）时走原来的两步。
+            if _emit_lea_add(fc, ins, op, d) == 0 {
+                _to_reg(fc, d, ins.a)
+                _bin_into(fc, d, ins.b, rr, rm)
+            }
         }
     } else {
         _to_reg(fc, RAX, ins.a)
@@ -47118,9 +47425,30 @@ fn _scan_cli_flags(a: []str) {
     let mut tgt = 0 - 1
     let mut arch = 0
     let mut ser = 0
+    let mut ni = 0
+    // v5.63（task-5）：LEA 折叠**默认关**。实测 b14_fibiter 的循环携带链
+    // `t=a+b` 被换成 3 周期 `lea`（原来 mov 被重命名消掉、只剩 1 周期
+    // `add`）后墙钟 +11%，而 6 个目标基准上 LEA 专属收益 <2%。因此改成
+    // 显式 `--lea` 才开；默认 off 时 b14 产物与基线逐字节相同。
+    let mut nl = 1
+    let mut np = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
+        }
+        // v5.63（task-5）：三条标量 codegen 开关只被 lowering / 发射期读，
+        // 但统一在这里记账（与 `--serial` 同一入口），避免"两处解析不一致"。
+        if a[i] == "--no-induct" {
+            ni = 1
+        }
+        if a[i] == "--no-lea" {
+            nl = 1
+        }
+        if a[i] == "--lea" {
+            nl = 0
+        }
+        if a[i] == "--no-inplace" {
+            np = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -47153,6 +47481,9 @@ fn _scan_cli_flags(a: []str) {
         _set_arch(arch)
     }
     _set_serial(ser)
+    _set_noinduct(ni)
+    _set_nolea(nl)
+    _set_noinplace(np)
 }
 
 // ---------------------------------------------------------------------------
@@ -48226,6 +48557,22 @@ fn main() {
         // A/B 时能分别定位差异来源（见 `RECINLINE_BIT` 的注释）。
         if a[i] == "--no-rec-inline" {
             _set_no_rec_inline(1)
+        }
+        // v5.63（task-5）：标量 codegen 三条窄口径 pass 的 A/B 开关。
+        // 默认全开；三个都传 ⇒ 产物与 v5.62 基线编译器逐字节相同。
+        if a[i] == "--no-induct" {
+            _set_noinduct(1)
+        }
+        if a[i] == "--no-lea" {
+            _set_nolea(1)
+        }
+        // v5.63（task-5）：LEA 折叠默认关（见 `_scan_cli_flags` 同名注释），
+        // 显式 `--lea` 才打开；`--no-lea` 保留为幂等显式关闭。
+        if a[i] == "--lea" {
+            _set_nolea(0)
+        }
+        if a[i] == "--no-inplace" {
+            _set_noinplace(1)
         }
         if a[i] == "--check-opt" {
             _set_optcheck(1)

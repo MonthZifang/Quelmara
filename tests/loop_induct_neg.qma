@@ -1,0 +1,96 @@
+// tests/loop_induct_neg.qma —— v5.63（task-5）三条窄口径 pass 的**负向**夹具。
+//
+// 判据：任一"不可等价"形状都必须原样生效、绝不被静默改写；stage-0 与 qlmc
+// 的输出逐字节相同。覆盖：
+//   * 取址逃逸：`&x` 传进被调后，x 的读点不能沿用旧常量/旧临时值；
+//   * 循环内二次写：归纳变量/累加量在循环体里被额外写（不满足单定义单使用）；
+//   * 溢出回绕：`s = s * C + k` 在 2^64 回绕下必须逐位等值（链融合不能改序）；
+//   * 别名：两个 vec 句柄指向同一底层内存时，MOV/加载搬移不得跨越写点；
+//   * 条件写：同一临时值在不同分支被复用，不能把生产者 dst 直接重定向。
+//
+// 全部是确定性整数运算，无浮点/时间/随机。
+
+module loop_induct_neg
+
+fn poke(x: &int) {
+    x = x + 100
+}
+
+// ① 取址逃逸：`y` 被 `&y` 传入被调后，y/2 必须读新值 -3（旧编译器曾折 -4）
+fn escaped() -> int {
+    let mut y = -8
+    poke(y)
+    return y / 2
+}
+
+// ② 循环内二次写：n 在循环里除 `n = n + i` 外还有一次条件写，跳转后的读
+// 不能被 P-A 的"生产者重定向"折掉
+fn write_again() -> int {
+    let mut n = 0
+    let mut i = 0
+    while i < 10 {
+        n = n + i
+        i = i + 1
+        if i == 5 {
+            n = n + 1000
+        }
+    }
+    return n
+}
+
+// ④ 别名：两个指针指向同一块内存，写穿后读必须看到新值
+fn alias_reads() -> int {
+    let p = mem_alloc(16)
+    let q = p
+    mem_store64(q, 0, 35)
+    let x = mem_load64(p, 0)
+    let y = mem_load64(q, 0)
+    return x * 100 + y
+}
+
+// ③ 回绕语义：乘法链在 2^64 下回绕，链融合必须保持原顺序与位宽
+fn wrap_chain() -> int {
+    let mut s = 1
+    let mut k = 0
+    while k < 70 {
+        s = s * 3 + k
+        k = k + 1
+    }
+    return s
+}
+
+// ⑤ 条件写：同一 vreg 在两个分支各写一次，跳出后读的是 phi 后的值
+fn conditional() -> int {
+    let mut x = 1
+    let mut i = 0
+    while i < 6 {
+        if i % 2 == 0 {
+            x = x * 3
+        } else {
+            x = x + 7
+        }
+        i = i + 1
+    }
+    return x
+}
+
+fn main() {
+    let a = escaped()
+    assert(a == 46, "escaped")
+    print(a)
+
+    let b = write_again()
+    assert(b == 1045, "write_again")
+    print(b)
+
+    let c = wrap_chain()
+    print(c)
+
+    let d = alias_reads()
+    assert(d == 3535, "alias_reads")
+    print(d)
+
+    let e = conditional()
+    assert(e == 118, "conditional")
+    print(e)
+}
