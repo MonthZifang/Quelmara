@@ -38,9 +38,10 @@
 #                   （v5.62 task-116 / A64-3a：阻塞 socket 族 —— tcp listen/
 #                     connect/accept/send/send_n/recv/peer_raw/close 与 udp
 #                     open/bind/sendto/recvfrom；自包含 loopback，三端
-#                     elf / arm64(qemu) / win(wine) stdout 逐字节。负控：
-#                     tcp_send_n_to(poll) 在 A64 上必须编译期点名拒绝。
-#                     缺 qemu 时只到编译/容器/负控层 → SKIP）
+#                     elf / arm64(qemu) / win(wine) stdout 逐字节。v5.62
+#                     A64-3b 起 poll 判据由负控改正控：tcp_send_n_to 必须在
+#                     loopback 真发满并被对端收回（只「能编」发现不了 ppoll
+#                     的 EFAULT → 静默返回 0）。缺 qemu 时只到编译/容器/正控层 → SKIP）
 #  12. a64_epoll     python3 tests/a64_epoll_test.py --qlmc <qlmc> [--no-qemu]
 #                   （v5.62 task-123 / A64-3b：epoll/eventfd/timerfd ——
 #                     epoll_wait→epoll_pwait（6 参）与 epoll_event 12/4→16/8
@@ -869,8 +870,9 @@ for id in "${selected[@]}"; do
       #     UDP socket），不依赖外部 client，也不受共享机负载影响；
       #   · 判据 = 同一编译器编 elf / arm64(qemu) / win(wine) 三端，stdout
       #     逐字节 + rc 相同；win 缺 wine 时该端由测试自己 SKIP（不计 PASS）；
-      #   · 负控：`tcp_send_n_to`（poll 族，A64 上是 ppoll/timespec 布局）
-      #     必须**编译期点名拒绝**（rc=2、无产物），不许静默编过。
+      #   · 正控（v5.62 A64-3b 起，原负控改正控）：`tcp_send_n_to`（poll 族，
+      #     A64 上是 ppoll/timespec 布局）必须真发满并被 loopback 对端收回 ——
+      #     只「能编」发现不了 timespec 构造错时的 EFAULT（静默返回 0）。
       if [ "$CAN_RUN_QLMC" = 0 ]; then
         G_VERDICT=SKIP
         G_NOTE="缺 wine（qlmc 是 PE，无法运行）；--qlmc 可用 ELF 编译器"
@@ -881,7 +883,7 @@ for id in "${selected[@]}"; do
         parse_counts "$id" "$log"
         if [ "$G_RC" -eq 0 ]; then
           G_VERDICT=SKIP
-          G_NOTE="缺 qemu-aarch64：只跑了编译/容器/负控层，三端执行对拍未验证"
+          G_NOTE="缺 qemu-aarch64：只跑了编译/容器/正控层，三端执行对拍未验证"
         else
           verdict_from_rc
         fi
