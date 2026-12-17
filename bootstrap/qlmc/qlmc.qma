@@ -1343,6 +1343,34 @@ const NOLICM_BIT = 16777216
 ///
 /// 位分配：23 = `--no-unroll`、24 = `--no-licm`（task-8），25 = 本批。
 const NOSCALAR2_BIT = 33554432
+/// v5.64（task-9）：**自动向量化 v7 的三条 A/B 开关**，占 `SW_TARGET` 的
+/// bit 26 / 27 / 28。
+///
+///   `NOAVXM_BIT` —— `--no-avxm`：关掉 `_avxm_pre` 的**全部** AVXM 形状
+///                   （v5.62 的 64 位连续拷贝 + v5.64 的 8 位元素连续拷贝
+///                   与 stride=2/4 扩展）。关闭后这些循环回退到标量。
+///   `NOAVXV_BIT` —— `--no-avxv`：关掉 AVXV/AVXD/AVXW/AVXDP 四条归约/
+///                   点积向量段（含它们内部的 AVX2 分支）。
+///   `NOAVX2_BIT` —— `--no-avx2`：只关 256 位分支（AVXW/AVXDP 的 AVX2
+///                   主循环），保留同名 SSE2 路径 —— 产物逐字节回到
+///                   v5.63 基线（AVX2 分支一条都不发）。
+///
+/// 与 `NOAVXF_BIT` / `NOUNROLL_BIT` / `NOSCALAR2_BIT` 同一手法：只被编译器
+/// 自己读，**不进产物**；默认全 0（三条特性都开）。
+///
+/// 位分配：19=`--no-induct`、20=`--no-lea`、21=`--no-inplace`、22=`--no-avxf`、
+/// 23=`--no-unroll`、24=`--no-licm`、25=`--no-scalar2`（task-7 先合入），
+/// 26/27/28 是本任务。**不新开 static_word 槽**：`STATIC_SLOTS` 已满 128，
+/// 扩槽会改每个产物的 .bss 大小，直接撞 x86 产物逐字节红线。
+///
+/// 用法（验收判据）：
+///   * `--no-avx2` 时 76 项 bench 与既有夹具的产物必须与 v5.63 基线
+///     **逐字节相同**（AVX2 分支零发射，SSE2 路径一字未动）；
+///   * `--no-avxm` / `--no-avxv` 时**未命中**这两个形状的源产物必须与
+///     基线逐字节相同（`tests/auto_vec_ext_neg.qma` + 76 项 bench 为证）。
+const NOAVXM_BIT = 67108864
+const NOAVXV_BIT = 134217728
+const NOAVX2_BIT = 268435456
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -10020,7 +10048,8 @@ fn _set_target(t: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT)) | t |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -10030,7 +10059,8 @@ fn _set_arch(a: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT)) |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -10158,6 +10188,68 @@ fn _set_no_scalar2(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOSCALAR2_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOSCALAR2_BIT))
+    }
+}
+
+/// v5.64（task-9）：`--no-avxm` 开关。1 = 一条 AVXM 都不生成。
+///
+/// 只被 `_avxm_pre` 的入口读：关闭时 v5.62 的 64 位连续拷贝、v5.64 的
+/// 8 位元素连续拷贝与 stride=2/4 扩展**一起**不产生（零 IR / 零 vreg /
+/// 零帧槽），这些循环按原 lowering 走标量。产物里一个字节都不反映这个位。
+fn _no_avxm() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOAVXM_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_avxm(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOAVXM_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVXM_BIT))
+    }
+}
+
+/// v5.64（task-9）：`--no-avxv` 开关。1 = 四条归约/点积向量段全部不生成。
+///
+/// 被 `_avx_try`（AVXV/AVXD 入口）与 `_avxw_pre`（AVXW）与 `_avxdp_pre`
+/// （AVXDP）读；关闭时这些形状零 IR / 零 vreg / 零帧槽，回退标量。
+fn _no_avxv() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOAVXV_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_avxv(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOAVXV_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVXV_BIT))
+    }
+}
+
+/// v5.64（task-9）：`--no-avx2` 开关。1 = 不生成任何 256 位（VEX/YMM）分支。
+///
+/// 只被 `_avxw_pre` / `_avxdp_pre` 读：关闭时 AVXW/AVXDP 的 SSE2 路径一字
+/// 不改（帧槽、IR、机器码都与 v5.63 基线相同），AVX2 主循环与运行期
+/// CPUID+XGETBV 探测**一条都不发** —— 这是"默认产物不变"的硬判据。
+fn _no_avx2() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOAVX2_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_avx2(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOAVX2_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVX2_BIT))
     }
 }
 
@@ -17481,6 +17573,8 @@ fn _avx_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 自动向量化入口：命中就发完 IR 返回 1（调用方直接 `return`），
 /// 不命中返回 0 且**不留下任何痕迹**（零 IR、零 vreg、零帧槽）。
 fn _avx_try(fc: FnCtx, nd: Node) -> int {
+    // v5.64（task-9）：`--no-avxv` 关整族归约/点积向量段（零 IR/零 vreg/零帧槽）。
+    if _no_avxv() == 1 { return 0 }
     // v5.62（task-118）：AArch64 也进入自动向量化（`_emit_ir_a64_avxv` 的
     // NEON 2×64 位通道）；Mach-O 仍短路。x86-64 判定与产物不变。
     let arch = _cur_arch()
@@ -17648,6 +17742,8 @@ fn _avxd_emit(fc: FnCtx, nd: Node, out: vec[int]) {
 /// 点积自动向量化入口：命中就发完 IR 返回 1，不命中返回 0 且**零痕迹**
 /// （零 IR、零 vreg、零帧槽）。
 fn _avxd_try(fc: FnCtx, nd: Node) -> int {
+    // v5.64（task-9）：`--no-avxv` 关整族归约/点积向量段。
+    if _no_avxv() == 1 { return 0 }
     // v5.62（task-118）：AArch64 也认（发射器用 4 对/轮展开标量——NEON 没有
     // 64×64 向量乘，见 `_emit_ir_a64_avxd` 的注释）；Mach-O 仍短路。
     let arch = _cur_arch()
@@ -17814,6 +17910,8 @@ fn _avxw_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 发射运行期守卫 + 向量段。命中返回 1（调用方随后**继续**执行原 lowering
 /// 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxw_pre(fc: FnCtx, nd: Node) -> int {
+    // v5.64（task-9）：`--no-avxv` 关整族归约/点积向量段。
+    if _no_avxv() == 1 { return 0 }
     // v5.62（task-118）：AArch64 也认（`_emit_ir_a64_avxw` 的 NEON 主循环）；
     // Mach-O 仍短路。x86-64 判定与产物不变。
     let arch = _cur_arch()
@@ -18027,6 +18125,8 @@ fn _avxm_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 发射运行期守卫 + 批量拷贝段。命中返回 1（调用方随后**继续**执行原
 /// lowering 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
+    // v5.64（task-9）：`--no-avxm` 关整族 AVXM（零 IR/零 vreg/零帧槽）。
+    if _no_avxm() == 1 { return 0 }
     if _cur_arch() != ARCH_X64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：8 槽缓冲（XMM4..XMM7 保存）+ 若干临时值可能落槽。
@@ -48594,7 +48694,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avx2] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -48942,6 +49042,10 @@ fn _scan_cli_flags(a: []str) {
     let mut ncl = 0
     // v5.64（task-7）：`--no-scalar2` —— 本批标量 codegen 窄修的总开关。
     let mut ns = 0
+    // v5.64（task-9）：自动向量化 v7 的三条 A/B 开关（bit 26/27/28）。
+    let mut nxm = 0
+    let mut nxv = 0
+    let mut nx2 = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -48968,6 +49072,15 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-scalar2" {
             ns = 1
+        }
+        if a[i] == "--no-avxm" {
+            nxm = 1
+        }
+        if a[i] == "--no-avxv" {
+            nxv = 1
+        }
+        if a[i] == "--no-avx2" {
+            nx2 = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -49006,6 +49119,9 @@ fn _scan_cli_flags(a: []str) {
     _set_no_unroll(nu)
     _set_no_licm(ncl)
     _set_no_scalar2(ns)
+    _set_no_avxm(nxm)
+    _set_no_avxv(nxv)
+    _set_no_avx2(nx2)
 }
 
 // ---------------------------------------------------------------------------
@@ -50108,6 +50224,20 @@ fn main() {
         // 位分配见 `NOAVXF_BIT` 定义处的合并定案（19/20/21 已被 task-5 占用）。
         if a[i] == "--no-avxf" {
             _set_no_avxf(1)
+        }
+        // v5.64（task-9）：自动向量化 v7 的三条 A/B 开关（bit 26/27/28）。
+        // `--no-avxm` 关整族 AVXM（64 位连续 + 8 位元素 + stride=2/4）；
+        // `--no-avxv` 关整族 AVXV/AVXD/AVXW/AVXDP；`--no-avx2` 只关 256 位
+        // 分支，SSE2 路径保持与基线逐字节相同。与 `--no-avxf` 同一手法：
+        // 只在编译期读，产物里一个字节都不反映它们。
+        if a[i] == "--no-avxm" {
+            _set_no_avxm(1)
+        }
+        if a[i] == "--no-avxv" {
+            _set_no_avxv(1)
+        }
+        if a[i] == "--no-avx2" {
+            _set_no_avx2(1)
         }
         // v5.63（task-8）：`--no-unroll` / `--no-licm` —— 两个正交的 A/B
         // 开关（`SW_TARGET` bit 23/24）。
