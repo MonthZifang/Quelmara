@@ -18796,7 +18796,7 @@ fn _avxm_stride_emit(fc: FnCtx, nd: Node, out: vec[int]) -> int {
     fc.vty.set(send, TY_INT)
     _ir_emit(fc, OP_ADD, send, sbase, span, 0)
     // ---- 跨度闸：≥1MB 交回标量 ----
-    // 实测（AUTOVEC7-REPORT §5.3）：stride 拷贝搬到 L1/L2 驻留区 +24%
+    // 实测（AUTOVEC7-REPORT §4.2）：stride 拷贝搬到 L1/L2 驻留区 +19~24%
     // （752µs→608µs）；16MB 跨度时是内存带宽/存储转发主导、向量化反而
     // 慢 2.8%（向量与标量的 load/store 条数相同，只是少了循环开销）。
     // 所以只在小跨度上走向量段；阈值取 1MB（与 AVXM 的 rep movsb 1024B
@@ -27622,6 +27622,14 @@ fn _emit_avxw(fc: FnCtx, i: int) {
     let sum2 = _slot_disp(buf + 9)
     let mut pjdone = 0
     if avx2 == 1 {
+        // ---- 小块闸：< 16384 块（= 131072 元素）直接用 SSE2 ----
+        // 本机（VM / Xeon D-1581）CPUID 被 hypervisor 拦截，实测 ~1.24µs/次
+        // （10000 次 cpu_pclmul = 12.4ms），内联探测 3×CPUID+XGETBV ≈ 4µs；
+        // 小块循环摊不薄（auto_vec_vec 夹具 n=1000 实测 AVX2 反而慢 16×）。
+        // 大循环（b52/b61/b48 的 1M/250K 元素）4µs 只占 <1%。
+        _to_reg(fc, RAX, ins.b)
+        _cmp_imm(code, RAX, 16384)
+        let pj_small = _jcc(code, 0x82)             // jb .sse
         // ---- 运行期 AVX2 探测（`_avx2_probe` 自包含；失败跳 SSE2）----
         let pj_sse = _avx2_probe(code)
         // ---- AVX2 主循环：16 元素/轮（4×32B 装载 + 4×vpaddq）----
@@ -27677,6 +27685,7 @@ fn _emit_avxw(fc: FnCtx, i: int) {
         _w32(code, 0)
         let lsse = len(code)
         _patch32(code, pj_sse, lsse - (pj_sse + 4))
+        _patch32(code, pj_small, lsse - (pj_small + 4))
     }
     // ---- SSE2 路径（v5.63 原样；`--no-avx2` 时这是唯一路径）----
     // ---- 保存 XMM4 / XMM5（用户可能用 xmm_load(4/5) 持有值）----
@@ -27785,6 +27794,10 @@ fn _emit_avxdp(fc: FnCtx, i: int) {
     let sum2 = _slot_disp(buf + 15)
     let mut pjdone = 0
     if avx2 == 1 {
+        // 小块闸（同 `_emit_avxw`）：< 32768 块（= 131072 元素）直接 SSE2。
+        _to_reg(fc, RAX, blocks)
+        _cmp_imm(code, RAX, 32768)
+        let pj_small = _jcc(code, 0x82)
         let pj_sse = _avx2_probe(code)
         // ---- AVX2 主循环：8 元素/轮（2×4 元素块）----
         _to_reg(fc, RCX, ins.a)
@@ -27843,6 +27856,7 @@ fn _emit_avxdp(fc: FnCtx, i: int) {
         _w32(code, 0)
         let lsse = len(code)
         _patch32(code, pj_sse, lsse - (pj_sse + 4))
+        _patch32(code, pj_small, lsse - (pj_small + 4))
     }
     // ---- SSE2 路径（`--no-avx2` 时是唯一路径，产物同基线）----
     _to_reg(fc, RCX, ins.a)

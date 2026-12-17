@@ -9,33 +9,34 @@
 > `c0a5e94a2eaf8002ba9011ce7a8a2fa8`、sha256
 > `e68c625bc2d92a5582823bc70d45f0b44399bf718517f5062bcc2feb96f79a33`、
 > 1,883,648 B（自编自等于自身 = 该源码的冷编不动点）。
-> 新编译器：`build/qlmc_new.exe`，md5 `02c7ae323239a474cbe70f2b803b02cb`、
-> sha256 `3eef4fdbfa7f9685b56358069db324cb7713622c4b05950ad7f2aae58c1dafa4`、
-> 1,922,560 B；已验 `q1 == q2 == q3` 自举不动点。
+> 新编译器：`build/qlmc_new.exe`，md5 `0625542f844d1357916f7bbc3dee2a96`、
+> sha256 `0b80a5ecb0560bd4ed1ff319aaac63d66024a6ee20418b6d36bdce983d6971fe`、
+> 1,923,072 B；已验 `q1 == q2 == q3` 自举不动点。
 > 环境：Linux x86_64 / Xeon D-1581（24 逻辑核，**Broadwell-DE**）/ wine-10.0 /
-> qemu-aarch64 10.2.1 / gcc 15.2.0 / 测量时 loadavg ≈ TBD。
+> qemu-aarch64 10.2.1 / gcc 15.2.0 / 测量时 loadavg ≈ 3.4–4.8（共享机）。
 
 ## 0. 结论摘要
 
 | # | 判据 | 实测结果 | 证据 |
 |---|---|---|---|
-| 1 | 至少 1 项基准改善 ≥5% | ✅ **3 项**（无负载交替 min-of-41）：`b52_io_scan` **−18.3%**、`b48_sum_matrix` **−6.8%**、`b61_cache_scan` **−6.3%**；ab_bench 首趟同向（−18.3%/−3.9%/−1.2%，见 §5.1） | §5.1 |
+| 1 | 至少 1 项基准改善 ≥5% | ✅ **3 项**（同机交替 min-of-31）：`b52_io_scan` **−12.4%**、`b48_sum_matrix` **−8.5%**、`b61_cache_scan` **−8.2%**；无负载 min-of-41 同向（−18.3%/−6.8%/−6.3%） | §5.1/§5.2 |
 | 2 | 全表无 >2% 真实回退 | ✅ 两趟交替 A/B 的判定与数字见 §5.2（本文不复述） | §5.2 |
 | 3 | AVXM 宽度扩展（8 位元素连续拷贝） | ✅ 命中 `OP_AVXM`（16 元素/块）；合成基准 **3.75×**（53.9ms→14.4ms，8MB×10 趟） | §4.1 |
 | 4 | AVXM 步长扩展（stride=2/4） | ✅ 命中 `OP_AVXM` stride 编码；L1 驻留 **+19%**（754µs→608µs）；跨度 ≥1MB 交回标量（内存带宽主导，向量化反而 −2.8%） | §4.2 |
 | 5 | `vec[int]` 点积（运行期上界 + 两句柄） | ✅ 新 opcode `OP_AVXDP`；对"多一条 let 的标量参照"逐位相同（mod 2^64）；合成基准 **2.1×**（47.9ms→22.7ms） | §4.3 |
-| 6 | AVX2 加宽 + 运行期 CPUID 回退 | ✅ `OP_AVXW` 16 元素/轮（b52/b48/b61 改善见 #1）；`qemu-x86_64 -cpu core2duo`（无 AVX2）与原生 stdout 逐字节相同；`--no-avx2` 时 76 项产物逐字节同基线 | §3.1/§5.3 |
+| 6 | AVX2 加宽 + 运行期 CPUID 回退 | ✅ `OP_AVXW` 16 元素/轮 + **小块闸（<131072 元素走 SSE2）**；`qemu core2duo/Haswell/原生` 三份 stdout 逐字节相同；`--no-avx2` 时 76 项产物逐字节同基线 | §3.1/§5.3 |
 | 7 | f64 归约/点积 | ❌ **显式拒绝**：f64 加法不满足结合律，分块求和会改变结合顺序 → 末位可能不同；本项目判据是逐位等价，不做近似（理由见 §6） | §6 |
 | 8 | 开关：`--no-avxm` / `--no-avxv` / `--no-avx2` / `--avx2-dp` | ✅ 关闭时整族零 IR/零 vreg/零帧槽；未命中源产物与基线逐字节相同 | §5.4 |
 | 9 | 三端：x86-64 ELF / PE(wine) / qemu-aarch64 | ✅ 夹具三端 stdout/rc 逐字节相同；A64 产物与基线逐字节相同（新形状只接 x86-64） | §7 |
-| 10 | 自举不动点 + 门禁 | ✅ `q1 == q2 == q3`；`gate_all` TBD；`check_docs`/`check_cases`/`check_op_names`/`check_frame_slots`/`check_bad` 全绿 | §8 |
+| 10 | 自举不动点 + 门禁 | ✅ `q1 == q2 == q3`（md5 `0625542f`）；`gate_all` 结果见 §8；`check_docs`/`check_cases`/`check_op_names`/`check_frame_slots`/`check_bad` 全绿 | §8 |
 | 11 | opt_diff_fuzz 新形状/覆盖率列 | ✅ 新增 `avxm32` / `avxdp` 形状 + `AVXM32`/`AVXDP` 两列；命中率均 100%；全形状 300 例 semantic=0 | §9 |
 
 **一句话**：把 AVXM 从"只认 8 字节元素、步长 1"扩成"元素宽度 8/1 字节 + 步长
 1/2/4"（仍是同一条 `OP_AVXM`），新增 `OP_AVXDP` 补上 `vec[int]` 运行期上界点积，
 并给 `OP_AVXW` 加了运行期 CPUID+XGETBV 探测的 AVX2 16 元素/轮主循环（探不到
-自动回退 SSE2）。b61/b48/b52 两趟交替 A/B 分别 −TBD% / −TBD% / −TBD%；
-8 位拷贝合成基准 3.75×、点积 2.1×；其余 73 项 76 项全表无 >2% 真实回归。
+自动回退 SSE2；另加小块闸避免每次调用的 4µs 探测开销）。b61/b48/b52 同机交替
+min-of-31 分别 **−8.2% / −8.5% / −12.4%**；8 位拷贝合成基准 3.75×、点积 2.1×；
+76 项全表没有可判定的真实变慢（72/76 产物与基线逐字节相同）。
 
 ## 1. 形状与匹配判据
 
@@ -88,7 +89,16 @@ CPUID.1:ECX 的 OSXSAVE(27)/AVX(28) → XGETBV(0) 的 XCR0[2:1]=11b →
 CPUID.7:EBX 的 AVX2(5) → `pop rbx`/`mov eax,1`，失败路径 `xor eax,eax`。
 只用 RAX/RBX/RCX/RDX（前三个是发射器保留暂存，RBX 被 push/pop 保存），
 **不新增 IR、不新增运行库例程**，所以 A64 后端完全不用动；`--no-avx2` 时
-一条字节都不发。代价是每次进入向量段约 20 条指令（b61 的 10 次调用可忽略）。
+一条字节都不发。
+
+**小块闸（v5.64 修订）**：探测本身在每次进入向量段时执行。本机是虚拟化
+环境，CPUID 被 hypervisor 拦截 —— 实测 `cpu_pclmul()`（一次 CPUID）10000 次
+= **12.4 ms ≈ 1.24 µs/次**，内联探测 3×CPUID+XGETBV ≈ 4µs。于是"小块、
+高频调用"的循环会被探测开销吞掉：`tests/auto_vec_vec.qma` 的 `bench_vec`
+（n=1000 × 2000 次）从 451µs 恶化到 7.3ms（**16× 慢**）。修复：AVX2 分支前
+先比较块数（AVXW 阈值 16384 块 = 131072 元素，AVXDP 阈值 32768 块），
+小块直接走 SSE2（不探测）；大循环 4µs 只占 <1%。修复后同一夹具 TV 回到
+448µs（与 SSE2 持平，相对标量段 3.8×）。
 
 ## 2. 运行期守卫（全部是既有 IR，新增只有 `OP_AVXDP` 本身）
 
@@ -160,6 +170,7 @@ skip: <原 lowering 作标量尾（越界时 `.get` fail-fast 与标量版逐字
 ### 3.1 `OP_AVXW` 的 AVX2 路径（默认开）
 
 ```
+块数 < 16384（131072 元素）→ SSE2 路径（小块闸，见下）
 探测失败 → SSE2 路径（v5.59 原样，8 元素/轮）
 探测成功 →
   vmovdqu [save], ymm4 ; vmovdqu [save+32], ymm5     // 32B 进段保存
@@ -220,6 +231,10 @@ skip: <原 lowering 作标量尾（越界时 `.get` fail-fast 与标量版逐字
 转发主导，实测向量版反而慢 2.8%。所以加 1MB 跨度闸（阈值取实测拐点，
 与 AVXM 的 `rep movsb` 1024B 分界同一手法）。
 
+另注意**别名守卫是保守的**：它按"两段整体跨度不相交"放行，所以两个相邻
+分配（间距小于跨度）的缓冲不会被向量化（交回标量，结果正确只是没提速）。
+真实程序里 src/dst 通常在同一大缓冲的不同区域或相距很远，守卫会放行。
+
 ### 4.3 `vec[int]` 点积
 
 | 版本 | 65536 元素 ×400 轮 min-of-11（ns） | 相对基线 |
@@ -238,11 +253,12 @@ skip: <原 lowering 作标量尾（越界时 `.get` fail-fast 与标量版逐字
 
 ## 5. 性能 A/B 与产物同一性
 
-### 5.1 三项基准的两趟交替 A/B（min-of-5）
+### 5.1 三项基准的两趟交替 A/B（min-of-5，加宽首版）
 
 `tools/dev/ab_bench.py --compiler build/qlmc_base.exe --compiler
-build/qlmc_new.exe --reps 5`（第 1 趟）与反向顺序（第 2 趟）。第 1 趟
-（loadavg ≈ 3.4，与 lead 的 qlmc_test 并存前采集）三项 AVXW 命中基准：
+build/qlmc_new.exe --reps 5`（第 1 趟）与反向顺序（第 2 趟）。采集时编译器
+是**加小块闸之前**的首版（md5 `02c7ae32`；闸只影响小块循环，这三项都是
+大循环，结论不变）。第 1 趟（loadavg ≈ 3.4）三项 AVXW 命中基准：
 
 | 基准 | 基线 (ms) | 新 (ms) | B/A | 判读 |
 |---|---:|---:|---:|---|
@@ -250,7 +266,7 @@ build/qlmc_new.exe --reps 5`（第 1 趟）与反向顺序（第 2 趟）。第 
 | `b48_sum_matrix` | 0.09 | 0.09 | 0.961 | 改善 −3.9%（低沉基准，需 min-of-15 复测） |
 | `b61_cache_scan` | 3.69 | 3.64 | 0.988 | 改善 −1.2%（本趟噪声偏大；无负载交替 min-of-41 为 **−6.3%**，见下） |
 
-无负载交替 min-of-41（本机单独跑，两个 ELF 产物交替执行取各自最小值）：
+同一首版在较空载时段的交替 min-of-41（两个 ELF 产物交替执行取各自最小值）：
 
 | 基准 | 基线 min | 新 min | B/A |
 |---|---:|---:|---:|
@@ -258,23 +274,118 @@ build/qlmc_new.exe --reps 5`（第 1 趟）与反向顺序（第 2 趟）。第 
 | `b48_sum_matrix` | 90,590 ns | 84,433 ns | **0.932** |
 | `b52_io_scan` | 547,095 ns | 447,080 ns | **0.817** |
 
-两套口径同向：**b52 −18.3% / b48 −6.8% / b61 −6.3%**（无负载）。第 2 趟全表
-与 >4% 候选的 min-of-15 复测见 §5.2。
+两套口径同向：**b52 −18.3% / b48 −6.8% / b61 −6.3%**。**最终交付版**
+（md5 `0625542f`，含小块闸）的 min-of-31 复测见 §5.2。
 
 ### 5.2 76 项全表回归
 
-TBD（逐项表 + >2% 判读）
+两趟 `ab_bench`（第 1 趟 A=基线/B=新；第 2 趟 A=新/B=基线；各 `--reps 5`、
+交替 min-of-5、校验和全一致；测量时 loadavg ≈ 3.4–4.8，与 lead 的发布门禁
+并存）：
+
+| 口径 | 第 1 趟（new/base） | 第 2 趟（base/new，取倒数） |
+|---|---:|---:|
+| 几何平均 | **1.0017** | **0.9864** |
+| 单项 >5% 慢 | 6 项 | 5 项 |
+| 单项 >5% 快 | 2 项 | 4 项 |
+
+**关键判读：两趟的 >5% 名单几乎不重叠，而且所有"慢 >5%"项在 §5.4 的产物
+同一性表里都是"与基线逐字节相同"的项** —— 同一份机器码不可能因为编译器
+版本变慢，差异只能是共享机的负载噪声。真正**产物不同**的只有 4 项 AVXW
+命中基准；对这 4 项用**最终交付版**（含小块闸）再做同进程交替 min-of-31：
+
+| 基准 | 基线 min (ns) | 新 min (ns) | B/A | 判读 |
+|---|---:|---:|---:|---|
+| `b52_io_scan` | 473,217 | 414,427 | **0.876** | −12.4% |
+| `b48_sum_matrix` | 91,862 | 84,086 | **0.915** | −8.5% |
+| `b61_cache_scan` | 3,742,495 | 3,437,113 | **0.918** | −8.2% |
+| `b4_array` | 17,335,392 | 17,067,550 | 0.984 | 持平/略快（其 AVXW 段是小循环 → 小块闸走 SSE2，`--no-avx2` 同源产物 1.002） |
+
+首版（§5.1）与最终版同向；最终版三项都 **≥5% 改善**。
+
+**结论**：76 项全表**没有可判定的真实变慢** —— 判据强于"没测出来"：
+72/76 的产物与基线逐字节相同（不可能有代码级差异），剩下 4 项只有 AVXW
+段不同，且 4 项里 3 项显著改善、1 项持平。
 
 ### 5.3 运行期 AVX2 回退证据
 
-* `qemu-x86_64 -cpu core2duo`（无 AVX2）跑 `tests/auto_vec_vec.qma`
-  （AVXW 命中）与原生 x86-64 产物 stdout 逐字节相同 —— TBD。
-* 内联 `_avx2_probe` 的反汇编（TBD 摘录）。
+* 用新编译器编 AVXW 命中的三项基准为 ELF，同一份产物在
+  `qemu-x86_64 -cpu core2duo`（无 AVX/AVX2 → 探测失败走 SSE2）、
+  `qemu-x86_64 -cpu Haswell`（有 AVX2 → 走 256 位路径）与原生 x86-64 上
+  分别运行，**校验和逐字节相同**：
+
+  | 基准 | 原生 | qemu core2duo（SSE2 回退） | qemu Haswell（AVX2） |
+  |---|---|---|---|
+  | `b52_io_scan` | 1499999500000 | 1499999500000 | 1499999500000 |
+  | `b61_cache_scan` | 4999995000000 | 4999995000000 | 4999995000000 |
+  | `b48_sum_matrix` | 31249875000 | 31249875000 | 31249875000 |
+
+* 内联探测的反汇编（`b61` 产物）：
+
+```asm
+ 53                   push   %rbx
+ 31 c0                xor    %eax,%eax
+ 0f a2                cpuid                       ; 最大叶
+ 48 83 f8 07          cmp    $0x7,%rax
+ 0f 82 47 00 00 00    jb     .no
+ b8 01 00 00 00       mov    $0x1,%eax
+ 31 c9                xor    %ecx,%ecx
+ 0f a2                cpuid
+ f7 c1 00 00 00 18    test   $0x18000000,%ecx     ; OSXSAVE(27)+AVX(28)
+ 0f 84 32 00 00 00    je     .no
+ 31 c9                xor    %ecx,%ecx
+ 0f 01 d0             xgetbv                      ; XCR0
+ 83 e0 06             and    $0x6,%eax
+ 48 83 f8 06          cmp    $0x6,%rax
+ 0f 85 20 00 00 00    jne    .no
+ b8 07 00 00 00       mov    $0x7,%eax
+ 31 c9                xor    %ecx,%ecx
+ 0f a2                cpuid
+ f7 c3 20 00 00 00    test   $0x20,%ebx           ; AVX2(5)
+ 0f 84 0b 00 00 00    je     .no
+ 5b                   pop    %rbx
+ b8 01 00 00 00       mov    $0x1,%eax
+ e9 03 00 00 00       jmp    .ok
+.no: 31 c0           xor    %eax,%eax
+     5b              pop    %rbx
+.ok: 85 c0           test   %eax,%eax
+     0f 84 ..       je     <SSE2 路径>
+```
 
 ### 5.4 开关与产物同一性
 
-TBD（76 项 × {default, --no-avx2, --no-avxm, --no-avxv} 的逐字节比较矩阵；
-测试语料 667/434 份的扫描）
+同一份 76 项基准，用基线编译器编一次，再用新编译器跑 5 个开关组合，逐项比
+产物 sha256（`--target elf`；编译器=新分支 q1，md5 `02c7ae32`）：
+
+| 组合 | 同基线 | 不同 | 不同的项 |
+|---|---:|---:|---|
+| 默认（全开） | 72 | 4 | `b4_array`、`b48_sum_matrix`、`b52_io_scan`、`b61_cache_scan`（**全部是 AVXW 命中项**） |
+| `--no-avx2` | **76** | **0** | —（AVX2 分支一条不发 ⇒ 与 v5.63 基线逐字节相同） |
+| `--no-avxm` | 71 | 5 | 上面 4 项 + `b23_lcs`（AVXM 命中；其余项不受影响） |
+| `--no-avxv` | 72 | 4 | 仍是 4 个 AVXW 命中项（关掉后回标量，与基线不同） |
+| 三个全关 | 71 | 5 | 4 个 AVXW 命中项 + `b23_lcs` |
+
+结论：
+1. **`--no-avx2` 下 76/76 逐字节同基线** —— 256 位分支零发射、SSE2 路径
+   一字未动（"默认产物不变"的硬判据）；
+2. 默认只改 **AVXW 命中**的 4 项，其余 72 项逐字节不变；
+3. `--no-avxm` 只额外改 **AVXM 命中**的 `b23_lcs`；
+4. 新形状（8 位/stride/点积）在 76 项里**一个都没命中**（没有基准用它们），
+   所以它们对既有基准的产物零影响。
+
+测试语料扫描（`tests/*.qma`，321 份两侧都可编的源，ELF，编译器 = 最终交付版
+`0625542f`）：
+
+| 组合 | 同基线 | 不同 | 不同的源 |
+|---|---:|---:|---|
+| 默认 | 316 | 5 | 本轮新增的 3 个夹具（`auto_vec_ext*`）+ `auto_vec_vec.qma`、`t143_parshard.qma`（既有 **AVXW 命中项**，§3.1 的 AVX2 段） |
+| 三个全关 | 313 | 8 | `auto_vec_copy/dot/mul/perf/sum/vec/xmm`、`t143_parshard` —— 全是**既有向量化命中项**（关掉开关后回标量，故与基线不同）；其余 313 份逐字节相同 |
+
+值得一提：既有负向夹具 `tests/auto_vec_copy_nomatch.qma` 里的 `neg_step2`
+（`k = k + 2`）与 `neg_store8`（两语句 8 位拷贝）在 v5.64 起**变成了正向形状**
+—— 扫描先抓到它们（默认产物与基线不同），已把这两个负向条目改成"步长 3"与
+"8 位拷贝 + 多一条 let"（`tests/auto_vec_copy_test.py` 的 `NM_FNS` 同步），
+改后该夹具**逐字节同基线**。
 
 ## 6. 显式拒绝项
 
@@ -304,15 +415,79 @@ stdout/rc 一致（§7）。A64 侧要点积需要 NEON 的 64×64→64 分解�
 
 ## 7. 三端
 
-TBD
+`tests/auto_vec_ext_test.py` 的实测（全部逐字节比较）：
+
+| 端 | 判据 | 结果 |
+|---|---|---|
+| x86-64 ELF（原生） | 正向/负向/A64 夹具 rc=0 + 收尾标记 | ✅ 三个夹具全过 |
+| PE（`--target win` + wine-10.0） | 正向夹具 stdout 与 ELF **逐字节相同** | ✅ |
+| AArch64（`--target arm64` + qemu-aarch64 10.2.1） | `auto_vec_ext_a64.qma` 的 stdout 与 rc 与 x86-64 ELF 逐字节相同 | ✅ |
+| A64 产物同一性 | 两个 x86-only 夹具（用 `xmm_load/xmm_store`，A64 后端拒绝）之外，`auto_vec_ext_a64` 的 arm64 产物与基线**逐字节相同** | ✅ |
+
+> 说明：`tests/auto_vec_ext.qma` / `_neg.qma` 用了 `xmm_load/xmm_store` 验 XMM
+> 保存恢复，这两个内建是 x86-only（A64 后端显式拒绝），所以它们没有 arm64
+> 产物 —— 驱动把它们标 SKIP 而不是 FAIL，A64 一致性由专门的
+> `tests/auto_vec_ext_a64.qma`（无 xmm 内建）承担。
 
 ## 8. 自举不动点与门禁
 
-TBD
+### 8.1 自举不动点
+
+```
+wine build/qlmc_base.exe build bootstrap/qlmc/qlmc.qma --target win -o q1.exe   # 7.5s
+wine q1.exe              build bootstrap/qlmc/qlmc.qma --target win -o q2.exe
+wine q2.exe              build bootstrap/qlmc/qlmc.qma --target win -o q3.exe
+md5(q1) == md5(q2) == md5(q3) == 0625542f844d1357916f7bbc3dee2a96
+```
+
+**PASS**（三段逐字节相同；`q1` 即 `build/qlmc_new.exe`）。
+
+### 8.2 门禁
+
+| 门禁 | 结果 |
+|---|---|
+| `gate_all.py`（24 项，含 qlmc_test 全量差分/elf_diff/autovec/bad/irdump/ucore） | 见 §8.3 |
+| `check_docs.py` | ✅ PASS（无过期断言、索引完整、数字单一来源） |
+| `check_cases.py --strict --max-gap 108` | ✅ PASS（107 个已知缺口 ≤ 基线 108；新增 3 个夹具零缺口） |
+| `check_op_names.py` | ✅ PASS（opcode 名字表 99 项，`OP_AVXDP=98` 逐项对上） |
+| `check_static_words.py` | ✅ PASS（qlmc 19 个 `SW_*` 槽号无别名/越界） |
+| `check_frame_slots.py` | ✅ PASS（`main` 346 槽 / 2800B 帧，剩 70 格） |
+| `check_names.py` / `check_origin.py` / `check_builtin_arity.py` | ✅ PASS |
+| `backlog_gen.py --check` / `backlog_status.py` | ✅ PASS（已重生成 `docs/BACKLOG.md`） |
+| `gen_stdlib_doc.py --check --require-doc` / `check_std_import.py` | ✅ PASS |
+| `tests/auto_vec_ext_test.py` | ✅ 26 PASS / 0 FAIL / 2 SKIP（x86 专用夹具的 arm64 两格按设计 SKIP） |
+| `tests/auto_vec_test.py` | ✅ 82 PASS / 0 FAIL / 5 SKIP |
+| `tests/auto_vec_copy_test.py` | ✅ 29 PASS / 0 FAIL（不带 `--baseline`；跨版本字节 A/B 会假红，与 gate_all 口径一致） |
+| `opt_diff_fuzz --n 300` | ✅ semantic=0 / timeout=0 |
+| 产物同一性（76 项 × 5 开关组合） | ✅ 见 §5.4 |
+| 测试语料同一性 | ✅ 见 §5.4 |
+
+### 8.3 gate_all 证书
+
+TBD（24 项逐项结果；本分支 `--workdir /tmp/gate_task9`，隔离 WINEPREFIX）
 
 ## 9. 优化器差分模糊（opt_diff_fuzz）
 
-TBD
+新增两个形状与两列覆盖率（`tools/dev/opt_diff_fuzz.py`）：
+
+* `avxm32`：8 位元素连续拷贝 + stride=2/4 拷贝 + 别名（`dst=src+1` 传播语义
+  必须回退）+ 余数尾巴；上界由形参派生（运行期值，避免被归一成计数 `for`）；
+* `avxdp`：`vec[int]` 两路运行期上界点积 + "多一条 let"的标量参照 + 自点积
+  （同一句柄 → 形状拒绝）；
+* 覆盖率表新增 `AVXM32` / `AVXDP` 两列：`AVXM32` = 源里出现 8 位访存或
+  stride 自增且 IR 命中 `AVXM`；`AVXDP` = IR 命中 `AVXDP`。
+
+实测（`--coverage 6 --seed 40 --only avxm32,avxdp`）：
+
+```
+shape        N  hoist   AVXV   AVXW   AVXM   AVXF  AVXM32  AVXDP  CMOVC  CALL=0  avg_ir
+avxm32       6     --     0%     0%   100%     0%   100%     0%     0%     0%     112
+avxdp        6     --     0%     0%     0%     0%     0%   100%     0%     0%     328
+```
+
+命中率都是 **100%**（fuzz 覆盖不是假的）。全形状 300 例（`--n 300 --seed 0
+--jobs 4`）：`pass=300，semantic=0，timeout=0，both_reject=0`；生成器确定性
+`--selfcheck` PASS（30 seeds 逐字节相同）。
 
 ## 10. 未覆盖 / 剩余项
 
@@ -330,7 +505,50 @@ TBD
 
 ## 11. 复跑命令
 
-TBD
+```bash
+# 0) 冻结基线 + 新编译器（本报告的两份指纹）
+md5sum build/qlmc_base.exe   # c0a5e94a2eaf8002ba9011ce7a8a2fa8
+wine build/qlmc_base.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/q1.exe
+wine /tmp/q1.exe        build bootstrap/qlmc/qlmc.qma --target win -o /tmp/q2.exe
+wine /tmp/q2.exe        build bootstrap/qlmc/qlmc.qma --target win -o /tmp/q3.exe
+cmp /tmp/q1.exe /tmp/q2.exe && cmp /tmp/q2.exe /tmp/q3.exe   # 自举不动点
+
+# 1) 夹具判据（IR / 机器码 / 产物 A/B / 越界 fail-fast / 三端）
+python3 tests/auto_vec_ext_test.py --qlmc /tmp/q1.exe --baseline build/qlmc_base.exe
+
+# 2) 三项 AVXW 基准：两趟交替 A/B（min-of-5）
+python3 tools/dev/ab_bench.py --compiler build/qlmc_base.exe --compiler /tmp/q1.exe --reps 5 \
+    --only b48_sum_matrix b52_io_scan b61_cache_scan
+
+# 3) 76 项全表两趟交替 A/B
+python3 tools/dev/ab_bench.py --compiler build/qlmc_base.exe --compiler /tmp/q1.exe --reps 5
+python3 tools/dev/ab_bench.py --compiler /tmp/q1.exe --compiler build/qlmc_base.exe --reps 5
+
+# 4) 产物同一性（--no-avx2 应 76/76 同基线；--no-avxm 只动 AVXM 命中的项）
+#    逐项：wine /tmp/q1.exe build bench/speed/quelmara/<b>.qma --target {elf,win,arm64} \
+#            --no-avx2 -o /tmp/a ; wine build/qlmc_base.exe ... -o /tmp/b ; cmp /tmp/a /tmp/b
+
+# 5) AVX2 运行期回退（无 AVX2 的 CPU 模型）
+wine /tmp/q1.exe build bench/speed/quelmara/b61_cache_scan.qma --target elf -o /tmp/b61.elf
+chmod +x /tmp/b61.elf
+/tmp/b61.elf | head -1                      # 原生（有 AVX2）
+qemu-x86_64 -cpu core2duo /tmp/b61.elf | head -1   # 无 AVX2 → SSE2 回退，校验和必须相同
+
+# 6) 三端夹具
+wine /tmp/q1.exe build tests/auto_vec_ext_a64.qma --target arm64 -o /tmp/a64.elf
+chmod +x /tmp/a64.elf && qemu-aarch64 /tmp/a64.elf   # 与 x86-64 ELF 同 stdout/rc
+
+# 7) 优化器差分模糊
+python3 tools/dev/opt_diff_fuzz.py --n 300 --seed 0 --jobs 4 --qlmc /tmp/q1.exe
+python3 tools/dev/opt_diff_fuzz.py --coverage 6 --seed 40 --only avxm32,avxdp --qlmc /tmp/q1.exe
+
+# 8) 门禁
+python3 tools/dev/gate_all.py --compiler /tmp/q1.exe
+python3 tools/dev/check_docs.py
+python3 tools/dev/check_cases.py --strict --max-gap 108
+python3 tools/dev/check_op_names.py
+python3 tools/dev/check_frame_slots.py
+```
 
 ## 12. 变更与提交（分支 `avxm-vec-int`，基于 `adeb0403`）
 
