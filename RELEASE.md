@@ -1,70 +1,62 @@
-# v5.63 交付总览 —— 标量 codegen 三pass（P-A/P-B/P-C）+ 自动向量化 v6（Floyd min-plus）
+# v5.64 交付总览 —— 标量 codegen 窄修批 + 展开/LICM 基础设施 + 缺陷清账第一批
 
-> 日期：2026-12-17　基线：v5.62.0 → 本版 `VERSION` = **5.63.0**
+> 日期：2026-12-17　基线：v5.63.0 → 本版 `VERSION` = **5.64.0**
 
 ## 这一版做了什么
 
-v5.62.0 之后两条独立验证的优化线合入同一条 master 并升版：**标量 codegen**
-（MOV 就地化、链式累加扩到 MUL、LEA 折叠）与**自动向量化 v6**
-（Floyd-Warshall min-plus 行更新 → `OP_AVXF`，x86 SSE4.2/SSE2 双路径 + A64
-NEON）。每条都有正/负夹具、`--no-*` 回退开关、自举不动点与 76 项产物/性能回归；
-失败方向一律"不匹配 = 一行不改"。
+v5.63.0 发布后，task-4 的低负载三编译器复核（`PERF-R2-V562.md`）给出 3 项
+**真实回退**：b47_bitcount / b85_count_ones（32B 取指窗落位）与 b33_startup
+（init() 4 点内联落帧槽）。v5.64.0 修掉前两项（b33 留 v5.64.1），同时落地
+循环展开/LICM 的 A/B 基础设施，并清掉第一批历史缺陷（线程 teardown 夹具、
+irdiff/bodydiff 假红、coverage 基线、07-gaps 台账）。
 
-### 标量 codegen（task-5）
+## 性能（合入态，基线 = master 官方编译器 `af8de84c`）
 
-| 基准 | v5.62.0 | 本版 | 比值 |
+| 基准 | 基线 Q/C | 本版 Q/C | Δ |
 |---|---:|---:|---:|
-| b45_accumulate | 11.69 ms | 10.09 ms | **0.864** |
-| b72_sort_insert | 23.02 ms | 22.29 ms | 0.968 |
-| b18_insertion | 1456.41 ms | 1417.69 ms | 0.973 |
-| b44_stack_sim | 7.75 ms | 7.60 ms | 0.980 |
-| b28_matrix | 34.36 ms | 33.77 ms | 0.983 |
-| b14_fibiter | 367.86 ms | 369.48 ms | 1.004 |
+| b47_bitcount | 1.458× | **0.872×** | **−40.2%** |
+| b85_count_ones | 1.532× | **0.907×** | **−40.8%** |
+| b74_accum_poly | 1.504× | **1.276×** | −15.2% |
+| b78_sum_digits | 1.365× | **1.243×** | −8.9% |
+| b68_bit_matrix | 1.514× | 1.417× | −6.4%（归 task-10） |
 
-几何均值 **0.961**（−3.9%），无 >5% 回退；76 项全表逐项比值见
-`docs/reports/PERF-V563.md`。
+- 76 项全表：Δratio 中位 −0.1%、p90 +3.8%，**无 >2% 真实回归**（min-of-10 +
+  复测收口）；侧收益 b14 −17.4%、b76 −14.2%、b71 −8.5% 等。
+- `--no-scalar2` 关闭时 83/83 源产物逐字节同 v5.63 基线。
 
-- **P-A MOV 就地化**：`T = op …; MOV V = T`（T 单定义单使用、int、非聚合）→
-  生产者 `dst` 改 `V`、`MOV` 改 `NOP`；`--no-inplace` 关闭。
-- **P-B 链式累加扩到 MUL**：`T = V*X; V = T+Y` → `MUL V,V,X; ADD V,V,Y`
-  （低 64 位回绕逐位等价）；`--no-inplace` 关闭。
-- **P-C LEA 折叠**：`ADD d=a+b`（三者 GPR、`d≠a`、`d≠b`）→ `lea d,[a+b]`。
-  **实测 b14 循环携带链 +10.5% 后改为默认关**，`--lea` 显式开启。
-- **hotfix**：`use/ndef/vty/vpin/vstart` 长度与 `vloc` 不同步时夹紧，修掉
-  `--no-bounds-check` 下 b7/b55 编译期 fail-out（修复前 fail-fast，修复后 76/76 可编）。
-- 夹具 `tests/loop_induct_pos.qma` / `loop_induct_neg.qma` 进 CASES；
-  报告 `docs/reports/INDUCT-LEA-REPORT.md`。
+## 三条线
 
-### 自动向量化 v6（task-6）
+### 1) 标量 codegen 窄修批（task-7，bit 25 = `--no-scalar2`）
 
-- 形状：Floyd 最内层"同一行连续 j 的 min-plus 归约"→ `OP_AVXF`；
-- x86-64 运行期 CPUID 选 SSE4.2（`pcmpgtq`）/SSE2 基线，4 块/轮；
-  A64 NEON `uqsub/cmeq/bsl` 8 元素/轮；
-- 运行期守卫（负起点/空循环/回绕/行重叠）任一不满足交回标量；
-- **b49_floyd 1.774→0.802 ms（−55%）**，对 C 从 1.47× 降到 **0.66×**；
-  76 项产物 75 同 / 1 变；`--no-avxf` 下 76/76 与基线逐字节相同；
-- 夹具 `tests/auto_vec_floyd*.qma` + `auto_vec_floyd_test.py`，fuzz 新增
-  floyd 形状；报告 `docs/reports/AUTOVEC6-REPORT.md`。
+回边短跳、`sar $1` 后 `test` 消除、poly 三链就地化、常数除法搬移收紧、
+有符号魔数 gcc 同形（1074 万组模型验证）。b47/b85 内层体 23B→16B，落进
+单 32B 取指窗；b74/b78 去掉纯搬移。7 条正/负夹具 + 三端（ELF/PE/A64+qemu）
+判据；报告 `SCALAR2-REPORT.md`。
 
-### 开关位（合入时定案）
+### 2) 循环展开/LICM 基础设施（task-8，bit 23/24）
 
-两条线各自把首个回退开关放在 `SW_TARGET` bit 19：合入时把 AVXF 挪到
-bit 22 —— 19=`--no-induct`、20=`--no-lea`、21=`--no-inplace`、22=`--no-avxf`。
+`--no-unroll` / `--no-licm` 两个 A/B 开关；形参界"上界被写"保守拒绝展开；
+展开体 4 份副本复用同一外提值（默认预头 BINI=1、循环体 0 条）；审计脚本
+接入常备回归。505 份语料开关一致性 0 不一致；b53 已比 C 快 6.6–11.1%
+（任务书 8% 目标前提被实测推翻）。报告 `UNROLL-LICM2-REPORT.md`。
 
-## 门禁
+### 3) 缺陷清账第一批（task-11）
 
-`gate_all` 24 项（8 main + 10 aux + 6 feat）在合入态全绿；自举不动点
-（`q2 == q3`，冷编）；`check_docs`、`check_cases --strict --max-gap 108`、
-`check_op_names`、`check_frame_slots`、`check_bad`、`auto_vec*`、`elf_diff`
-全过。精确计数只写在 `docs/06-status.md` 与
-`docs/versions/v5.63.0/CHANGELOG.md`（数字单一来源）。
+s67_thread_elf 线程 teardown flake 夹具稳定化（sleep_ms(30)，判据不放宽，
+1000 次 rc=0）；irdiff 两处假红修复；bodydiff 补 `_qp.qex` 生成 + 缩进修复；
+qlmc_coverage 基线 72→74；07-gaps §7.80；E-gate 八项实测。台账
+`DEFECT-LEDGER-V563.md`。
 
-## 未完成（v5.64 候选）
+## 门禁与证据
 
-- P-D：`i*C` 循环内改累加器（设计与判据已写在 INDUCT-LEA-REPORT §0.3，
-  本轮未实现）。
-- b28/b14/b72/b18/b44 仍未到 ≤1.20× 目标（当前 −1.7%~−3.2%）。
-- 自动向量化：AVXM 宽度/步长扩展、`vec[int]` 点积、f64 归约（需逐位论证）
-  未做。
-- 向量/容器访存：`memmove(dst<src)` 32B、AVX2/NT store、vec push 快路径未做。
-- 历史缺陷：三种环境敏感夹具 flake 与 E-gate 待构建 8 项由缺陷线清账。
+<!-- GATE_SECTION -->
+
+## 已知问题
+
+- **b33_startup**（+348.6%）未修 → task-15（v5.64.1）：init() 4 点内联后
+  3 份累加器落帧槽。
+- b68_bit_matrix 1.417× → task-10（LICM/分配器 + vec push 快路径）。
+- 17 项 +3–9.5% 小位移（13 项两趟同向）→ task-15 复查。
+- P-D `i*C` 归纳强度削减未实现（INDUCT-LEA-REPORT §1.4）。
+- 版本开关位：`SW_TARGET` 19=`--no-induct`、20=`--no-lea`、21=`--no-inplace`、
+  22=`--no-avxf`、23=`--no-unroll`、24=`--no-licm`、25=`--no-scalar2`。
