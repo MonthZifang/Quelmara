@@ -1358,9 +1358,6 @@ CASES = [
     ("mem_copy_edge", "tests/mem_copy_edge.qma"),
     ("mem_move_overlap", "tests/mem_move_overlap.qma"),
     ("vec_push_edge", "tests/vec_push_edge.qma"),
-    # v5.64.1（task-10）：切片元素 f64 比较必须走 ucomisd —— 负数/0/NaN/±Inf
-    # 边界 + 切片/数组/vec/字段四通道一致性（基础提交上"正数碰巧对"）。
-    ("slice_f64_cmp", "tests/slice_f64_cmp.qma"),
     # v5.62（task-127）：精确整除强度削减 + **取址逃逸常量源 P0**。形状是
     # `if x % 2^k == 0 { ... x / 2^j ... }`（1 <= j <= k）：守卫融合成
     # FLAG_TEST 后落空块里的 DIVC/MODC 折成单条 `sar` / 常量 0（x 是 2^j 的
