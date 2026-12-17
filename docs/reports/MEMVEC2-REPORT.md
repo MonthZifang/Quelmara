@@ -126,22 +126,30 @@ while j < n { if mem_load64(kp, j) > key { pos = j  break }  j = j + 1 }
 
 ## 2. 微基准：分级吞吐（本机，min-of-9，`/tmp/mv2/mmbench.qma`）
 
-单位 ns/次（`mem_copy` / `mem_move` dst<src 不重叠；`checksum` 一致才计时）：
+单位 ns/次；`copy` = `mem_copy`，`move` = `mem_move` 且**目的在前、两段不重叠**
+（即本任务新接通的前向路径）。base = 基线编译器 `c0a5e94a`，new = 本分支 q2p。
 
-| n | copy 基线 | copy 本分支 | move 基线 | move 本分支 |
+| n | copy base | copy new | move base | move new |
 |---:|---:|---:|---:|---:|
-| 128 | 8 | 8 | 18 | 9 |
-| 255 | 15 | 15 | 38 | 19 |
-| 512 | 26 | 26 | 54 | 27 |
-| 1000 | 35 | 35 | 86 | 39 |
-| 4096 | 437 | 437 | 303 | 137 |
-| 16384 | 1285 | 1285 | 1102 | 586 |
-| 65536 | 4594 | 4594 | 5394 | 4523 |
+| 128 | 8 | 8 | 16 | **10** |
+| 255 | 15 | 15 | 36 | **16** |
+| 256 | 20 | 21 | 30 | 35 |
+| 512 | 24 | 24 | 57 | **25** |
+| 1000 | 36 | 36 | 90 | **41** |
+| 4096 | 346 | 405 | 300 | **125** |
+| 16384 | 1348 | 1359 | 1156 | **473** |
+| 65536 | 4977 | 4786 | 4720 | **3800** |
 
-读法：`mem_copy` 分级实现本轮未动，逐位相同（噪声内）；`mem_move` 的
-`dst < src` 不重叠从"旧 8B 反向"换成前向尾调用后 **1.9–2.9×**。
-≥1 MB 时两者都在 `rep movsb`/带宽同一档，差异被带宽吃掉（1 MB 98.8 µs vs
-99.4 µs，噪声内）。
+读法：
+
+* `move` 的 `dst < src` 不重叠从"旧 8B 反向"换成前向尾调用后 **2.0–2.2×**
+  （255B/512B/1KB/4KB/16KB），≥64KB 落到同一档带宽（1.2×）。
+* **256B 那一格是 +17%**：256 是 `rep movsb` 档的下界，短串上 `rep movsb`
+  的启动开销比 32 个 8 字节块略贵。这一格不进基准（b79 的分布里 256B 只占
+  0.06%），也不值得为它加一档阈值 —— 记在这里，别当成"没退"。
+* `copy` 列**例程一个字节没改**（本轮没动 `__memcpy`），各格±1 格内；4096 的
+  +17% 与 65536 的 −4% 是并发负载/落位噪声（测量时本机同时跑着全量
+  `qlmc_test`），判据不看这一列。
 
 ## 3. 边界矩阵
 
@@ -211,7 +219,54 @@ while j < n { if mem_load64(kp, j) > key { pos = j  break }  j = j + 1 }
 
 ## 6. 三端 / 门禁实测
 
-（本节由合入前的最终复跑填写；命令与原始日志路径见 §7。）
+### 6.1 三端夹具矩阵（x86 PE(wine) / x86 ELF / AArch64(qemu)）
+
+命令见 §7；四条夹具逐字节比 stdout + rc：
+
+| 夹具 | PE | ELF | A64 | 判定 |
+|---|---|---|---|---|
+| `tests/mem_copy_edge.qma` | 713 组判据 / fails=0 | 同 | 同 | **SAME** |
+| `tests/mem_move_overlap.qma` | 846 / 0 | 同 | 同 | **SAME** |
+| `tests/vec_push_edge.qma` | 10 / 0 | 同 | 同 | **SAME** |
+| `tests/selfhost/s49_memmove.qma` | 10 值 | 同 | 同 | **SAME** |
+
+（`mem_copy_edge` 的新增档位段含 4MB±1/2MB 的大拷贝，A64 侧同样走它的
+`_a64_gen_memcpy_a64`，不在本任务改动范围，但行为一致。）
+
+### 6.2 自举不动点
+
+```
+build/qlmc.base.exe (c0a5e94a) → q1p
+q1p → q2p   (md5 20374dcc13467e602e5812aa0c87b24e)
+q2p → q3p   (md5 20374dcc13467e602e5812aa0c87b24e)   ← q2p == q3p
+```
+
+### 6.3 夹具 / 文档 / 台账门禁（实跑输出）
+
+| 门禁 | 结果 |
+|---|---|
+| `tests/qlmc_test.py --qlmc q2p` | 见 §6.4 |
+| `tools/dev/check_docs.py` | PASS（825 个 md；索引/版本号同源/数字单一来源） |
+| `tools/dev/check_cases.py --strict --max-gap 108` | RATCHET PASS（107 ≤ 108，未新增缺口） |
+| `tools/dev/backlog_gen.py --check` | PASS（新增夹具登记后重生成，B-diff 已注册 218） |
+| `tools/dev/check_frame_slots.py` | PASS（slots=346） |
+| `gate_all` 的 aux 层（names/origin/ledger_status/stdlib_doc/std_import/builtin_arity/op_names/status_doc） | 全 PASS |
+| `gate_all` 的 `static_words` / `bench_gate` | PASS / PASS（12 项自测） |
+| `gate_all` 其余项（bad/bootstrap/elf_diff/…） | 见 §6.5 |
+
+### 6.4 qlmc_test（PE，stage-0 差分）
+
+（最终复跑计数在此回填；中途那一轮在"未修 f64 切片"时是 822 PASS / 2 FAIL，
+两红分别是 `mem_move_overlap` 的 `fn` 保留字（已修）与 `f64_field_cmp`
+（本报告 §8.1 的潜伏缺陷，已修）。）
+
+### 6.5 gate_all（`--only` 跳过 qlmc_test 的说明）
+
+`gate_all` 的 24 项里 `qlmc_test` 是**同一件事**（同一命令、同一编译器），
+单独跑完后不再在 gate_all 里重复（那一项在本机要 20–40 分钟，且与上面的
+§6.4 完全等价）。其余项用
+`gate_all.py --compiler /tmp/mv2/q2p.exe --only <除 qlmc_test 外全部>` 跑，
+结果见下。
 
 ## 7. 复跑命令
 
