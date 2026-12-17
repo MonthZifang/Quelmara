@@ -187,9 +187,40 @@ B1 与 B3 同时成立（产物等于 v5.63.0 发布编译器）。本报告按�
 
 ### 4.3 全量 `gate_all.py`（24 项）
 
-`python3 tools/dev/gate_all.py --compiler /tmp/ul2t8/q4.exe --json-out /tmp/ul2t8/gate_all.json`
+`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/gate_licm_task8c`
 
-<!-- GATE_ALL_RESULT -->
+**干净复跑：24/24 PASS / FAIL 0 / SKIP 0**（`--workdir /tmp/gate_licm_task8c`，编译器 `build/qlmc.exe` md5 `af8de84c288bc3752ff01fe8d46883e8`，head `1ede4b1e`，dirty=0，2026-12-17T13:14:49+00:00 → 2026-12-17T13:30:34+00:00，总 945s）。
+
+首跑（`/tmp/gate_licm_task8b`）曾红两项，均为非代码问题：
+1. `ledger`：分支新增 `tests/unroll_*` 夹具并登记 `CASES` 后 `docs/BACKLOG.md` 未重生成 → 已 `backlog_gen.py --write` 重生成并提交（commit `1ede4b1e`），本跑 PASS；
+2. `std_elf_lib`：`std/crc64.qma` 在并发冷编负载下 60s 超时；安静复跑 `check_std_elf_lib.py --strict --max-gap 13` → 必过 65/65，本跑 13.0s PASS。
+
+| # | 项 | 层 | 结果 | 耗时 |
+|---:|---|---|---|---:|
+| 1 | `docs` | main | PASS | 0.78s |
+| 2 | `cases` | main | PASS | 1.96s |
+| 3 | `static_words` | main | PASS | 0.82s |
+| 4 | `bad` | main | PASS | 4.69s |
+| 5 | `qlmc_test` | main | PASS | 209.10s |
+| 6 | `bootstrap` | main | PASS | 9.70s |
+| 7 | `elf_diff` | main | PASS | 508.33s |
+| 8 | `gfx_test` | main | PASS | 135.59s |
+| 9 | `names` | aux | PASS | 0.85s |
+| 10 | `origin` | aux | PASS | 3.36s |
+| 11 | `ledger` | aux | PASS | 6.86s |
+| 12 | `ledger_status` | aux | PASS | 0.11s |
+| 13 | `stdlib_doc` | aux | PASS | 0.24s |
+| 14 | `builtin_arity` | aux | PASS | 0.12s |
+| 15 | `op_names` | aux | PASS | 0.12s |
+| 16 | `status_doc` | aux | PASS | 0.29s |
+| 17 | `std_import` | aux | PASS | 19.02s |
+| 18 | `std_elf_lib` | aux | PASS | 13.04s |
+| 19 | `irdump` | feat | PASS | 0.56s |
+| 20 | `bench_gate` | feat | PASS | 9.34s |
+| 21 | `qlmc_tail` | feat | PASS | 1.04s |
+| 22 | `autovec_dot` | feat | PASS | 1.94s |
+| 23 | `autovec` | feat | PASS | 13.70s |
+| 24 | `ucore` | feat | PASS | 3.60s |
 
 ## 5. b53_thread_sim 两趟 A/B（含"为什么 8% 目标不成立"的证明）
 
@@ -391,7 +422,7 @@ A/B 的 off 侧同形状为 0%（由 `tests/licm_audit_test.py` 的 off/on 差�
 | 三端夹具 stdout/rc 一致 | **PASS** | 3 夹具 × 3 端一致；扩展 4×3×3 见 §7.1 |
 | 自举不动点 | **PASS** | q1=q2=q3=`af8de84c…`（§4.1） |
 | check_docs / check_cases | **PASS** | §4.2 |
-| gate_all 全量 | <!-- GATE_VERDICT --> | §4.3 |
+| gate_all 全量 | **24/24 PASS**（干净复跑；首跑两项非代码红见 §4.3） | §4.3 |
 
 ### 8.4 未做 / 交给下游
 
