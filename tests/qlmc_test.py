@@ -1346,6 +1346,12 @@ CASES = [
     # 现在 `_nn_escaped` 挡住三处 `cok.set`。负向段（x%3、x%2!=0、x 取址）
     # 要求产物与基线逐字节相同。
     ("b13_div_exact", "tests/b13_div_exact.qma"),
+    # v5.63（task-5）：标量 codegen 三条窄口径 pass 的形状/负向覆盖。
+    # 正向钉 P-A（MOV 就地化）、P-B（链式累加扩 MUL）、P-C 候选地址形状；
+    # 负向钉取址逃逸、循环内二次写、2^64 回绕、指针别名、条件写 phi。
+    # 判据：stage-0 与 qlmc 的 stdout/rc 逐字节相同，且夹具内 assert 全过。
+    ("loop_induct_pos", "tests/loop_induct_pos.qma"),
+    ("loop_induct_neg", "tests/loop_induct_neg.qma"),
 ]
 
 

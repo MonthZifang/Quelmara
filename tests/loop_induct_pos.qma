@@ -1,0 +1,94 @@
+// tests/loop_induct_pos.qma —— v5.63（task-5）标量 codegen 三条窄口径 pass 的
+// **形状覆盖**夹具（stage-0 与 qlmc 必须逐字节同 stdout / 同 rc）。
+//
+// 覆盖的 IR 形状：
+//   * P-B 链式累加扩 MUL：`T = s * n` → `s = T + k`（消费者写的就是生产者读的
+//     变量，b45_accumulate 形状）；
+//   * P-A MOV 就地化：`T = a + b` 后紧跟 `MOV V = T`（V 单定义单使用，b14/b72
+//     形状），以及 `let ay = a[i]` 的"临时值→变量"搬移；
+//   * P-C LEA 候选形状：`ko + j` 地址每轮重算（默认关；`--lea` 时用于 A/B）。
+//
+// 判据不是"命中数"，而是**语义不变**：两套编译器输出必须完全相同；命中形状
+// 的期望值同时用 assert 钉住（不只靠差分）。
+//
+// 注意：本夹具刻意用小迭代次数 + 确定性整数运算，禁止浮点/时间/随机。
+
+module loop_induct_pos
+
+// ① b45 形状：s = s*n + k（链式累加 → 零搬移）
+fn chain_accumulate() -> int {
+    let mut s = 1
+    let mut k = 0
+    while k < 12 {
+        s = s * 3 + k
+        k = k + 1
+    }
+    return s
+}
+
+// ② b14 形状：t = a + b 后紧跟 MOV（a = b; b = t），循环携带链
+fn fib_iter(n: int) -> int {
+    let mut a = 0
+    let mut b = 1
+    let mut i = 0
+    while i < n {
+        let t = a + b
+        a = b
+        b = t
+        i = i + 1
+    }
+    return b
+}
+
+// ③ b72/b18 形状：临时值→变量搬移 + 数组读取（push 建长度，避免越界 fail-fast）
+fn move_loop() -> int {
+    let mut a = vec[int].new(8)
+    let mut i = 0
+    while i < 8 {
+        a.push(i * 3 + 1)
+        i = i + 1
+    }
+    let mut total = 0
+    let mut j = 0
+    while j < 8 {
+        let x = a.get(j)
+        total = total + x
+        j = j + 1
+    }
+    return total
+}
+
+// ④ 地址每轮重算：m = m + (ko + j)（LEA 候选形状，默认关）
+fn address_sum() -> int {
+    let mut m = 0
+    let mut ko = 0
+    while ko < 5 {
+        let mut j = 0
+        while j < 5 {
+            m = m + (ko + j) * 3
+            j = j + 1
+        }
+        ko = ko + 1
+    }
+    return m
+}
+
+fn main() {
+    let c = chain_accumulate()
+    assert(c == 664295, "chain_accumulate")
+    print(c)
+
+    let f = fib_iter(90)
+    assert(f == 4660046610375530309, "fib_iter")
+    print(f)
+
+    let ml = move_loop()
+    assert(ml == 92, "move_loop")
+    print(ml)
+
+    let m = address_sum()
+    assert(m == 300, "address_sum")
+    print(m)
+
+    print(-1)
+}
