@@ -38,5 +38,7 @@
   stage-0 vs qlmc stdout 一致）。
 - 自举：冷编 stage-0 → q1（`7128aa8d`）→ q2 == q3 == **`c836180d`**；
   以 master `20374dcc` 为 seed 的 q1/q2/q3 同样收敛到 `c836180d`。
-- 门禁：`qlmc_test` 全量通过、`gate_all` 24/24（`--compiler build/qlmc.exe`，
-  编译器 md5 `c836180d`）、`check_docs` / `check_cases` PASS。
+- 门禁：`qlmc_test` 通过 835 项 / 失败 0 项 / 跳过 0 项、`check_docs` /
+  `check_cases` PASS；`gate_all` 分支首跑 23/24（唯一 FAIL = `ledger`：新增夹具后
+  `docs/BACKLOG.md` 未重生成，已 `backlog_gen.py --write` 修复并提交），最终
+  24/24 由发版方在合并树复跑（编译器 md5 `c836180d`）。

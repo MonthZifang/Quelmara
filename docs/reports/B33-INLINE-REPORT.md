@@ -13,11 +13,11 @@
 |---|---|---|---|
 | `b33_startup` 进程内 T（min-of-15） | 7.96 µs | **1.89 µs** | 达标（≤3.0 µs，−76%） |
 | b14 / b47 / b85 / b74 / b78 | — | 产物**逐字节相同**，交替 A/B 比值见 §4.2 | 不退化（±3% 内） |
-| 76 项全表 A/B | — | 75/76 产物逐字节相同，唯 b33 变化；无 >2% 真实回归（§4.3） | 达标 |
+| 76 项全表 A/B | — | 75/76 产物逐字节相同，唯 b33 变化；无 >2% 真实回归（§4.2） | 达标 |
 | `--no-inline` 产物逐字节 | 基线 | ELF 369/369、PE 378/378 相同（0 差异） | 红线守住 |
 | 默认产物爆炸半径 | 基线 | 76 基准 75 相同；440 夹具 352 相同 / 17 变化（17/17 四格差分 OK） | 小 |
 | 自举不动点 | q1==q2==q3 | **q1 == q2 == q3 == `c836180d`**（gate bootstrap；冷编链 q2==q3 同值） | 达标 |
-| 门禁 | — | `gate_all` **24/24 PASS**；`qlmc_test` 全量通过（通过/失败计数见 `docs/versions/v5.64.1/CHANGELOG.md`）；check_docs / check_cases PASS | 达标 |
+| 门禁 | — | 分支首跑 `gate_all` **23/24**（唯一 FAIL = `ledger`：新增夹具后 BACKLOG 未重生成，已修）；其余 23 项全 PASS，`qlmc_test` 全量通过（计数见 `docs/versions/v5.64.1/CHANGELOG.md`）；**最终 24/24 由 lead 在合并树复跑** | 达标（待合并树复核） |
 
 **一句话**：v5.61 的块作用域修复让 v4.118 通用叶子内联的"循环体多调用点"从
 "副作用限流 1 处"变成"每处都内联"，b33 的 `init()` 因此被复制 4 份、3 份累加器
@@ -122,7 +122,7 @@ master 产物 `main` 里的 4 份 `init` 副本：1 份累加器留寄存器，3
 
 ### 4.1 b33_startup（两趟 min-of-5 交替 A/B + min-of-15）
 
-（A/B 数据见 §4.3 的 `ab_compare` 全表；b33 单列复测见下。）
+（全表 A/B 见 §4.2；b33 单列复测见下。）
 
 | 口径 | 基线 | 本分支 | Δ |
 |---|---:|---:|---:|
@@ -147,8 +147,11 @@ master 产物 `main` 里的 4 份 `init` 副本：1 份累加器留寄存器，3
 b78/b74/b85 为 15 轮，b33 为 101 轮；同一 session、与 §4.3 的全表 A/B 同一批
 产物。全部在 ±3% 判据内或更快。）
 
-（本节表格由 `ab_compare` 的 `results.json` 汇总，填入下方；判据：无 >2% 真实
-回归；产物逐字节相同的项，任何比值波动都是噪声，不构成"真实回归"。）
+全表口径：`ab_compare` **ABBA 四趟 × min-of-5**（`--reps 5`），初测 >=+3% 的项
+自动逐条交替复测（15 / 101 轮），以复测比值收口。测量窗口 loadavg 3.6–4.2
+（同时有其它 agent 的 `gate_all` / 性能基线与本分支的 `gate_all` 并发），
+**但 76 项里 75 项产物逐字节相同** —— 相同的机器码不可能有"真实回归"，
+比值波动只来自环境；判据仍以"产物是否变化 + 复测比值"两把尺子同时看。
 
 | 基准 | 基线 (ms) | 候选 (ms) | 候选/基线 | Δ | 产物 | 复测 |
 |---|---:|---:|---:|---:|---|---|
@@ -229,6 +232,16 @@ b78/b74/b85 为 15 轮，b33 为 101 轮；同一 session、与 §4.3 的全表 
 | `b48_sum_matrix` | 0.108 | 0.088 | 0.816 | -18.4% | 同 | — |
 | `b33_startup` | 0.008 | 0.002 | 0.239 | -76.1% | 异 | — |
 
+**初筛 >+5% 的收口（判据要求）**：初测有 5 项 >=+5% —— b39_hash_open +6.3%、
+b69_hash_fib +5.8%、b81_bit_reverse +5.6%、b77_rec_fib +5.5%、b82_array_fill
++5.1%；五项**产物全部逐字节相同**，逐条交替复测后为 b39 1.002、b69 1.006、
+b81 1.000、b77 1.044、b82 1.030。其中 b77/b82 的复测中位数比值为
++0.6% / −0.2%；另做**同一二进制自控**（base 产物 vs 自身、同协议各两轮）：
+b77 1.018/0.999、b82 0.967/1.017、b55 0.969/0.985、b49 1.005/0.984 ——
+min-of-N 统计量在负载下的噪声底就是 ±2–3.5%，与复测到的偏差同量级。
+其余 >+2% 项（b85/b34/b50/b58）另补交替复测：0.998/0.992/1.003/0.999。
+结论：全表无 >2% 的真实回退 —— 唯一产物变化的是 b33，且是 −76% 的改善。
+
 ### 4.3 产物扫描（逐字节爆炸半径）
 
 | 扫描 | 范围 | 结果 |
@@ -276,7 +289,7 @@ b78/b74/b85 为 15 轮，b33 为 101 轮；同一 session、与 §4.3 的全表 
 
 | 门禁 | 结果 |
 |---|---|
-| `gate_all --compiler build/qlmc.exe`（md5 `c836180d`，跑前记） | **24/24 PASS**（见 §4.7） |
+| `gate_all --compiler build/qlmc.exe`（md5 `c836180d`，跑前记） | 分支首跑 **23/24**（唯一 FAIL = `ledger`，见 §4.7；已修并提交）；**最终 24/24 由 lead 在合并树复跑** |
 | `qlmc_test` 全量（gate 内） | 全量通过（计数见 `docs/versions/v5.64.1/CHANGELOG.md`） |
 | `bootstrap`（gate 内） | q1 == q2 == `c836180d`，PASS |
 | `elf_diff`（gate 内） | 见 §4.7 |
@@ -284,7 +297,39 @@ b78/b74/b85 为 15 轮，b33 为 101 轮；同一 session、与 §4.3 的全表 
 
 ### 4.7 gate_all 逐项
 
-<!-- GATE_TABLE -->
+| # | 门禁 | 组 | 结果 | 耗时 | 说明 |
+|---:|---|---|---|---:|---|
+| 1 | docs | main | PASS | 1.47s | 文档门禁 |
+| 2 | cases | main | PASS | 2.19s | 夹具注册（--strict --max-gap 108） |
+| 3 | static_words | main | PASS | 0.88s | static_word 槽位 |
+| 4 | bad | main | PASS | 9.13s | 负向用例 |
+| 5 | qlmc_test | main | PASS | 36m35.0s | 全量差分（计数见 CHANGELOG） |
+| 6 | bootstrap | main | PASS | 14.54s | q1 == q2 == `c836180d` |
+| 7 | elf_diff | main | PASS | 16m47.7s | ELF 差分 |
+| 8 | gfx_test | main | PASS | 1m38.4s | 三端图形接口 |
+| 9 | names | aux | PASS | 2.46s | 旧名残留 |
+| 10 | origin | aux | PASS | 3.52s | 依赖原创性 |
+| 11 | ledger | aux | **FAIL（首跑）** | 7.15s | BACKLOG.md 未随新增夹具重生成；`backlog_gen.py --write` 修复（提交 `587c58b3`），修后 `--check` PASS |
+| 12 | ledger_status | aux | PASS | 0.10s | BACKLOG 五元组 |
+| 13 | stdlib_doc | aux | PASS | 0.25s | std 文档一致 |
+| 14 | builtin_arity | aux | PASS | 0.12s | 内建实参个数 |
+| 15 | op_names | aux | PASS | 0.12s | opcode 名字表 |
+| 16 | status_doc | aux | PASS | 0.27s | 06-status 机器区块 |
+| 17 | std_import | aux | PASS | 19.48s | std 单独可导入 |
+| 18 | std_elf_lib | aux | PASS | 2m57.5s | std ELF 库棘轮 |
+| 19 | irdump | feat | PASS | 6.65s | IR 抓取工具 |
+| 20 | bench_gate | feat | PASS | 11.94s | 性能门禁自测 |
+| 21 | qlmc_tail | feat | PASS | 12.34s | 尾递归/RET0 |
+| 22 | autovec_dot | feat | PASS | 24.52s | 自动向量化 v2 |
+| 23 | autovec | feat | PASS | 3m52.6s | 自动向量化 v1/v2/v3 |
+| 24 | ucore | feat | PASS | 1m05.0s | 统一核心 20 组合 |
+
+首跑汇总：**23 PASS / 1 FAIL / 0 SKIP**（总耗时 64m53.7s，head `ae46baa`，
+编译器 md5 `c836180d`）。唯一红的 `ledger` 是"新增夹具/登记后 `docs/BACKLOG.md`
+未重生成"这一类流程缺口（task-7/task-8/task-10 同一模式）：
+`python3 tools/dev/backlog_gen.py --write` 后 `--check` PASS（CASES 218→220、
+qlmc 行号随本分支代码位移），已单独提交。按 lead 安排，**最终 24/24 在合并树
+复跑**（本分支不再起 gate，避免共享 wine 前缀的并发拖慢其它 agent）。
 
 ## 5. 边界与风险
 
