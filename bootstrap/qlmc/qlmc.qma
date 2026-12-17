@@ -1371,6 +1371,16 @@ const NOSCALAR2_BIT = 33554432
 const NOAVXM_BIT = 67108864
 const NOAVXV_BIT = 134217728
 const NOAVX2_BIT = 268435456
+/// v5.64（task-9）：`--avx2-dp`（**默认关**）—— 只让 `OP_AVXDP` 走 AVX2 主循环。
+///
+/// 为什么默认关：本机（Xeon D-1581 / Broadwell-DE）把 256 位整数运算拆成
+/// 2×128 位，而 int64 点积的瓶颈正是 p0 上的 3×`pmuludq`（每 2 元素
+/// 3 条、端口已打满）—— 加宽不减少端口压力，实测 SSE2 22.4 ms vs AVX2
+/// 23.9 ms（65536 元素 ×400 轮，min-of-31 交替），AVX2 反而慢 6.7%。
+/// 按项目纪律"测不出好处就不留默认路径"：默认产物用 SSE2（快的那条），
+/// AVX2 代码保留给全宽 256 位机器与 A/B。`OP_AVXW` 的 AVX2 主循环是
+/// **默认开**的（b52 −18.3%、b48 −6.8%、b61 −6.3%，同类机器实测）。
+const AVX2DP_BIT = 536870912
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -6903,6 +6913,79 @@ fn _vex_rr(code: vec[int], pp: int, opc: int, x: int, y: int, z: int, l: int) {
     _modrm(code, 3, x, z)
 }
 
+/// VEX 三操作数 + imm8（`vpshufd` 这类：`C5 xx 70 /r ib`）。
+fn _vex_rri(code: vec[int], pp: int, opc: int, x: int, y: int, z: int,
+            l: int, imm: int) {
+    _vex2(code, y, l, pp)
+    _b(code, opc)
+    _modrm(code, 3, x, z)
+    _b(code, imm & 0xFF)
+}
+
+/// v5.64（task-9）：**运行期 AVX2 能力探测**（返回 `jz <失败>` 的 rel32 位置）。
+///
+/// 判据（全部满足才算 1）：CPUID 最大叶 >= 7、CPUID.1:ECX 的 OSXSAVE(27) 与
+/// AVX(28)、XGETBV(0) 的 XCR0[2:1] = 11b（XMM+YMM 状态由 OS 保存）、
+/// CPUID.7:EBX 的 AVX2(5)。任一不满足 → 返回 0，调用方跳到 SSE2 路径。
+///
+/// **只在 RCX/RDX 装载首址之前调用**（cpuid/xgetbv 会写 RAX/RBX/RCX/RDX）；
+/// RBX 是 Win64 非易失寄存器，push/pop 保存。探测是自包含机器码，
+/// 不新增 IR、不新增运行库例程（A64 后端完全不用动）。
+fn _avx2_probe(code: vec[int]) -> int {
+    _b(code, 0x53)                                  // push rbx
+    _b(code, 0x31)                                  // xor eax, eax
+    _b(code, 0xC0)
+    _b(code, 0x0F)                                  // cpuid（eax = 最大叶）
+    _b(code, 0xA2)
+    _cmp_imm(code, RAX, 7)                          // cmp rax, 7
+    let p1 = _jcc(code, 0x82)                       // jb .no
+    _mov_imm(code, RAX, 1)                          // mov eax, 1
+    _b(code, 0x31)                                  // xor ecx, ecx
+    _b(code, 0xC9)
+    _b(code, 0x0F)                                  // cpuid
+    _b(code, 0xA2)
+    _b(code, 0xF7)                                  // test ecx, 0x18000000
+    _b(code, 0xC1)                                  //（OSXSAVE bit27 + AVX bit28）
+    _w32(code, 402653184)
+    let p2 = _jcc(code, 0x84)                       // jz .no
+    _b(code, 0x31)                                  // xor ecx, ecx
+    _b(code, 0xC9)
+    _b(code, 0x0F)                                  // xgetbv（edx:eax = XCR0）
+    _b(code, 0x01)
+    _b(code, 0xD0)
+    _b(code, 0x83)                                  // and eax, 6（SSE+YMM 状态位）
+    _b(code, 0xE0)
+    _b(code, 6)
+    _cmp_imm(code, RAX, 6)                          // cmp rax, 6
+    let p3 = _jcc(code, 0x85)                       // jne .no
+    _mov_imm(code, RAX, 7)                          // mov eax, 7
+    _b(code, 0x31)                                  // xor ecx, ecx
+    _b(code, 0xC9)
+    _b(code, 0x0F)                                  // cpuid
+    _b(code, 0xA2)
+    _b(code, 0xF7)                                  // test ebx, 32（AVX2）
+    _b(code, 0xC3)
+    _w32(code, 32)
+    let p4 = _jcc(code, 0x84)                       // jz .no
+    _b(code, 0x5B)                                  // pop rbx
+    _mov_imm(code, RAX, 1)                          // mov eax, 1
+    _b(code, 0xE9)                                  // jmp .ok
+    let p5 = len(code)
+    _w32(code, 0)
+    let lno = len(code)
+    _b(code, 0x31)                                  // xor eax, eax
+    _b(code, 0xC0)
+    _b(code, 0x5B)                                  // pop rbx
+    _patch32(code, p1, lno - (p1 + 4))
+    _patch32(code, p2, lno - (p2 + 4))
+    _patch32(code, p3, lno - (p3 + 4))
+    _patch32(code, p4, lno - (p4 + 4))
+    _patch32(code, p5, len(code) - (p5 + 4))
+    _b(code, 0x85)                                  // test eax, eax
+    _b(code, 0xC0)
+    return _jcc(code, 0x84)                         // jz .sse（调用方回填）
+}
+
 /// `vextracti128 xmm5, ymm4, 1`（C4 E3 7D 39 E5 01）。
 ///
 /// 256 位横向求和的唯一一条三字节 map 指令：把高 128 位抽到 xmm5，
@@ -9147,6 +9230,34 @@ const OP_AVXM = 96
 /// 原 `S_WHILE` lowering 一行不动（标量尾继续处理剩余元素）。
 const OP_AVXF = 97
 
+/// v5.64（task-9，自动向量化 v7）：**vec[int] 运行期上界的 int64 点积块**
+/// （x86-64 专用）。
+///
+/// 语义：`dst += Σ a[k]*b[k]`（k = 0 .. blocks*4-1）：
+///   * `dst` = 累加变量 vreg（**读—改—写**）；
+///   * `a` / `b` = 两路首元素地址 vreg（运行期下标算出来的）；
+///   * `imm` 高段 = **块数 vreg**（每块 4 个元素），低 12 位 = 帧槽 buf；
+///     第 62 位置 1 = 允许 AVX2 分支（lowering 期按 `--no-avx2` 决定）。
+///
+/// 与 OP_AVXD 的区别只有两点：块数是**运行期值**（vec 长度/上界都是运行期的），
+/// 元素数按块算（每块 4 个）。乘法分解与 OP_AVXD 同一套 3×pmuludq
+/// （x = xh*2^32+xl、y = yh*2^32+yl，x*y = xl*yl + ((xl*yh+xh*yl) << 32)
+/// (mod 2^64)，低 64 位与符号无关），与标量 imul **逐位相同**（mod 2^64）。
+///
+/// 帧槽（低 12 位 = buf，共 16 槽）：
+///   [buf+0..1] XMM0、[buf+2..3] XMM1、[buf+4..5] XMM2、[buf+6..7] XMM3、
+///   [buf+8..9] XMM4、[buf+10..11] XMM5、
+///   [buf+12..13] SSE2 横向求和、[buf+14..15] AVX2 横向求和。
+///
+/// x86-64 发射器（`_emit_avxdp`）：SSE2 主循环 4 对/轮（8 元素，每对 10 条
+/// 指令）；AVX2 主循环（运行期 CPUID+XGETBV 探测，探不到回退 SSE2）
+/// 4 元素/对、2 对/轮（2×256 位装载 + 2×vpshufd + 3×vpmuludq + 3×vpaddq）。
+///
+/// 由 `_avxdp_pre` 在 lowering 期产生，**只在 `_cur_arch() == ARCH_X64`
+/// 且目标 PE/ELF 时命中**；A64/Mach-O 后端永远见不到它（A64 侧本轮未接，
+/// 见 AUTOVEC7-REPORT §6）。不匹配 = 零 IR / 零 vreg / 零帧槽。
+const OP_AVXDP = 98
+
 struct Ir {
     op: int
     dst: int
@@ -10129,7 +10240,7 @@ fn _set_target(t: int) {
                 (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
                         NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
-                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT)) | t |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -10140,7 +10251,7 @@ fn _set_arch(a: int) {
                 (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
                         NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
-                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT)) |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -10330,6 +10441,26 @@ fn _set_no_avx2(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOAVX2_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVX2_BIT))
+    }
+}
+
+/// v5.64（task-9）：`--avx2-dp` 开关。1 = 让 `OP_AVXDP` 也走 AVX2 主循环。
+///
+/// 只被 `_avxdp_pre` 读；默认 0 ⇒ 点积只发 SSE2 路径（本机更快的那条），
+/// 产物与"没有 AVX2 点积分支"逐字节相同。`--no-avx2` 同时给时以后者为准。
+fn _avx2_dp() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & AVX2DP_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_avx2_dp(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | AVX2DP_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - AVX2DP_BIT))
     }
 }
 
@@ -10540,6 +10671,14 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     // 这条指令；漏了的话分配器会把 `ba` 的寄存器在向量段之前复用掉。
     if op == OP_AVXF {
         let iv = (imm >> 16) & 0x3FFFFFFF
+        if iv > 0 && iv < len(fc.vend) {
+            fc.vend.set(iv, i)
+        }
+    }
+    // v5.64（task-9）：`OP_AVXDP` 的块数 vreg 打包在 imm 高段（低 12 位是 buf），
+    // 它是一次**读**，vend 必须盖到这条指令（见 `_op_imm_vreg` 的注释）。
+    if op == OP_AVXDP {
+        let iv = (imm >> 12) & 0x7FFFFFFF
         if iv > 0 && iv < len(fc.vend) {
             fc.vend.set(iv, i)
         }
@@ -15997,6 +16136,11 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         // 推进 k，**不匹配时零 IR/零 vreg/零帧槽**；无论命中与否都继续走下面
         // 原来的 lowering —— 标量尾（含 `.get()` 的越界 fail-fast）保持原样。
         _avxw_pre(fc, nd)
+        // v5.64（task-9）：`vec[int]` 两路运行期上界的点积
+        // （`while k < B { acc = acc + va.get(k)*vb.get(k)  k = k + 1 }`）。
+        // 与 `_avxw_pre` 同一口径：命中先发守卫 + 点积段并推进 k，不匹配时
+        // 零 IR/零 vreg/零帧槽；随后原 lowering 作标量尾（含越界 fail-fast）。
+        _avxdp_pre(fc, nd)
         // v5.62（自动向量化 v5）：`mem_load64/mem_store64` 拷贝循环（b23_lcs
         // 的整行回拷）。与 `_avxw_pre` 同一口径：命中先发守卫 + 批量拷贝段并
         // 推进 k，不匹配时零 IR/零 vreg/零帧槽；随后继续走原 lowering 作标量尾。
@@ -18074,6 +18218,256 @@ fn _avxw_pre(fc: FnCtx, nd: Node) -> int {
 }
 
 // ===========================================================================
+// v5.64（task-9，自动向量化 v7）：`vec[int]` 运行期上界的点积 → OP_AVXDP
+//
+// 形状（b59_mat_vec 的内层、以及所有"两个 vec 句柄逐元素乘加"的手写循环）：
+//
+//     while k < B {
+//         acc = acc + va.get(k) * vb.get(k)
+//         k = k + 1
+//     }
+//
+// B 是**运行期**上界（形参/变量），va / vb 是两个 `vec[int]` 句柄，acc 是
+// 可写 int 变量，k 是可写 int 局部。`*` 两侧可交换（乘法交换律，mod 2^64
+// 下恒等），两个 `get` 的下标都必须是本循环的 k。
+//
+// ## 为什么这一版不做"别名守卫"而做"长度守卫 + 只读论证"
+//
+// 体内**只有一条累加赋值 + 一条 k 自增**，两路都是 `.get()`（纯读）。
+// 只读 × 只读的形状里，"两个句柄指向同一块数据"或"两段数据区重叠"都不会
+// 改变任何可观察结果：向量段与标量尾读的是**同一批元素、同一个值**，
+// 没有写就没有"传播语义"（对照 AVXM 的别名守卫 ⑦：那里 src/dst 都是写）。
+// 所以本形状的"无别名"是**结构性的**：形状本身排除了写。
+// 另外 matcher 还要求两个句柄是**不同的变量**（`out[5] != out[6]`）——
+// 这是"两个句柄"的语法半边证明，也避免退化形状。
+//
+// 真正的运行期守卫是**长度**：标量版在 `k == len(v)` 处由 `.get` fail-fast，
+// 所以向量段只能碰 `min(B - k, len(va) - k, len(vb) - k)` 的前 4 倍数个元素；
+// 余下的 0–3 个 + 越界瞬间全部交给原 lowering 的标量循环（冷路径
+// `_vec_check` 一行未改，打印的越界消息与退出码与标量版逐字节相同）。
+//
+// ## 运行期守卫（全部是既有 IR；新增只有 `OP_AVXDP` 本身）
+//
+//     if k < 0                              goto skip
+//     if k >= B                             goto skip
+//     c1 = B - k ; c2 = len(va) - k ; c3 = len(vb) - k
+//     mn = min(c1, c2, c3)                  // ①② 之后三个操作数都非负、不溢出
+//     if mn < 4                             goto skip
+//     blocks = mn >>> 2
+//     if mn >= 2^50 || k >= 2^50            goto skip   // 地址/下标运算防回绕
+//     aa = data(va) + k*8 ; ab = data(vb) + k*8
+//     if aa < 0 || aa >= 2^50               goto skip
+//     if ab < 0 || ab >= 2^50               goto skip
+//     OP_AVXDP acc, aa, ab, (blocks << 12) | buf
+//     k = k + blocks*4                      // 标量尾从这里继续
+//   skip:
+//     <原来的 S_WHILE lowering，一行不动>
+//
+// ## 语义等价性（逐位相同，不是近似）
+//
+//   * 向量段与标量尾覆盖的元素集合相同、没有重叠/遗漏（mn 是"标量循环在
+//     越界前会加的元素数"，取 4 的倍数把尾巴留给标量）。
+//   * 乘法是 `OP_AVXD` 同一套 3×pmuludq 分解（见 `_avxd_pair`）：
+//     x*y 的低 64 位 = xl*yl + ((xl*yh + xh*yl) << 32)，与标量 imul 逐位相同；
+//     累加是 paddq（mod 2^64 结合交换），先分块求和再横向相加与逐元素累加
+//     结果相同。**不依赖取值范围假设。**
+//   * `B > len(va)` 或 `> len(vb)` 的 fail-fast：向量段在最短的一路长度处停，
+//     原标量循环第一次越界时打印同一条诊断并退 1。
+//
+// ## 失败方向安全
+//
+// `_avxdp_match` 只读 AST / 类型表；不匹配 = 零 IR / 零 vreg / 零帧槽。
+// 只有 `_cur_arch() == ARCH_X64` 且目标 PE/ELF 时命中（A64 本轮未接，
+// 见 AUTOVEC7-REPORT §6）；`--no-avxv` 时整族不产生。
+// ===========================================================================
+
+/// 点积形状里的一个 `v.get(k)`（只读匹配）：vreg 写 `out[at]`、
+/// 句柄名字 id 写 `out[at + 2]`。成功 1 / 失败 0。
+fn _avxdp_get1(fc: FnCtx, nid: int, knid: int, out: vec[int], at: int) -> int {
+    let m = fc.nodes.get(nid)
+    if m.op != E_METHOD { return 0 }
+    if m.b < 0 || m.b >= len(fc.names) { return 0 }
+    if fc.names.get(m.b) != "get" { return 0 }
+    if m.c < 0 { return 0 }
+    if m.n >= 0 { return 0 }
+    let rcv = fc.nodes.get(m.a)
+    if rcv.op != E_VAR { return 0 }
+    let aidx = fc.nodes.get(m.c)
+    if aidx.op != E_VAR { return 0 }
+    if aidx.a != knid { return 0 }
+    let vv = _try_var(fc, rcv.a)
+    if vv < 0 { return 0 }
+    if fc.vpin.get(vv) != 1 { return 0 }
+    let vty = fc.vty.get(vv)
+    if vty < TY_VEC || vty >= TY_ARRAY { return 0 }
+    if _vtypes_elem(fc.stt, vty) != TY_INT { return 0 }
+    out.set(at, vv)
+    out.set(at + 2, rcv.a)
+    return 1
+}
+
+/// 点积形状匹配（只读）。成功时 out =
+/// `[acc vreg, k vreg, B vreg, va vreg, vb vreg, va 名字 id, vb 名字 id]`。
+fn _avxdp_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+    // ---- 循环体：恰好两条赋值，顺序固定 ----
+    if nd.b < 0 { return 0 }
+    let st1 = fc.nodes.get(nd.b)
+    if st1.op != S_ASSIGN { return 0 }
+    if st1.nx < 0 { return 0 }
+    let st2 = fc.nodes.get(st1.nx)
+    if st2.op != S_ASSIGN { return 0 }
+    if st2.nx >= 0 { return 0 }
+    // ---- 条件：`k < B` ----
+    let cond = fc.nodes.get(nd.a)
+    if cond.op != E_BIN || cond.a != P_LT { return 0 }
+    let cl = fc.nodes.get(cond.b)
+    let cr = fc.nodes.get(cond.c)
+    if cl.op != E_VAR || cr.op != E_VAR { return 0 }
+    let knid = cl.a
+    let bnid = cr.a
+    if knid == bnid { return 0 }
+    // ---- 第二条：`k = k + 1` ----
+    if st2.a != knid { return 0 }
+    let inc = fc.nodes.get(st2.b)
+    if inc.op != E_BIN || inc.a != P_PLUS { return 0 }
+    let il = fc.nodes.get(inc.b)
+    if il.op != E_VAR || il.a != knid { return 0 }
+    let ir2 = fc.nodes.get(inc.c)
+    if ir2.op != E_NUM || ir2.a != 1 { return 0 }
+    // ---- 第一条：`acc = acc + X`，X = `va.get(k) * vb.get(k)` ----
+    let acc_nid = st1.a
+    if acc_nid == knid || acc_nid == bnid { return 0 }
+    let sum = fc.nodes.get(st1.b)
+    if sum.op != E_BIN || sum.a != P_PLUS { return 0 }
+    let lb = fc.nodes.get(sum.b)
+    if lb.op != E_VAR || lb.a != acc_nid { return 0 }
+    let mul = fc.nodes.get(sum.c)
+    if mul.op != E_BIN || mul.a != P_STAR { return 0 }
+    if _avxdp_get1(fc, mul.b, knid, out, 3) == 0 { return 0 }
+    if _avxdp_get1(fc, mul.c, knid, out, 4) == 0 { return 0 }
+    // 两个句柄必须是**不同的变量**（语法半边的无别名证明；另一半见文件头
+    // 的"只读论证" —— 形状里没有写，所以数据区重叠也不改变结果）。
+    if out.get(5) == out.get(6) { return 0 }
+    // ---- 变量：acc / k 是可写 int，B 是 int ----
+    let accv = _try_var(fc, acc_nid)
+    if accv < 0 { return 0 }
+    if fc.vpin.get(accv) != 1 { return 0 }
+    if fc.vty.get(accv) != TY_INT { return 0 }
+    if fc.vmut.get(accv) != 0 { return 0 }
+    let kv = _try_var(fc, knid)
+    if kv < 0 { return 0 }
+    if fc.vpin.get(kv) != 1 { return 0 }
+    if fc.vty.get(kv) != TY_INT { return 0 }
+    if fc.vmut.get(kv) != 0 { return 0 }
+    let bv = _try_var(fc, bnid)
+    if bv < 0 { return 0 }
+    if fc.vpin.get(bv) != 1 { return 0 }
+    if fc.vty.get(bv) != TY_INT { return 0 }
+    if bv == kv { return 0 }
+    out.set(0, accv)
+    out.set(1, kv)
+    out.set(2, bv)
+    return 1
+}
+
+/// 发射运行期守卫 + 点积段。命中返回 1（调用方随后**继续**执行原 lowering
+/// 作为标量尾），不命中返回 0 且零痕迹。
+fn _avxdp_pre(fc: FnCtx, nd: Node) -> int {
+    if _no_avxv() == 1 { return 0 }
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    // 帧余量：16 槽缓冲（XMM0..5 保存 + 两个横向求和）+ 若干临时值可能落槽。
+    // **点积的 AVX2 主循环默认关**（本机 256 位整数拆 2×128，p0 已打满，
+    // 实测比 SSE2 慢 6.7%，见 `AVX2DP_BIT`）；`--avx2-dp` 显式打开。
+    let mut avx2 = 0
+    if _avx2_dp() == 1 && _no_avx2() == 0 { avx2 = 1 }
+    let mut need = 24
+    if avx2 == 1 { need = 30 }
+    if fc.cells.get(C_ST) + need > _slot_limit() { return 0 }
+    let out = vec[int].new(7)
+    let mut z = 0
+    while z < 7 {
+        out.push(0)
+        z = z + 1
+    }
+    if _avxdp_match(fc, nd, out) == 0 { return 0 }
+    let accv = out.get(0)
+    let kv = out.get(1)
+    let bv = out.get(2)
+    let va = out.get(3)
+    let vb = out.get(4)
+    let lskip = _newlab(fc.labs)
+    // ---- ① 负起点 / ② 空循环 ----
+    _avx_jcmpi(fc, 0x8C, kv, 0, lskip)                 // if k < 0 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, kv, bv, lskip)         // if k >= B goto skip
+    // ---- c1 = B-k、c2 = len(va)-k、c3 = len(vb)-k ----
+    let c1 = _vnew(fc)
+    fc.vty.set(c1, TY_INT)
+    _ir_emit(fc, OP_SUB, c1, bv, kv, 0)
+    let la = _vec_field(fc, va, 8)
+    let c2 = _vnew(fc)
+    fc.vty.set(c2, TY_INT)
+    _ir_emit(fc, OP_SUB, c2, la, kv, 0)
+    let lb2 = _vec_field(fc, vb, 8)
+    let c3 = _vnew(fc)
+    fc.vty.set(c3, TY_INT)
+    _ir_emit(fc, OP_SUB, c3, lb2, kv, 0)
+    // ---- mn = min(c1, c2, c3) ----
+    let mn = _vnew(fc)
+    fc.vty.set(mn, TY_INT)
+    _ir_emit(fc, OP_MOV, mn, c1, 0, 0)
+    let l12 = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, c2, c1, l12)           // if c2 >= c1 goto l12
+    _ir_emit(fc, OP_MOV, mn, c2, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, l12)
+    let l13 = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, c3, mn, l13)           // if c3 >= mn goto l13
+    _ir_emit(fc, OP_MOV, mn, c3, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, l13)
+    // ---- ③ 不足一个 4 元素块 ----
+    _avx_jcmpi(fc, 0x8C, mn, 4, lskip)                 // if mn < 4 goto skip
+    // ---- blocks = mn >>> 2 ----
+    let two = _vnew(fc)
+    fc.vty.set(two, TY_INT)
+    _ir_emit(fc, OP_CONST, two, 0, 0, 2)
+    let blocks = _vnew(fc)
+    fc.vty.set(blocks, TY_INT)
+    _ir_emit(fc, OP_SHR, blocks, mn, two, 0)
+    // ---- ④ 大数闸 ----
+    let big = _vnew(fc)
+    fc.vty.set(big, TY_INT)
+    _ir_emit(fc, OP_CONST, big, 0, 0, 1125899906842624)
+    _ir_emit(fc, OP_JCMP, 0x8D, mn, big, lskip)        // if mn >= 2^50 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, kv, big, lskip)        // if k >= 2^50 goto skip
+    // ---- 两路首元素地址 = data(v) + k*8 ----
+    let da = _vec_field(fc, va, 0)
+    let aa = _vnew(fc)
+    fc.vty.set(aa, TY_INT)
+    _ir_emit(fc, OP_ADDRX, aa, da, kv, 8)
+    let db = _vec_field(fc, vb, 0)
+    let ab = _vnew(fc)
+    fc.vty.set(ab, TY_INT)
+    _ir_emit(fc, OP_ADDRX, ab, db, kv, 8)
+    // ---- ⑤ 地址闸 ----
+    _avx_jcmpi(fc, 0x8C, aa, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, aa, big, lskip)
+    _avx_jcmpi(fc, 0x8C, ab, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, ab, big, lskip)
+    // ---- 16 个连续帧槽 + 一条 OP_AVXDP ----
+    let buf = _st_units(fc, 16)
+    let mut imm = (blocks << 12) | buf
+    if avx2 == 1 { imm = imm | 4611686018427387904 }
+    _ir_emit(fc, OP_AVXDP, accv, aa, ab, imm)
+    // ---- k = k + blocks*4（标量尾从这里继续）----
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_SHL, off, blocks, two, 0)
+    _ir_emit(fc, OP_ADD, kv, kv, off, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
+    return 1
+}
+
+// ===========================================================================
 // v5.62（自动向量化 v5）：`mem_load64`/`mem_store64` 拷贝循环 → SSE2 批量拷贝
 //
 // 形状（b23_lcs 的整行回拷，STORE-SELECT-REPORT §7 登记的剩余大头）：
@@ -19104,6 +19498,12 @@ fn _op_imm_vreg(op: int, imm: int) -> int {
     if op == OP_AVXF {
         return (imm >> 16) & 0x3FFFFFFF
     }
+    // v5.64（task-9）：`OP_AVXDP` 把**块数 vreg** 打包在 `imm >> 12`
+    // （低 12 位是帧槽 buf）。漏了这条，DCE 会把块数的 `SHR` 当死代码删掉、
+    // 分配器会在点积段之前复用它的寄存器 —— 静默错值。
+    if op == OP_AVXDP {
+        return (imm >> 12) & 0x7FFFFFFF
+    }
     return 0
 }
 
@@ -19146,6 +19546,10 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     // v5.59：OP_AVXW 的 dst 同样是**读—改—写**（`dst += 运行期块数的向量和`）。
     // 漏了这条，DCE / 分配器会把 acc 当成"只写不读"。
     if ins.op == OP_AVXW && ins.dst > 0 && ins.dst < len(use) {
+        use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    // v5.64（task-9）：OP_AVXDP 的 dst 同样是**读—改—写**（acc += Σa[i]*b[i]）。
+    if ins.op == OP_AVXDP && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
     // v5.58：OP_CMOVC 的 dst 同样是**读—改—写**（`dst = cond ? b : dst`）。
@@ -22831,6 +23235,10 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
         if ins.op == OP_AVXF {
             w = w * 16
         }
+        // v5.64（task-9）：`OP_AVXDP` 同理（内含按运行期块数跑的点积主循环）。
+        if ins.op == OP_AVXDP {
+            w = w * 16
+        }
         if ins.a > 0 && ins.a < n {
             ucnt.set(ins.a, ucnt.get(ins.a) + w)
         }
@@ -22845,7 +23253,8 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
                ins.op == OP_STORED || ins.op == OP_STOREX ||
                ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I ||
                ins.op == OP_AVXV || ins.op == OP_AVXD || ins.op == OP_CMOVC ||
-               ins.op == OP_AVXW || ins.op == OP_AVXM || ins.op == OP_AVXF {
+               ins.op == OP_AVXW || ins.op == OP_AVXM || ins.op == OP_AVXF ||
+               ins.op == OP_AVXDP {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
         }
@@ -26960,64 +27369,8 @@ fn _emit_avxw(fc: FnCtx, i: int) {
     let sum2 = _slot_disp(buf + 9)
     let mut pjdone = 0
     if avx2 == 1 {
-        // ---- 运行期 AVX2 探测：CPUID 最大叶 >= 7、CPUID.1:ECX 的
-        //      OSXSAVE(27)/AVX(28)、XGETBV(0) 的 XCR0[2:1] 都置位、
-        //      CPUID.7:EBX 的 AVX2(5) 置位。任一不满足 → 跳 SSE2 路径。
-        // 只用 RAX/RBX/RCX/RDX（前三个是发射器保留暂存；RBX push/pop）。
-        // 探测在 RCX/RDX 装载首址之前做，所以不踩它们的值。
-        _b(code, 0x53)                                  // push rbx
-        _b(code, 0x31)                                  // xor eax, eax
-        _b(code, 0xC0)
-        _b(code, 0x0F)                                  // cpuid（eax = 最大叶）
-        _b(code, 0xA2)
-        _cmp_imm(code, RAX, 7)                          // cmp rax, 7
-        let p1 = _jcc(code, 0x82)                       // jb .no
-        _mov_imm(code, RAX, 1)                          // mov eax, 1
-        _b(code, 0x31)                                  // xor ecx, ecx
-        _b(code, 0xC9)
-        _b(code, 0x0F)                                  // cpuid
-        _b(code, 0xA2)
-        _b(code, 0xF7)                                  // test ecx, 0x18000000
-        _b(code, 0xC1)                                  //（OSXSAVE bit27 + AVX bit28）
-        _w32(code, 402653184)
-        let p2 = _jcc(code, 0x84)                       // jz .no
-        _b(code, 0x31)                                  // xor ecx, ecx
-        _b(code, 0xC9)
-        _b(code, 0x0F)                                  // xgetbv（edx:eax = XCR0）
-        _b(code, 0x01)
-        _b(code, 0xD0)
-        _b(code, 0x83)                                  // and eax, 6（SSE+YMM 状态位）
-        _b(code, 0xE0)
-        _b(code, 6)
-        _cmp_imm(code, RAX, 6)                          // cmp rax, 6
-        let p3 = _jcc(code, 0x85)                       // jne .no
-        _mov_imm(code, RAX, 7)                          // mov eax, 7
-        _b(code, 0x31)                                  // xor ecx, ecx
-        _b(code, 0xC9)
-        _b(code, 0x0F)                                  // cpuid
-        _b(code, 0xA2)
-        _b(code, 0xF7)                                  // test ebx, 32（AVX2）
-        _b(code, 0xC3)
-        _w32(code, 32)
-        let p4 = _jcc(code, 0x84)                       // jz .no
-        _b(code, 0x5B)                                  // pop rbx
-        _mov_imm(code, RAX, 1)                          // mov eax, 1
-        _b(code, 0xE9)                                  // jmp .ok
-        let p5 = len(code)
-        _w32(code, 0)
-        let lno = len(code)
-        _b(code, 0x31)                                  // xor eax, eax
-        _b(code, 0xC0)
-        _b(code, 0x5B)                                  // pop rbx
-        let lok = len(code)
-        _b(code, 0x85)                                  // test eax, eax
-        _b(code, 0xC0)
-        let pj_sse = _jcc(code, 0x84)                   // jz .sse
-        _patch32(code, p1, lno - (p1 + 4))
-        _patch32(code, p2, lno - (p2 + 4))
-        _patch32(code, p3, lno - (p3 + 4))
-        _patch32(code, p4, lno - (p4 + 4))
-        _patch32(code, p5, lok - (p5 + 4))
+        // ---- 运行期 AVX2 探测（`_avx2_probe` 自包含；失败跳 SSE2）----
+        let pj_sse = _avx2_probe(code)
         // ---- AVX2 主循环：16 元素/轮（4×32B 装载 + 4×vpaddq）----
         _to_reg(fc, RCX, ins.a)
         _to_reg(fc, RDX, ins.b)
@@ -27101,6 +27454,189 @@ fn _emit_avxw(fc: FnCtx, i: int) {
     // ---- 恢复 XMM4 / XMM5 ----
     _sse_mem(code, 2, 0x6F, 4, RBP, save)
     _sse_mem(code, 2, 0x6F, 5, RBP, save + 16)
+    if avx2 == 1 {
+        _patch32(code, pjdone, len(code) - (pjdone + 4))
+    }
+}
+
+/// `OP_AVXDP` 的 AVX2 单块（**4 个 int64 元素**；10 条指令）：
+///
+///     vmovdqu ymm0,[rcx+d]    ; vmovdqu ymm1,[rdx+d]
+///     vpshufd ymm2,ymm0,0xF5  ; vpshufd ymm3,ymm1,0xF5   ; a_hi / b_hi
+///     vpmuludq ymm3,ymm3,ymm0 ; b_hi*a_lo
+///     vpmuludq ymm2,ymm2,ymm1 ; a_hi*b_lo
+///     vpmuludq ymm0,ymm0,ymm1 ; a_lo*b_lo
+///     vpaddq ymm2,ymm2,ymm3   ; cross
+///     vpaddq ymm4,ymm4,ymm0   ; acc_lo
+///     vpaddq ymm5,ymm5,ymm2   ; acc_cross
+///
+/// 与 `_avxd_pair` 的 SSE2 版本同一套分解，但一次吃 4 个元素（SSE2 是 2 个）。
+/// 约定：RCX=首元素地址、RDX=第二路首元素地址、YMM4=acc_lo、YMM5=acc_cross。
+fn _avxdp_pair4(code: vec[int], disp: int) {
+    _vex_mem(code, 0x6F, 0, RCX, disp, 1)
+    _vex_mem(code, 0x6F, 1, RDX, disp, 1)
+    // vpshufd 的 vvvv 是保留位（1111 = "源 0" 的反码），传 0 即 1111。
+    _vex_rri(code, 1, 0x70, 2, 0, 0, 1, 0xF5)
+    _vex_rri(code, 1, 0x70, 3, 0, 1, 1, 0xF5)
+    _vex_rr(code, 1, 0xF4, 3, 3, 0, 1)             // ymm3 = b_hi * a_lo
+    _vex_rr(code, 1, 0xF4, 2, 2, 1, 1)             // ymm2 = a_hi * b_lo
+    _vex_rr(code, 1, 0xF4, 0, 0, 1, 1)             // ymm0 = a_lo * b_lo
+    _vex_rr(code, 1, 0xD4, 2, 2, 3, 1)             // cross = c1 + c2
+    _vex_rr(code, 1, 0xD4, 4, 4, 0, 1)             // acc_lo += p00
+    _vex_rr(code, 1, 0xD4, 5, 5, 2, 1)             // acc_cross += cross
+}
+
+/// `OP_AVXDP` 的发射器（v5.64 / task-9，`vec[int]` 运行期上界点积）。
+///
+/// 语义见 `const OP_AVXDP` 的注释：`dst += Σ a[k]*b[k]`（k < blocks*4），
+/// `blocks` 从 `imm >> 12` 取（运行期 vreg），`buf` 是 `imm & 0xFFF`。
+///
+/// 两条路径（发射器按 `imm` 第 62 位选；SSE2 是基线，AVX2 运行期探测）：
+///   * SSE2：主循环 2 块/轮（8 元素，4×`_avxd_pair`），余 1 块（4 元素，
+///     2 对）无分支；
+///   * AVX2：主循环 2 块/轮（8 元素，2×`_avxdp_pair4`），余 1 块无分支；
+///     收尾 `vpsllq ymm5,32` + `vpaddq` + `vextracti128` 横向求和，
+///     `vzeroupper` 后恢复 XMM0..5。
+///
+/// ## 寄存器约定
+///
+///   RCX = &a[k]（每轮 +64）    RDX = &b[k]（每轮 +64）
+///   RAX = 剩余块数（每轮 -2）；收尾时是 hsum 的装载中转
+///   XMM4 = acc_lo、XMM5 = acc_cross；XMM0..3 = 每对元素的临时
+///   YMM0..5 = AVX2 路径的同一组寄存器（低 128 位语义相同）
+///
+/// XMM0..5 **进段全存、出段全取**（`xmm_load(0..5)` 用户可见）；
+/// YMM 的高 128 位对 legacy SSE 不可观察，`vzeroupper` 在出口清零。
+///
+/// ## 帧槽（16 槽，见 `const OP_AVXDP`）
+///
+///   [buf+0..11] = XMM0..XMM5 的 16B 保存；[buf+12..13] = SSE2 横向求和；
+///   [buf+14..15] = AVX2 横向求和。
+fn _emit_avxdp(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    // **位段不能重叠**：第 62 位是 AVX2 开关，右移 12 后落在第 50 位，
+    // 所以块数必须用 50 位掩码取（真实 blocks < 2^48，lowering 的大数闸
+    // `mn < 2^50` 保证这一点）。首版漏了掩码 → 把开关位当块数 vreg 编号，
+    // 发射期 `fc.vloc.get(巨数)` 越界，编译器自举编译点积程序时自己崩。
+    let blocks = (ins.imm >> 12) & 1125899906842623
+    let buf = ins.imm & 0xFFF
+    let avx2 = (ins.imm >> 62) & 1
+    let s0 = _slot_disp(buf + 1)
+    let s1 = _slot_disp(buf + 3)
+    let s2 = _slot_disp(buf + 5)
+    let s3 = _slot_disp(buf + 7)
+    let s4 = _slot_disp(buf + 9)
+    let s5 = _slot_disp(buf + 11)
+    let sum = _slot_disp(buf + 13)
+    let sum2 = _slot_disp(buf + 15)
+    let mut pjdone = 0
+    if avx2 == 1 {
+        let pj_sse = _avx2_probe(code)
+        // ---- AVX2 主循环：8 元素/轮（2×4 元素块）----
+        _to_reg(fc, RCX, ins.a)
+        _to_reg(fc, RDX, ins.b)
+        _to_reg(fc, RAX, blocks)
+        // 保存 XMM0..XMM5（16B each；YMM 高半部 legacy SSE 不可观察）
+        _sse_mem(code, 2, 0x7F, 0, RBP, s0)
+        _sse_mem(code, 2, 0x7F, 1, RBP, s1)
+        _sse_mem(code, 2, 0x7F, 2, RBP, s2)
+        _sse_mem(code, 2, 0x7F, 3, RBP, s3)
+        _sse_mem(code, 2, 0x7F, 4, RBP, s4)
+        _sse_mem(code, 2, 0x7F, 5, RBP, s5)
+        _vex_rr(code, 1, 0xEF, 4, 4, 4, 1)         // vpxor ymm4,ymm4,ymm4
+        _vex_rr(code, 1, 0xEF, 5, 5, 5, 1)         // vpxor ymm5,ymm5,ymm5
+        let head2 = len(code)
+        _cmp_imm(code, RAX, 2)                     // cmp rax, 2
+        let pbelow = _jcc(code, 0x82)              // jb .tail
+        _avxdp_pair4(code, 0)
+        _avxdp_pair4(code, 32)
+        _alu_imm(code, 0, RCX, 64)
+        _alu_imm(code, 0, RDX, 64)
+        _alu_imm(code, 5, RAX, 2)                  // sub rax, 2
+        _b(code, 0xE9)                             // jmp .head
+        let pj3 = len(code)
+        _w32(code, 0)
+        _patch32(code, pj3, head2 - (pj3 + 4))
+        let ltail2 = len(code)
+        _patch32(code, pbelow, ltail2 - (pbelow + 4))
+        _b(code, 0x48)                             // test rax, rax
+        _b(code, 0x85)
+        _b(code, 0xC0)
+        let psum2 = _jcc(code, 0x84)               // jz .sum
+        _avxdp_pair4(code, 0)
+        let lsum2 = len(code)
+        _patch32(code, psum2, lsum2 - (psum2 + 4))
+        // ---- 收尾：acc_lo + (acc_cross << 32) → 4 lane → 2 lane → 帧槽 ----
+        _vex2(code, 5, 1, 1)                       // vpsllq ymm5, ymm5, 32
+        _b(code, 0x73)
+        _modrm(code, 3, 6, 5)
+        _b(code, 32)
+        _vex_rr(code, 1, 0xD4, 4, 4, 5, 1)         // vpaddq ymm4,ymm4,ymm5
+        _vex_extract_hi(code)                      // vextracti128 xmm5,ymm4,1
+        _vex_rr(code, 1, 0xD4, 4, 4, 5, 0)         // vpaddq xmm4,xmm4,xmm5
+        _vex_mem(code, 0x7F, 4, RBP, sum2, 0)      // vmovdqu [sum2], xmm4
+        _avx_hsum_add(fc, code, ins.dst, sum2)
+        // ---- 恢复 XMM0..5（低 128 位）→ vzeroupper ----
+        _sse_mem(code, 2, 0x6F, 0, RBP, s0)
+        _sse_mem(code, 2, 0x6F, 1, RBP, s1)
+        _sse_mem(code, 2, 0x6F, 2, RBP, s2)
+        _sse_mem(code, 2, 0x6F, 3, RBP, s3)
+        _sse_mem(code, 2, 0x6F, 4, RBP, s4)
+        _sse_mem(code, 2, 0x6F, 5, RBP, s5)
+        _vex_vzeroupper(code)
+        _b(code, 0xE9)                             // jmp .done
+        pjdone = len(code)
+        _w32(code, 0)
+        let lsse = len(code)
+        _patch32(code, pj_sse, lsse - (pj_sse + 4))
+    }
+    // ---- SSE2 路径（`--no-avx2` 时是唯一路径，产物同基线）----
+    _to_reg(fc, RCX, ins.a)
+    _to_reg(fc, RDX, ins.b)
+    _to_reg(fc, RAX, blocks)
+    _sse_mem(code, 2, 0x7F, 0, RBP, s0)
+    _sse_mem(code, 2, 0x7F, 1, RBP, s1)
+    _sse_mem(code, 2, 0x7F, 2, RBP, s2)
+    _sse_mem(code, 2, 0x7F, 3, RBP, s3)
+    _sse_mem(code, 2, 0x7F, 4, RBP, s4)
+    _sse_mem(code, 2, 0x7F, 5, RBP, s5)
+    _sse_rr(code, 0, 0xEF, 4, 4)
+    _sse_rr(code, 0, 0xEF, 5, 5)
+    let head1 = len(code)
+    _cmp_imm(code, RAX, 2)                         // cmp rax, 2
+    let pbelow1 = _jcc(code, 0x82)                 // jb .tail
+    _avxd_pair(code, 0)
+    _avxd_pair(code, 16)
+    _avxd_pair(code, 32)
+    _avxd_pair(code, 48)
+    _alu_imm(code, 0, RCX, 64)
+    _alu_imm(code, 0, RDX, 64)
+    _alu_imm(code, 5, RAX, 2)
+    _b(code, 0xE9)                                 // jmp .head
+    let pj1 = len(code)
+    _w32(code, 0)
+    _patch32(code, pj1, head1 - (pj1 + 4))
+    let ltail1 = len(code)
+    _patch32(code, pbelow1, ltail1 - (pbelow1 + 4))
+    _b(code, 0x48)                                 // test rax, rax
+    _b(code, 0x85)
+    _b(code, 0xC0)
+    let psum1 = _jcc(code, 0x84)                   // jz .sum
+    _avxd_pair(code, 0)
+    _avxd_pair(code, 16)
+    let lsum1 = len(code)
+    _patch32(code, psum1, lsum1 - (psum1 + 4))
+    _sse_shift_imm(code, 0x73, 6, 5, 32)           // acc = acc_lo + (acc_cross<<32)
+    _sse_rr(code, 0, 0xD4, 4, 5)
+    _sse_mem(code, 2, 0x7F, 4, RBP, sum)
+    _avx_hsum_add(fc, code, ins.dst, sum)
+    _sse_mem(code, 2, 0x6F, 0, RBP, s0)
+    _sse_mem(code, 2, 0x6F, 1, RBP, s1)
+    _sse_mem(code, 2, 0x6F, 2, RBP, s2)
+    _sse_mem(code, 2, 0x6F, 3, RBP, s3)
+    _sse_mem(code, 2, 0x6F, 4, RBP, s4)
+    _sse_mem(code, 2, 0x6F, 5, RBP, s5)
     if avx2 == 1 {
         _patch32(code, pjdone, len(code) - (pjdone + 4))
     }
@@ -28324,6 +28860,11 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _emit_avxw(fc, i)
         return
     }
+    // v5.64（自动向量化 v7）：vec[int] 运行期上界点积块（x86-64 专用）。
+    if op == OP_AVXDP {
+        _emit_avxdp(fc, i)
+        return
+    }
     // v5.62（自动向量化 v5）：16 字节批量拷贝块（x86-64 专用）。
     if op == OP_AVXM {
         _emit_avxm(fc, i)
@@ -29154,7 +29695,7 @@ fn _iat_name(n: int) -> str {
 /// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
 /// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM,AVXF"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM,AVXF,AVXDP"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。
@@ -48922,7 +49463,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avx2] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avx2] [--avx2-dp] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -49274,6 +49815,7 @@ fn _scan_cli_flags(a: []str) {
     let mut nxm = 0
     let mut nxv = 0
     let mut nx2 = 0
+    let mut nxd = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -49309,6 +49851,9 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-avx2" {
             nx2 = 1
+        }
+        if a[i] == "--avx2-dp" {
+            nxd = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -49350,6 +49895,7 @@ fn _scan_cli_flags(a: []str) {
     _set_no_avxm(nxm)
     _set_no_avxv(nxv)
     _set_no_avx2(nx2)
+    _set_avx2_dp(nxd)
 }
 
 // ---------------------------------------------------------------------------
@@ -50466,6 +51012,11 @@ fn main() {
         }
         if a[i] == "--no-avx2" {
             _set_no_avx2(1)
+        }
+        // v5.64（task-9）：`--avx2-dp` —— 只给点积开 AVX2 主循环（默认关，
+        // 本机实测 AVX2 点积比 SSE2 慢 6.7%，见 `AVX2DP_BIT` 的注释）。
+        if a[i] == "--avx2-dp" {
+            _set_avx2_dp(1)
         }
         // v5.63（task-8）：`--no-unroll` / `--no-licm` —— 两个正交的 A/B
         // 开关（`SW_TARGET` bit 23/24）。
