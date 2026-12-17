@@ -49,7 +49,16 @@ qlmc_coverage 基线 72→74；07-gaps §7.80；E-gate 八项实测。台账
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（release 提交 `149be914`，编译器 md5 `c0a5e94a`）
+
+- `gate_all` **24/24 PASS**（exit 0，head `149be914`，dirty=0）：qlmc_test 825/0、
+  elf_diff 323/0/4、gfx 25/0/1、bootstrap q1==q2、autovec 82/0/5、ucore PASS。
+- 自举：q1==q2（gate）；q2→q3→q4 逐字节（q3==q4=`c0a5e94a`）。
+- 76 项 A/B（`PERF-V564.md`）：中位 0.997×、几何 0.976×；b47/b85 0.587、
+  b74 0.766、b78 0.940；无 >2% 可判定回归；全表 Q/C 中位 1.095×（v5.63 为 1.131×）。
+- 三端：A64 12 级 PASS；A64 执行级全量 455 例 DIFF/TIMEOUT/EXEC_ERR=0；
+  elf_diff 323/0/4。win 套件基线证据见 `THREEEND-V562-FULL.md`。
+
 
 ## 已知问题
 

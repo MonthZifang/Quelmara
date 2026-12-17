@@ -166,6 +166,7 @@
 | [`PERF-V560-GATE.md`](reports/PERF-V560-GATE.md) |
 | [`PERF-V560-RECFIX-VERIFY.md`](reports/PERF-V560-RECFIX-VERIFY.md) |
 | [`PERF-V563.md`](reports/PERF-V563.md) |
+| [`PERF-V564.md`](reports/PERF-V564.md) |
 | [`PITFIX-REPORT.md`](reports/PITFIX-REPORT.md) |
 | [`POST-MERGE-EVIDENCE.md`](reports/POST-MERGE-EVIDENCE.md) |
 | [`PUSH-CLONE-VERIFY.md`](reports/PUSH-CLONE-VERIFY.md) |

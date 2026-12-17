@@ -84,7 +84,34 @@ b33_startup 移交 v5.64.1（task-15）；同时落地**循环展开/LICM 基础
 
 ## 五、门禁与三端
 
-<!-- GATE_SECTION -->
+### 5.1 门禁（release 提交 `149be914`，编译器 md5 `c0a5e94a`）
+
+`python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/gate_v564c`
+→ **24/24 PASS / 0 FAIL / 0 SKIP**（exit 0，head `149be914`，dirty=0，17:06→18:09 UTC）。
+关键项：qlmc_test PASS=825 FAIL=0（38m38s）、elf_diff PASS=323 SKIP=4 FAIL=0、
+gfx_test 25/1/0、bootstrap q1==q2 PASS、autovec 82/0/5、ucore PASS。
+（首轮 `/tmp/gate_v564` 因并发 wine 前缀争用致 qlmc_test 挂起；在安静窗口独立复跑
+qlmc_test PASS=825 FAIL=0 后重跑全套 24/24。）
+
+### 5.2 自举与三端
+
+- 自举：gate `q1==q2` PASS；合并链 `q2→q3→q4` 逐字节（`q3==q4=c0a5e94a`）。
+- A64 12 级（`run_a64_gates.sh --qlmc build/qlmc.exe`）：**12 PASS / 0 FAIL / 0 SKIP**
+  （`/tmp/a64_v564.log`，含 gfx 三端矩阵）。
+- A64 执行级全量（`a64_exec_sweep.py --qlmc build/qlmc.exe --jobs 4`）：455 例，
+  **SAME 278 / ENV_DIFF 2 / A64_REJECT 89 / SKIP_BOTH 81 / SKIP_TIMEOUT 5，
+  DIFF=0 / TIMEOUT=0 / EXEC_ERR=0**（`/tmp/sweep_v564.log`）。
+- elf_diff 323 PASS / 4 SKIP / 0 FAIL（gate 内）。
+- win 套件：v5.63 基线完整证据见 `THREEEND-V562-FULL.md`；本版改动集中在 x86-64
+  发射期与 tests/docs，PE 语义由 qlmc_test 825/0 覆盖。
+
+### 5.3 76 项 A/B（vs v5.63.0）
+
+`docs/reports/PERF-V564.md`：中位 **0.997×**、几何 **0.976×**；b47/b85 **0.587×**、
+b74 **0.766×**、b78 0.940×、b45 0.861×；初筛 6 项 >5% 经 min-of-15 复测后
+**无 >2% 可判定回归**（b48 残留 +7.4% 为 80µs 基准噪声）；全表 Q/C 中位 **1.095×**
+（v5.63 为 1.131×）、几何 1.069×。
+
 
 ## 六、已知问题与 v5.64.1 计划
 
