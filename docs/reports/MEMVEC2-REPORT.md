@@ -239,11 +239,14 @@ b68 的 C 侧只要 0.43–0.46 ms，单轮 `min-of-7` 的比值漂移有 ±5%�
 
 ### 6.2 自举不动点
 
+**v5.64.1（push 回退后的终态，HEAD 928495d6）**：
+
 ```
-build/qlmc.base.exe (c0a5e94a) → q1p
-q1p → q2p   (md5 20374dcc13467e602e5812aa0c87b24e)
-q2p → q3p   (md5 20374dcc13467e602e5812aa0c87b24e)   ← q2p == q3p
+build/qlmc.base.exe (c0a5e94a) → s2   (1891328 字节)
+s2 → s3   (md5 45ceb22bf74cf613abd78f102b8a760f)   ← s2 == s3
 ```
+
+v5.64.0 版本（push 快路径还在时）是 `20374dcc…`，已被 v5.64.1 取代。
 
 ### 6.3 夹具 / 文档 / 台账门禁（实跑输出）
 
@@ -260,35 +263,39 @@ q2p → q3p   (md5 20374dcc13467e602e5812aa0c87b24e)   ← q2p == q3p
 
 ### 6.4 qlmc_test（PE，stage-0 差分）
 
-```
-python3 -u tests/qlmc_test.py --qlmc /tmp/mv2/q2p.exe
-→ PASS 829 / FAIL 0   EXIT=0
-```
-
+**v5.64.0（push 快路径版，q2p）**：`PASS 829 / FAIL 0`（EXIT=0，曾完整跑完）。
 中途两轮的红都归因清楚、都已修：
 
 | 轮次 | 结果 | 红项 | 归因 |
 |---|---|---|---|
-| 1（修前） | 822 PASS / 2 FAIL | `mem_move_overlap`；`f64_field_cmp` | ① 夹具里 `let fn = …` 撞**保留字** `fn`（改名 `fnn`）；② §8.1 的切片 f64 潜伏缺陷（本任务修） |
-| 2（修后、CASES 里还挂着 slice_f64_cmp） | 828 PASS / 1 FAIL | `slice_f64_cmp` | 该夹具**不该进 CASES**：stage-0（oracle）的 slice-of-f64 自身是坏的（见 §8.1 表）；已改成硬编码 stdout 双格 |
-| 3（终态） | **829 PASS / 0 FAIL** | — | — |
+| 1（修前） | PASS 822 / FAIL 2 | `mem_move_overlap`；`f64_field_cmp` | ① 夹具里 `let fn = …` 撞**保留字** `fn`（改名 `fnn`）；② §8.1 的切片 f64 潜伏缺陷（本任务修） |
+| 2（修后、CASES 里还挂着 slice_f64_cmp） | PASS 828 / FAIL 1 | `slice_f64_cmp` | 该夹具**不该进 CASES**：stage-0（oracle）的 slice-of-f64 自身是坏的（见 §8.1 表）；已改成硬编码 stdout 双格 |
+| 3（v5.64.0 终态） | PASS 829 / FAIL 0 | — | — |
 
-### 6.5 gate_all 24 项（`--only` 跳过 qlmc_test 的说明）
+**v5.64.1（928495d6，push 回退后）**：按 Lead 指示"多 agent 同时跑 qlmc_test 互相拖死，
+立刻停"，本轮跑到 **455 PASS / 0 FAIL** 时被叫停（日志
+`/tmp/mv2/qlmc_test_optB.log`），**没有跑完**。合并树上的最终全量门禁由 Lead 跑。
+本版本相对 v5.64.0 只回退了 push 的 lowering（等价于 v3.92）并删掉已无引用的
+`_vec_push_store`；改动面在 `tests/qlmc_test.py` 的硬编码块与四端夹具上已由
+三端矩阵（§6.1，全 SAME）与 `vec_push_edge` 10/0 单独覆盖。
 
-`gate_all` 的 24 项里 `qlmc_test` 与 §6.4 是**同一条命令、同一个编译器**，
-本机单跑一次要 20–40 分钟；为了不重复跑，gate_all 用 `--only` 分成三组跑
-（qlmc_test 由 §6.4 单独承担）。**等价性**：两组跑的都是
-`gate_all.py --compiler /tmp/mv2/q2p.exe`，只有"跳过重复项"这一个差别。
+### 6.5 gate_all 24 项（v5.64.0 已完成；v5.64.1 只复跑了轻量组）
+
+`gate_all` 的 24 项里 `qlmc_test` 与 §6.4 是**同一条命令、同一个编译器**。
+v5.64.0 阶段已按三组 `--only` 跑完（qlmc_test 单独跑），**24/24 PASS、0 FAIL**：
 
 | 组 | 命令 | 结果 |
 |---|---|---|
 | 主门禁（除 qlmc_test） | `--only bad,bootstrap,elf_diff,gfx_test,static_words` | **5/5 PASS**（bootstrap q1==q2；elf_diff 331 PASS / 4 SKIP / 0 FAIL） |
-| 辅助层 + 文档 + 夹具 + 文档/台账 | `--only docs,cases,names,origin,ledger,ledger_status,stdlib_doc,builtin_arity,op_names,status_doc,std_import,std_elf_lib,bench_gate` | **13/13 PASS** |
+| 辅助层 + 文档 + 夹具 + 台账 | `--only docs,cases,names,origin,ledger,ledger_status,stdlib_doc,builtin_arity,op_names,status_doc,std_import,std_elf_lib,bench_gate` | **13/13 PASS** |
 | 特性层 | `--only irdump,qlmc_tail,autovec_dot,autovec,ucore` | **5/5 PASS** |
 | qlmc_test | `tests/qlmc_test.py --qlmc q2p` | PASS 829 / FAIL 0 |
 
-合计 **24/24 PASS、0 FAIL、0 SKIP**（bootstrap/elf_diff/gfx_test 都用同一个
-q2p 编译器，elf_diff 的 4 个 SKIP 是既有的"两侧都编不出 ELF"用例）。
+**v5.64.1（928495d6）**：按 Lead 指示不再起 gate。已复跑并通过的：
+`docs`、`cases`（107≤108）、`ledger`（重生成后）、`static_words`、`names`、`origin`、
+`ledger_status`、`stdlib_doc`、`builtin_arity`、`op_names`、`status_doc`、`std_import`、
+`std_elf_lib`、`bench_gate`（14 项全 PASS，`/tmp/gate_optB_aux`）；其余（bad/bootstrap/
+elf_diff/gfx_test/feat 5 项）由 Lead 在合并树上跑。**未完成项如实标在这里，不假绿。**
 
 ## 7. 复跑命令
 
