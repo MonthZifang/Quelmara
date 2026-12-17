@@ -437,6 +437,17 @@ def main():
                 ok("正向 ELF 产物与 baseline 不同（AVXF 真的生成了）")
             else:
                 bad("正向 ELF 产物竟与 baseline 相同（没有生成 AVXF）")
+            # --no-avxf：整棵 AST 一条 AVXF 都不发（零 IR / 零 vreg / 零帧槽），
+            # 产物必须回到 baseline 的逐字节状态。
+            noavxf = os.path.join(BUILD, "auto_vec_floyd_noavxf.elf")
+            oks_nx, _, se_nx = build(args.qlmc, src, noavxf, "elf",
+                                     ["--no-avxf"])
+            if not oks_nx:
+                bad("--no-avxf 构建失败：" + se_nx.decode("utf-8", "replace")[-300:])
+            elif sha256(noavxf) == sha256(belf):
+                ok("--no-avxf 正向 ELF 产物与 baseline 逐字节相同（零痕迹）")
+            else:
+                bad("--no-avxf 正向 ELF 产物与 baseline 不同（有残留痕迹）")
         if oks_neg and os.path.exists(neg_elf):
             bneg = os.path.join(BUILD, "base_auto_vec_floyd_neg.elf")
             oks_bn, _, _ = build(base, src_neg, bneg, "elf")

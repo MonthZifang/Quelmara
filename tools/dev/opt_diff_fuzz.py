@@ -43,6 +43,9 @@ unroll、autovec、inline、rec-inline、store-select、copy-coalescing、块作
 * `unroll`     常量界 `for`（span 4/5/8/9/13/20/21，lo 非零，体内 if/else）
 * `autovec`    `[N]int` 常量界归约（整段 / 子区间 / span%8 尾）+ 变量上界对照
 * `vec_reduce` `vec[int]` 运行期上界两语句形状（autovec v3）+ 三语句非匹配对照
+* `floyd`      Floyd 形状 min-plus 行更新（autovec v6 / `OP_AVXF`）：两行
+               不相交/同行/部分重叠/非零起点/负起点 + 5 类负向近形（依赖链/
+               条件反向/多一条 let/非连续 stride/指针不同/存错值）
 * `store_sel`  `if x > y { mem_store64(p,k,x) } else { mem_store64(p,k,y) }` 单 store 形态
 * `inline`     小叶子 helper 在循环里被反复调用
 * `rec`        朴素 `fib` 自递归（rec-inline 形状）
@@ -403,6 +406,86 @@ class Gen:
              "}", ""]
         return "\n".join(L)
 
+    def _floyd(self, idx, sig):
+        """自动向量化 v6（OP_AVXF）Floyd min-plus 行更新：正/负变体。
+
+        形状（与 tests/auto_vec_floyd*.qma / b49_floyd 最内层同形）：
+            while c < n {
+                let d1 = mem_load64(dp, b1 + c)
+                let d2 = ba + mem_load64(dp, b2 + c)
+                if d2 < d1 { mem_store64(dp, b1 + c, d2) }
+                c = c + 1
+            }
+        正变体：两行不相交、同行（b1==b2，ba 为负 → 每格都更新）、部分重叠
+        （b1≠b2 差 < n → 运行期别名守卫必须交回标量）、非零起点、负起点
+        （c<0 → 标量）。负变体（近形，一个 AVXF 都不该发）：条件反向 d1>d2、
+        多一条 let、非连续 stride（c*2）、指针不同（dp+0）、存错值 d1。
+        n/b1/b2/ba 都由形参 q 派生（运行期值，不是编译期常量）。输出只由
+        元素值/终值决定，stage-0（纯标量）与 qlmc 必须逐字节相同。
+        """
+        mode = self.rng.choice(["disjoint", "disjoint", "disjoint", "same",
+                                "overlap", "from", "negfrom",
+                                "neg_gt", "neg_extra", "neg_stride",
+                                "neg_ptr", "neg_store"])
+        nmod = self.rng.choice([3, 4, 5, 7, 9, 11])
+        nbase = self.rng.choice([2, 3, 5])
+        a, b, c = self.c(1, 9), self.c(0, 40), self.c(7, 97)
+        d = self.c(1, 40)
+        b1 = self.rng.choice([0, 1, 2, 3])
+        L = [sig,
+             f"    let n = q % {nmod} + {nbase}",
+             "    let m = 3 * n + 32",
+             "    let v = vec[int].new(m)",
+             f"    avx_fill(v, m, {self.c(0, 40)})",
+             "    let dp = mem_load64(v, 0)",
+             "    let mut c = 0"]
+        if mode == "same":
+            L += [f"    let b1 = {b1}", "    let b2 = b1",
+                  f"    let ba = 0 - ((q * {a} + {b}) % {c} + 1)"]
+        elif mode == "overlap":
+            b1 = self.rng.choice([2, 3, 5])
+            b2 = b1 + self.rng.choice([1, 2, 3])
+            L += [f"    let b1 = {b1}", f"    let b2 = {b2}",
+                  f"    let ba = (q * {a} + {b}) % {c} - {d}"]
+        elif mode == "from":
+            L += ["    let b1 = 8", "    let b2 = n + 12",
+                  f"    let ba = 0 - ((q * {a} + {b}) % {c} + 1)",
+                  "    c = q % 4 + 1"]
+        elif mode == "negfrom":
+            L += ["    let b1 = 8", "    let b2 = n + 12",
+                  f"    let ba = 0 - ((q * {a} + {b}) % {c} + 1)",
+                  "    c = 0 - (q % 3 + 1)"]
+        else:
+            L += [f"    let b1 = {b1}", f"    let b2 = n + {self.c(4, 12)}",
+                  f"    let ba = (q * {a} + {b}) % {c} - {d}"]
+        body = ["        let d1 = mem_load64(dp, b1 + c)",
+                "        let d2 = ba + mem_load64(dp, b2 + c)",
+                "        if d2 < d1 { mem_store64(dp, b1 + c, d2) }"]
+        if mode == "neg_extra":
+            body = ["        let d1 = mem_load64(dp, b1 + c)",
+                    "        let d2 = ba + mem_load64(dp, b2 + c)",
+                    "        let d3 = d2",
+                    "        if d3 < d1 { mem_store64(dp, b1 + c, d3) }"]
+        elif mode == "neg_gt":
+            body = ["        let d1 = mem_load64(dp, b1 + c)",
+                    "        let d2 = ba + mem_load64(dp, b2 + c)",
+                    "        if d1 > d2 { mem_store64(dp, b1 + c, d2) }"]
+        elif mode == "neg_stride":
+            body = ["        let d1 = mem_load64(dp, b1 + c)",
+                    "        let d2 = ba + mem_load64(dp, b2 + c * 2)",
+                    "        if d2 < d1 { mem_store64(dp, b1 + c, d2) }"]
+        elif mode == "neg_ptr":
+            body = ["        let d1 = mem_load64(dp, b1 + c)",
+                    "        let d2 = ba + mem_load64(dp + 0, b2 + c)",
+                    "        if d2 < d1 { mem_store64(dp, b1 + c, d2) }"]
+        elif mode == "neg_store":
+            body = ["        let d1 = mem_load64(dp, b1 + c)",
+                    "        let d2 = ba + mem_load64(dp, b2 + c)",
+                    "        if d2 < d1 { mem_store64(dp, b1 + c, d1) }"]
+        L += ["    while c < n {"] + body + ["        c = c + 1", "    }"]
+        L += ["    return avx_sum(v, m) + c * 7", "}", ""]
+        return "\n".join(L)
+
     def _inline(self, idx, sig):
         n = self.c(8, 30)
         L = [sig,
@@ -705,7 +788,7 @@ class Gen:
     # 原因就是这条，用 stage-0 与 lmc 都能看到 CONST 54）。
     NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1,
                "f64arith": 1, "f64loop": 1, "aggstruct": 1, "aggenum": 1,
-               "avxcopy": 1}
+               "avxcopy": 1, "floyd": 1}
 
     # kernel 返回类型：f64 形状直接 `print(f64)`（走 RT_F64FMT），其余按 int。
     RET_TY = {"f64arith": "f64", "f64loop": "f64"}
@@ -716,7 +799,7 @@ class Gen:
         "inline": "_inline", "rec": "_rec", "bits": "_bits", "divmod": "_divmod",
         "ifconv": "_ifconv", "scope": "_scope", "f64arith": "_f64arith",
         "f64loop": "_f64loop", "aggstruct": "_aggstruct", "aggenum": "_aggenum",
-        "avxcopy": "_avxcopy",
+        "avxcopy": "_avxcopy", "floyd": "_floyd",
     }
 
     # -- 拼装一个完整程序 ----------------------------------------------------
@@ -736,7 +819,7 @@ class Gen:
         # AVXM（自动向量化 v5，拷贝循环）需要两个辅助函数：
         #   avx_fill 填 vec[int]（值 > 2^32，便于发现 32 位截断）
         #   avx_sum  位置加权校验和（对元素顺序/位置敏感，防"换位/漏写"漏检）
-        if "avxcopy" in picked and not any(n == "avx_fill" for n, _c in self.helpers):
+        if ("avxcopy" in picked or "floyd" in picked) and not any(n == "avx_fill" for n, _c in self.helpers):
             self.helpers += [
                 ("avx_fill", "fn avx_fill(v: vec[int], n: int, seed: int) {\n"
                              "    let mut i = 0\n"
@@ -1031,7 +1114,7 @@ def _ir_facts(txt):
     m = re.search(r"ir=(\d+)", lines[0]) if lines else None
     facts = {"ir": int(m.group(1)) if m else 0,
              "avxv": "AVXV" in txt, "avxd": "AVXD" in txt, "avxw": "AVXW" in txt,
-             "avxm": "AVXM" in txt,
+             "avxm": "AVXM" in txt, "avxf": "AVXF" in txt,
              "cmovc": "CMOVC" in txt,
              "calls": sum(1 for ln in lines if " CALL " in ln or " CALLRT " in ln),
              "jcjmp": sum(1 for ln in lines if " JCMP" in ln)}
@@ -1049,9 +1132,9 @@ def _ir_facts(txt):
 def coverage(runner, n_per_shape, seed, target="elf", feats=None):
     """每个形状生成 n 例，统计"优化器命中率"。命中率≈0 说明 fuzz 覆盖是假的。"""
     print(f"{'shape':<10}{'N':>4}{'hoist':>7}{'AVXV':>7}{'AVXW':>7}{'AVXM':>7}"
-          f"{'CMOVC':>7}{'CALL=0':>8}{'avg_ir':>8}")
+          f"{'AVXF':>7}{'CMOVC':>7}{'CALL=0':>8}{'avg_ir':>8}")
     for sh in (sorted(feats) if feats else sorted(Gen.KERNELS)):
-        hoist = avxv = avxw = avxm = cmovc = call0 = 0
+        hoist = avxv = avxw = avxm = avxf = cmovc = call0 = 0
         irs = []
         ok = 0
         for i in range(n_per_shape):
@@ -1065,6 +1148,7 @@ def coverage(runner, n_per_shape, seed, target="elf", feats=None):
             avxv += 1 if f["avxv"] else 0
             avxw += 1 if f["avxw"] else 0
             avxm += 1 if f["avxm"] else 0
+            avxf += 1 if f["avxf"] else 0
             cmovc += 1 if f["cmovc"] else 0
             call0 += 1 if f["calls"] == 0 else 0
             irs.append(f["ir"])
@@ -1076,7 +1160,7 @@ def coverage(runner, n_per_shape, seed, target="elf", feats=None):
         # 其它形状没有循环头，标 `--` 免得被误读。
         hp = pct(hoist) if sh in ("licm", "nest") else f"{'--':>7}"
         print(f"{sh:<10}{ok:>4}{hp}{pct(avxv)}{pct(avxw)}{pct(avxm)}"
-              f"{pct(cmovc)}{pct(call0)}{sum(irs) // len(irs):>8}")
+              f"{pct(avxf)}{pct(cmovc)}{pct(call0)}{sum(irs) // len(irs):>8}")
 
 
 # ---------------------------------------------------------------------------

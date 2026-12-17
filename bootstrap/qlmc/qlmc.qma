@@ -1276,6 +1276,14 @@ const NOINLINE_BIT = 131072
 /// `--no-rec-inline` 关的是"当前函数体里直接自递归调用展开一层"。
 /// A/B 时需要分别定位"差异是普通内联引入的还是自递归内联引入的"。
 const RECINLINE_BIT = 262144
+/// v5.63（自动向量化 v6）：`--no-avxf` 关掉 Floyd 形状的 `OP_AVXF`，占
+/// `SW_TARGET` 的 bit 19。与 `NOINLINE_BIT` / `RECINLINE_BIT` 同一手法：
+/// 只在编译期读、不进产物；默认 0 ⇒ AVXF 生效。
+///
+/// 用途：A/B 对拍与"非命中形状逐字节不变"的结构性判据 —— `--no-avxf`
+/// 下整棵 AST 一条 AVXF 都不产生（零 IR/零 vreg/零帧槽），因此
+/// `b49_floyd` 与 76 项 bench 的产物必须与 v5.62 基线**逐字节相同**。
+const NOAVXF_BIT = 524288
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -9920,7 +9928,8 @@ fn _cur_arch() -> int {
 fn _set_target(t: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) | t |
+                (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
+                        NOAVXF_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -9928,7 +9937,8 @@ fn _set_target(t: int) {
 fn _set_arch(a: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     mem_store64(static_word(SW_TARGET), 0,
-                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT)) |
+                (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
+                        NOAVXF_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -9973,6 +9983,26 @@ fn _set_noinline(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOINLINE_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOINLINE_BIT))
+    }
+}
+
+/// v5.63（自动向量化 v6）：`--no-avxf` 开关。1 = 不生成 `OP_AVXF`。
+///
+/// 只被 `_avxf_pre` 的入口读，产物里一个字节都不反映它；默认 0 时
+/// 行为与不带开关完全一致。
+fn _no_avxf() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOAVXF_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_avxf(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOAVXF_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVXF_BIT))
     }
 }
 
@@ -18081,6 +18111,8 @@ fn _avxf_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 发射运行期守卫 + 向量段。命中返回 1（调用方随后继续执行原 lowering
 /// 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxf_pre(fc: FnCtx, nd: Node) -> int {
+    // A/B / 非命中结构性判据：`--no-avxf` 下一条 IR / 一个 vreg / 一个帧槽都不发。
+    if _no_avxf() == 1 { return 0 }
     let arch = _cur_arch()
     if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
@@ -47587,7 +47619,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -49030,6 +49062,12 @@ fn main() {
         // A/B 时能分别定位差异来源（见 `RECINLINE_BIT` 的注释）。
         if a[i] == "--no-rec-inline" {
             _set_no_rec_inline(1)
+        }
+        // v5.63（自动向量化 v6）：`--no-avxf` —— 关掉 Floyd 形状的 OP_AVXF。
+        // 与 `--no-inline` 同一手法（`SW_TARGET` bit 19，只在编译期读），
+        // 用来证明"非命中形状的产物逐字节不变"与做 b49 的 A/B。
+        if a[i] == "--no-avxf" {
+            _set_no_avxf(1)
         }
         if a[i] == "--check-opt" {
             _set_optcheck(1)
