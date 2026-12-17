@@ -1183,6 +1183,17 @@ CASES = [
     # tests/auto_vec_floyd_test.py 判。
     ("auto_vec_floyd", "tests/auto_vec_floyd.qma"),
     ("auto_vec_floyd_neg", "tests/auto_vec_floyd_neg.qma"),
+    # v5.64（自动向量化 v7，task-9）：AVXM 的宽度/步长扩展（8 位元素连续
+    # 拷贝、stride=2/4 拷贝）与 `vec[int]` 运行期上界点积（`OP_AVXDP`）。
+    # 正夹具每段配"多一条 let 的标量参照"逐元素/逐字节比较（含 canary），
+    # 负夹具 11 个近形函数各缺一条判据（无 AVXM/AVXDP），另有运行期守卫
+    # 回退（别名/自拷贝）与 XMM6/7 不被触碰。IR/机器码/产物 A/B/越界
+    # fail-fast/三端一致性由 tests/auto_vec_ext_test.py 判。
+    ("auto_vec_ext", "tests/auto_vec_ext.qma"),
+    ("auto_vec_ext_neg", "tests/auto_vec_ext_neg.qma"),
+    # 同一组形状的 A64 可编版：A64 上不向量化（本轮只接 x86-64），
+    # x86-64 与 qemu-aarch64 的 stdout/rc 必须逐字节相同。
+    ("auto_vec_ext_a64", "tests/auto_vec_ext_a64.qma"),
     # v5.62：`xmm_store` 非 16 字节对齐地址（stage-0 movdqu_mr 前缀 66→F3 修复）。
     ("xmm_unaligned", "tests/xmm_unaligned.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
