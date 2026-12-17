@@ -1369,6 +1369,19 @@ CASES = [
     # 判据：stage-0 与 qlmc 的 stdout/rc 逐字节相同，且夹具内 assert 全过。
     ("loop_induct_pos", "tests/loop_induct_pos.qma"),
     ("loop_induct_neg", "tests/loop_induct_neg.qma"),
+    # v5.64（task-7）：标量 codegen 窄修批（回边短跳 / `sar $1` 后置零测试
+    # 消除 / 3 条链就地化）的正负夹具。正向钉 b47/b85 的 popcount 逐位循环、
+    # b74 的多项式内层、b78 的数位求和三种形状；负向钉负被移数、INT64_MIN、
+    # 2^64 回绕、变量除数/上界、u8/i32 窄类型、别名与 break/continue 回边。
+    # 判据与既有夹具相同（stage-0 vs qlmc 的 stdout/rc 逐字节），另由
+    # `tests/scalar2_test.py` 补 `--no-scalar2` 逐字节与短跳形状检查。
+    ("scalar2_popcount_pos", "tests/scalar2_popcount_pos.qma"),
+    ("scalar2_popcount_neg", "tests/scalar2_popcount_neg.qma"),
+    ("scalar2_poly_pos", "tests/scalar2_poly_pos.qma"),
+    ("scalar2_poly_neg", "tests/scalar2_poly_neg.qma"),
+    ("scalar2_digits_pos", "tests/scalar2_digits_pos.qma"),
+    ("scalar2_digits_neg", "tests/scalar2_digits_neg.qma"),
+    ("scalar2_jcc_neg", "tests/scalar2_jcc_neg.qma"),
 ]
 
 

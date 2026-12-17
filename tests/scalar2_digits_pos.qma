@@ -1,0 +1,49 @@
+// tests/scalar2_digits_pos.qma —— v5.64（task-7）数位求和窄修的**正向**夹具：
+// b78_sum_digits 的形状（`q = x/10; s += x - q*10; x = q`，一次魔数除法）。
+//
+// 命中/相关的是发射期两处：`_emit_divc` 收紧跟（v5.64）与回边短跳；
+// 分母是字面量 → 走魔数乘法链（不是 idiv），除数 10 的魔数常量会在循环体里
+// 物化一次（这是本版**未修**的已知差距，见 SCALAR2-REPORT §4）。
+//
+// 判据：stage-0 与 qlmc 的 stdout/rc 逐字节相同；assert 钉住和值。
+
+module scalar2_digits_pos
+
+fn digit_sum(n: int) -> int {
+    let mut x = n
+    let mut s = 0
+    while x > 0 {
+        let q = x / 10
+        s = s + (x - q * 10)
+        x = q
+    }
+    return s
+}
+
+fn main() {
+    let mut acc = 0
+    let mut i = 0
+    while i < 200000 {
+        acc = acc + digit_sum(i)
+        i = i + 1
+    }
+    assert(acc == 4600000, "digit_sum 0..199999")
+    print(acc)
+
+    // 除以 1000 的同形状（不同魔数常量，防止只测一条常量路径）
+    let mut acc2 = 0
+    let mut j = 0
+    while j < 200000 {
+        let mut x = j
+        let mut t = 0
+        while x > 0 {
+            let q = x / 1000
+            t = t + (x - q * 1000)
+            x = q
+        }
+        acc2 = acc2 + t
+        j = j + 1
+    }
+    assert(acc2 == 119800000, "digit_sum1000")
+    print(acc2)
+}

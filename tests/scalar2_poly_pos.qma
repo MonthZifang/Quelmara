@@ -1,0 +1,50 @@
+// tests/scalar2_poly_pos.qma —— v5.64（task-7）多项式求值窄修的**正向**夹具：
+// b74_accum_poly 的内层形状 `s = s*n + k*3 + 1`（字面量界 5）。
+//
+// 命中的是优化期窄修：`MUL t,s,n; ADD w,t,u; BINI s,w,ADD,1` 三条临时链
+// 统一到同一个 vreg（s）→ 发射成 `imul s,n; add s,u; add s,1`，零搬移。
+// b74 的内层体从 8 条/38B 降到 7 条/28B（C 是 4 条/16B，差在"k*3 归纳成
+// 累加器"这一层，本版不做）。
+//
+// 判据：stage-0 与 qlmc 的 stdout/rc 逐字节相同；assert 钉住 2^64 回绕语义。
+
+module scalar2_poly_pos
+
+// b74 形状：外层 limit 轮，内层字面量界 5 的多项式求值
+fn poly_accum(limit: int) -> int {
+    let mut acc = 0
+    let mut n = 1
+    while n <= limit {
+        let mut s = 0
+        let mut k = 0
+        while k < 5 {
+            s = s * n + k * 3 + 1
+            k = k + 1
+        }
+        acc = acc + s % 1000003
+        n = n + 1
+    }
+    return acc % 1000003
+}
+
+fn main() {
+    let a = poly_accum(100000)
+    assert(a == 495004, "poly_accum 1..100000")
+    print(a)
+
+    // 同一形状、不同常量与初值（防"只有一处命中就看起来很绿"）
+    let mut acc = 0
+    let mut n = 1
+    while n <= 20000 {
+        let mut s = 7
+        let mut k = 0
+        while k < 5 {
+            s = s * n + k * 5 + 2
+            k = k + 1
+        }
+        acc = acc + s % 999983
+        n = n + 1
+    }
+    assert(acc % 999983 == 490583, "poly_accum2")
+    print(acc % 999983)
+}

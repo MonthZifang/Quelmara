@@ -1,0 +1,118 @@
+// tests/scalar2_poly_neg.qma —— v5.64（task-7）多项式链窄修的**负向**夹具。
+//
+// 判据：3 条链改写只认"MUL/ADD/BINI 三条相邻、两个临时值单定义单使用"。
+// 下面每条都在考不该命中的一侧（命中会静默错值）：
+//   * 内层轮数为 0（`while k < 0`）→ 初值必须保留；
+//   * 上界是**变量**（不是字面量 5）→ 循环不得被当成定轮；
+//   * 累加量/上界在循环体内被二次写 → 不满足单定义单使用；
+//   * 负数 n 参与乘法 → 2^64 回绕必须逐位等值（有符号/无符号低位相同，
+//     但改写不得改变次序）；
+//   * 乘法链跨 2^64 回绕（s = s*3 + k，70 轮）。
+//
+// 全部确定性整数运算，无浮点/时间/随机。
+
+module scalar2_poly_neg
+
+// ① 零轮：内层一次都不进，s 保持初值
+fn zero_trip() -> int {
+    let mut acc = 0
+    let mut n = 1
+    while n <= 5 {
+        let mut s = 99
+        let mut k = 0
+        while k < 0 {
+            s = s * n + k * 3 + 1
+            k = k + 1
+        }
+        acc = acc + s
+        n = n + 1
+    }
+    return acc
+}
+
+// ② 变量上界（非字面量）：形状像 b74 但上界是变量
+fn runtime_bound(lim: int) -> int {
+    let mut acc = 0
+    let mut n = 1
+    while n <= 50 {
+        let mut s = 0
+        let mut k = 0
+        while k < lim {
+            s = s * n + k * 3 + 1
+            k = k + 1
+        }
+        acc = acc + s
+        n = n + 1
+    }
+    return acc
+}
+
+// ③ 循环体内二次写上界：`lim` 每轮被改，不能当不变量
+fn bound_written() -> int {
+    let mut lim = 3
+    let mut acc = 0
+    let mut n = 1
+    while n <= 10 {
+        let mut s = 1
+        let mut k = 0
+        while k < lim {
+            s = s * n + k + 1
+            k = k + 1
+        }
+        acc = acc + s
+        if n % 3 == 0 {
+            lim = lim + 1
+        }
+        n = n + 1
+    }
+    return acc
+}
+
+// ④ 负数 n 参与同一多项式（负乘数 / 回绕）
+fn negative_n() -> int {
+    let mut acc = 0
+    let mut n = -5
+    while n <= 5 {
+        let mut s = 0
+        let mut k = 0
+        while k < 5 {
+            s = s * n + k * 3 + 1
+            k = k + 1
+        }
+        acc = acc + s
+        n = n + 1
+    }
+    return acc
+}
+
+// ⑤ 跨 2^64 回绕的乘法链
+fn wrap_chain() -> int {
+    let mut s = 1
+    let mut k = 0
+    while k < 70 {
+        s = s * 3 + k
+        k = k + 1
+    }
+    return s
+}
+
+fn main() {
+    let a = zero_trip()
+    assert(a == 495, "zero_trip")
+    print(a)
+
+    let b = runtime_bound(4)
+    assert(b == 1806750, "runtime_bound4")
+    print(b)
+
+    let c = bound_written()
+    print(c)
+
+    let d = negative_n()
+    assert(d == 2871, "negative_n")
+    print(d)
+
+    let e = wrap_chain()
+    assert(e == 2866337510376752556, "wrap_chain")
+    print(e)
+}
