@@ -20790,7 +20790,16 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
             // 所以"这一处 CONST 的值"就是它**在任何读取点的值**。变量是否
             // 落在帧槽（vpin=1）不影响这条推理 —— 位置固定只意味着它住在
             // 内存里，不意味着值会变。
-            if ndef.get(ins.dst) == 1 {
+            //
+            // v5.62（task-127，**P0 静默错值修复**）：上面最后一句对
+            // **取址逃逸**的帧槽变量不成立 —— `&y` 传给被调后，被调可以
+            // 写穿指针改掉槽里的值，`ndef == 1` 只保证本函数只写一次。
+            // 实测 `fn poke(x: &int) { x = x + 1 }` +
+            // `let mut y = -8; poke(y); print(y / 2)` 旧编译器折成
+            // `-8/2 = -4`（正确 -3）、`y*2` 折成 -16（正确 -14）、
+            // `y%3` 折成 -2（正确 -1），三端静默错值。
+            // `_nn_escaped` 是既有判据（nn 分析一直用它挡别名），这里补上。
+            if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                 cok.set(ins.dst, 1)
                 cval.set(ins.dst, ins.imm)
             }
@@ -20807,7 +20816,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                     // 于是"let 变量当除数"永远变不成 OP_DIVC（实测
                     // b69_hash_fib 就卡在这里：cap 是 let 变量，两次取模
                     // 都落到 idiv，3.83× 是全部基准里最差的一项）。
-                    if ndef.get(ins.dst) == 1 {
+                    if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                         cok.set(ins.dst, 1)
                         cval.set(ins.dst, cval.get(ins.a))
                     }
@@ -20822,7 +20831,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                     if _fold_bin(op, cval.get(ins.a), cval.get(ins.b), out) == 1 {
                         let v = out.get(0)
                         ir.set(i, Ir { op: OP_CONST, dst: ins.dst, a: 0, b: 0, imm: v })
-                        if ndef.get(ins.dst) == 1 {
+                        if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                             cok.set(ins.dst, 1)
                             cval.set(ins.dst, v)
                         }
@@ -20855,7 +20864,7 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
                 if _fold_un(op, cval.get(ins.a), out) == 1 {
                     let v = out.get(0)
                     ir.set(i, Ir { op: OP_CONST, dst: ins.dst, a: 0, b: 0, imm: v })
-                    if ndef.get(ins.dst) == 1 {
+                    if ndef.get(ins.dst) == 1 && _nn_escaped(fc, ins.dst) == 0 {
                         cok.set(ins.dst, 1)
                         cval.set(ins.dst, v)
                     }
@@ -20996,6 +21005,12 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     }
     _opt_ndef(ir, ndef)
     _opt_divc_unsigned(fc, ndef)
+    // v5.62（task-127）：**精确整除**。放在 `_opt_divc_unsigned` 之后 ——
+    // 那一遍已经把「被除数非负」的 DIVC 换成 SUB_DIVU/SUB_MODU 无符号变体，
+    // 剩下的 `OP_DIV`/`OP_MOD` 才是符号未知的（b13 的 `while n != 1`）。
+    // 本遍只把「由 `x % 2^k == 0` 守卫证明是 2^k 的倍数」的子集折成移位，
+    // 不改 IR 长度、不动跳转图，故无需重算下标。
+    _opt_divc_exact(fc)
     // v4.128：div/mod 同源自除数融合 —— 让 C 式 x%10+x/10 只算一次魔数商。
     _opt_divmod_fuse(fc, ndef)
     // v4.165：循环旋转（bottom-testing loop）。放在最后：它插入指令、改
@@ -23810,6 +23825,112 @@ fn _emit_divc_umagic(fc: FnCtx, code: vec[int], ins: Ir, m: int, s: int) {
         _b(code, 0x48) _b(code, 0x29) _b(code, 0xD0) // sub rax, rdx → r
     }
     _store_rax(fc, fc.vloc.get(ins.dst))
+}
+
+/// v5.62（task-127）：**精确整除** —— 由 `x % 2^k == 0` 守卫推出「x 是
+/// 2^k 的倍数」，把被守卫支配的块里的 `x / 2^j`（j <= k）折成单条 `sar`、
+/// `x % 2^j` 折成常量 0。
+///
+/// ## 为什么需要
+///
+/// `_opt_divc_unsigned` 只证「被除数 >= 0」；b13_collatz 的循环守卫是
+/// `while n != 1`，非负证不出来，于是偶数分支的 `n / 2` 一直发 6 条符号
+/// 修正链（mov/mov/sar 63/and 1/add/sar 1），而 gcc 只发一条 `sarq`。
+///
+/// 但**偶数分支里 n 必是 2 的倍数** —— 此时向零截断的有符号除法与算术
+/// 右移**逐位相同**（含负数：`-4/2 == -2 == -4>>1`、`-8/4 == -2 == -8>>2`），
+/// 不需要任何符号修正，也**不需要非负**。这正是这条 pass 与
+/// `_opt_divc_unsigned` 互补的地方。
+///
+/// ## 形状（`_opt_and_test` 融合出的 FLAG_TEST 形态）
+///
+///     JCMPI 0x185(test+jne), a=x, b=mask, imm=L     ; mask = 2^k - 1
+///     <落空块 g+1 .. L-1>：
+///         DIVC dst, x, OP_DIV, 2^j  (1 <= j <= k)  →  BINI dst, x, OP_SAR, j
+///         DIVC dst, x, OP_MOD, 2^j                 →  CONST dst, 0
+///
+/// `test x, mask` 的 ZF=1 ⇔ `x & mask == 0` ⇔ x 是 2^k 的倍数；`jne` 的
+/// 落空路径正是 ZF=1 的一支。`j <= k` 时 2^j 整除 2^k，事实对更小的
+/// 2 的幂同样成立。
+///
+/// ## soundness（任一判据不满足 = 一行不改）
+///
+/// ① **无地址逃逸**（`_nn_escaped`）：x 的槽不能被指针别名写；
+/// ② **落空区间单入口**：除这条守卫外没有跳转落到 `(g, L)` 内 —— 否则
+///    存在不经过守卫直达块内的路径，「x 是 2^k 的倍数」不成立；
+/// ③ **x 在守卫之后没有被写**：qlmc 的 vreg 不是严格单赋值（`_map_get`
+///    就是同 vreg 两定义），任何写 x 的指令都让事实作废；
+/// ④ 只认 `jne` 落空（v1 边界；`je` 的目标块要块尾判据，见报告未覆盖）。
+///
+/// 失败方向安全：不匹配就是原来的符号修正链，产物逐字节不变。
+fn _opt_divc_exact(fc: FnCtx) {
+    if _cur_arch() != ARCH_X64 { return }
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(fc.vloc)
+    let mut g = 0
+    while g < n {
+        let jm = ir.get(g)
+        // FLAG_TEST 形态（test + jne）且被测试的是 vreg；`b` 是位掩码立即数。
+        if jm.op == OP_JCMPI && jm.dst == 0x185 && jm.a > 0 && jm.a < nv {
+            let mask = jm.b
+            // mask = 2^k - 1（低连续位）。上界 < 2^62 防 mask+1 回绕成负数。
+            if mask > 0 && mask < 4611686018427387904 && (mask & (mask + 1)) == 0 {
+                let multiple = mask + 1
+                let x = jm.a
+                let l = _lab_index(ir, jm.imm)
+                if l > g + 1 && _nn_escaped(fc, x) == 0 {
+                    // ② 单入口：除守卫外不得有跳转落到 (g, L)
+                    let mut single = 1
+                    let mut k = 0
+                    while k < n {
+                        if k != g {
+                            let w = ir.get(k)
+                            if _nn_jump(w.op) == 1 {
+                                let t = _lab_index(ir, w.imm)
+                                if t > g && t < l { single = 0 }
+                            }
+                        }
+                        k = k + 1
+                    }
+                    if single == 1 {
+                        // ③ 逐条扫落空块；写 x 之后事实作废
+                        let mut i = g + 1
+                        let mut alive = 1
+                        while i < l && alive == 1 {
+                            let ins = ir.get(i)
+                            if ins.op == OP_DIVC && ins.a == x &&
+                               (ins.b == OP_DIV || ins.b == OP_MOD) &&
+                               ins.imm >= 2 && ins.imm <= multiple &&
+                               (ins.imm & (ins.imm - 1)) == 0 {
+                                // 2 的幂 → 移位（DIV）/ 常量（MOD）
+                                let mut j = 0
+                                let mut pw = 1
+                                while pw < ins.imm {
+                                    pw = pw << 1
+                                    j = j + 1
+                                }
+                                if ins.b == OP_DIV {
+                                    ir.set(i, Ir { op: OP_BINI, dst: ins.dst,
+                                                   a: x, b: OP_SAR, imm: j })
+                                } else {
+                                    ir.set(i, Ir { op: OP_CONST, dst: ins.dst,
+                                                   a: 0, b: 0, imm: 0 })
+                                }
+                            }
+                            // 写 x（含刚改写的 DIVC/BINI 自身）→ 后续事实作废
+                            let now = ir.get(i)
+                            if now.dst == x && _opt_writes(now.op) == 1 {
+                                alive = 0
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+            }
+        }
+        g = g + 1
+    }
 }
 
 fn _opt_divc_unsigned(fc: FnCtx, ndef: vec[int]) {
