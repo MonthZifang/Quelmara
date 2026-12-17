@@ -9,19 +9,44 @@
   MISMATCH     两侧都 dump 但语句行不同——解析语义分叉
 
 绿的标准：MISMATCH = 0 且 SKIP-MISMATCH = 0（SKIP-SYNC 允许，Phase 2 收编）。
+
+v5.63.1（task-11 E16）：补上 `build/_qp.qex` 的**生成步骤**。此前仓库里
+没有任何脚本产出它（`06-status.md` 的函数体 dump 行记过"来源缺失，无法
+复现"），脚本只能 FileNotFoundError 退出。`_qp.qex` 就是
+`bootstrap/parser/qlm_parse.qma` 的 `--body` 模式（同一个二进制，只是入口
+参数不同），因此由 stage-0 现编即可复现，不再依赖预构建产物。
+
+注意：本脚本目前是**诊断项**（body parser 仍是 draft，绿的标准尚未达成），
+`BACKLOG E16` 按"可执行但诊断红"登记；它不在 gate_all 里，也不被当成门禁。
 """
 import glob
+import os
 import subprocess
 import sys
 
-QEX = "build/_qp.qex"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+QEX = os.path.join(ROOT, "build", "_qp.qex")
+ASTBODY = os.path.join(ROOT, "tools", "dev", "astbody.py")
+QLM_CLI = os.path.join(ROOT, "tools", "stage0", "qlm_cli.py")
+
+
+def build_body_parser():
+    """由 stage-0 现编 `bootstrap/parser/qlm_parse.qma` → `build/_qp.qex`。"""
+    cmd = [sys.executable, QLM_CLI, "build",
+           os.path.join(ROOT, "bootstrap", "parser", "qlm_parse.qma"),
+           "--target", "win" if os.name == "nt" else "native", "-o", QEX]
+    p = subprocess.run(cmd, capture_output=True, cwd=ROOT)
+    if p.returncode != 0:
+        sys.stderr.write(p.stdout.decode("utf-8", errors="replace"))
+        sys.stderr.write(p.stderr.decode("utf-8", errors="replace"))
+        raise SystemExit("stage-1 body parser（build/_qp.qex）编译失败")
 
 
 def collect():
     a_lines, b_lines = {}, {}
     files = sorted(glob.glob("tests/*.qma") + glob.glob("examples/*.qma"))
     # stage-0：astbody 一次跑全量
-    r = subprocess.run([sys.executable, "tools/dev/astbody.py"] + files,
+    r = subprocess.run([sys.executable, ASTBODY] + files,
                        capture_output=True, text=True, errors="replace")
     for ln in r.stdout.splitlines():
         if not ln.startswith(("tests/", "examples/")):
@@ -43,6 +68,8 @@ def collect():
 
 
 def main():
+    os.chdir(ROOT)
+    build_body_parser()
     files, a, b = collect()
     # stage-0 的键是 fn 名（astbody 输出按 fn 分组需重排——直接用行序列）
     # 改为行级集合比对 + 函数级结论统计
@@ -64,7 +91,7 @@ def main():
             a_rows = [ln.split(" ", 1)[1] for ln in
                       (r.stdout for r in [subprocess.run])] if False else None
     # 简化：整体行集合比对
-    r = subprocess.run([sys.executable, "tools/dev/astbody.py"] + files,
+    r = subprocess.run([sys.executable, ASTBODY] + files,
                        capture_output=True, text=True, errors="replace")
     a_set = set()
     for ln in r.stdout.splitlines():

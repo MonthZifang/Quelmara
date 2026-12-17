@@ -37,8 +37,26 @@ TARGET_IMM_RE = re.compile(
 # 折叠后的单 imm 分支：立即数归一化成 T
 TARGET_JNZ_RE = re.compile(r"\('(jnz|jz)', \('imm', \d+\),")
 
+# v5.63.1（task-11）：常量折叠的**第三种**形态 —— 折叠结果被物化成
+# `('mov', <vreg>, ('imm', N))`。t184 的 `assert(target_arch() == 1, ...)`
+# 在 v5.63 的优化链里被折成 `if 1 == 1`，断言整体消除、只剩 `mov vreg, 1`
+# （a64 侧是 2），于是 IR 只差这一行里的立即数。归一化只允许 mov 的目标
+# 立即数取 **1/2**（target_arch/target_os 的值域）—— 3 及以上仍判红。
+# **只对源码真的用了 target_arch()/target_os() 的文件启用**（当前全仓仅
+# t184；见 check_one 的 TARGET_FN_RE 判定），不放宽其它任何文件。
+TARGET_MOV_RE = re.compile(r"\('mov', (\d+), \('imm', [12]\)\)")
+TARGET_FN_RE = re.compile(r"\btarget_(?:arch|os)\s*\(")
 
-def normalize(text):
+# 内核 ABI 差异（不是用户 IR 漂移）导致**参数形状不同**、无法逐行归一化的
+# 文件：与 `__tcp_send_n_to` 的 ppoll(5 参) vs poll(3 参) 同一处置口径。
+KNOWN_ABI_SKIP = {
+    "tests/a64_fs_io.qma":
+        "x86 open(2)（3 参）vs aarch64 openat(56)（AT_FDCWD + 3 参）："
+        "内核 ABI 差异；本夹具的用途就是钉住 A64 的 fs syscall 映射",
+}
+
+
+def normalize(text, allow_target_mov=False):
     """归一化：
     1) 去掉编译器横幅行（`[qlm-native] xxx -> yyy (字节数)` 不是 IR）；
     2) 把 syscall 的编号统一成 N；
@@ -64,6 +82,9 @@ def normalize(text):
     s = TARGET_IMM_RE.sub(lambda m: f"('jcc', '{m.group(1)}', ('imm', T), ('imm', T),", s)
     # 同上，但针对**常量折叠之后**的形态（v3.73）
     s = TARGET_JNZ_RE.sub(lambda m: f"('{m.group(1)}', ('imm', T),", s)
+    # (4) v5.63.1：折叠后的 `mov` 立即数（只在 target_* 文件上启用，见上）
+    if allow_target_mov:
+        s = TARGET_MOV_RE.sub(lambda m: f"('mov', {m.group(1)}, ('imm', T))", s)
     return s + "\n"
 
 
@@ -90,6 +111,8 @@ def check_one(path):
     每个文件用独立的 -o 路径，避免并行时互相覆盖。
     """
     rel = os.path.relpath(path, ROOT).replace("\\", "/")
+    if rel in KNOWN_ABI_SKIP:
+        return rel, "skip", KNOWN_ABI_SKIP[rel], 0
     tag = "_" + os.path.basename(path).replace(".qma", "")
     rc1, out1, err1 = dump_ir(path, "qlm_native.py", tag + "_x")
     rc2, out2, err2 = dump_ir(path, "qlm_arm64.py", tag + "_a")
@@ -107,16 +130,23 @@ def check_one(path):
     if "__tcp_send_n_to" in out1 or "__tcp_send_n_to" in out2:
         return rel, "skip", \
             "aarch64 ppoll(5 参数) vs x86-64 poll(3 参数)：tcp_send_n_to 运行时", 0
-    state, detail, nlines = compare_ir(out1, out2)
+    # v5.63.1：只有源码真的用了 target_arch()/target_os() 时，才允许把
+    # `mov vreg, imm 1|2` 的立即数归一化（全仓仅 t184；见 TARGET_MOV_RE）。
+    try:
+        src = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        src = ""
+    state, detail, nlines = compare_ir(out1, out2,
+                                       allow_target_mov=bool(TARGET_FN_RE.search(src)))
     return rel, state, detail, nlines
 
 
-def compare_ir(out1, out2):
+def compare_ir(out1, out2, allow_target_mov=False):
     """归一化后逐字节比较（纯函数；`--self-test` 直接喂伪造 IR）。
 
     返回 (state, detail, nlines)：state = "ok" / "bad"。
     """
-    a, b = normalize(out1), normalize(out2)
+    a, b = normalize(out1, allow_target_mov), normalize(out2, allow_target_mov)
     if a == b:
         return "ok", "", a.count("\n")
     al, bl = a.splitlines(), b.splitlines()
@@ -174,6 +204,22 @@ def self_test():
     y = "('mov', ('var', 1), ('imm', 6))\n"
     st, d, _n = compare_ir(x, y)
     expect("普通常量不同 → bad", st == "bad" and "第 1 行" in d, (st, d))
+
+    # v5.63.1：target_* 折叠后的 mov 立即数（1/2 值域；仅 target_* 文件启用）
+    x = "('mov', 37, ('imm', 1))\n"
+    y = "('mov', 37, ('imm', 2))\n"
+    st, _d, _n = compare_ir(x, y, allow_target_mov=True)
+    expect("target_* 文件：mov 折叠立即数 1/2 → ok", st == "ok", st)
+    st, _d, _n = compare_ir(x, y)
+    expect("非 target_* 文件：mov 1/2 仍判红（不放宽）", st == "bad", st)
+    y = "('mov', 37, ('imm', 3))\n"
+    st, _d, _n = compare_ir(x, y, allow_target_mov=True)
+    expect("target_* 文件：mov 立即数 3 仍判红（值域只放 1/2）",
+           st == "bad", st)
+    expect("a64_fs_io 记入内核 ABI SKIP（open vs openat）",
+           "tests/a64_fs_io.qma" in KNOWN_ABI_SKIP, "缺登记")
+    expect("其它夹具不误跳（t184 走归一化，不整体 SKIP）",
+           "tests/t184_qlmc_strptr.qma" not in KNOWN_ABI_SKIP, "误登记")
 
     x = "a\nb\n"
     y = "a\n"

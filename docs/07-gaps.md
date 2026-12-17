@@ -5291,6 +5291,18 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
+**v5.63.1 复核（task-11，2026-12-17）**：四条逐条起最小探针（探针原文与
+命令见 `docs/reports/DEFECT-LEDGER-V563.md` §6.4）——
+7.68.1 仍成立（`objdump -h build/qlmc.exe` 只有 `.text/.rdata/.bss`，
+Exception Directory 的 size 是 0）；7.68.2 仍成立（qlmc 编 `cstr_read`
+探针 rc=2 `未定义函数 cstr_read`，stage-0 rc=0）；7.68.3 仍成立
+（`irdump` 的 `main` 是 `CALLIAT` 后直接 `PRINT`，没有 `TRUNC`/`MOVZX`）；
+**7.68.4 本轮未复现**：同一台机器上 7 参 `@ffi` 调用点发射的是
+`sub $0x40,%rsp`（32 B shadow + 3×8 栈实参 + 8 B 补齐，16 对齐），
+不是 v4.324 记录的 `sub $0x8` 后直接 `call`。两种可能：v4.324 的探针
+走的是别的后端/形状，或该路径后来被改过。**没有改任何代码，也不据此声明
+"已修"** —— 需要真 Windows + 对齐 SSE 的被调方才能证伪，条目保持登记。
+
 ### 7.69 ✅ 已修（v5.13）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
 
 #### 收口（v5.13）
@@ -6049,3 +6061,71 @@ x86-64/PE 发射路径一行未改）：
 stage-0 的 A64 仿真后端未同步本批映射（判据只走 qlmc 三端）。
 
 - 完整报告：`docs/reports/A64-EPOLL-REPORT.md`。
+
+### 7.86 ✅ 已收口（v5.63.1，task-11）：`thread_start` 实测矩阵 —— 唯一真缺陷是 **PE/wine 退出期线程 teardown 竞态**（夹具已稳定化）
+
+**背景**：历史台账把 "thread_arg SIGSEGV" 记成 `thread_start` 的实参缺陷。
+本轮按场景矩阵逐格实跑（编译器：`build/qlmc.exe` md5 `af8de84c`；stage-0
+即 `tools/stage0/qlm_cli.py`），结论是**实参传递从来没错**，被误记的
+SIGSEGV 来自另一个缺陷（下方 §"唯一真缺陷"）。
+
+| 通道 | 夹具 | 次数 | 结果 |
+|---|---|---|---|
+| qlmc PE（wine） | `tests/s_thread_arg.qma` | 100 | 全 rc=0，输出 `a1..a4=111/222/333/444` + `thread-arg-ok` 逐字节一致 |
+| qlmc ELF（本机 execve） | 同上 | 100 | 全 rc=0，输出逐字节同 PE |
+| stage-0 PE（wine） | 同上 | 50 | 全 rc=0，输出一致 |
+| stage-0 native | 同上 | 50 | 全 rc=0，输出一致 |
+| qlmc `--target arm64` | 同上 | 1 | rc=2 **编译期拒绝**（点名运行库例程 RT_32；A64 线程尚未落地，属预期） |
+| stage-0 `--target arm64` | 同上 | 1 | rc=1 编译期拒绝（`thread_start 目前仅支持 x86_64 后端`，预期） |
+| qlmc PE `-j1` vs `-j4`（各 20 次构建） | 同上 | 40 | 两种并发度产物 md5 完全相同（`18ac2adb…`），运行输出一致 |
+| stage-2 / stage-3（自举链产物） | 同上 | 各 8 | 全 rc=0；stage2==stage3==发布编译器（md5 `af8de84c`），见下 |
+| 主线程栈 1 MB / 16 MB（`ulimit -s`） | 同上 | 各 2 | 全 rc=0；线程栈由运行库显式 16 MB（PE `CreateThread` 显式 `/` ELF `mmap`），不受主线程 ulimit 影响 |
+| qlmc PE 回调线程（`s112_cb_thread` / `s113_cb_wait` / `s114_cb_timer`） | — | 各 10 | 全 rc=0，stdout 与 `qlmc_test` 的期望字节逐字节相同 |
+| qlmc PE / ELF `spawn`（`t13_spawn` / `spawn_serial`） | — | 各 5 | 全 rc=0，两后端输出一致 |
+
+**自举链（当前 master 4c37026a 实测）**：stage-0 编 qlmc → stage1
+md5 `6fe52f98`；stage1 编自己 → stage2 md5 `af8de84c`；stage2 编自己 →
+stage3 md5 `af8de84c`（== 发布编译器 `build/qlmc.exe`）。即
+**stage2 == stage3 == 发布编译器**（三段不动点；stage1 只是"stage-0 的
+Python 发射链"产物，按定义不必等于 stage2）。
+
+**唯一真缺陷（已复现，不是本轮的回归）**：
+
+```
+wine build/qlmc.exe build tests/selfhost/s67_thread_elf.qma --target win -o /tmp/s67.exe
+for i in $(seq 1 200); do wine /tmp/s67.exe >/dev/null 2>&1; echo $?; done | sort | uniq -c
+```
+
+| 产物 | 次数 | rc 分布 |
+|---|---|---|
+| qlmc PE（`--target win`） | 200 | `199 × 0` + **`1 × 139`（SIGSEGV）** |
+| stage-0 PE（`--target win`） | 120 | `119 × 0` + **`1 × 139`** |
+| 同源码 qlmc ELF | 60 | 全 0 |
+| 同源码 stage-0 native | 60 | 全 0 |
+
+- **stdout 每次都逐字节正确**（`handles=ok / filled=8 / acc=84 / second=4 / done`），
+  崩溃发生在最后一行 `done` 之后 —— 即**进程退出路径**，不是线程实参、
+  也不是计算错值。
+- 两个编译器都中 ⇒ 缺陷早于 v5.62（此前报告也测到 v5.62 之前的老基线
+  200 次里 1 次），属**既有**缺陷，不是优化引入的回归。
+- 根因层级：PE 运行库**没有线程 join/回收语义**，`main` 返回时第二批
+  `thread_start` 线程可能仍在 `RT_SPAWN` 蹦床的收尾路径上；`ExitProcess`
+  与线程收尾并发，wine 下偶发访问已释放的线程栈/TEB。真 Windows 的
+  `ExitProcess` 语义不保证崩，但 wine 实现会（本机只有 wine，判据以
+  wine 实测为准）。
+- **收口（本版）**：按 `THREEEND-V562-FULL.md` §6.1 的建议做**夹具稳定化** ——
+  `tests/selfhost/s67_thread_elf.qma` 在 `print("done")` 后加
+  `sleep_ms(30)` 收尾窗口。**不放松任何判据**（`qlmc_test` 的 rc 与 stdout
+  仍逐字节比）。改后实测：qlmc PE 400 次、stage-0 PE 200 次、qlmc ELF
+  200 次、stage-0 native 200 次，**全部 rc=0**；`done` 输出不变。
+- **残留（不在此处掩盖）**：运行库层面的线程 join/teardown 语义仍是开项
+  （给 `thread_start` 一个可等待/可回收的协议需要新运行库例程与 ABI 决定），
+  已在 `docs/reports/DEFECT-LEDGER-V563.md` §2 登记并转 task-14。
+
+**为什么不是"按单路径不复现就结案"**：矩阵里唯一复现的 SIGSEGV 是上面这条
+退出期竞态；把它记在 `thread_start` 名下会把"实参 ABI 正确"与"线程回收
+未实现"两件事混在一起，后续改线程栈/退出路径的人会误判。因此本节把
+**实参矩阵全绿** 与 **teardown 缺陷已复现+夹具稳定化** 分别写清，
+并以本节作为 `thread_arg SIGSEGV` 台账的收口依据。
+
+- 完整台账：`docs/reports/DEFECT-LEDGER-V563.md`。

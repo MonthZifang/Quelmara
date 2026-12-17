@@ -455,6 +455,48 @@ D_DELETE_REASON = {
                          "（hello 产物 5578→2581 B）；7.73.3 注释标签已改 v5.45"),
 }
 
+# --------------------------------------------------------------------------
+# v5.63.1（task-11）：D 类按**本轮实测**覆盖状态与证据（BACKLOG 仍由本生成器
+# 重生成，不手改）。键 = 07-gaps 小节号；只覆盖 retained 行的
+# status/evidence（必要时 crit）。✅ 的证据里必须带实测 commit 短 SHA
+# （backlog_status 要求），❌ 的状态里必须带原因。
+# --------------------------------------------------------------------------
+D_OVERRIDE = {
+    # v5.63.1 task-11 实测（DEFECT-LEDGER-V563.md §5）
+    "7.25": dict(
+        status="✅",
+        evidence="docs/07-gaps.md §7.25；v5.63.1 复核：stage-0 编出的 stage-1 "
+                 "对坏语法 rc=2（不是 139）；✅ 429907b7"),
+    "7.50": dict(
+        status="✅",
+        evidence="docs/07-gaps.md §7.50；v4.03 已修 / v5.13 复核；v5.63.1 "
+                 "diff_sweep now_ns + s91 四格 OK、0 DIFF（rc=0）；✅ 429907b7"),
+    "7.52": dict(
+        status="✅",
+        evidence="docs/07-gaps.md §7.52；v5.13 已修；v5.63.1 diff_sweep args "
+                 "四格 2 OK / 0 DIFF（rc=0）；✅ 429907b7"),
+    "7.60": dict(
+        status="✅",
+        evidence="docs/07-gaps.md §7.60；v5.13 已定档；v5.63.1 diff_sweep "
+                 "toint 四格 OK、0 DIFF（rc=0）；✅ 429907b7"),
+    "7.63": dict(
+        status="⛔ 判据过期（同诊断已成立；rc 口径是两套 CLI 约定：qlmc 2 / stage-0 1）",
+        evidence="docs/07-gaps.md §7.63；v5.63.1 实测：两编译器同文 "
+                 "`函数重复定义 f`，rc 分别为 2 / 1（不是语义分叉）；429907b7"),
+    "7.64": dict(
+        status="⬜",
+        evidence="docs/07-gaps.md §7.64；v5.63.1 探针 tests/pit_u01_vreg_f64.qma "
+                 "在 PE/ELF 都是 4/30/8；仍无最小复现（阻塞 PRE-D）"),
+    "7.69": dict(
+        status="✅",
+        evidence="docs/07-gaps.md §7.69；v5.13 已修；v5.63.1 irdump 空体函数："
+                 "CALLIAT=0、CALL=1（不再发假 IAT 槽）；✅ 429907b7"),
+    "7.74": dict(
+        status="⬜",
+        evidence="docs/07-gaps.md §7.74；v5.63.1 逐行探针：11 行仍 qlmc rc=2 "
+                 "（逐行诊断见 DEFECT-LEDGER-V563.md §6.7）；float/len/map 字段 3 行已收"),
+}
+
 
 def enum_gaps():
     text = read(GAPS)
@@ -537,6 +579,74 @@ E_GATES = [
     (394, "bodydiff", "tests/bodydiff.py", "build", "pending", ""),
 ]
 
+# v5.63.1（task-11）：E 类按**本轮实跑**覆盖状态与证据。
+#   status "done"    → 表格渲染 ✅；evidence 必须带实测 commit 短 SHA。
+#   status "blocked" → 表格渲染 "❌ <blocked 文案>"（可执行但诊断红/非门禁）。
+# 键 = gate 名字（E_GATES 的第 2 列）。
+E_OVERRIDE = {
+    # v5.63.1 task-11 实测（DEFECT-LEDGER-V563.md §3/§4）
+    "check_bad": dict(
+        status="done",
+        crit="`python3 tools/dev/check_bad.py --self-test && "
+             f"python3 tools/dev/check_bad.py`",
+        evidence="tools/dev/check_bad.py；`--self-test` 12 通过 / 0 失败 + "
+                 "110 个负向用例实跑（0 个单侧分叉）；✅ 429907b7"),
+    "check_static_words": dict(
+        status="done",
+        crit="`python3 tools/dev/check_static_words.py --self-test && "
+             f"python3 tools/dev/check_static_words.py`",
+        evidence="tools/dev/check_static_words.py；`--self-test` 27 通过 / "
+                 "0 失败 + 实跑 std 66 槽与 qlmc 19 个 SW_* 一致；✅ 429907b7"),
+    "check_type_annot": dict(
+        status="done",
+        crit="`python3 tools/dev/check_type_annot.py --self-test && "
+             f"python3 tools/dev/check_type_annot.py`",
+        evidence="tools/dev/check_type_annot.py；`--self-test` 12 通过 / "
+                 "0 失败 + 实跑“会红 0 处”（约 103 s）；✅ 429907b7"),
+    "qlmc_coverage": dict(
+        status="done",
+        crit="`python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine）",
+        evidence="tools/dev/qlmc_coverage.py；v5.63.1 实跑 std/ 覆盖率 74/76，"
+                 "BASELINE 72→74（只许上调）；✅ 429907b7"),
+    "parallel_j4_gate": dict(
+        status="done",
+        crit="`python3 tests/parallel_j4_gate.py --runs 60`（需要 PRE-C 产物 / wine）",
+        evidence="tests/parallel_j4_gate.py；v5.63.1 实跑 60 次 -j4 全部 == -j1 "
+                 "参考、-j auto == -j1；✅ 429907b7"),
+    "elf_diff": dict(
+        status="done",
+        crit="`python3 tests/elf_diff.py`（需要 PRE-C 产物 / wine）",
+        evidence="tests/elf_diff.py；v5.63.1 实跑 323 通过 / 4 跳过 / 0 失败"
+                 "（327 用例）；✅ 429907b7"),
+    "lexdiff": dict(
+        status="done",
+        crit="`python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine）",
+        evidence="tests/lexdiff.py；v5.63.1 实跑 604 通过 / 0 失败"
+                 "（611 源文件，7 SKIP）；✅ 429907b7"),
+    "parsediff": dict(
+        status="done",
+        crit="`python3 tests/parsediff.py`（需要 PRE-C 产物 / wine）",
+        evidence="tests/parsediff.py；v5.63.1 实跑 475 通过 / 0 失败"
+                 "（476 源文件）；✅ 429907b7"),
+    "irdiff": dict(
+        status="done",
+        crit="`python3 tests/irdiff.py`（需要 PRE-C 产物 / wine）",
+        evidence="tests/irdiff.py；v5.63.1 实跑 188 通过 / 0 失败 / 142 跳过"
+                 "（修掉 t184 折叠常量与 a64_fs_io 内核 ABI 两处判据假红）；"
+                 "✅ 429907b7"),
+    "emitdiff": dict(
+        status="done",
+        crit="`python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine）",
+        evidence="tests/emitdiff.py；v5.63.1 实跑 10 通过 / 0 失败；✅ 429907b7"),
+    "bodydiff": dict(
+        status="blocked",
+        blocked="可执行但诊断红（非门禁；dump 分叉 3887，等 body parser Phase 2）",
+        crit="`python3 tests/bodydiff.py`（诊断项，非门禁）",
+        evidence="tests/bodydiff.py；v5.63.1 补上 build/_qp.qex 的生成步骤"
+                 "（之前无脚本、FileNotFound）；实跑一致 7020 / 分叉 3887；"
+                 "DEFECT-LEDGER-V563.md §4.2"),
+}
+
 
 def enum_gates():
     items = []
@@ -565,6 +675,8 @@ def enum_gates():
             "crit": crit, "evidence": evidence, "dep": "PRE-C" if kind == "build" else "—",
             "size": "M" if kind == "build" else "S",
         })
+        if gate in E_OVERRIDE:
+            items[-1].update(E_OVERRIDE[gate])
     stats = {"total": len(items),
              "done": sum(1 for x in items if x["status"] == "done"),
              "pending": sum(1 for x in items if x["status"] == "pending"),
@@ -664,7 +776,13 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
               sum(1 for x in e if x["kind"] == "text") + 1)
     prereq = total - direct
     edone = sum(1 for x in e if x["status"] == "done")
-    done = edone + (1 if p0.get("status") == "done" else 0)
+    # v5.63.1：D 类也会被本轮实测改成 ✅（D_OVERRIDE），总数要与行状态一致
+    # —— META done= 由 backlog_status 逐行核对，漏算会红。
+    for x in d:
+        if x["gap"] in D_OVERRIDE:
+            x.update(D_OVERRIDE[x["gap"]])
+    ddone = sum(1 for x in d if str(x.get("status", "")).startswith("✅"))
+    done = edone + ddone + (1 if p0.get("status") == "done" else 0)
     by_kind = {}
     for x in deleted:
         by_kind[x["kind"]] = by_kind.get(x["kind"], 0) + 1
@@ -920,6 +1038,8 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("")
     for x in d:
         x["obj"] = f"`docs/07-gaps.md §{x['gap']}`：{x['obj']}"
+        if x["gap"] in D_OVERRIDE:
+            x.update(D_OVERRIDE[x["gap"]])
     table(d)
     add("")
 
@@ -930,7 +1050,12 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("")
     for x in e:
         x["obj"] = f"`{x['path']}`"
-        x["status"] = "✅" if x["status"] == "done" else "⬜"
+        if x["status"] == "done":
+            x["status"] = "✅"
+        elif x["status"] == "blocked":
+            x["status"] = "❌ " + x.get("blocked", "阻塞（原因未登记）")
+        else:
+            x["status"] = "⬜"
     table(e)
     add("")
 

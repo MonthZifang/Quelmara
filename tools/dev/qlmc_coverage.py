@@ -89,7 +89,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "stage0"))
 # v4.320：新增 std/region.qma（arena/区域分配）→ 可覆盖模块 71 → **72**
 # （模块总数 72 → 73；排 park_linux 平台性后 = 72）。覆盖率提升时按本文件
 # 的规矩把 BASELINE 一起上调（有意摩擦：让人看见进步）。
-BASELINE = 72
+# v5.63.1（task-11 E09）：实跑 74/76（排除 reactor_linux / park_linux 两个
+# 平台专用模块；余下 2 个失败是 std/gfx_elf、std/x11 在 PE 后端发 syscall
+# 的**预期平台拒绝**）。按"只许上调"的规矩把下限抬到 74 —— 再掉回 73 即红。
+BASELINE = 74
 
 QLMC_SRC = "bootstrap/qlmc/qlmc.qma"
 QLMC_EXE = os.path.join("build", "_qlmc_cov.exe")
