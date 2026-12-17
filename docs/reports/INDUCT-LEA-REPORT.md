@@ -451,7 +451,7 @@ done
 - **P-D（`i*C` 累加器）未实现**：开关位与设计已就位（§0.3、§1.4），是补齐
   "3 项 ≥8%"验收缺口的直接候选；需要新正/负夹具 + 回边单入口/溢出窗口证明。
 - `tools/dev/opt_diff_fuzz.py` **未新增标量形状**：三条 pass 的差分覆盖由
-  `loop_induct_pos/neg` + `qlmc_test` 全量（合入态 gate_v563 PASS=807 FAIL=0）承担；模糊器目前只覆盖 autovec
+  `loop_induct_pos/neg` + `qlmc_test` 全量（合入态通过、0 失败；精确计数见 `docs/06-status.md`）承担；模糊器目前只覆盖 autovec
   形状（AVXV/AVXM/AVXDP/AVXF/avxcopy）。
 - LEA 的取指窗/对齐交互（b14 +11%）只做了回退，没做"LEA + `loop_align`
   32/64"的联合评估；与布局线（task-15 同域）相关。
