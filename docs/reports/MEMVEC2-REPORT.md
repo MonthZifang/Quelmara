@@ -238,6 +238,51 @@ diff a.out b.out
 
 ## 8. 未做 / 边界（不假绿）
 
+### 8.1 切片元素 f64 比较：根因、复现命令、判据（v5.64.1 第一批）
+
+**根因（一句话）**：`arr[0..2]` 的切片类型码是 `TY_SLICE + TY_F64`（0x20005），
+`_ty_of_expr` 的 `E_INDEX` 分支把它落进 `>= TY_VEC && < TY_ARRAY` 区间，于是拿它
+当 **vec 类型码**去查 vec 元素表：`ti = ty - TY_VEC = 0x18005` 远超表长 →
+返回 `-1`（不是 `TY_INT`）→ 元素类型未知 → `_lower_cond` **不走 ucomisd**，
+改走整数比较。两个**正数**的 IEEE 位模式与数值序单调一致，所以"碰巧正确"；
+**两个负数**则完全相反（`-2.5` 的位 > `-1.0` 的位），必错。
+
+**实测命令 —— 基线提交 92c3798a 上就是 `cmp` 而不是 `ucomisd`**（基线编译器
+`build/qlmc.exe` md5 `c0a5e94a2eaf8002ba9011ce7a8a2fa8`）：
+
+```bash
+cd /root/Quelmara/wt-memvec2        # 基线提交的 worktree
+wine build/qlmc.base.exe build tests/slice_f64_cmp.qma \
+     --target elf -o /tmp/s64_base
+objdump -D -b binary -m i386:x86-64 -M intel /tmp/s64_base | grep -n ucomisd
+# 输出的 ucomisd 只来自别处；切片比较那几条是 `cmp r..,r..`：
+#   s103_f64_field_cmp 上更直接（同一处）：
+wine build/qlmc.base.exe build tests/selfhost/s103_f64_field_cmp.qma \
+     --target win -o /tmp/s103_base.exe
+objdump -d -M intel /tmp/s103_base.exe | grep -B2 -A2 'cmp    r15,r13'
+#   14000335d: movsd xmm0,[rax]      ← fsl[0] 装进 xmm0
+#   140003362: cmp   r15,r13         ← 却拿两个无关 GPR 做比较（不是 ucomisd）
+#   140003365: jge   0x140003387
+```
+
+修后在**同一处**是 `ucomisd xmm4,xmm14`（本报告 §1.5 的 6 行修复）。
+
+**判据强度（都是实测，不是推理）**：
+
+| 输入 | 基线 92c3798a | 本分支（修后） |
+|---|---|---|
+| `tests/slice_f64_cmp.qma`（新增，22 行 / 45 B） | `0 0 0 1 1 1 1 0 0 1 …`（前三条负数比较全错） | `1 0 1 1 0 1 1 0 1 1 …`（IEEE 全对；PE 与 ELF 逐字节同） |
+| `s103_f64_field_cmp`（既有 CASES 夹具，最后一格） | 碰巧打出正确的 `1` | 正确的 `1`（现在是确定的，不再靠位序巧合） |
+
+> 本夹具**不进 CASES 差分**：stage-0 的 slice-of-f64 元素装载同样是坏的
+> （`to_int(arr[0..2][1] * 4.0)` 打出 `-9223372036854775808`、负数比较按位模式错），
+> 拿它当 oracle 会把两边一起钉死。改由 `tests/qlmc_test.py` 的**硬编码 stdout**
+> 块（PE + ELF 双格）钉 qlmc 自己 —— 与 `licm_print_clobber` / `eprint_types`
+> 同一套先例。stage-0 侧同族修复属 v5.64.1 后续批（改的是 `tools/stage0/`，
+> 不在本任务写入范围）。
+
+### 8.2 b68 的根因
+
 1. **b68 的根因还没吃干净**：本轮拿掉的是 push 快路径的两次重复 load（−14.6%，
    到 1.307×）。内层循环仍是**L2 延迟 + 依赖链**主导：`a.get()` 每轮要
    `[帧槽]→[vec 头]→[元素]` 三级串行 load（C 只要一级），要再快必须把
@@ -255,3 +300,18 @@ diff a.out b.out
 6. **A64 侧**：IR 层两个改善对 A64 同样生效，但 A64 的 `__memmove` 例程一行未改
    （`_a64_gen_memcpy_a64`），`dst<src` 前向尾调用只在 x86 上存在。行为一致性
    由三端矩阵覆盖；A64 侧要不要同样加速留给后续。
+
+### 8.3 另外两处**本轮定位、未修**的潜伏缺陷（v5.64.1 后续批）
+
+做切片 f64 判据时撞出来的，都不是本任务改动引入，但都会被"下一步随便哪个改动"
+翻出来，登记在这里：
+
+1. **NaN 送进"数组 → 切片"后在大函数里比较，`setp/setnp` 兜底失效**：
+   小函数/单独夹具正确（`[z/z, 3.25, z]` 直接放数组字面量：`0 0 0 1 0 1 13` ✓），
+   但在 36 个 print 的主函数里同一段打出 `0 0 0 0 1 0 0 0 0`（`NaN != x` 得 0、
+   `x < NaN` 得 1）—— 症状指向 FCMP 的 PF 兜底在特定寄存器/XMM 分配下失效。
+   复现夹具：`tests/slice_f64_cmp.qma` 的 NaN 段（本轮已从该夹具移出，保留在
+   报告这一节；移出原因就是"不能靠分配运气绿"）。
+2. **f64 变量 → 数组元素的整块赋值**：`let nn = z/z; arr[0] = nn` 之后
+   `arr[0]` 读回的不是 NaN（同族 XMM scratch/整块拷贝问题）。同样是本轮撞到、
+   未修。
