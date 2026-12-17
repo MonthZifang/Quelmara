@@ -1,0 +1,194 @@
+// tests/loop_unroll_param.qma —— 形参界（运行期上界）计数循环展开：正向夹具
+//
+// 形状：`for i in <int 字面量 lo>..<int 变量 hi> { body }`，由
+// `_unroll_try_varhi` 展开成"0 次守卫 → 底测 4× 主循环 → 标量尾"。
+//
+// 本文件只放**应该展开**的形状；每个形状都配一个手写 `while` 未展开对照
+// + assert。stage-0 没有这个展开器，所以 `tests/qlmc_test.py` 的差分
+// （stage-0 vs qlmc 的 stdout/rc 逐字节）是外部证据；本文件内部的 assert
+// 是不依赖外部差分的第二重证据。
+//
+// 边界覆盖：负上界（0 次）、0、1、2、3（纯尾循环）、4、5、8、9、16、17、
+// 18、33（主循环+尾循环）；lo 非零；上界是形参 / 局部变量；体内读 i /
+// 不读 i（b53 形状）两条发射路径；if/else 体。
+//
+// 产物 A/B（默认必须变、`--no-unroll` 必须回到标量序列）由
+// `tests/unroll_ab_test.py` 判。
+module loop_unroll_param
+
+// ---- 1) 体内读 i：每份副本之后必须逐份 iv += 1 ----
+fn sum_i(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        s = s + i
+    }
+    return s
+}
+fn sum_i_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 2) 体内不读 i：整块结束一次 iv += 4（b53_thread_sim 的形状）----
+fn acc(n: int) -> int {
+    let mut s = 0
+    let mut t = 1
+    for k in 0..n {
+        s = s + t
+        t = t + 2
+    }
+    return s
+}
+fn acc_ref(n: int) -> int {
+    let mut s = 0
+    let mut t = 1
+    let mut k = 0
+    while k < n {
+        s = s + t
+        t = t + 2
+        k = k + 1
+    }
+    return s
+}
+
+// ---- 3) if/else 体（条件读 i；两臂写同一个累加器）----
+fn ifbody(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        if (i & 1) == 0 {
+            s = s + i
+        } else {
+            s = s - i
+        }
+    }
+    return s
+}
+fn ifbody_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        if (i & 1) == 0 {
+            s = s + i
+        } else {
+            s = s - i
+        }
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 4) lo 非零字面量（3..n），体内读 i ----
+fn from_three(n: int) -> int {
+    let mut s = 0
+    for i in 3..n {
+        s = s + i
+    }
+    return s
+}
+fn from_three_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 3
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 5) 上界是**局部变量**（不是形参）----
+fn local_hi(n: int) -> int {
+    let m = n * 2 - 1
+    let mut s = 0
+    for i in 0..m {
+        s = s + i
+    }
+    return s
+}
+fn local_hi_ref(n: int) -> int {
+    let m = n * 2 - 1
+    let mut s = 0
+    let mut i = 0
+    while i < m {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 6) 两条循环携带链（累加器 + 步长 3）：副本间 iv 步进不影响它们 ----
+fn two_acc(n: int) -> int {
+    let mut a = 1
+    let mut b = 2
+    for i in 0..n {
+        a = a + b
+        b = b + 3
+    }
+    return a * 1000 + b
+}
+fn two_acc_ref(n: int) -> int {
+    let mut a = 1
+    let mut b = 2
+    let mut i = 0
+    while i < n {
+        a = a + b
+        b = b + 3
+        i = i + 1
+    }
+    return a * 1000 + b
+}
+
+// ---- 7) 循环不变量算术（v5.63 task-8 的 LICM 复用形状）----
+// 展开后 4 份副本各自 lower 出 `k*3`（强度削减成 BINI）；v5.63 起 LICM
+// 允许"多使用者外提"并把等价指令改成同一个外提值的读取，所以主循环里
+// 不再每轮重算 4 次，而是直接读预头算好的值。语义仍与 while 版相同。
+fn inv_arith(n: int, k: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        s = s + k * 3
+    }
+    return s
+}
+fn inv_arith_ref(n: int, k: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    let inv = k * 3
+    while i < n {
+        s = s + inv
+        i = i + 1
+    }
+    return s
+}
+
+fn check(n: int) {
+    assert(sum_i(n) == sum_i_ref(n), "sum_i vs while")
+    assert(acc(n) == acc_ref(n), "acc vs while")
+    assert(ifbody(n) == ifbody_ref(n), "ifbody vs while")
+    assert(from_three(n) == from_three_ref(n), "from_three vs while")
+    assert(local_hi(n) == local_hi_ref(n), "local_hi vs while")
+    assert(two_acc(n) == two_acc_ref(n), "two_acc vs while")
+    assert(inv_arith(n, n + 2) == inv_arith_ref(n, n + 2), "inv_arith vs while")
+}
+
+fn main() {
+    // 负上界 → 0 次；0/1/2/3 → 纯尾循环；4/5/8/9/16/17/18/33 → 主循环 + 尾
+    check(-7)
+    check(-1)
+    check(0)
+    check(1)
+    check(2)
+    check(3)
+    check(4)
+    check(5)
+    check(8)
+    check(9)
+    check(16)
+    check(17)
+    check(18)
+    check(33)
+    print("loop-unroll-param ok")
+}

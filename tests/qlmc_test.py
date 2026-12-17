@@ -1203,6 +1203,16 @@ CASES = [
     # 三种不匹配形状；每个形状都带 `while` 手写未展开对照 + assert。
     # 真差分（stage-0 无展开器）是"与未展开版 stdout 逐字节相同"的外部证据。
     ("unroll_var", "tests/unroll_var.qma"),
+    # v5.63（task-8）：形参界展开的**正/负向**夹具 + A/B 开关。
+    #   `loop_unroll_param`：应该展开的形状（边界/读 i/不读 i/if-else/lo 非零/
+    #   局部变量上界/两条携带链），每个都配 `while` 对照 + assert；
+    #   `loop_unroll_neg`：**不应展开**的形状（上界被写、break/continue、
+    #   体内 let、体内调用、体内访存、表达式上界、while、嵌套循环），
+    #   v5.63 起"上界被写"也保守拒绝。这两个文件在 CASES 里做 stage-0 vs
+    #   qlmc 的 stdout/rc 真差分；**产物**层面的判据（默认必须展开 /
+    #   负向默认与 `--no-unroll` 逐字节相同）由 `tests/unroll_ab_test.py` 判。
+    ("loop_unroll_param", "tests/loop_unroll_param.qma"),
+    ("loop_unroll_neg", "tests/loop_unroll_neg.qma"),
     # v5.60（task-38）：**标量 if-conversion（cmov）**。
     # 正夹具覆盖 if/else 两端纯表达式、无 else 的保护增量、常量在左、
     # 条件读目标自身、目标溢出到帧槽；CASES 的判据是 stage-0 与 qlmc

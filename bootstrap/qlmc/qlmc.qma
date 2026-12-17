@@ -49790,6 +49790,12 @@ fn main() {
         // 与 `--serial` 同一条通路（bit 16），同样必须早于 `parse`。
         // 文件不存在 → 空操作（产物逐字节不变）；非法值 → 点名 + rc=2。
         _apply_toml_serial()
+    } else if cmd == "irdump" {
+        // v5.63（task-8）：`irdump` 也吃同一套 A/B 开关（`--no-licm` /
+        // `--no-unroll` / `--no-avxf` ...），这样审计门禁可以直接比
+        // "LICM 开 / 关"的 IR，而不必再编一颗关掉 pass 的编译器。
+        // 默认（不带开关）逐字节不变；只扫描开关，不读 TOML（只读工具）。
+        _scan_cli_flags(a)
     }
     let text = _read_text(src)
 
