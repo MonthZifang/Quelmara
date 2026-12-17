@@ -1,0 +1,242 @@
+// tests/auto_vec_floyd.qma —— **自动向量化 v6**：Floyd 形状的 min-plus 行更新
+//
+// 形状（不靠 @simd，编译器自己认；b49_floyd 最内层）：
+//     while c < B {
+//         let d1 = mem_load64(dp, base1 + c)
+//         let d2 = ba + mem_load64(dp, base2 + c)
+//         if d2 < d1 { mem_store64(dp, base1 + c, d2) }
+//         c = c + 1
+//     }
+// 命中时 lowering 发运行期守卫 + `OP_AVXF`（有符号 64 位 min；x86-64 运行期
+// 在 SSE4.2 `pcmpgtq` 与 SSE2 基线两条路径间选，A64 用 NEON），剩余 0/1 个
+// 元素由原标量循环收尾；**不匹配时零 IR/零 vreg/零帧槽**。
+//
+// 本夹具每一段都配"同源标量参照"（多一条 let → 编译器不向量化），逐元素
+// 比较；stdout 稳定（只打校验和），三端（ELF/PE/A64）逐字节相同。
+// 覆盖：
+//   * 144 组边界值全配对（0/±1/2^31±/2^32±/int64 极值/同高半字跨 2^31 低位）；
+//   * ba ∈ {0, 1, -1, 12345, 2^31, -2^31, 2^32, INT64_MAX, INT64_MIN+1, 1000000007}；
+//   * 长度 n=0/1/2/3/4/5/7/8/9/15/16/17/31/32/33/63/64/65（单块、多块、奇数尾）；
+//   * c 非零起点（剩余 1/2/3/0 个）、B 为负、c>=B（0 次循环）；
+//   * 同行（base1==base2，ba 为负 → 每格都更新）、两行前后不相交（base1<base2
+//     与 base1>base2 两种）；
+//   * 部分重叠（base1 与 base2 相差 < n）——运行期守卫必须交回标量，
+//     结果与标量参照逐元素相同（传播语义）。
+module auto_vec_floyd
+
+fn edge_value(k: int) -> int {
+    let maxv = 9223372036854775807
+    let minv = 0 - maxv - 1
+    if k == 0 { return 0 }
+    if k == 1 { return 1 }
+    if k == 2 { return 0 - 1 }
+    if k == 3 { return 2147483647 }
+    if k == 4 { return 2147483648 }
+    if k == 5 { return 4294967295 }
+    if k == 6 { return 4294967296 }
+    if k == 7 { return 0 - 2147483648 }
+    if k == 8 { return 0 - 4294967296 }
+    if k == 9 { return maxv }
+    if k == 10 { return minv }
+    return 1000000007
+}
+
+fn fill(v: vec[int], n: int, seed: int) {
+    let mut i = 0
+    while i < n {
+        let mut x = 0
+        let k = i % 12
+        if k == 11 {
+            x = seed * 1000003 + i * 37 - 500000000000
+        } else {
+            x = edge_value(k)
+        }
+        v.push(x)
+        i = i + 1
+    }
+}
+
+// 两行各 count 个元素：row1[c] = edge_value(c%12)，row2[c] = edge_value((c/12)%12)，
+// 于是 count=144 时内层把 12×12 的全部边界值对都跑一遍。
+fn fill_pair_rows(v: vec[int], count: int) {
+    let mut c = 0
+    while c < count {
+        v.push(edge_value(c % 12))
+        c = c + 1
+    }
+    c = 0
+    while c < count {
+        v.push(edge_value((c / 12) % 12))
+        c = c + 1
+    }
+}
+
+fn copy_vec(dst: vec[int], src: vec[int], n: int) {
+    let mut i = 0
+    while i < n {
+        dst.push(src.get(i))
+        i = i + 1
+    }
+}
+
+// ---------------- 正向：可向量化的 Floyd 内层形状 ----------------
+
+fn run_floyd(a: vec[int], b1: int, b2: int, n: int, ba: int, c0: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut c = c0
+    while c < n {
+        let d1 = mem_load64(dp, b1 + c)
+        let d2 = ba + mem_load64(dp, b2 + c)
+        if d2 < d1 { mem_store64(dp, b1 + c, d2) }
+        c = c + 1
+    }
+    return c
+}
+
+// ---------------- 标量参照（多一条 let → 不向量化） ----------------
+
+fn ref_floyd(a: vec[int], b1: int, b2: int, n: int, ba: int, c0: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut c = c0
+    while c < n {
+        let d1 = mem_load64(dp, b1 + c)
+        let d2 = mem_load64(dp, b2 + c) + ba
+        let d3 = d2
+        if d3 < d1 { mem_store64(dp, b1 + c, d3) }
+        c = c + 1
+    }
+    return c
+}
+
+fn check_case(len: int, b1: int, b2: int, n: int, ba: int, c0: int, seed: int) -> int {
+    let v = vec[int].new(len)
+    fill(v, len, seed)
+    let r = vec[int].new(len)
+    copy_vec(r, v, len)
+    let k1 = run_floyd(v, b1, b2, n, ba, c0)
+    let k2 = ref_floyd(r, b1, b2, n, ba, c0)
+    if k1 != k2 { return 1 }
+    let mut i = 0
+    while i < len {
+        if v.get(i) != r.get(i) { return 2 }
+        i = i + 1
+    }
+    return 0
+}
+
+fn check_pairs(ba: int) -> int {
+    let count = 144
+    let v = vec[int].new(2 * count)
+    fill_pair_rows(v, count)
+    let r = vec[int].new(2 * count)
+    copy_vec(r, v, 2 * count)
+    let k1 = run_floyd(v, 0, count, count, ba, 0)
+    let k2 = ref_floyd(r, 0, count, count, ba, 0)
+    if k1 != k2 { return 1 }
+    let mut i = 0
+    while i < 2 * count {
+        if v.get(i) != r.get(i) { return 2 }
+        i = i + 1
+    }
+    return 0
+}
+
+// 校验和（只取后一半 row2 被改过的部分 + row1 尾部），保证输出稳定。
+fn row_sum(v: vec[int], lo: int, hi: int) -> int {
+    let mut s = 0
+    let mut i = lo
+    while i < hi {
+        s = s * 1000003 + v.get(i)
+        i = i + 1
+    }
+    return s
+}
+
+fn main() {
+    // ---- 1) 全边界值对：12×12 = 144 对，六种 ba ----
+    assert(check_pairs(0) == 0, "pairs ba=0")
+    assert(check_pairs(1) == 0, "pairs ba=1")
+    assert(check_pairs(0 - 1) == 0, "pairs ba=-1")
+    assert(check_pairs(2147483648) == 0, "pairs ba=2^31")
+    assert(check_pairs(4294967296) == 0, "pairs ba=2^32")
+    assert(check_pairs(9223372036854775807) == 0, "pairs ba=INT64_MAX")
+    assert(check_pairs(0 - 9223372036854775807) == 0, "pairs ba=INT64_MIN+1")
+    assert(check_pairs(1000000007) == 0, "pairs ba=1000000007")
+
+    // ---- 2) 各长度（单块/多块/奇数尾）+ 若干 ba ----
+    let bas = 0
+    let mut bi = 0
+    while bi < 8 {
+        let mut ba = 0
+        if bi == 0 { ba = 0 }
+        if bi == 1 { ba = 12345 }
+        if bi == 2 { ba = 0 - 12345 }
+        if bi == 3 { ba = 2147483648 }
+        if bi == 4 { ba = 0 - 2147483648 }
+        if bi == 5 { ba = 4294967296 }
+        if bi == 6 { ba = 9223372036854775807 }
+        if bi == 7 { ba = 0 - 9223372036854775807 - 1 }
+        let lens = vec[int].new(24)
+        lens.push(0)
+        lens.push(1)
+        lens.push(2)
+        lens.push(3)
+        lens.push(4)
+        lens.push(5)
+        lens.push(7)
+        lens.push(8)
+        lens.push(9)
+        lens.push(15)
+        lens.push(16)
+        lens.push(17)
+        lens.push(31)
+        lens.push(32)
+        lens.push(33)
+        lens.push(63)
+        lens.push(64)
+        lens.push(65)
+        let mut li = 0
+        while li < len(lens) {
+            let n = lens.get(li)
+            // 两行前后不相交：len=200，row1 在 [0, n)，row2 在 [100, 100+n)
+            assert(check_case(200, 0, 100, n, ba, 0, 17) == 0, "disjoint lo n")
+            assert(check_case(200, 100, 0, n, ba, 0, 19) == 0, "disjoint hi n")
+            li = li + 1
+        }
+        bi = bi + 1
+    }
+    assert(bas == 0, "bas")
+
+    // ---- 3) 非零起点 / 负起点 / 0 次循环 ----
+    assert(check_case(200, 10, 120, 61, 1000003, 3, 23) == 0, "from 3")
+    assert(check_case(200, 10, 120, 61, 1000003, 59, 23) == 0, "from 59 (2 个)")
+    assert(check_case(200, 10, 120, 61, 1000003, 60, 23) == 0, "from 60 (1 个)")
+    assert(check_case(200, 10, 120, 61, 1000003, 61, 23) == 0, "from 61 (0 个)")
+    assert(check_case(200, 10, 120, 61, 1000003, 70, 23) == 0, "from 70 (c>B)")
+    assert(check_case(200, 20, 120, 40, 0 - 7, 0 - 3, 29) == 0, "negative c0")
+    assert(check_case(200, 20, 120, 0, 5, 0, 29) == 0, "B=0")
+    assert(check_case(200, 20, 120, 0 - 5, 5, 0, 29) == 0, "B<0")
+
+    // ---- 4) 同行（base1 == base2）：ba 为负时每格更新 ----
+    assert(check_case(120, 40, 40, 61, 0 - 7, 0, 31) == 0, "same row -7")
+    assert(check_case(120, 40, 40, 61, 0 - 9223372036854775807, 0, 31) == 0, "same row -MAX")
+    assert(check_case(120, 40, 40, 61, 0 - 1, 2, 33) == 0, "same row -1 from 2")
+    assert(check_case(120, 40, 40, 61, 7, 0, 31) == 0, "same row +7")
+    assert(check_case(144, 0, 0, 144, 0 - 13, 0, 37) == 0, "same row -13 n=144")
+
+    // ---- 5) 部分重叠（base1 与 base2 差 < n）：必须交回标量 ----
+    assert(check_case(200, 13, 10, 60, 0 - 7, 0, 41) == 0, "overlap a1>a2")
+    assert(check_case(200, 10, 13, 60, 0 - 7, 0, 41) == 0, "overlap a1<a2")
+    assert(check_case(200, 20, 19, 64, 1000003, 0, 43) == 0, "overlap diff=1")
+    assert(check_case(200, 30, 20, 64, 0 - 1000003, 5, 43) == 0, "overlap diff=10 from 5")
+
+    // ---- 6) 稳定校验和输出 ----
+    let n = 128
+    let v = vec[int].new(2 * n)
+    fill(v, 2 * n, 47)
+    let kk = run_floyd(v, 0, n, n, 0 - 12345, 0)
+    print(kk)
+    print(row_sum(v, 0, n))
+    print(row_sum(v, n, 2 * n))
+    print("AUTOVEC_FLOYD_OK")
+}

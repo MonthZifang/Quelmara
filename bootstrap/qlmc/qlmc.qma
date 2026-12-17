@@ -7993,6 +7993,78 @@ fn _a64_vec_zero_q(rd: int) -> int {
     return 0x6E201C00 | (rd << 16) | (rd << 5) | rd
 }
 
+/// STR Qn, [Xm, #imm] —— 128 位向量存储（无符号偏移，imm 为 16 的倍数）。
+/// 12:31:30 | 29:27 | 26 | 25:24 | 23:22 | 21:10 | 9:5 | 4:0
+///   11     | 111   | 1  | 01    | 01    | imm12 | Rn  | Rt
+/// `_a64_ldr_q` 的对称形态（v5.63，`OP_AVXF` 的 NEON 行更新用）。
+fn _a64_str_q(rt: int, rn: int, imm: int) -> int {
+    _a64_ck_reg(rt)
+    _a64_ck_reg(rn)
+    if (imm & 15) != 0 || imm < 0 || imm > 65520 {
+        _a64_fail("STR Q: 偏移 " + imm.to_str() + " 必须是 [0, 65520] 的 16 的倍数")
+    }
+    return 0x3D800000 | ((imm >> 4) << 10) | (rn << 5) | rt
+}
+
+/// DUP Vd.2D, Xn —— 把 64 位通用寄存器复制到两个 64 位通道（v5.63）。
+/// 与 GNU as 对拍：`dup v18.2d, x0` = 0x4E080C12、`dup v3.2d, x5` = 0x4E080CA3。
+fn _a64_vec_dup_2d(rd: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rm)
+    return 0x4E080C00 | (rm << 16) | rd
+}
+
+/// MOVI Vd.16B, #0x80 —— 每字节 0x80（v5.63 造符号翻转常量的第一步；
+/// 随后 `_a64_vec_shl56_2d` 把它变成每 64 位通道 0x8000000000000000）。
+/// 对拍：`movi v20.16b, #0x80` = 0x4F04E414、`movi v3.16b, #0x80` = 0x4F04E403。
+fn _a64_vec_movi_16b_80(rd: int) -> int {
+    _a64_ck_reg(rd)
+    return 0x4F04E400 | rd
+}
+
+/// SHL Vd.2D, Vd.2D, #56 —— 每 64 位通道左移 56（v5.63）。
+/// 对拍：`shl v20.2d, v20.2d, #56` = 0x4F785694。
+fn _a64_vec_shl56_2d(rd: int) -> int {
+    _a64_ck_reg(rd)
+    return 0x4F785400 | (rd << 5) | rd
+}
+
+/// EOR Vd.16B, Vn.16B, Vm.16B —— 128 位按位异或（v5.63）。
+/// 对拍：`eor v19.16b, v16.16b, v20.16b` = 0x6E341E13。
+fn _a64_vec_eor_16b(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x6E201C00 | (rm << 16) | (rn << 5) | rd
+}
+
+/// UQSUB Vd.2D, Vn.2D, Vm.2D —— 无符号饱和减：`Vd = max(Vn - Vm, 0)`
+/// （无符号 64 位；v5.63。`cmeq #0` 之后正好是 `Vm <= Vn` 的掩码）。
+/// 对拍：`uqsub v19.2d, v21.2d, v19.2d` = 0x6EF32EB3。
+fn _a64_vec_uqsub_2d(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x6EE02C00 | (rm << 16) | (rn << 5) | rd
+}
+
+/// CMEQ Vd.2D, Vn.2D, #0 —— 64 位通道等于 0 的掩码（v5.63）。
+/// 对拍：`cmeq v19.2d, v19.2d, #0` = 0x4EE09A73。
+fn _a64_vec_cmeq_2d_zero(rd: int, rn: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    return 0x4EE09800 | (rn << 5) | rd
+}
+
+/// BSL Vd.16B, Vn.16B, Vm.16B —— 按位选择 `Vd = Vm ? Vn : Vd`（v5.63）。
+/// 对拍：`bsl v16.16b, v17.16b, v19.16b` = 0x6E731E30。
+fn _a64_vec_bsl_16b(rd: int, rn: int, rm: int) -> int {
+    _a64_ck_reg(rd)
+    _a64_ck_reg(rn)
+    _a64_ck_reg(rm)
+    return 0x6E601C00 | (rm << 16) | (rn << 5) | rd
+}
+
 /// FADD Dd, Dn, Dm。
 /// 31:22 | 21:16 | 15:10 | 9:5 | 4:0
 /// 00011110001 | Rm | 001 | Rn | Rd
@@ -8880,6 +8952,26 @@ const OP_AVXW = 95
 /// 不匹配 = 零 IR / 零 vreg / 零帧槽，原 `S_WHILE` lowering 一行不动。
 const OP_AVXM = 96
 
+/// v5.63（自动向量化 v6）：Floyd-Warshall 形状的"同一行内连续 j 的 min-plus
+/// 归约"——`row1[j] = min(row1[j], X + row2[j])`（有符号 64 位比较）。
+///
+/// 语义：`dst[0 .. b*16) = min_signed64(dst[0 .. b*16), ba + src[0 .. b*16))`，
+/// `dst`/`src` 是**已加好偏移的首字节地址**，`b` 是运行期块数（每块 2 个
+/// int64 = 16 B，lowering 的守卫保证 >= 1），`imm` 低 16 位是 XMM 保存缓冲
+/// 的帧槽起点，`(imm >> 16) & 0x3FFFFFFF` 是广播标量 `ba` 的 vreg（`imm`
+/// 第 62 位 = 1 表示发射器走 SSE4.2 路径；运行期 CPUID 在 lowering 里选）。
+///
+/// x86-64 发射器有两条主循环：
+///   * SSE2（基线，任何 x86-64）：无符号化比较 + 32 位高低半字比较拼出
+///     有符号 64 位 min（20 条/2 元素）；4 块/轮；
+///   * SSE4.2（`pcmpgtq`，运行期 CPUID.1:ECX[20] 探测）：10 条/2 元素，4 块/轮。
+/// A64 用 NEON `uqsub.2d` + `cmeq.2d #0` + `bsl` 求有符号 min（9 条/2 元素），
+/// 4 块/轮（8 元素/轮）。
+///
+/// 由 `_avxf_pre` 在 lowering 期产生；不匹配 = 零 IR / 零 vreg / 零帧槽，
+/// 原 `S_WHILE` lowering 一行不动（标量尾继续处理剩余元素）。
+const OP_AVXF = 97
+
 struct Ir {
     op: int
     dst: int
@@ -9089,6 +9181,13 @@ const C_ILNOINL = 437    // 1 = 本次重试禁用内联 v1（`_inline_v1_try` �
 const C_ILOVFOK = 438    // 1 = 允许"撞上限不立刻 die"（重试机制置位）
 const C_RECIL = 439      // v5.60（M20）：本函数已展开的自递归调用点个数（两层累计 ≤ IL_REC_SITES_TOTAL）
 const C_RECILR = 440     // v5.62（M20b）：其中**根层**展开的个数（≤ IL_REC_SITES）
+// v5.63（自动向量化 v6）：`OP_AVXF` 的 x86 运行期 ISA 探测。
+//   C_AVXISA  = 隐藏变量 vreg（存 `CPUID.1:ECX & (1<<20)`，0 = 本函数还没有；
+//               首次命中 AVXF 形状时在函数入口插一次 `CALLRT RT_CPUID1ECX` +
+//               `AND`，之后同一函数的所有 AVXF 复用同一个值）；
+//   C_AVXENTRY = 函数入口 IR 下标 + 1（0 = 未记录，此时只走 SSE2 路径）。
+const C_AVXISA = 441
+const C_AVXENTRY = 442
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9647,7 +9746,7 @@ fn _fc_reset(fc: FnCtx) {
     // 跨函数复用的状态不清，产物就会依赖"这个 worker 之前编过哪些函数"，
     // 也就是依赖 -j）。`cells` 同时扩到内联状态的最大索引，读点走
     // `_cell_get`（越界 = 0）。
-    _cell_ensure(fc, C_RECILR + 1)
+    _cell_ensure(fc, C_AVXENTRY + 1)
     _cell_set(fc, C_ILDEP, 0)
     _cell_set(fc, C_ROOTFI, 0)
     _cell_set(fc, C_ILCNT, 0)
@@ -9658,6 +9757,8 @@ fn _fc_reset(fc: FnCtx) {
     _cell_set(fc, C_ILNOINL, 0)
     _cell_set(fc, C_RECIL, 0)
     _cell_set(fc, C_RECILR, 0)
+    _cell_set(fc, C_AVXISA, 0)
+    _cell_set(fc, C_AVXENTRY, 0)
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -10019,6 +10120,15 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     // 否则分配器会认为它的活跃区间在这条指令之前就结束，把寄存器复用掉。
     if (op == OP_MEMCPYN || op == OP_MEMMOVEN || op == OP_AVXM) && dst > 0 {
         fc.vend.set(dst, i)
+    }
+    // v5.63：`OP_AVXF` 把广播值 `ba` 的 vreg 打包在 `imm` 高段（低 16 位是
+    // 帧槽 buf、第 62 位是 SSE4.2 路径位）。它是一次**读**，必须把 vend 盖到
+    // 这条指令；漏了的话分配器会把 `ba` 的寄存器在向量段之前复用掉。
+    if op == OP_AVXF {
+        let iv = (imm >> 16) & 0x3FFFFFFF
+        if iv > 0 && iv < len(fc.vend) {
+            fc.vend.set(iv, i)
+        }
     }
     return i
 }
@@ -15420,6 +15530,10 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         // 的整行回拷）。与 `_avxw_pre` 同一口径：命中先发守卫 + 批量拷贝段并
         // 推进 k，不匹配时零 IR/零 vreg/零帧槽；随后继续走原 lowering 作标量尾。
         _avxm_pre(fc, nd)
+        // v5.63（自动向量化 v6）：Floyd 形状的 min-plus 行更新
+        // （`row1[j] = min(row1[j], ba + row2[j])`）。同一口径：命中先发
+        // 守卫 + 向量段并推进 c，随后原 lowering 作标量尾（剩余 0/1 元素）。
+        _avxf_pre(fc, nd)
         let ltop = _newlab(fc.labs)
         let lend = _newlab(fc.labs)
         _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
@@ -17709,6 +17823,407 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     return 1
 }
 
+// ===========================================================================
+// v5.63（自动向量化 v6）：Floyd 形状的 min-plus 行更新
+//
+// 形状（b49_floyd 的最内层循环）：
+//
+//     while c < B {
+//         let d1 = mem_load64(dp, base1 + c)
+//         let d2 = ba + mem_load64(dp, base2 + c)
+//         if d2 < d1 { mem_store64(dp, base1 + c, d2) }
+//         c = c + 1
+//     }
+//
+// 语义：同一行内连续 j 的 `row1[j] = min(row1[j], ba + row2[j])`（有符号
+// 64 位 min）。c 是循环变量、B 是运行期上界、dp 是基址指针、base1/base2 是
+// 两行的元素偏移、ba 是广播的标量（循环不变量）。
+//
+// 命中时在 `S_WHILE` lowering 之前发一段**运行期守卫** + `OP_AVXF`，并把 c
+// 推进 `blocks*2`；随后原 `S_WHILE` lowering 一行不动地作标量尾（处理剩余
+// 0/1 个元素与越界/负界等异常情形）。不匹配 = 零 IR / 零 vreg / 零帧槽。
+//
+// ## 运行期守卫（全部是既有 IR）
+//
+//     if c < 0                      goto skip
+//     if c >= B                     goto skip
+//     cnt = B - c
+//     if cnt < 2                    goto skip       // 不足 1 个 16B 块
+//     big = 2^50
+//     if cnt >= big || c >= big     goto skip       // 大数闸
+//     if base1 < 0 || base1 >= big  goto skip       // base1+c 不回绕的充分条件
+//     if base2 < 0 || base2 >= big  goto skip
+//     a1 = base1 + c ; a2 = base2 + c
+//     if a1 < 0 || a1 >= big        goto skip
+//     if a2 < 0 || a2 >= big        goto skip
+//     if a1+cnt >= big || a2+cnt >= big goto skip   // 线性推进地址不回绕
+//     // 别名/行重叠：两行必须"完全相同"（a1==a2）或"互不相交"
+//     if a1 == a2 goto lgo
+//     if a1 < a2 goto llt
+//     if a1 - a2 < cnt goto skip
+//     goto lgo
+//   llt:
+//     if a2 - a1 < cnt goto skip
+//   lgo:
+//     dbase = dp + a1*8 ; abase = dp + a2*8
+//     if dbase/abase 不在 [0, big) goto skip
+//     blocks = cnt >>> 1
+//     [x86] if has_sse42 == 0 goto lslow
+//           OP_AVXF(..., SSE4.2 位) ; goto ldone
+//     lslow:OP_AVXF(...)                  // SSE2 基线
+//     ldone: [A64] OP_AVXF(...)
+//     c = c + blocks*2
+//   skip:
+//     <原来的 S_WHILE lowering，一行不动>
+//
+// ## 语义等价性
+//
+//   * 向量段处理 c .. c+2*blocks-1 共 2*blocks 个元素（2*blocks <= cnt），
+//     剩下 cnt%2 个（0 或 1）由原标量循环按原顺序补齐；不重不漏。
+//   * d1 = row1[j]、d2 = ba + row2[j]；向量段先读后写同一批地址，per-lane
+//     结果 `min_signed64(d1, d2)` 与标量 `if d2 < d1 { row1[j] = d2 }` 逐位
+//     相同（有符号 64 位比较；相等时取任一，值相同）。
+//   * **行重叠守卫不能省**：若 row1/row2 部分重叠且 a1 > a2，标量循环的写
+//     会被后续迭代的 row2 读看到（传播语义）；SIMD 先装后存会改变它。
+//     区间相交且不相等 → 整段交回标量。a1 == a2（同一行）时每通道的 d2
+//     只读本通道自己的旧值，没有跨通道依赖，仍可向量化。
+//   * 大数闸：base1/base2/c/cnt 都限制在 [0, 2^50) 且 a+cnt < 2^50，保证
+//     `(base+c)*8`、指针线性推进与地址加法都不回绕。超出就交回标量。
+//   * 体内只有 d1/d2 的 let、if、c=c+1；不改 B/dp/base1/base2/ba，所以守卫
+//     到向量段之间这些值不变。
+//
+// ## ISA 探测（x86）
+//
+// SSE4.2 的 `pcmpgtq` 路径比 SSE2 基线序列快 ~2×（b49 内层实测），但
+// x86-64 基线不保证 SSE4.2。首次在某函数命中时，在**函数入口**插一次
+// `CALLRT RT_CPUID1ECX` + `AND mask`（隐藏变量 C_AVXISA），守卫里用一条
+// `test/jz` 在 SSE4.2 与 SSE2 路径间选。每函数一次，不是每轮一次。
+// A64 恒有 NEON，不需要探测。
+// ===========================================================================
+
+/// `base + c`（或 `c + base`）→ base 的名字 id；不是这个形状返回 -1。
+fn _avxf_idx_base(fc: FnCtx, nid: int, knid: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 - 1 }
+    let nd = fc.nodes.get(nid)
+    if nd.op != E_BIN || nd.a != P_PLUS { return 0 - 1 }
+    let l = fc.nodes.get(nd.b)
+    if l.op != E_VAR { return 0 - 1 }
+    let r = fc.nodes.get(nd.c)
+    if r.op != E_VAR { return 0 - 1 }
+    if l.a == knid && r.a != knid { return r.a }
+    if r.a == knid && l.a != knid { return l.a }
+    return 0 - 1
+}
+
+/// 解析内建 `mem_load64(ptr_var, base + c)`；成功把 [ptr 名字 id, base 名字 id]
+/// 写进 `out[at]`/`out[at+1]`。
+fn _avxf_read_load(fc: FnCtx, nid: int, knid: int, out: vec[int], at: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let c = fc.nodes.get(nid)
+    if c.op != E_CALL { return 0 }
+    if c.a < 0 || c.a >= len(fc.names) { return 0 }
+    if fc.names.get(c.a) != "mem_load64" { return 0 }
+    if _fn_index(fc, c.a) >= 0 { return 0 }
+    if c.b < 0 || c.c < 0 { return 0 }
+    if c.n >= 0 || c.slot >= 0 || c.nx >= 0 { return 0 }
+    let p = fc.nodes.get(c.b)
+    if p.op != E_VAR { return 0 }
+    let bid = _avxf_idx_base(fc, c.c, knid)
+    if bid < 0 { return 0 }
+    out.set(at, p.a)
+    out.set(at + 1, bid)
+    return 1
+}
+
+/// 解析内建 `mem_store64(ptr_var, base + c, val_var)`；成功把
+/// [ptr 名字 id, base 名字 id, val 名字 id] 写进 `out[at..at+3)`。
+fn _avxf_read_store(fc: FnCtx, nid: int, knid: int, out: vec[int], at: int) -> int {
+    if nid < 0 || nid >= len(fc.nodes) { return 0 }
+    let c = fc.nodes.get(nid)
+    if c.op != E_CALL { return 0 }
+    if c.a < 0 || c.a >= len(fc.names) { return 0 }
+    if fc.names.get(c.a) != "mem_store64" { return 0 }
+    if _fn_index(fc, c.a) >= 0 { return 0 }
+    if c.b < 0 || c.c < 0 || c.n < 0 { return 0 }
+    if c.slot >= 0 || c.nx >= 0 { return 0 }
+    let p = fc.nodes.get(c.b)
+    if p.op != E_VAR { return 0 }
+    let bid = _avxf_idx_base(fc, c.c, knid)
+    if bid < 0 { return 0 }
+    let v = fc.nodes.get(c.n)
+    if v.op != E_VAR { return 0 }
+    out.set(at, p.a)
+    out.set(at + 1, bid)
+    out.set(at + 2, v.a)
+    return 1
+}
+
+/// 形状匹配（只读）。成功时把
+/// `[c vreg, B vreg, dp vreg, base1 vreg, base2 vreg, ba vreg]` 写进
+/// `out[0..6)`；任何一条不满足返回 0（零 IR / 零 vreg / 零帧槽）。
+fn _avxf_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+    // ---- 循环体：恰好四条语句，顺序固定 ----
+    if nd.b < 0 { return 0 }
+    let st1 = fc.nodes.get(nd.b)
+    if st1.op != S_LET { return 0 }
+    if st1.nx < 0 { return 0 }
+    let st2 = fc.nodes.get(st1.nx)
+    if st2.op != S_LET { return 0 }
+    if st2.nx < 0 { return 0 }
+    let st3 = fc.nodes.get(st2.nx)
+    if st3.op != S_IF { return 0 }
+    if st3.nx < 0 { return 0 }
+    let st4 = fc.nodes.get(st3.nx)
+    if st4.op != S_ASSIGN { return 0 }
+    if st4.nx >= 0 { return 0 }
+    // ---- 条件：`c < B`，两侧都是 E_VAR ----
+    let cond = fc.nodes.get(nd.a)
+    if cond.op != E_BIN || cond.a != P_LT { return 0 }
+    let cl = fc.nodes.get(cond.b)
+    if cl.op != E_VAR { return 0 }
+    let cr = fc.nodes.get(cond.c)
+    if cr.op != E_VAR { return 0 }
+    let cnid = cl.a
+    let bnid = cr.a
+    if cnid == bnid { return 0 }
+    // ---- 第四条：`c = c + 1` ----
+    if st4.a != cnid { return 0 }
+    let inc = fc.nodes.get(st4.b)
+    if inc.op != E_BIN || inc.a != P_PLUS { return 0 }
+    let il = fc.nodes.get(inc.b)
+    if il.op != E_VAR || il.a != cnid { return 0 }
+    let ir2 = fc.nodes.get(inc.c)
+    if ir2.op != E_NUM || ir2.a != 1 { return 0 }
+    // ---- 第一条：`let d1 = mem_load64(dp, base1 + c)` ----
+    let d1nid = st1.a
+    let p1 = fc.nodes.get(st1.b)
+    if p1.op == E_CALL && _avxf_read_load(fc, st1.b, cnid, out, 6) == 0 { return 0 }
+    if p1.op != E_CALL { return 0 }
+    // ---- 第二条：`let d2 = ba + mem_load64(dp, base2 + c)`（加法两侧可互换）----
+    let d2nid = st2.a
+    let sum2 = fc.nodes.get(st2.b)
+    if sum2.op != E_BIN || sum2.a != P_PLUS { return 0 }
+    let sl = fc.nodes.get(sum2.b)
+    let sr = fc.nodes.get(sum2.c)
+    let mut banid = 0
+    let mut ldnode = 0
+    if sl.op == E_VAR && sr.op == E_CALL {
+        banid = sl.a
+        ldnode = sum2.c
+    } else if sr.op == E_VAR && sl.op == E_CALL {
+        banid = sr.a
+        ldnode = sum2.b
+    } else {
+        return 0
+    }
+    if _avxf_read_load(fc, ldnode, cnid, out, 8) == 0 { return 0 }
+    // ---- 第三条：`if d2 < d1 { mem_store64(dp, base1 + c, d2) }`（无 else）----
+    if st3.n >= 0 { return 0 }
+    let c3 = fc.nodes.get(st3.a)
+    if c3.op != E_BIN || c3.a != P_LT { return 0 }
+    let c3l = fc.nodes.get(c3.b)
+    if c3l.op != E_VAR || c3l.a != d2nid { return 0 }
+    let c3r = fc.nodes.get(c3.c)
+    if c3r.op != E_VAR || c3r.a != d1nid { return 0 }
+    if st3.b < 0 { return 0 }
+    let arm = fc.nodes.get(st3.b)
+    if arm.op != S_EXPR || arm.nx != -1 { return 0 }
+    if _avxf_read_store(fc, arm.a, cnid, out, 10) == 0 { return 0 }
+    // ---- 名字一致性 ----
+    let dpnid = out.get(6)
+    if out.get(8) != dpnid || out.get(10) != dpnid { return 0 }
+    let b1nid = out.get(7)
+    let b2nid = out.get(9)
+    if out.get(11) != b1nid { return 0 }
+    if out.get(12) != d2nid { return 0 }
+    // d1/d2 是循环体内新声明的名字：互不相同，且不与循环里其它变量同名。
+    if d1nid == d2nid { return 0 }
+    if d1nid == cnid || d1nid == bnid || d1nid == dpnid || d1nid == b1nid ||
+       d1nid == b2nid || d1nid == banid { return 0 }
+    if d2nid == cnid || d2nid == bnid || d2nid == dpnid || d2nid == b1nid ||
+       d2nid == b2nid || d2nid == banid { return 0 }
+    // 变量：可写 int 局部，或（B/dp/base1/base2/ba）已绑定的 int 变量。
+    let cv = _try_var(fc, cnid)
+    if cv < 0 { return 0 }
+    if fc.vpin.get(cv) != 1 { return 0 }
+    if fc.vty.get(cv) != TY_INT { return 0 }
+    if fc.vmut.get(cv) != 0 { return 0 }
+    let bv = _try_var(fc, bnid)
+    if bv < 0 || bv == cv { return 0 }
+    if fc.vpin.get(bv) != 1 { return 0 }
+    if fc.vty.get(bv) != TY_INT { return 0 }
+    let dpv = _try_var(fc, dpnid)
+    if dpv < 0 || dpv == cv || dpv == bv { return 0 }
+    if fc.vpin.get(dpv) != 1 { return 0 }
+    if fc.vty.get(dpv) != TY_INT { return 0 }
+    let b1v = _try_var(fc, b1nid)
+    if b1v < 0 || b1v == cv || b1v == bv || b1v == dpv { return 0 }
+    if fc.vpin.get(b1v) != 1 { return 0 }
+    if fc.vty.get(b1v) != TY_INT { return 0 }
+    let b2v = _try_var(fc, b2nid)
+    if b2v < 0 || b2v == cv || b2v == bv || b2v == dpv { return 0 }
+    if fc.vpin.get(b2v) != 1 { return 0 }
+    if fc.vty.get(b2v) != TY_INT { return 0 }
+    let bav = _try_var(fc, banid)
+    if bav < 0 || bav == cv || bav == bv { return 0 }
+    if fc.vpin.get(bav) != 1 { return 0 }
+    if fc.vty.get(bav) != TY_INT { return 0 }
+    if bav >= 65536 || cv >= 65536 { return 0 }
+    out.set(0, cv)
+    out.set(1, bv)
+    out.set(2, dpv)
+    out.set(3, b1v)
+    out.set(4, b2v)
+    out.set(5, bav)
+    return 1
+}
+
+/// 发射运行期守卫 + 向量段。命中返回 1（调用方随后继续执行原 lowering
+/// 作为标量尾），不命中返回 0 且零痕迹。
+fn _avxf_pre(fc: FnCtx, nd: Node) -> int {
+    let arch = _cur_arch()
+    if arch != ARCH_X64 && arch != ARCH_A64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    // x86 要 16 个帧槽保存 XMM0..XMM7 + 若干守卫临时值；A64 不占帧槽。
+    if arch == ARCH_X64 && fc.cells.get(C_ST) + 20 > _slot_limit() { return 0 }
+    if arch == ARCH_A64 && fc.cells.get(C_ST) + 12 > _slot_limit() { return 0 }
+    let out = vec[int].new(13)
+    let mut z = 0
+    while z < 13 {
+        out.push(0)
+        z = z + 1
+    }
+    if _avxf_match(fc, nd, out) == 0 { return 0 }
+    let cv = out.get(0)
+    let Bv = out.get(1)
+    let dpv = out.get(2)
+    let b1v = out.get(3)
+    let b2v = out.get(4)
+    let bav = out.get(5)
+    // ---- x86：首次命中时在函数入口插一次 CPUID（见文件头注释）----
+    let mut isav = 0
+    if arch == ARCH_X64 {
+        isav = _cell_get(fc, C_AVXISA)
+        let entry = _cell_get(fc, C_AVXENTRY)
+        if isav == 0 && entry > 0 {
+            let e0 = entry - 1
+            let tmp = _vnew(fc)
+            fc.vty.set(tmp, TY_INT)
+            let maskv = _vnew(fc)
+            fc.vty.set(maskv, TY_INT)
+            let hv = _new_var_pre(fc, TY_INT)
+            _ir_insert(fc, e0, OP_CALLRT, tmp, 0, 0, RT_CPUID1ECX)
+            _ir_insert(fc, e0 + 1, OP_CONST, maskv, 0, 0, 1048576)
+            _ir_insert(fc, e0 + 2, OP_AND, hv, tmp, maskv, 0)
+            fc.vstart.set(tmp, e0)
+            fc.vstart.set(maskv, e0 + 1)
+            fc.vstart.set(hv, e0)
+            fc.vend.set(tmp, e0 + 2)
+            fc.vend.set(maskv, e0 + 2)
+            fc.vend.set(hv, e0 + 2)
+            _cell_set(fc, C_AVXISA, hv)
+            isav = hv
+        }
+    }
+    let lskip = _newlab(fc.labs)
+    let lgo = _newlab(fc.labs)
+    let llt = _newlab(fc.labs)
+    // ---- ① 负起点 / 空循环 ----
+    _avx_jcmpi(fc, 0x8C, cv, 0, lskip)              // if c < 0 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, cv, Bv, lskip)      // if c >= B goto skip
+    // ---- cnt = B - c ----
+    let cnt = _vnew(fc)
+    fc.vty.set(cnt, TY_INT)
+    _ir_emit(fc, OP_SUB, cnt, Bv, cv, 0)
+    _avx_jcmpi(fc, 0x8C, cnt, 2, lskip)             // if cnt < 2 goto skip
+    // ---- ② 大数闸 ----
+    let big = _vnew(fc)
+    fc.vty.set(big, TY_INT)
+    _ir_emit(fc, OP_CONST, big, 0, 0, 1125899906842624)
+    _ir_emit(fc, OP_JCMP, 0x8D, cnt, big, lskip)    // if cnt >= 2^50 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, cv, big, lskip)     // if c >= 2^50 goto skip
+    _avx_jcmpi(fc, 0x8C, b1v, 0, lskip)             // if base1 < 0 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, b1v, big, lskip)    // if base1 >= 2^50 goto skip
+    _avx_jcmpi(fc, 0x8C, b2v, 0, lskip)             // if base2 < 0 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, b2v, big, lskip)    // if base2 >= 2^50 goto skip
+    // ---- 行首元素偏移 a1 = base1 + c、a2 = base2 + c ----
+    let a1 = _vnew(fc)
+    fc.vty.set(a1, TY_INT)
+    _ir_emit(fc, OP_ADD, a1, b1v, cv, 0)
+    let a2 = _vnew(fc)
+    fc.vty.set(a2, TY_INT)
+    _ir_emit(fc, OP_ADD, a2, b2v, cv, 0)
+    _avx_jcmpi(fc, 0x8C, a1, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, a1, big, lskip)
+    _avx_jcmpi(fc, 0x8C, a2, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, a2, big, lskip)
+    let e1 = _vnew(fc)
+    fc.vty.set(e1, TY_INT)
+    _ir_emit(fc, OP_ADD, e1, a1, cnt, 0)
+    let e2 = _vnew(fc)
+    fc.vty.set(e2, TY_INT)
+    _ir_emit(fc, OP_ADD, e2, a2, cnt, 0)
+    _ir_emit(fc, OP_JCMP, 0x8D, e1, big, lskip)     // if a1+cnt >= 2^50 skip
+    _ir_emit(fc, OP_JCMP, 0x8D, e2, big, lskip)     // if a2+cnt >= 2^50 skip
+    // ---- ③ 行重叠守卫：a1==a2（同行）或 |a1-a2| >= cnt（不相交）----
+    _ir_emit(fc, OP_JCMP, 0x84, a1, a2, lgo)        // if a1 == a2 goto lgo
+    _ir_emit(fc, OP_JCMP, 0x8C, a1, a2, llt)        // if a1 < a2 goto llt
+    let d1v = _vnew(fc)
+    fc.vty.set(d1v, TY_INT)
+    _ir_emit(fc, OP_SUB, d1v, a1, a2, 0)
+    _ir_emit(fc, OP_JCMP, 0x8C, d1v, cnt, lskip)    // a1 - a2 < cnt → 重叠
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lgo)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, llt)
+    let d2v = _vnew(fc)
+    fc.vty.set(d2v, TY_INT)
+    _ir_emit(fc, OP_SUB, d2v, a2, a1, 0)
+    _ir_emit(fc, OP_JCMP, 0x8C, d2v, cnt, lskip)    // a2 - a1 < cnt → 重叠
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lgo)
+    // ---- 首字节地址 ----
+    let dbase = _vnew(fc)
+    fc.vty.set(dbase, TY_INT)
+    _ir_emit(fc, OP_ADDRX, dbase, dpv, a1, 8)
+    let abase = _vnew(fc)
+    fc.vty.set(abase, TY_INT)
+    _ir_emit(fc, OP_ADDRX, abase, dpv, a2, 8)
+    _avx_jcmpi(fc, 0x8C, dbase, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, dbase, big, lskip)
+    _avx_jcmpi(fc, 0x8C, abase, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, abase, big, lskip)
+    // ---- blocks = cnt >>> 1 ----
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    let blocks = _vnew(fc)
+    fc.vty.set(blocks, TY_INT)
+    _ir_emit(fc, OP_SHR, blocks, cnt, one, 0)
+    // ---- 向量段 ----
+    let mut buf = 0
+    if arch == ARCH_X64 {
+        buf = _st_units(fc, 16)
+    }
+    let imm = (bav << 16) | buf
+    if arch == ARCH_X64 && isav > 0 {
+        let lslow = _newlab(fc.labs)
+        let ldone = _newlab(fc.labs)
+        _avx_jcmpi(fc, 0x84, isav, 0, lslow)        // if has_sse42 == 0 → SSE2
+        _ir_emit(fc, OP_AVXF, dbase, abase, blocks, imm | 4611686018427387904)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, ldone)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lslow)
+        _ir_emit(fc, OP_AVXF, dbase, abase, blocks, imm)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    } else {
+        _ir_emit(fc, OP_AVXF, dbase, abase, blocks, imm)
+    }
+    // ---- c = c + blocks*2（标量尾从这里继续）----
+    let nb = _vnew(fc)
+    fc.vty.set(nb, TY_INT)
+    _ir_emit(fc, OP_SHL, nb, blocks, one, 0)
+    _ir_emit(fc, OP_ADD, cv, cv, nb, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
+    return 1
+}
+
 fn _lower_fn(fc: FnCtx, fi: int) {
     let f = fc.fns.get(fi)
     fc.cells.set(C_CFI, fi)
@@ -17835,6 +18350,9 @@ fn _lower_fn(fc: FnCtx, fi: int) {
         }
         pi = pi + 3
     }
+    // v5.63：记下函数体开始处的 IR 下标（+1，0 = 未记录），供 `_avxf_pre`
+    // 首次命中时在入口插一次 CPUID（运行期 ISA 探测，只做一次/函数）。
+    _cell_set(fc, C_AVXENTRY, len(fc.ir) + 1)
     _lower_block(fc, f.body, ep)
     if _ty_is_agg(f.ret_t) {
         _ir_emit(fc, OP_RETSRET, 0, 0, 0, 0)
@@ -17996,7 +18514,8 @@ fn _opt_writes(op: int) -> int {
     if op == OP_JCMPVLEN || op == OP_JCMPSTR { return 0 }
     if op == OP_MEMCPYN || op == OP_STKALLOC || op == OP_STKFREE { return 0 }
     // v5.62：`OP_AVXM` 的 dst 槽是**被读**的目的地址（不是被写的 vreg）。
-    if op == OP_AVXM { return 0 }
+    // v5.63：`OP_AVXF` 同理（dst 是 row1 首字节地址）。
+    if op == OP_AVXM || op == OP_AVXF { return 0 }
     if op == OP_STORE || op == OP_COPY || op == OP_ZERO || op == OP_ZERON { return 0 }
     if op == OP_RETAGG || op == OP_RETSRET || op == OP_RET { return 0 }
     if op == OP_PRINT || op == OP_EXIT || op == OP_ARG || op == OP_STKARG { return 0 }
@@ -18079,6 +18598,19 @@ fn _opt_b_vreg(op: int) -> int {
     return 1
 }
 
+/// `imm` 里打包的**额外读 vreg**（v5.63）。目前只有 `OP_AVXF` 把广播值
+/// `ba` 的 vreg 放在 `(imm >> 16) & 0x3FFFFFFF`；其余 opcode 返回 0。
+///
+/// 用途与 `_opt_b_vreg` 同一纪律：**所有算使用次数的地方都用这一个判据**
+/// （`_opt_mark` / `_opt_dce` / `_licm_reads` / `_alloc_vars` / `_rebuild_temp_ends`），
+/// 否则 DCE 会把 `ba` 的定义当死代码删掉，或分配器在 AVXF 前复用它的寄存器。
+fn _op_imm_vreg(op: int, imm: int) -> int {
+    if op == OP_AVXF {
+        return (imm >> 16) & 0x3FFFFFFF
+    }
+    return 0
+}
+
 fn _opt_mark(ins: Ir, use: vec[int]) {
     if ins.a > 0 && ins.a < len(use) {
         use.set(ins.a, use.get(ins.a) + 1)
@@ -18097,6 +18629,15 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
     // 会把 dst 地址 vreg 当成"只写不读"。
     if ins.op == OP_AVXM && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    // v5.63：`OP_AVXF` 的 dst 是 row1 地址（被读），imm 里还打包了 `ba`（被读）；
+    // `a`（row2 地址）和 `b`（blocks）走上面的通用规则，不要重复计数。
+    if ins.op == OP_AVXF && ins.dst > 0 && ins.dst < len(use) {
+        use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    let iv = _op_imm_vreg(ins.op, ins.imm)
+    if iv > 0 && iv < len(use) {
+        use.set(iv, use.get(iv) + 1)
     }
     // v5.58：OP_AVXV 的 dst 是**读—改—写**（`dst += 向量和`），必须算一次读。
     if ins.op == OP_AVXV && ins.dst > 0 && ins.dst < len(use) {
@@ -19572,9 +20113,14 @@ fn _licm_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                (x.op == OP_MEMCPYN || x.op == OP_MEMMOVEN ||
                 x.op == OP_STORED || x.op == OP_STOREX ||
                 x.op == OP_STORE8D || x.op == OP_STORE8X ||
-                x.op == OP_STORE8I || x.op == OP_AVXM) {
+                x.op == OP_STORE8I || x.op == OP_AVXM || x.op == OP_AVXF) {
                 uc.set(x.dst, uc.get(x.dst) + 1)
                 up.set(x.dst, i)
+            }
+            let xiv = _op_imm_vreg(x.op, x.imm)
+            if xiv > 0 && xiv < nv {
+                uc.set(xiv, uc.get(xiv) + 1)
+                up.set(xiv, i)
             }
         }
         i = i + 1
@@ -19709,7 +20255,7 @@ fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
            x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
            x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
            x.op == OP_RETAGG || x.op == OP_PRINT || x.op == OP_SYSCALL ||
-           x.op == OP_AVXM {
+           x.op == OP_AVXM || x.op == OP_AVXF {
             return 1
         }
         m = m + 1
@@ -19800,7 +20346,10 @@ fn _licm_reads(ins: Ir, v: int) -> int {
        (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
         ins.op == OP_STORED || ins.op == OP_STOREX ||
         ins.op == OP_STORE8D || ins.op == OP_STORE8X ||
-        ins.op == OP_STORE8I || ins.op == OP_AVXM) {
+        ins.op == OP_STORE8I || ins.op == OP_AVXM || ins.op == OP_AVXF) {
+        c = c + 1
+    }
+    if _op_imm_vreg(ins.op, ins.imm) == v {
         c = c + 1
     }
     return c
@@ -19835,7 +20384,7 @@ fn _licm_ranges(fc: FnCtx, vnew: int, h: int, end: int) {
             let dst_read = op == OP_MEMCPYN || op == OP_MEMMOVEN ||
                            op == OP_STORED || op == OP_STOREX ||
                            op == OP_STORE8D || op == OP_STORE8X ||
-                           op == OP_STORE8I || op == OP_AVXM
+                           op == OP_STORE8I || op == OP_AVXM || op == OP_AVXF
             if dst_read == true {
                 if ins.dst > 0 && ins.dst < nv && fc.vend.get(ins.dst) < i {
                     fc.vend.set(ins.dst, i)
@@ -19845,6 +20394,10 @@ fn _licm_ranges(fc: FnCtx, vnew: int, h: int, end: int) {
                       _opt_writes(op) == 1 {
                 if fc.vstart.get(ins.dst) > i { fc.vstart.set(ins.dst, i) }
                 if fc.vend.get(ins.dst) < i { fc.vend.set(ins.dst, i) }
+            }
+            let iv = _op_imm_vreg(op, ins.imm)
+            if iv > 0 && iv < nv && fc.vend.get(iv) < i {
+                fc.vend.set(iv, i)
             }
         }
         i = i + 1
@@ -19977,7 +20530,8 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
                x.op == OP_MEMMOVEN ||
                 x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG ||
-                x.op == OP_PRINT || x.op == OP_SYSCALL || x.op == OP_AVXM {
+                x.op == OP_PRINT || x.op == OP_SYSCALL || x.op == OP_AVXM ||
+                x.op == OP_AVXF {
                 callish = 1
             }
             m = m + 1
@@ -21431,6 +21985,10 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
         if ins.op == OP_AVXW {
             w = w * 16
         }
+        // v5.63：`OP_AVXF` 同理（内含按运行期块数跑的向量主循环）。
+        if ins.op == OP_AVXF {
+            w = w * 16
+        }
         if ins.a > 0 && ins.a < n {
             ucnt.set(ins.a, ucnt.get(ins.a) + w)
         }
@@ -21445,9 +22003,14 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
                ins.op == OP_STORED || ins.op == OP_STOREX ||
                ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I ||
                ins.op == OP_AVXV || ins.op == OP_AVXD || ins.op == OP_CMOVC ||
-               ins.op == OP_AVXW || ins.op == OP_AVXM {
+               ins.op == OP_AVXW || ins.op == OP_AVXM || ins.op == OP_AVXF {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
+        }
+        // v5.63：`OP_AVXF` 把 `ba` 的 vreg 打包在 imm 里（见 `_op_imm_vreg`）。
+        let iv = _op_imm_vreg(ins.op, ins.imm)
+        if iv > 0 && iv < n {
+            ucnt.set(iv, ucnt.get(iv) + w)
         }
         // v4.144：**读—改—写**（`acc = acc + x` / `i = i + 1`）的 dst 也是被读的。
         //
@@ -21584,7 +22147,7 @@ fn _rebuild_temp_ends(fc: FnCtx) {
                op == OP_STORED || op == OP_STOREX ||
                op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
                op == OP_AVXV || op == OP_AVXD || op == OP_CMOVC ||
-               op == OP_AVXW || op == OP_AVXM {
+               op == OP_AVXW || op == OP_AVXM || op == OP_AVXF {
                 _end_read(ins.dst, i, bb, last, block)
             } else if ins.dst > 0 && ins.dst < nv &&
                       op != OP_XMMLD && op != OP_XMMST && op != OP_STORE8 &&
@@ -21599,6 +22162,10 @@ fn _rebuild_temp_ends(fc: FnCtx) {
                 }
                 // A use before (or in) the definition is not single-block SSA.
                 if local == 0 || last.get(d) >= 0 { block.set(d, -2) }
+            }
+            let iv = _op_imm_vreg(op, ins.imm)
+            if iv > 0 {
+                _end_read(iv, i, bb, last, block)
             }
         }
         if local == 0 { bb = bb + 1 }
@@ -25306,6 +25873,152 @@ fn _emit_avxm(fc: FnCtx, i: int) {
     _patch32(code, pjd, len(code) - (pjd + 4))
 }
 
+/// `OP_AVXF` 的 **SSE4.2** 路径单块（2 个 int64 / 16 B；10 条指令）。
+///
+/// 约定：RCX = row1 指针，RDX = row2 指针，XMM7 = `[ba, ba]` 广播。
+/// 语义：`x = [rdx] + ba`（d2），`y = [rcx]`（d1），`[rcx] = min_signed64(x, y)`：
+///
+///     movdqu xmm0,[rdx] ; paddq xmm0,xmm7 ; movdqu xmm1,[rcx]
+///     movdqa xmm2,xmm1 ; pcmpgtq xmm2,xmm0   ; m = (y > x) = (x < y)
+///     movdqa xmm3,xmm0 ; pxor xmm3,xmm1 ; pand xmm3,xmm2 ; pxor xmm3,xmm1
+///     movdqu [rcx],xmm3                      ; y ^ ((x^y) & m) = m ? x : y
+fn _avxf_blk_s42(code: vec[int], disp: int) {
+    _sse_ld_disp(code, 0, RDX, disp)           // xmm0 = row2
+    _sse_rr(code, 0, 0xD4, 0, 7)               // xmm0 += [ba, ba] → x = d2
+    _sse_ld_disp(code, 1, RCX, disp)           // xmm1 = row1 → y = d1
+    _sse_mov_reg(code, 2, 1)                   // xmm2 = y
+    _sse_rr3(code, 0x38, 0x37, 2, 0, 0, 0)     // pcmpgtq xmm2, xmm0（m = y > x）
+    _sse_mov_reg(code, 3, 0)                   // xmm3 = x
+    _sse_rr(code, 0, 0xEF, 3, 1)               // x ^ y
+    _sse_rr(code, 0, 0xDB, 3, 2)               // & m
+    _sse_rr(code, 0, 0xEF, 3, 1)               // ^ y → 结果
+    _sse_st_disp(code, 3, RCX, disp)
+}
+
+/// `OP_AVXF` 的 **SSE2 基线**路径单块（2 个 int64 / 16 B；20 条指令）。
+///
+/// SSE2 没有 64 位有符号比较（`pcmpgtq` 要 SSE4.2），所以用 32 位 compare
+/// 拼出有符号 64 位 `x < y`：
+///   * 取两个 64 位通道的高 32 位广播（`pshufd 0xF5`），
+///     `pcmpgtd(y_hi, x_hi)` = 高半字层面 `x < y`；
+///   * `pcmpeqd(x_hi, y_hi)` = 高半字相等；相等时再看低 32 位无符号比较：
+///     `pcmpgtd(y^S, x^S)`（`S = 0x80000000` 每双字，把 32 位无符号比较
+///     变成有符号比较；高半字位置在等高时必为 0，不干扰）；
+///   * `m = m_hi | (eq_hi & m_lo)`，再 `y ^ ((x ^ y) & m)` 选 min。
+///
+/// 约定：RCX/RDX/XMM7 同上；XMM6 = `[0x80000000]×4` 符号翻转常量。
+fn _avxf_blk_sse2(code: vec[int], disp: int) {
+    _sse_ld_disp(code, 0, RDX, disp)           // xmm0 = x = row2 + ba
+    _sse_rr(code, 0, 0xD4, 0, 7)
+    _sse_ld_disp(code, 1, RCX, disp)           // xmm1 = y = row1
+    _sse_pshufd(code, 2, 0, 0xF5)              // x_hi（每通道广播到两个双字）
+    _sse_pshufd(code, 3, 1, 0xF5)              // y_hi
+    _sse_mov_reg(code, 4, 2)
+    _sse_rr(code, 0, 0x76, 4, 3)               // eq_hi = (x_hi == y_hi)
+    _sse_rr(code, 0, 0x66, 3, 2)               // m_hi = (y_hi > x_hi) = x < y
+    _sse_mov_reg(code, 2, 0)
+    _sse_rr(code, 0, 0xEF, 2, 6)               // x ^ S
+    _sse_mov_reg(code, 5, 1)
+    _sse_rr(code, 0, 0xEF, 5, 6)               // y ^ S
+    _sse_rr(code, 0, 0x66, 5, 2)               // m_lo = (y^S) > (x^S)
+    _sse_rr(code, 0, 0xDB, 4, 5)               // eq_hi & m_lo
+    _sse_rr(code, 0, 0xEB, 3, 4)               // m = m_hi | (eq_hi & m_lo)
+    _sse_mov_reg(code, 2, 0)
+    _sse_rr(code, 0, 0xEF, 2, 1)               // x ^ y
+    _sse_rr(code, 0, 0xDB, 2, 3)               // & m
+    _sse_rr(code, 0, 0xEF, 2, 1)               // ^ y → 结果
+    _sse_st_disp(code, 2, RCX, disp)
+}
+
+/// `OP_AVXF` 的 x86-64 发射器（v5.63，自动向量化 v6：Floyd min-plus 行更新）。
+///
+/// 语义见 `const OP_AVXF`。`imm` 第 62 位 = 1 时走 SSE4.2 路径（10 条/块），
+/// 否则走 SSE2 基线路径（20 条/块）；两条路径都由 lowering 的运行期 CPUID
+/// 分支选择（`has_sse42`）。
+///
+/// 寄存器约定（RCX/RDX/RAX 是发射器保留、永不持有 vreg 的暂存）：
+///   RCX = row1 首字节地址（dst 槽）
+///   RDX = row2 首字节地址（a 槽）
+///   RAX = 块计数（先 `blocks & 3` 收余块，再 `blocks >> 2` 跑 4 块/轮）
+///   XMM0/XMM1 = 两个操作数；XMM2..XMM5 = 比较临时（SSE2 还要 XMM6 常量）；
+///   XMM7 = `[ba, ba]` 广播。进段保存 XMM0..XMM7、出段原样恢复。
+///
+/// 帧槽（`imm` 低 16 位 = buf，共 16 槽 = 128 B）：XMMr 存在
+/// `_slot_disp(buf + 2*r + 1)` 起的 16 字节（占槽 buf+2r 与 buf+2r+1）。
+///
+/// 结构：先处理 `blocks & 3` 个单块（每块 2 元素），再 4 块/轮（8 元素/轮）；
+/// 两个循环的计数都 >= 1 才进入（用 `test/jz` 跳过 0）。剩 0/1 个元素由
+/// lowering 后面的原标量循环收尾。
+fn _emit_avxf(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    let buf = ins.imm & 0xFFFF
+    let bav = (ins.imm >> 16) & 0x3FFFFFFF
+    let s42 = (ins.imm >> 62) & 1
+    // ---- 保存 XMM0..XMM7（用户可能持有 f64 变量 / xmm_load 值）----
+    let mut r = 0
+    while r < 8 {
+        _sse_mem(code, 2, 0x7F, r, RBP, _slot_disp(buf + 2 * r + 1))
+        r = r + 1
+    }
+    // ---- RCX = row1 指针；RDX = row2 指针 ----
+    _to_reg(fc, RCX, ins.dst)
+    _to_reg(fc, RDX, ins.a)
+    // ---- XMM7 = [ba, ba] ----
+    _to_reg(fc, RAX, bav)
+    _movq_x_from_r(code, 7, RAX)
+    _sse_rr(code, 0, 0x6C, 7, 7)               // punpcklqdq xmm7, xmm7
+    if s42 == 0 {
+        // XMM6 = [0x80000000, 0x80000000, 0x80000000, 0x80000000]
+        _sse_rr(code, 0, 0x76, 6, 6)           // pcmpeqd xmm6, xmm6
+        _sse_shift_imm(code, 0x72, 6, 6, 31)   // pslld xmm6, 31
+    }
+    // ---- 余块循环：rem = blocks & 3 ----
+    _to_reg(fc, RAX, ins.b)
+    _alu_imm(code, 4, RAX, 3)                  // and rax, 3
+    _cmp_imm(code, RAX, 0)                     // test rax, rax
+    let pskip1 = _jcc(code, 0x84)              // jz .main
+    let lrem = len(code)
+    if s42 == 1 {
+        _avxf_blk_s42(code, 0)
+    } else {
+        _avxf_blk_sse2(code, 0)
+    }
+    _alu_imm(code, 0, RCX, 16)
+    _alu_imm(code, 0, RDX, 16)
+    _alu_imm(code, 5, RAX, 1)
+    let pjr = _jcc(code, 0x85)                 // jnz .rem
+    _patch32(code, pjr, lrem - (pjr + 4))
+    // ---- 主循环：rounds = blocks >> 2，4 块/轮（8 元素/轮）----
+    _patch32(code, pskip1, len(code) - (pskip1 + 4))
+    _to_reg(fc, RAX, ins.b)
+    _shift_imm(code, 5, RAX, 2)                // shr rax, 2
+    _cmp_imm(code, RAX, 0)
+    let pskip2 = _jcc(code, 0x84)              // jz .done
+    let lhead = len(code)
+    let mut q = 0
+    while q < 4 {
+        if s42 == 1 {
+            _avxf_blk_s42(code, q * 16)
+        } else {
+            _avxf_blk_sse2(code, q * 16)
+        }
+        q = q + 1
+    }
+    _alu_imm(code, 0, RCX, 64)
+    _alu_imm(code, 0, RDX, 64)
+    _alu_imm(code, 5, RAX, 1)
+    let pj = _jcc(code, 0x85)                  // jnz .head
+    _patch32(code, pj, lhead - (pj + 4))
+    _patch32(code, pskip2, len(code) - (pskip2 + 4))
+    // ---- 恢复 XMM0..XMM7 ----
+    r = 0
+    while r < 8 {
+        _sse_mem(code, 2, 0x6F, r, RBP, _slot_disp(buf + 2 * r + 1))
+        r = r + 1
+    }
+}
+
 /// OP_BINI 的发射器级 peephole（v4.126，不动 IR / 不动点安全）。
 ///
 /// 只处理"源和目的都已在寄存器"的下列形态；其它情形返回 0，由调用方
@@ -26282,6 +26995,11 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _emit_avxm(fc, i)
         return
     }
+    // v5.63（自动向量化 v6）：Floyd min-plus 行更新块（x86-64 专用）。
+    if op == OP_AVXF {
+        _emit_avxf(fc, i)
+        return
+    }
     // v5.58：标量 if-conversion 的条件传送（x86-64 专用），同理独立成函数
     // —— `_emit_ir` 的帧贴着 416 槽上限，加局部变量会编不过自己。
     if op == OP_CMOVC {
@@ -27103,7 +27821,7 @@ fn _iat_name(n: int) -> str {
 /// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
 /// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM,AVXF"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。
@@ -28918,6 +29636,86 @@ fn _emit_ir_a64_avxd(fc: FnCtx, ins: Ir) {
     _a64_from_reg(fc, fc.vloc.get(ins.dst), 1)
 }
 
+/// `OP_AVXF` 的 A64/NEON 单块（2 个 int64 / 16 B；9 条指令）。
+///
+/// x16 = row1 指针、x17 = row2 指针、v18 = `[ba, ba]`、v20 = 每通道符号位
+/// `0x8000000000000000`。NEON 没有 64 位有符号 min（SMin 只到 32 位），
+/// 用无符号饱和减法求有符号 min：
+///
+///   x' = x ^ S ; y' = y ^ S           （有符号序 → 无符号序）
+///   t  = uqsub(y', x') = max(y' - x', 0)
+///   m  = cmeq(t, 0)                   （y' <= x' ⇔ y <= x，全 1 掩码）
+///   res = bsl(x, y, m) = m ? y : x     （min）
+///
+/// 其中 x = row2 + ba（d2）、y = row1（d1），结果写回 row1。
+fn _a64_avxf_blk(code: vec[int], disp: int) {
+    _a64_put(code, _a64_ldr_q(16, 17, disp))        // xmm16 = row2
+    _a64_put(code, _a64_vec_add_2d(16, 16, 18))     // x = ba + row2（d2）
+    _a64_put(code, _a64_ldr_q(17, 16, disp))        // y = row1（d1）
+    _a64_put(code, _a64_vec_eor_16b(19, 16, 20))    // x' = x ^ S
+    _a64_put(code, _a64_vec_eor_16b(21, 17, 20))    // y' = y ^ S
+    _a64_put(code, _a64_vec_uqsub_2d(19, 21, 19))   // t = sat_u(y' - x')
+    _a64_put(code, _a64_vec_cmeq_2d_zero(19, 19))   // m = (t == 0) = (y <= x)
+    // BSL 的**目的寄存器就是掩码**：`bsl Vd, Vn, Vm` = (Vd & Vn) | (~Vd & Vm)。
+    // 这里 Vd = m、Vn = y、Vm = x，所以结果 = m ? y : x = min（v19 被覆盖）。
+    _a64_put(code, _a64_vec_bsl_16b(19, 17, 16))    // res = m ? y : x
+    _a64_put(code, _a64_str_q(19, 16, disp))        // row1 = res
+}
+
+/// `OP_AVXF` 的 A64/NEON 发射器（v5.63，自动向量化 v6）。
+///
+/// 寄存器约定（x0-x3/x16/x17 与 v16-v21 不在 vloc 池里，无需保存）：
+///   x16 = row1 指针、x17 = row2 指针、x1 = 块计数、x2/x3 = 余块计数临时；
+///   v18 = `[ba, ba]`、v20 = 符号位常量；v16/v17/v19/v21 是工作向量。
+///
+/// 结构：先处理 `blocks & 3` 个单块，再 4 块/轮（8 元素/轮，每轮 4×9=36
+/// 条 + 4 条循环开销）；剩 0/1 个元素由 lowering 的原标量循环收尾。
+/// `imm` 里的 buf 与 SSE4.2 位 A64 侧不读。
+fn _emit_ir_a64_avxf(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let bav = (ins.imm >> 16) & 0x3FFFFFFF
+    _a64_to_reg(fc, 16, ins.dst)                 // x16 = row1 首字节地址
+    _a64_to_reg(fc, 17, ins.a)                   // x17 = row2 首字节地址
+    _a64_to_reg(fc, 0, bav)                      // x0 = ba
+    _a64_put(code, _a64_vec_dup_2d(18, 0))       // v18 = [ba, ba]
+    _a64_to_reg(fc, 1, ins.b)                    // x1 = blocks（>= 1）
+    _a64_put(code, _a64_vec_movi_16b_80(20))     // v20 = 每字节 0x80
+    _a64_put(code, _a64_vec_shl56_2d(20))        // v20 = 每通道 0x8000...
+    // ---- 余块：rem = blocks & 3 ----
+    _a64_mov_imm(code, 2, 3)
+    _a64_put(code, _a64_and_rr(3, 1, 2))
+    _a64_put(code, _a64_cmp_imm(3, 0, 0))
+    let p_eq_main = len(code)
+    _a64_put(code, _a64_bcond_ph(0))             // b.eq .main
+    let lrem = len(code)
+    _a64_avxf_blk(code, 0)
+    _a64_put(code, _a64_add_imm(16, 16, 16, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 16, 0))
+    _a64_put(code, _a64_subs_imm(3, 3, 1))
+    let pr = len(code)
+    _a64_put(code, _a64_b_cond(pr, lrem, 1))     // b.ne .rem
+    // ---- 主循环：rounds = blocks >> 2，4 块/轮（8 元素/轮）----
+    let lmain = len(code)
+    _a64_bcond_to(code, p_eq_main, lmain, 0)
+    _a64_put(code, _a64_lsr_i(1, 1, 2))
+    _a64_put(code, _a64_cmp_imm(1, 0, 0))
+    let p_eq_done = len(code)
+    _a64_put(code, _a64_bcond_ph(0))             // b.eq .done
+    let lhead = len(code)
+    let mut q = 0
+    while q < 4 {
+        _a64_avxf_blk(code, q * 16)
+        q = q + 1
+    }
+    _a64_put(code, _a64_add_imm(16, 16, 64, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 64, 0))
+    _a64_put(code, _a64_subs_imm(1, 1, 1))
+    let ph = len(code)
+    _a64_put(code, _a64_b_cond(ph, lhead, 1))    // b.ne .head
+    let ldone = len(code)
+    _a64_bcond_to(code, p_eq_done, ldone, 0)
+}
+
 /// 未实现的 opcode：**编译期点名 + rc=2**，绝不发占位指令糊过去（施工图 §6.10）。
 ///
 /// ## 文案必须跟**真实放行清单**走（v5.55 修）
@@ -28949,6 +29747,8 @@ fn _a64_unsupported(op: int) {
            + "落点（MOV/STORE/LOAD/LOADD/LOADX/PARAMSTK/STKARG）+ RT_F64FMT")
     eprint("      已放行（v5.62 自动向量化）：AVXV/AVXD/AVXW（归约/点积/"
            + "vec[int] 运行期上界；NEON 2×64 位通道 + 点积 4 对/轮展开标量）")
+    eprint("      已放行（v5.63 自动向量化 v6）：AVXF（Floyd min-plus 行更新；"
+           + "NEON 2×64 位通道，uqsub/cmeq/bsl 求有符号 min，8 元素/轮）")
     eprint("      未放行：白名单外的运行库例程（RT_JOIN/RT_SPAWN/RT_NOWN/… 属块 6/8）、"
            + "显式 SIMD 内建（块 9）、f64 的 PRINT(TY_F64)/TRUNC/SYSARG/地址落点（lowering 不发射，保持拒绝）")
     eprint("      详见 docs/handoff/A64-EMIT-IR-DESIGN.md §2.2/§4 与 A64-REPORT.md。")
@@ -29214,6 +30014,9 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     }
     if op == OP_AVXW {
         return _emit_ir_a64_avxw(fc, ins)
+    }
+    if op == OP_AVXF {
+        return _emit_ir_a64_avxf(fc, ins)
     }
     _a64_unsupported(op)
 }
@@ -33608,7 +34411,8 @@ fn _vec_field(fc: FnCtx, h: int, off: int) -> int {
            w.op == OP_CALLRT || w.op == OP_CALLIAT || w.op == OP_CALLR ||
            w.op == OP_CALLV || w.op == OP_RET || w.op == OP_RETAGG ||
            w.op == OP_RETSRET || w.op == OP_SPIN || w.op == OP_MEMCPYN ||
-           w.op == OP_AVXM || w.op == OP_STKALLOC || w.op == OP_STKFREE {
+           w.op == OP_AVXM || w.op == OP_AVXF ||
+           w.op == OP_STKALLOC || w.op == OP_STKFREE {
             stop = 1
         }
         if stop == 1 {

@@ -1,0 +1,231 @@
+// tests/auto_vec_floyd_x86.qma —— 自动向量化 v6 的 x86 专项夹具
+//
+// 只测 x86-64 才有的两件事（因此不进三端 CASES；主夹具 auto_vec_floyd.qma
+// 覆盖三端正确性）：
+//   * XMM0..XMM7 保存恢复：`xmm_load(0..7,p)` 的值跨 AVXF 向量段必须原样还回；
+//   * f64 变量（住 XMM6/XMM7）跨向量段保持原值；
+//   * 性能段（`bench` 参数）：同进程"向量版 Floyd 内层 vs 多一条 let 的标量
+//     参照"，5 轮取最小，输出 TV/TS（口径同 auto_vec_copy / auto_vec_vec）。
+module auto_vec_floyd_x86
+
+fn fill(v: vec[int], n: int, seed: int) {
+    let mut i = 0
+    while i < n {
+        v.push(((seed + i) * 1000003 + i * 37) % 2000000 - 1000000)
+        i = i + 1
+    }
+}
+
+fn copy_vec(dst: vec[int], src: vec[int], n: int) {
+    let mut i = 0
+    while i < n {
+        dst.push(src.get(i))
+        i = i + 1
+    }
+}
+
+fn run_floyd(a: vec[int], b1: int, b2: int, n: int, ba: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut c = 0
+    while c < n {
+        let d1 = mem_load64(dp, b1 + c)
+        let d2 = ba + mem_load64(dp, b2 + c)
+        if d2 < d1 { mem_store64(dp, b1 + c, d2) }
+        c = c + 1
+    }
+    return c
+}
+
+fn ref_floyd(a: vec[int], b1: int, b2: int, n: int, ba: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut c = 0
+    while c < n {
+        let d1 = mem_load64(dp, b1 + c)
+        let d2 = mem_load64(dp, b2 + c) + ba
+        let d3 = d2
+        if d3 < d1 { mem_store64(dp, b1 + c, d3) }
+        c = c + 1
+    }
+    return c
+}
+
+// ---------------- XMM0..XMM7 保存恢复 ----------------
+
+fn keep_xmm_floyd(a: vec[int], b1: int, b2: int, n: int, ba: int,
+                  p: int, q: int) -> int {
+    let dp = mem_load64(a, 0)
+    xmm_load(0, p)
+    xmm_load(1, p)
+    xmm_load(2, p)
+    xmm_load(3, p)
+    xmm_load(4, p)
+    xmm_load(5, p)
+    xmm_load(6, p)
+    xmm_load(7, p)
+    let mut c = 0
+    while c < n {
+        let d1 = mem_load64(dp, b1 + c)
+        let d2 = ba + mem_load64(dp, b2 + c)
+        if d2 < d1 { mem_store64(dp, b1 + c, d2) }
+        c = c + 1
+    }
+    xmm_store(q, 0)
+    xmm_store(q + 16, 1)
+    xmm_store(q + 32, 2)
+    xmm_store(q + 48, 3)
+    xmm_store(q + 64, 4)
+    xmm_store(q + 80, 5)
+    xmm_store(q + 96, 6)
+    xmm_store(q + 112, 7)
+    return c
+}
+
+// ---------------- f64 变量（XMM6/7）跨向量段保持 ----------------
+
+fn keep_f64_floyd(a: vec[int], n: int) -> int {
+    let x = to_float(n) * 0.5
+    let y = x + 2.25
+    let bav = 7
+    let dp = mem_load64(a, 0)
+    let mut c = 0
+    while c < n {
+        let d1 = mem_load64(dp, c)
+        let d2 = bav + mem_load64(dp, n + c)
+        if d2 < d1 { mem_store64(dp, c, d2) }
+        c = c + 1
+    }
+    let z = x + y
+    let want = to_float(n) + 2.25
+    if z != want { return 1 }
+    return c
+}
+
+// ---------------- 性能段 ----------------
+
+fn bench_vec(a: vec[int], b1: int, b2: int, n: int, ba: int, reps: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut r = 0
+    while r < reps {
+        let mut c = 0
+        while c < n {
+            let d1 = mem_load64(dp, b1 + c)
+            let d2 = ba + mem_load64(dp, b2 + c)
+            if d2 < d1 { mem_store64(dp, b1 + c, d2) }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return mem_load64(dp, b1)
+}
+
+fn bench_scalar(a: vec[int], b1: int, b2: int, n: int, ba: int, reps: int) -> int {
+    let dp = mem_load64(a, 0)
+    let mut r = 0
+    while r < reps {
+        let mut c = 0
+        while c < n {
+            let d1 = mem_load64(dp, b1 + c)
+            let d2 = mem_load64(dp, b2 + c) + ba
+            let d3 = d2
+            if d3 < d1 { mem_store64(dp, b1 + c, d3) }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return mem_load64(dp, b1)
+}
+
+fn main() {
+    // ---- 1) XMM0..7 保存恢复 ----
+    let n = 64
+    let a = vec[int].new(2 * n)
+    fill(a, 2 * n, 53)
+    let p = mem_alloc(16)
+    let q = mem_alloc(128)
+    let mut pi = 0
+    while pi < 16 {
+        mem_store8(p, pi, pi * 37 + 9)
+        pi = pi + 1
+    }
+    let mut qi = 0
+    while qi < 128 {
+        mem_store8(q, qi, 0)
+        qi = qi + 1
+    }
+    let k = keep_xmm_floyd(a, 0, n, n, 0 - 12345, p, q)
+    assert(k == n, "xmm k final")
+    let mut same = 1
+    let mut i = 0
+    while i < 8 {
+        let mut j = 0
+        while j < 16 {
+            if mem_load8(q + 16 * i, j) != mem_load8(p, j) { same = 0 }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    assert(same == 1, "XMM0..7 preserved across AVXF")
+
+    // ---- 2) f64 变量跨向量段 ----
+    let b = vec[int].new(2 * n)
+    fill(b, 2 * n, 59)
+    assert(keep_f64_floyd(b, n) == n, "f64 preserved across AVXF")
+
+    // ---- 3) 稳定校验和（默认运行）----
+    let v = vec[int].new(2 * n)
+    fill(v, 2 * n, 61)
+    let r = vec[int].new(2 * n)
+    copy_vec(r, v, 2 * n)
+    assert(run_floyd(v, 0, n, n, 0 - 999) == n, "run k")
+    assert(ref_floyd(r, 0, n, n, 0 - 999) == n, "ref k")
+    let mut diff = 0
+    let mut di = 0
+    while di < 2 * n {
+        if v.get(di) != r.get(di) { diff = diff + 1 }
+        di = di + 1
+    }
+    assert(diff == 0, "vector == scalar")
+    let mut s = 0
+    let mut si = 0
+    while si < 2 * n {
+        s = s * 1000003 + v.get(si)
+        si = si + 1
+    }
+    print(s)
+    print("AUTOVEC_FLOYD_X86_OK")
+
+    // ---- 4) 性能段：只在带参数时打时间 ----
+    let ar = args()
+    if len(ar) > 0 {
+        if ar[0] == "bench" {
+            let bn = 4096
+            let va = vec[int].new(2 * bn)
+            let mut bi = 0
+            while bi < 2 * bn {
+                va.push((bi * 7919) % 1000000 + 1)
+                bi = bi + 1
+            }
+            let mut best_v = 0
+            let mut best_s = 0
+            let mut tr = 0
+            while tr < 5 {
+                let t0 = now_ns()
+                let sv = bench_vec(va, 0, bn, bn, 12345, 100)
+                let t1 = now_ns()
+                let t2 = now_ns()
+                let ss = bench_scalar(va, 0, bn, bn, 12345, 100)
+                let t3 = now_ns()
+                assert(sv == ss, "bench checksums equal")
+                let dv = t1 - t0
+                let ds = t3 - t2
+                if best_v == 0 || dv < best_v { best_v = dv }
+                if best_s == 0 || ds < best_s { best_s = ds }
+                tr = tr + 1
+            }
+            print("TV")
+            print(best_v)
+            print("TS")
+            print(best_s)
+        }
+    }
+}
