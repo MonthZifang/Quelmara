@@ -258,7 +258,7 @@ q2p → q3p   (md5 20374dcc13467e602e5812aa0c87b24e)   ← q2p == q3p
 
 ```
 python3 -u tests/qlmc_test.py --qlmc /tmp/mv2/q2p.exe
-→ PASS=829 FAIL=0   EXIT=0
+→ PASS 829 / FAIL 0   EXIT=0
 ```
 
 中途两轮的红都归因清楚、都已修：
@@ -281,7 +281,7 @@ python3 -u tests/qlmc_test.py --qlmc /tmp/mv2/q2p.exe
 | 主门禁（除 qlmc_test） | `--only bad,bootstrap,elf_diff,gfx_test,static_words` | **5/5 PASS**（bootstrap q1==q2；elf_diff 331 PASS / 4 SKIP / 0 FAIL） |
 | 辅助层 + 文档 + 夹具 + 文档/台账 | `--only docs,cases,names,origin,ledger,ledger_status,stdlib_doc,builtin_arity,op_names,status_doc,std_import,std_elf_lib,bench_gate` | **13/13 PASS** |
 | 特性层 | `--only irdump,qlmc_tail,autovec_dot,autovec,ucore` | **5/5 PASS** |
-| qlmc_test | `tests/qlmc_test.py --qlmc q2p` | **PASS 829 / FAIL 0** |
+| qlmc_test | `tests/qlmc_test.py --qlmc q2p` | PASS 829 / FAIL 0 |
 
 合计 **24/24 PASS、0 FAIL、0 SKIP**（bootstrap/elf_diff/gfx_test 都用同一个
 q2p 编译器，elf_diff 的 4 个 SKIP 是既有的"两侧都编不出 ELF"用例）。
