@@ -1176,6 +1176,13 @@ CASES = [
     # tests/auto_vec_copy_test.py 判。
     ("auto_vec_copy", "tests/auto_vec_copy.qma"),
     ("auto_vec_copy_nomatch", "tests/auto_vec_copy_nomatch.qma"),
+    # v5.63（自动向量化 v6）：Floyd 形状的 min-plus 行更新（`OP_AVXF`；x86
+    # SSE4.2/SSE2 双路径运行期选，A64 NEON）。正夹具每段配同源标量参照逐元素
+    # 比较，stdout 三端一致；负夹具（11 个近形函数各缺一条判据）无 AVXF、
+    # 产物与基线逐字节相同。产物 A/B、两路运行期、XMM/f64、性能判据由
+    # tests/auto_vec_floyd_test.py 判。
+    ("auto_vec_floyd", "tests/auto_vec_floyd.qma"),
+    ("auto_vec_floyd_neg", "tests/auto_vec_floyd_neg.qma"),
     # v5.62：`xmm_store` 非 16 字节对齐地址（stage-0 movdqu_mr 前缀 66→F3 修复）。
     ("xmm_unaligned", "tests/xmm_unaligned.qma"),
     # ---- M19（v5.58）：字面量界计数循环展开器 ----
