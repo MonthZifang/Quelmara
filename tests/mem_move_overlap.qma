@@ -149,15 +149,15 @@ fn main() {
         let db = sb - dd
         let mut nj = 0
         while nj < len(fsz) {
-            let fn = fsz.get(nj)
+            let fnn = fsz.get(nj)
             i = 0
             while i < fcap {
                 mem_store8(fp, i, mem_load8(ftmp, i))
                 mem_store8(fexp, i, mem_load8(ftmp, i))
                 i = i + 1
             }
-            mem_move(mem_ptr(fp, db), mem_ptr(fp, sb), fn)
-            let mut fk = fn - 1
+            mem_move(mem_ptr(fp, db), mem_ptr(fp, sb), fnn)
+            let mut fk = fnn - 1
             while fk >= 0 {
                 mem_store8(fexp, db + fk, mem_load8(fexp, sb + fk))
                 fk = fk - 1
