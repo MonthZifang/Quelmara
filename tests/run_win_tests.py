@@ -776,6 +776,43 @@ def case_unroll_licm_ab():
             bad(f"{name} 失败 rc={r.returncode} {tail[-1] if tail else r.stdout[-400:]}")
 
 
+def case_binrec_ab():
+    """v5.65（task-16）：二叉加法自递归（fib 形）累加器循环化的专项门禁。
+
+    跑 `tests/binrec_ab_test.py`：
+      * 语义：正/负向夹具 stage-0 vs qlmc 的 stdout+rc 差分；
+      * 三端：PE(wine) 与 ELF 一致、A64 产物与基线逐字节相同 + qemu 实跑；
+      * `--no-binrec` 逐字节 == 基线编译器（默认 `build/qlmc_base.exe`）；
+      * 形状开关信号：正向夹具默认 != `--no-binrec` 且 7 个函数 irdump 全变，
+        反向夹具默认 == `--no-binrec` 且 16 个函数 irdump 一字未改；
+      * 基准抽检：b3/b77 变、b10（三路自递归）不变。
+
+    只依赖本仓库 + wine，单次十几秒，放这里保证常备回归会跑到。基线编译器
+    不存在时逐字节项按 SKIP 计数（不算 PASS，也不算 FAIL）。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.exists(qlmc):
+        skip("binrec A/B 门禁：build/qlmc.exe 不存在，跳过")
+        return
+    script = os.path.join(ROOT, "tests", "binrec_ab_test.py")
+    if not os.path.exists(script):
+        skip("binrec_ab_test.py 不存在，跳过")
+        return
+    try:
+        r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+                           cwd=ROOT, capture_output=True, text=True,
+                           errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        bad("binrec_ab_test.py 超时")
+        return
+    tail = [s for s in (r.stdout or "").strip().splitlines() if s.startswith("结论")]
+    if r.returncode == 0:
+        ok(f"binrec A/B：{tail[-1] if tail else 'PASS'}")
+    else:
+        bad(f"binrec A/B 失败 rc={r.returncode} "
+            f"{tail[-1] if tail else r.stdout[-400:]}")
+
+
 def case_encoding_diag():
     """源文件编码错误诊断 + CLI 诊断出口（v3.32，收 §7.11）。
 
@@ -2343,6 +2380,8 @@ def main():
     case_opt_check()
     # v5.63（task-8）：`--no-unroll` / `--no-licm` 的产物 A/B 与 LICM 审计常备门禁。
     case_unroll_licm_ab()
+    # v5.65（task-16）：`--no-binrec` 的产物 A/B、形状信号与三端常备门禁。
+    case_binrec_ab()
     # v3.42：网络内建端到端。
     # **不能用 case_selfcheck_to**：t186 会阻塞在 tcp_accept 上等客户端，
     # 没人连它就一直挂着。这里交给 net_e2e_test.py —— 它自己拉起 exe、

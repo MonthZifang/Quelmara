@@ -1,0 +1,150 @@
+// tests/binrec_pos.qma —— v5.65（task-16）二叉加法自递归（fib 形）循环化：**正向**夹具
+//
+// 这一份里的每个函数都**必须**命中 `_binrec_shape`，被 lowering 期降成
+// 累加器循环（`acc = 0; while !base { acc += f(n-c); n -= c+1 }; return acc+n`）。
+// 判据分三层（缺一层都不算 PASS）：
+//
+//   1. **语义**：stage-0（参考编译器，没有 binrec）与 qlmc 各编一次、各跑一次，
+//      stdout + rc 必须逐字节相同；下面的 assert 同时钉住手算期望值 ——
+//      不能只靠"两个编译器一起错"。
+//   2. **形状信号**：qlmc 默认产物 != `--no-binrec` 产物（真的有降低），
+//      而 `--no-binrec` 产物必须与基线编译器逐字节相同（关得干净）。
+//   3. **三端**：ELF / PE(wine) / A64(qemu) 的 stdout+rc 一致；A64 后端本版
+//      不接 binrec，产物必须与基线逐字节相同（见 tests/binrec_ab_test.py）。
+//
+// 覆盖的形状：
+//   · fib 形           if n < 2 { return n } + f(n-1)+f(n-2)          （c=1，经典）
+//   · `<=` 形          if n <= 1 { return n } + g(n-1)+g(n-2)         （base 用 <=）
+//   · 操作数交换形     f(n-2)+f(n-1)                                  （两棵子树次序任意）
+//   · c=2              if n < 2 { return n } + h(n-2)+h(n-3)          （非 1 步长）
+//   · c=3 + `<=` 基    if n <= 2 { return n } + k(n-3)+k(n-4)         （步长与基同时非默认）
+//   · K=0 基           if n <= 0 { return n } + z(n-1)+z(n-2)         （负 n 落在基上）
+//   · K=7 基           if n < 7 { return n } + w(n-1)+w(n-2)          （基返回 n 但 n 非 0/1）
+//
+// 边界值一律显式覆盖：n = 0 / 1 / 2 / K-1 / K / K+1，以及一个大值（n=30，
+// 2,692,537 次朴素调用 —— 循环化后 1,346,269 次，同一条递推）。
+module binrec_pos
+
+// c=1，base `n < 2`：标准 fib 形。f(0)=0 f(1)=1 f(2)=1 f(5)=5 f(10)=55
+// f(20)=6765 f(25)=75025 f(30)=832040。
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// 同一个递推，base 用 `<=` 写：f(n)=f(n-1)+f(n-2)，f(0)=0 f(1)=1。
+fn fib_le(n: int) -> int {
+    if n <= 1 { return n }
+    return fib_le(n - 1) + fib_le(n - 2)
+}
+
+// 两个自调用点交换次序：应是同一条递推（循环化只认"减数相差 1"的加法对）。
+fn fib_swapped(n: int) -> int {
+    if n < 2 { return n }
+    return fib_swapped(n - 2) + fib_swapped(n - 1)
+}
+
+// c=2：f(n)=f(n-2)+f(n-3)，base `n < 2` 返回 n（负数落在基上返回负数）。
+// 手算前几项：0, 1, -1, 1, 0, 0, 1, 0, 1, 1, 1, 2, 2, 3, 4, 5。
+fn c2(n: int) -> int {
+    if n < 2 { return n }
+    return c2(n - 2) + c2(n - 3)
+}
+
+// c=3 且 base 用 `<=`：f(n)=f(n-3)+f(n-4)，f(0..2)=n。
+// 手算前几项：0, 1, 2, -1, 1, 3, 1, 0, 4, 4, 1, 4, 8。
+fn c3(n: int) -> int {
+    if n <= 2 { return n }
+    return c3(n - 3) + c3(n - 4)
+}
+
+// K=0：base `n <= 0` 返回 n，于是负 n 直接落基；n>=1 走递推。
+// 手算前几项：0, -1, -1, -2, -3, -5, -8, -13, -21, -34。
+fn k0(n: int) -> int {
+    if n <= 0 { return n }
+    return k0(n - 1) + k0(n - 2)
+}
+
+// K=7：base 返回 n（不是 0/1），循环化后退出时应满足 base，f(param)=param。
+// 手算前几项：0..6 就是 n；7→11, 8→17, 9→28, 10→45, 11→73, 12→118,
+// 13→191, 14→309, 15→500。
+fn k7(n: int) -> int {
+    if n < 7 { return n }
+    return k7(n - 1) + k7(n - 2)
+}
+
+fn main() {
+    // ---- c=1 / base `<`：0/1/2 边界 + 中等值 + 大值 ----
+    assert(fib(0) == 0, "fib(0)")
+    assert(fib(1) == 1, "fib(1)")
+    assert(fib(2) == 1, "fib(2)")
+    assert(fib(3) == 2, "fib(3)")
+    assert(fib(5) == 5, "fib(5)")
+    assert(fib(10) == 55, "fib(10)")
+    assert(fib(20) == 6765, "fib(20)")
+    assert(fib(25) == 75025, "fib(25)")
+    assert(fib(30) == 832040, "fib(30) 大值")
+    print(fib(30))
+
+    // ---- `<=` base：同一递推 ----
+    assert(fib_le(0) == 0, "fib_le(0)")
+    assert(fib_le(1) == 1, "fib_le(1)")
+    assert(fib_le(2) == 1, "fib_le(2)")
+    assert(fib_le(10) == 55, "fib_le(10)")
+    assert(fib_le(20) == 6765, "fib_le(20)")
+    print(fib_le(20))
+
+    // ---- 操作数交换：与 fib 同值 ----
+    assert(fib_swapped(0) == 0, "swapped(0)")
+    assert(fib_swapped(1) == 1, "swapped(1)")
+    assert(fib_swapped(2) == 1, "swapped(2)")
+    assert(fib_swapped(10) == 55, "swapped(10)")
+    assert(fib_swapped(20) == 6765, "swapped(20)")
+    print(fib_swapped(20))
+
+    // ---- c=2：负 n 落基、"空步"与奇偶都覆盖 ----
+    assert(c2(0) == 0, "c2(0)")
+    assert(c2(1) == 1, "c2(1)")
+    assert(c2(2) == -1, "c2(2) 负参数")
+    assert(c2(3) == 1, "c2(3)")
+    assert(c2(4) == 0, "c2(4)")
+    assert(c2(5) == 0, "c2(5)")
+    assert(c2(6) == 1, "c2(6)")
+    assert(c2(7) == 0, "c2(7)")
+    assert(c2(10) == 1, "c2(10)")
+    assert(c2(15) == 5, "c2(15)")
+    print(c2(15))
+
+    // ---- c=3 + `<=` base ----
+    assert(c3(0) == 0, "c3(0)")
+    assert(c3(1) == 1, "c3(1)")
+    assert(c3(2) == 2, "c3(2)")
+    assert(c3(3) == -1, "c3(3)")
+    assert(c3(4) == 1, "c3(4)")
+    assert(c3(5) == 3, "c3(5)")
+    assert(c3(6) == 1, "c3(6)")
+    assert(c3(9) == 4, "c3(9)")
+    assert(c3(12) == 8, "c3(12)")
+    print(c3(12))
+
+    // ---- K=0：负 n 落基 ----
+    assert(k0(0) == 0, "k0(0)")
+    assert(k0(1) == -1, "k0(1)")
+    assert(k0(2) == -1, "k0(2)")
+    assert(k0(3) == -2, "k0(3)")
+    assert(k0(5) == -5, "k0(5)")
+    assert(k0(9) == -34, "k0(9)")
+    print(k0(9))
+
+    // ---- K=7：base 返回 n 但 n 非 0/1 ----
+    assert(k7(0) == 0, "k7(0)")
+    assert(k7(6) == 6, "k7(6) K-1")
+    assert(k7(7) == 11, "k7(7) K")
+    assert(k7(8) == 17, "k7(8) K+1")
+    assert(k7(9) == 28, "k7(9)")
+    assert(k7(12) == 118, "k7(12)")
+    assert(k7(15) == 500, "k7(15)")
+    print(k7(15))
+
+    print("binrec_pos ok")
+}

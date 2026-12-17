@@ -1,0 +1,200 @@
+// tests/binrec_neg.qma —— v5.65（task-16）二叉加法自递归循环化：**反向**夹具
+//
+// 这一份里的每个函数都**必须**被 `_binrec_shape` 拒掉（一行 IR / 一个 vreg /
+// 一个帧槽都不发），走原来的 `_lower_block` 路径。判据（tests/binrec_ab_test.py）：
+//
+//   · 本夹具的默认产物必须与 `--no-binrec` 产物**逐字节相同**，且与**基线
+//     编译器**（`build/qlmc_base.exe`）的产物逐字节相同 —— 这就是"非命中
+//     形状一行都不改"的硬证据（正向夹具则相反：默认 != --no-binrec）。
+//   · 语义：stage-0 与 qlmc 各编一次、各跑一次，stdout + rc 逐字节相同；
+//     下面的 assert 钉住手算期望值。
+//   · 三端：ELF / PE(wine) 与 A64(qemu) 的 stdout+rc 一致。
+//
+// 逐个反例对应的拒绝理由（写进注释是为了"漏拒一条"时能一眼看出）：
+//   1  neg3          三个直接自调用（加法链不是"两个自调用之和"）
+//   2  neg_extra     体内多一条 assert 语句（语句链不是恰两条；assert 是副作用调用）
+//   3  neg_base0     base 分支返回 0 而不是形参 n（循环退出时 f(param)!=param）
+//   4  neg_cond_rev  条件写成 `2 > n`（左侧不是形参）
+//   5  neg_cond_ge   条件写成 `n >= 2` 且 then 是递归（只接形参在左的 < / <= + then=return n）
+//   6  neg_varoff    `n - one()`：减数不是常数字面量
+//   7  neg_nonadj    f(n-1)+f(n-3)：两个减数不相邻（差 2）
+//   8  neg_plus_n    `n + f(n-1) + f(n-2)`：返回表达式不是"两个自调用之和"
+//   9  neg_two_params 两个形参（只接单 int 形参）
+//  10  neg_f64       f64 形参/返回（只接 int）
+//  11  neg_tail      单自调用 `return n + f(n-1)`（该由 `_tail_self` 管，不是本 pass）
+//  12  neg_mr        多条 return（语句链不是恰两条）
+//  13  neg_then2     then 块里两条语句（then 不是恰好 `return n`）
+//  14  neg_callee    两个自调用的是**别的函数**（不是自递归）
+//  15  neg_nested    `f(n - 1 - 1)`：右侧不是"形参 - 常数"的直接形状
+module binrec_neg
+
+fn one() -> int {
+    return 1
+}
+
+// 1) 三个自调用：f(n-1)+f(n-2)+f(n-3)。手算前 10 项：
+//    0,1,0,1,2,3,6,11,20,37。
+fn neg3(n: int) -> int {
+    if n < 2 { return n }
+    return neg3(n - 1) + neg3(n - 2) + neg3(n - 3)
+}
+
+// 2) 多一条语句（assert）：语句链不是恰 `if` + `return` 两条。
+fn neg_extra(n: int) -> int {
+    assert(n > -1000, "sane n")
+    if n < 2 { return n }
+    return neg_extra(n - 1) + neg_extra(n - 2)
+}
+
+// 3) base 返回 0：循环退出时 `f(param)=param` 不再成立 —— 必须拒绝。
+//    n=0/1 返回 0；n>=2 也恒 0。
+fn neg_base0(n: int) -> int {
+    if n < 2 { return 0 }
+    return neg_base0(n - 1) + neg_base0(n - 2)
+}
+
+// 4) 条件左右交换（`2 > n`）：形状要求左侧是形参。
+fn neg_cond_rev(n: int) -> int {
+    if 2 > n { return n }
+    return neg_cond_rev(n - 1) + neg_cond_rev(n - 2)
+}
+
+// 5) 条件是 `n >= 2` 且 then 块是递归调用：只接"形参在左的 `<` / `<=`
+//    + then 恰为 `return n`"（否则"循环变量单调递减到 base"不成立）。
+//    语义与 fib 相同（n<2 落到后面的 return n）。
+fn neg_cond_ge(n: int) -> int {
+    if n >= 2 { return neg_cond_ge(n - 1) + neg_cond_ge(n - 2) }
+    return n
+}
+
+// 6) 减数不是常数字面量（`one()` 是函数调用）：形状要求 E_NUM。
+fn neg_varoff(n: int) -> int {
+    if n < 2 { return n }
+    return neg_varoff(n - one()) + neg_varoff(n - one() - 1)
+}
+
+// 7) 两个减数不相邻（1 与 3）：循环化的恒等式要求差恰 1。
+//    手算前 10 项：0,1,0,0,1,1,1,2,3,4。
+fn neg_nonadj(n: int) -> int {
+    if n < 2 { return n }
+    return neg_nonadj(n - 1) + neg_nonadj(n - 3)
+}
+
+// 8) 返回表达式不是"两个自调用之和"：多了一个 `n +`。
+fn neg_plus_n(n: int) -> int {
+    if n < 2 { return n }
+    return n + neg_plus_n(n - 1) + neg_plus_n(n - 2)
+}
+
+// 9) 两个形参：只接"单 int 形参"。
+fn neg_two_params(n: int, m: int) -> int {
+    if n < 2 { return n }
+    return neg_two_params(n - 1, m) + neg_two_params(n - 2, m) + (m - m)
+}
+
+// 10) f64：只接 int 形参 / int 返回。语义用 assert 验（不打印浮点，
+//     避免两个编译器格式化差异把差分判据搅浑）。
+fn neg_f64(x: f64) -> f64 {
+    if x < 2.0 { return x }
+    return neg_f64(x - 1.0) + neg_f64(x - 2.0)
+}
+
+// 11) 单自调用 + 加法：`return n + f(n-1)` 是 `_tail_self` 的尾部形状，
+//     本 pass 不能抢（否则 b58 的循环改写会被破坏）。
+fn neg_tail(n: int) -> int {
+    if n <= 0 { return 0 }
+    return n + neg_tail(n - 1)
+}
+
+// 12) 多条 return：语句链不是恰两条。
+fn neg_mr(n: int) -> int {
+    if n < 2 { return n }
+    if n == 2 { return 1 }
+    return neg_mr(n - 1) + neg_mr(n - 2)
+}
+
+// 13) then 块里两条语句（let + return）：then 必须恰是 `return n`。
+fn neg_then2(n: int) -> int {
+    if n < 2 {
+        let z = n
+        return z
+    }
+    return neg_then2(n - 1) + neg_then2(n - 2)
+}
+
+// 14) 两个自调用的是**别的函数** `helper`，不是自递归。
+//     helper 自己也不是 fib 形（三项相加含常数 1），整份夹具不许有任何命中。
+//     helper 前 8 项：0,1,2,4,7,12,20,33；callee 前 8 项：0,1,1,3,6,11,19,32。
+fn helper(n: int) -> int {
+    if n < 2 { return n }
+    return helper(n - 1) + helper(n - 2) + 1
+}
+
+fn neg_callee(n: int) -> int {
+    if n < 2 { return n }
+    return helper(n - 1) + helper(n - 2)
+}
+
+// 15) `n - 1 - 1`：AST 右侧不是"形参 - 常数"的直接形状（是 (n-1)-1）。
+fn neg_nested(n: int) -> int {
+    if n < 2 { return n }
+    return neg_nested(n - 1) + neg_nested(n - 1 - 1)
+}
+
+fn main() {
+    // ---- 1) 三项自递归 ----
+    assert(neg3(0) == 0, "neg3(0)")
+    assert(neg3(1) == 1, "neg3(1)")
+    assert(neg3(2) == 0, "neg3(2)")
+    assert(neg3(3) == 1, "neg3(3)")
+    assert(neg3(5) == 3, "neg3(5)")
+    assert(neg3(9) == 37, "neg3(9)")
+    print(neg3(9))
+
+    // ---- 2) 多语句（assert 也是副作用调用）----
+    assert(neg_extra(10) == 55, "neg_extra(10)")          // 与 fib 同值
+
+    // ---- 3) base 返回 0 ----
+    assert(neg_base0(0) == 0, "neg_base0(0)")
+    assert(neg_base0(5) == 0, "neg_base0(5)")
+
+    // ---- 4) 条件反向 / 5) 条件 `>=`：语义与 fib 相同 ----
+    assert(neg_cond_rev(10) == 55, "neg_cond_rev(10)")
+    assert(neg_cond_ge(0) == 0, "neg_cond_ge(0)")
+    assert(neg_cond_ge(10) == 55, "neg_cond_ge(10)")
+
+    // ---- 6) 非常数减数 / 15) 嵌套减法：语义与 fib 相同 ----
+    assert(neg_varoff(10) == 55, "neg_varoff(10)")
+    assert(neg_nested(10) == 55, "neg_nested(10)")
+
+    // ---- 7) 不相邻减数 ----
+    assert(neg_nonadj(0) == 0, "neg_nonadj(0)")
+    assert(neg_nonadj(4) == 1, "neg_nonadj(4)")
+    assert(neg_nonadj(9) == 4, "neg_nonadj(9)")
+    print(neg_nonadj(9))
+
+    // ---- 8) 返回表达式多一项 ----
+    assert(neg_plus_n(0) == 0, "neg_plus_n(0)")
+    assert(neg_plus_n(1) == 1, "neg_plus_n(1)")
+
+    // ---- 9) 两形参 ----
+    assert(neg_two_params(10, 7) == 55, "neg_two_params(10,7)")
+
+    // ---- 10) f64 形参/返回 ----
+    assert(neg_f64(5.0) == 5.0, "neg_f64(5.0)")
+    assert(neg_f64(6.0) == 8.0, "neg_f64(6.0)")
+
+    // ---- 11) 单自调用（尾部形状，归 _tail_self） ----
+    assert(neg_tail(100) == 5050, "neg_tail(100)")
+
+    // ---- 12) 多 return / 13) then 两条语句 ----
+    assert(neg_mr(10) == 55, "neg_mr(10)")
+    assert(neg_then2(10) == 55, "neg_then2(10)")
+
+    // ---- 14) 调用别的函数 ----
+    assert(neg_callee(0) == 0, "neg_callee(0)")
+    assert(neg_callee(5) == 11, "neg_callee(5)")
+    assert(neg_callee(7) == 32, "neg_callee(7)")
+
+    print("binrec_neg ok")
+}
