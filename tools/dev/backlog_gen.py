@@ -455,6 +455,15 @@ D_DELETE_REASON = {
                          "（hello 产物 5578→2581 B）；7.73.3 注释标签已改 v5.45"),
 }
 
+# --------------------------------------------------------------------------
+# v5.63.1（task-11）：D 类按**本轮实测**覆盖状态与证据（BACKLOG 仍由本生成器
+# 重生成，不手改）。键 = 07-gaps 小节号；只覆盖 retained 行的
+# status/evidence（必要时 crit）。✅ 的证据里必须带实测 commit 短 SHA
+# （backlog_status 要求），❌ 的状态里必须带原因。
+# --------------------------------------------------------------------------
+D_OVERRIDE = {
+}
+
 
 def enum_gaps():
     text = read(GAPS)
@@ -537,6 +546,13 @@ E_GATES = [
     (394, "bodydiff", "tests/bodydiff.py", "build", "pending", ""),
 ]
 
+# v5.63.1（task-11）：E 类按**本轮实跑**覆盖状态与证据。
+#   status "done"    → 表格渲染 ✅；evidence 必须带实测 commit 短 SHA。
+#   status "blocked" → 表格渲染 "❌ <blocked 文案>"（可执行但诊断红/非门禁）。
+# 键 = gate 名字（E_GATES 的第 2 列）。
+E_OVERRIDE = {
+}
+
 
 def enum_gates():
     items = []
@@ -565,6 +581,8 @@ def enum_gates():
             "crit": crit, "evidence": evidence, "dep": "PRE-C" if kind == "build" else "—",
             "size": "M" if kind == "build" else "S",
         })
+        if gate in E_OVERRIDE:
+            items[-1].update(E_OVERRIDE[gate])
     stats = {"total": len(items),
              "done": sum(1 for x in items if x["status"] == "done"),
              "pending": sum(1 for x in items if x["status"] == "pending"),
@@ -920,6 +938,8 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("")
     for x in d:
         x["obj"] = f"`docs/07-gaps.md §{x['gap']}`：{x['obj']}"
+        if x["gap"] in D_OVERRIDE:
+            x.update(D_OVERRIDE[x["gap"]])
     table(d)
     add("")
 
@@ -930,7 +950,12 @@ def build_markdown(a, ast, b, bst, c, cst, d, dst, e, est, p0, deleted,
     add("")
     for x in e:
         x["obj"] = f"`{x['path']}`"
-        x["status"] = "✅" if x["status"] == "done" else "⬜"
+        if x["status"] == "done":
+            x["status"] = "✅"
+        elif x["status"] == "blocked":
+            x["status"] = "❌ " + x.get("blocked", "阻塞（原因未登记）")
+        else:
+            x["status"] = "⬜"
     table(e)
     add("")
 

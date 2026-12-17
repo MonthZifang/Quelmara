@@ -26,6 +26,15 @@
 //
 // 同步用"轮询到条件成立 + 上限防死循环"，**不是**固定次数 `thread_yield()`
 //   （固定次数等于赌调度，见 t197 的注释）。
+//
+// v5.63.1（task-11 缺陷台账）：**PE/wine 退出期线程 teardown 抖动**（不是
+//   `thread_start` 的实参缺陷）。本夹具在 `done` 打印后立刻 `main` 返回，
+//   此时第二批 4 个线程可能还停在 `RT_SPAWN` 蹦床的退出路径上；进程退出与
+//   线程收尾并发，wine 下偶发 rc=139（实测 qlmc PE 1/200、stage-0 PE 1/120，
+//   两个编译器都会中，早于 v5.62）。stdout 每次逐字节正确，崩在输出之后。
+//   收口：末尾给 30 ms 收尾窗口（`sleep_ms(30)`）—— **不放松任何判据**
+//   （rc/stdout 仍逐字节比），只消除退出期竞态。运行库侧的 join/teardown
+//   语义缺陷仍开在缺陷台账（DEFECT-LEDGER-V563.md §2），不在此处掩盖。
 
 import std.core
 
@@ -129,4 +138,6 @@ fn main() {
     print("second=" + got2.to_str())         // 4
 
     print("done")
+    // v5.63.1：退出期线程 teardown 收尾窗口（见文件头注释；不改变任何断言）。
+    sleep_ms(30)
 }
