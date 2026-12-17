@@ -163,6 +163,7 @@
 | [`PERF-V559-FINAL.md`](reports/PERF-V559-FINAL.md) |
 | [`PERF-V560-GATE.md`](reports/PERF-V560-GATE.md) |
 | [`PERF-V560-RECFIX-VERIFY.md`](reports/PERF-V560-RECFIX-VERIFY.md) |
+| [`PERF-V563.md`](reports/PERF-V563.md) |
 | [`PITFIX-REPORT.md`](reports/PITFIX-REPORT.md) |
 | [`POST-MERGE-EVIDENCE.md`](reports/POST-MERGE-EVIDENCE.md) |
 | [`PUSH-CLONE-VERIFY.md`](reports/PUSH-CLONE-VERIFY.md) |
@@ -191,6 +192,7 @@
 | [`SWEEP-V560-REPORT.md`](reports/SWEEP-V560-REPORT.md) |
 | [`THREE-END-GATE.md`](reports/THREE-END-GATE.md) |
 | [`THREE-END-MERGE-VERIFY.md`](reports/THREE-END-MERGE-VERIFY.md) |
+| [`THREEEND-V562-FULL.md`](reports/THREEEND-V562-FULL.md) |
 | [`TOML-SERIAL-REPORT.md`](reports/TOML-SERIAL-REPORT.md) |
 | [`UNROLL-REPORT.md`](reports/UNROLL-REPORT.md) |
 | [`UNROLL-VAR-REPORT.md`](reports/UNROLL-VAR-REPORT.md) |

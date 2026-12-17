@@ -1,61 +1,70 @@
-# v5.62 交付总览 —— 递归/向量/拷贝三线加速 + A64 网络族打通
+# v5.63 交付总览 —— 标量 codegen 三pass（P-A/P-B/P-C）+ 自动向量化 v6（Floyd min-plus）
 
-> 日期：2026-12-17　基线：v5.61.2 → 本版 `VERSION` = **5.62.0**
+> 日期：2026-12-17　基线：v5.62.0 → 本版 `VERSION` = **5.63.0**
 
 ## 这一版做了什么
 
-v5.61.2 之后积压的三批真实改动合入同一条 master 并升版：**性能线**（二层自递归
-内联、AVXM 拷贝循环、精确整除强度削减、运行时 memcpy/memmove 向量化）、
-**A64 能力线**（阻塞 socket 族、epoll/eventfd/timerfd/poll 三端打通、A64/NEON
-自动向量化）、**缺陷线**（A64 未对齐 8 字节 store 把地址当值写回、取址逃逸帧槽
-变量被当常量源、stage-0 `xmm_store` 非对齐崩溃）。每条都带三端差分夹具与旧编译器
-对照；失败方向一律"不匹配 = 一行不改"。
+v5.62.0 之后两条独立验证的优化线合入同一条 master 并升版：**标量 codegen**
+（MOV 就地化、链式累加扩到 MUL、LEA 折叠）与**自动向量化 v6**
+（Floyd-Warshall min-plus 行更新 → `OP_AVXF`，x86 SSE4.2/SSE2 双路径 + A64
+NEON）。每条都有正/负夹具、`--no-*` 回退开关、自举不动点与 76 项产物/性能回归；
+失败方向一律"不匹配 = 一行不改"。
 
-### 性能（同机 ELF，交替 A/B）
+### 标量 codegen（task-5）
 
-| 基准 | 改动 | 实测 |
-|---|---|---:|
-| b3_recursion | 二层自递归内联 | 墙钟 −11.6%（指令 −15.7%） |
-| b77_rec_fib | 二层自递归内联 | 墙钟 −13.8%（指令 −11.9%） |
-| b23_lcs | AVXM 拷贝循环自动向量化 | 墙钟 −11.9%（copy 段 ≈2.0×） |
-| b79_binary_tree | `__memcpy`/`__memmove` 向量化 | 979.6 → 830.6 ms（−15.2%），Q/C 1.53× → 1.30× |
-| b13_collatz | 精确整除强度削减 | 偶数分支 6 条符号修正链 → 1 条 `sar`（全量比值见 `docs/reports/V562-PERF.md`） |
+| 基准 | v5.62.0 | 本版 | 比值 |
+|---|---:|---:|---:|
+| b45_accumulate | 11.69 ms | 10.09 ms | **0.864** |
+| b72_sort_insert | 23.02 ms | 22.29 ms | 0.968 |
+| b18_insertion | 1456.41 ms | 1417.69 ms | 0.973 |
+| b44_stack_sim | 7.75 ms | 7.60 ms | 0.980 |
+| b28_matrix | 34.36 ms | 33.77 ms | 0.983 |
+| b14_fibiter | 367.86 ms | 369.48 ms | 1.004 |
 
-全量 76 项对照与逐项比值以 `docs/reports/V562-PERF.md` 为准（数字单一来源：
-精确计数只写在 `docs/06-status.md` 与 `docs/versions/v5.62.0/CHANGELOG.md`）。
+几何均值 **0.961**（−3.9%），无 >5% 回退；76 项全表逐项比值见
+`docs/reports/PERF-V563.md`。
 
-### A64 能力
+- **P-A MOV 就地化**：`T = op …; MOV V = T`（T 单定义单使用、int、非聚合）→
+  生产者 `dst` 改 `V`、`MOV` 改 `NOP`；`--no-inplace` 关闭。
+- **P-B 链式累加扩到 MUL**：`T = V*X; V = T+Y` → `MUL V,V,X; ADD V,V,Y`
+  （低 64 位回绕逐位等价）；`--no-inplace` 关闭。
+- **P-C LEA 折叠**：`ADD d=a+b`（三者 GPR、`d≠a`、`d≠b`）→ `lea d,[a+b]`。
+  **实测 b14 循环携带链 +10.5% 后改为默认关**，`--lea` 显式开启。
+- **hotfix**：`use/ndef/vty/vpin/vstart` 长度与 `vloc` 不同步时夹紧，修掉
+  `--no-bounds-check` 下 b7/b55 编译期 fail-out（修复前 fail-fast，修复后 76/76 可编）。
+- 夹具 `tests/loop_induct_pos.qma` / `loop_induct_neg.qma` 进 CASES；
+  报告 `docs/reports/INDUCT-LEA-REPORT.md`。
 
-- **A64-3a**：阻塞 socket 族（`tcp_*`/`udp_*`）在 A64 可用；顺带修掉
-  **未对齐 8 字节 store 把地址当值写回**的 P0（`sockaddr_in.sin_addr` 是第一个
-  暴露点，`bind` 收到栈地址字节 → `EADDRNOTAVAIL` 无诊断）。
-- **A64-3b**：`epoll`/`eventfd`/`timerfd`/`poll` 三端打通；`epoll_event` 在 A64
-  是 16 B（x86-64 12 B）、`epoll_wait→epoll_pwait` 6 参、`poll→ppoll` 5 参。
-  判据的核心是**两条事件同轮返回**且 data 各自正确（步长错一位只测一条发现不了）。
-- **A64/NEON 自动向量化**：`OP_AVXV`/`OP_AVXW` 发射 NEON 8 元素/轮主循环，
-  qemu 执行与 x86-64 ELF 逐字节同 stdout/同 rc。
+### 自动向量化 v6（task-6）
 
-### 缺陷修复（静默错值）
+- 形状：Floyd 最内层"同一行连续 j 的 min-plus 归约"→ `OP_AVXF`；
+- x86-64 运行期 CPUID 选 SSE4.2（`pcmpgtq`）/SSE2 基线，4 块/轮；
+  A64 NEON `uqsub/cmeq/bsl` 8 元素/轮；
+- 运行期守卫（负起点/空循环/回绕/行重叠）任一不满足交回标量；
+- **b49_floyd 1.774→0.802 ms（−55%）**，对 C 从 1.47× 降到 **0.66×**；
+  76 项产物 75 同 / 1 变；`--no-avxf` 下 76/76 与基线逐字节相同；
+- 夹具 `tests/auto_vec_floyd*.qma` + `auto_vec_floyd_test.py`，fuzz 新增
+  floyd 形状；报告 `docs/reports/AUTOVEC6-REPORT.md`。
 
-| 缺陷 | 症状 | 修法 |
-|---|---|---|
-| 取址逃逸帧槽变量被当常量源 | `&y` 传进被调后 `y/2` 仍折旧值（`-8/2` → `-4`，正解 `-3`） | 三处 `cok.set` 补 `_nn_escaped` |
-| A64 未对齐 8 字节 store | 地址当值写回，网络 `bind` 静默失败 | `_a64_str_off` 兜底把地址算进基址 |
-| stage-0 `xmm_store` 非对齐 | `movdqa` 要求 16 B 对齐 → SIGSEGV | 前缀 66→F3（`movdqu`） |
+### 开关位（合入时定案）
+
+两条线各自把首个回退开关放在 `SW_TARGET` bit 19：合入时把 AVXF 挪到
+bit 22 —— 19=`--no-induct`、20=`--no-lea`、21=`--no-inplace`、22=`--no-avxf`。
 
 ## 门禁
 
-`gate_all` 24 项（8 main + 10 aux + 6 feat）全部通过；`run_a64_gates.sh` 12 级
-（新增第 12 级 `a64_epoll`）；自举不动点（`q1 == q2`，冷编 `q2 == q3`）；
-`qlmc_test`、`elf_diff`、`check_docs`、`check_cases --strict --max-gap 108`、
-`check_bad`、`gen_status_doc --check` 全绿。精确计数只写在 `docs/06-status.md`
-与 `docs/versions/v5.62.0/CHANGELOG.md`（数字单一来源）。
+`gate_all` 24 项（8 main + 10 aux + 6 feat）在合入态全绿；自举不动点
+（`q2 == q3`，冷编）；`check_docs`、`check_cases --strict --max-gap 108`、
+`check_op_names`、`check_frame_slots`、`check_bad`、`auto_vec*`、`elf_diff`
+全过。精确计数只写在 `docs/06-status.md` 与
+`docs/versions/v5.63.0/CHANGELOG.md`（数字单一来源）。
 
-## 未完成（v5.63 候选）
+## 未完成（v5.64 候选）
 
-- b3/b77 仍 ~2.1×/2.0×：第三层递归内联（收益递减）与循环形递归（非二叉）未做。
-- b23 ~1.8×：copy 段已 2.0×，剩余在 cell 访问（store 端口/依赖链）。
-- b13 仍 ~1.3×：只削了守卫后的精确整除；循环归纳重写未做。
-- A64 网络：IPv6、多线程网络、`tcp_send_n_to` 的 A64 分叉未做。
-- `memmove(dst < src)` 仍是旧 8B 反向路径（语义保持）；AVX2/NT store 未做。
-- `opt_diff_fuzz` v3 只跑了单形状 campaign，多 seed 多端 campaign 留待常备跑。
+- P-D：`i*C` 循环内改累加器（设计与判据已写在 INDUCT-LEA-REPORT §0.3，
+  本轮未实现）。
+- b28/b14/b72/b18/b44 仍未到 ≤1.20× 目标（当前 −1.7%~−3.2%）。
+- 自动向量化：AVXM 宽度/步长扩展、`vec[int]` 点积、f64 归约（需逐位论证）
+  未做。
+- 向量/容器访存：`memmove(dst<src)` 32B、AVX2/NT store、vec push 快路径未做。
+- 历史缺陷：三种环境敏感夹具 flake 与 E-gate 待构建 8 项由缺陷线清账。

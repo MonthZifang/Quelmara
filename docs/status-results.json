@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-17T04:26:39Z",
+  "updated_at": "2026-12-17T08:12:42Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "462d4581",
+  "commit": "3bf9f5ff",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 11.21,
+      "elapsed_s": 10.18,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-17T04:26:39Z",
+      "collected_at": "2026-12-17T08:12:42Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "462d4581",
+      "commit": "3bf9f5ff",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
         "e2e": "✅ 成立",
-        "core_lines": 53851,
+        "core_lines": 55045,
         "stage0_lines": 40489,
-        "qlmc_lines": 49030,
+        "qlmc_lines": 50224,
         "components": [
           {
             "name": "词法",
@@ -193,43 +193,43 @@
           {
             "name": "语法",
             "status": "✅ 自举",
-            "line": 3588,
+            "line": 3619,
             "desc": "记号 → AST（Node 表）"
           },
           {
             "name": "降级/IR",
             "status": "✅ 自举",
-            "line": 9997,
+            "line": 10233,
             "desc": "AST → 三地址 IR"
           },
           {
             "name": "优化",
             "status": "✅ 自举",
-            "line": 20768,
+            "line": 21598,
             "desc": "常量折叠/强度削减/融合/DCE/LICM"
           },
           {
             "name": "寄存器分配",
             "status": "✅ 自举",
-            "line": 21345,
+            "line": 22182,
             "desc": "线性扫描 + 循环深度加权"
           },
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 26256,
+            "line": 27312,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 46405,
+            "line": 47552,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 46476,
+            "line": 47623,
             "desc": "→ Windows 可执行文件"
           }
         ],
