@@ -5291,6 +5291,18 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 要做后者需要：给 PE 加 `.pdata`/`.xdata`（编译器改动）、给 stage-0 的栈
 实参区补齐 16（后端改动）、以及真正在 Windows 上跑回调探针（本机只有 Wine）。
 
+**v5.63.1 复核（task-11，2026-12-17）**：四条逐条起最小探针（探针原文与
+命令见 `docs/reports/DEFECT-LEDGER-V563.md` §6.4）——
+7.68.1 仍成立（`objdump -h build/qlmc.exe` 只有 `.text/.rdata/.bss`，
+Exception Directory 的 size 是 0）；7.68.2 仍成立（qlmc 编 `cstr_read`
+探针 rc=2 `未定义函数 cstr_read`，stage-0 rc=0）；7.68.3 仍成立
+（`irdump` 的 `main` 是 `CALLIAT` 后直接 `PRINT`，没有 `TRUNC`/`MOVZX`）；
+**7.68.4 本轮未复现**：同一台机器上 7 参 `@ffi` 调用点发射的是
+`sub $0x40,%rsp`（32 B shadow + 3×8 栈实参 + 8 B 补齐，16 对齐），
+不是 v4.324 记录的 `sub $0x8` 后直接 `call`。两种可能：v4.324 的探针
+走的是别的后端/形状，或该路径后来被改过。**没有改任何代码，也不据此声明
+"已修"** —— 需要真 Windows + 对齐 SSE 的被调方才能证伪，条目保持登记。
+
 ### 7.69 ✅ 已修（v5.13）：**空体函数被当成"无体声明"，直接调用发假 IAT 槽**
 
 #### 收口（v5.13）

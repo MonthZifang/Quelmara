@@ -8,7 +8,7 @@
 <!-- BACKLOG-META
 total=313
 A=78 B=101 C=109 D=8 E=16 P0=1
-direct=174 prereq=139 done=6
+direct=174 prereq=139 done=21
 deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 -->
 
@@ -26,9 +26,9 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | B-diff | 根 `tests/*.qma` 中未注册进 `CASES` 的 101 个 | 101 | 46 | 55 | 0 |
 | C-builtin | qlmc 分派内建 | 109 | 46 | 63 | 0 |
 | D-gaps | `07-gaps.md` 待处理小节 | 8 | 7 | 1 | 0 |
-| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 5 |
+| E-gate | 18 个旧门禁项剔除 2 个过时 | 16 | 8 | 8 | 15 |
 | P0 | `check_cases` 差分口径缺陷 | 1 | 1 | 0 | 1 |
-| **合计** | | **313** | **174** | **139** | **6** |
+| **合计** | | **313** | **174** | **139** | **21** |
 
 ### 0.1 与审计 311 项的差异
 
@@ -392,20 +392,20 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 ## 6. D-gaps（8 项：7 直接 + 1 前置）
 
-只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 73 节、明确不修的 2 节、太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”；7.73 在 v5.59 逐条复核后同样改判“已过时”（三条风险分别由块 2-a 门禁、A64 死字节修复、注释标签修正收口）。
+只保留 `07-gaps.md` 里仍然成立的缺陷；✅/已定档的 74 节、明确不修的 2 节、太大的 1 节全部移出（§9）。7.61 经逐行核对已全部收口，改判“已过时”；7.73 在 v5.59 逐条复核后同样改判“已过时”（三条风险分别由块 2-a 门禁、A64 死字节修复、注释标签修正收口）。
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
-| D01 | D-gaps | `docs/07-gaps.md §7.25`：`tools/stage0/` 的 `eprint(<含 sret 聚合调用>)` 寄存器分配 | `printf 'fn main() {\n    let x =\n}\n' > build/bad_syntax.qma && python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_stage1.exe && build/qlmc_stage1.exe build build/bad_syntax.qma`（期望 rc=2，不是 139） | docs/07-gaps.md:L1950（已定性（v2.37）：stage-0 的 codegen 缺陷 —— stage-1 报…） | — | M | ⬜ |
-| D02 | D-gaps | `docs/07-gaps.md §7.50`：`now_ns` 缺陷 B：qlmc ELF 后端时钟/堆路径 | `python3 tools/dev/diff_sweep.py --dir tests/selfhost --only now_ns --only s91_now_ns_heap --qlmc build/qlmc.exe` | docs/07-gaps.md:L3972（ 已修（v4.03 修缺陷 B 根因；v5.13 复核）：qlmc ELF 后端 now…） | — | M | ⬜ |
-| D03 | D-gaps | `docs/07-gaps.md §7.52`：`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]`；qlmc 缺 `arg(i)` | `python3 tools/dev/diff_sweep.py --dir tests --only args --qlmc build/qlmc.exe` | docs/07-gaps.md:L4186（ 已修（v5.13）：args() 的返回类型两侧不一致…） | — | S | ⬜ |
-| D04 | D-gaps | `docs/07-gaps.md §7.60`：`to_int("-9223372036854775808")`：两侧都拒 INT64_MIN | `python3 tools/dev/diff_sweep.py --dir tests --only toint --qlmc build/qlmc.exe` | docs/07-gaps.md:L4706（ 已定档（v5.13，显式契约）：两侧都拒合法的 INT64_MIN 十进制写法…） | — | S | ⬜ |
-| D05 | D-gaps | `docs/07-gaps.md §7.63`：顶层函数重复定义：两侧诊断不一致 | `printf 'fn f() {}\nfn f() {}\nfn main() {}\n' > build/dup.qma && build/qlmc.exe build build/dup.qma --target pe`（两侧同 rc/同诊断） | docs/07-gaps.md:L4902（ 已修（v5.13）：顶层函数重复定义两侧不一致…） | — | S | ⬜ |
-| D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md:L4949（ 仍潜伏（v4.307 发现 / v5.18 判不可执行 / v5.45 复核未修）：v…） | PRE-D | M | ⬜ |
-| D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md:L5294（ 已修（v5.13）：空体函数被当成"无体声明"，直接调用发假 IAT 槽…） | — | M | ⬜ |
-| D08 | D-gaps | `docs/07-gaps.md §7.74`：qlmc 前端能力缺口剩余 11 行（聚合字段、`[]T`/`[N]T`/`chan[T]` 字段、接口动态分发、闭包、`?`、`option[T]`、多载荷 enum、`arena` 块、`@derive`+`macro`+`const fn`+泛型 struct；`float` 别名与 `len([N]T)` 已在 v5.59 收口，`map` 字段访问条目已过时） | 按行起最小探针、两编译器各编一次比 rc + stdout（逐条输出见 `docs/reports/DEFECTS2-REPORT.md` §5.3）；已收两行的判据是 `tests/qlmc_test.py` 的 CASES 差分：`tests/pit2_float_alias.qma` / `tests/pit2_len_array.qma` | docs/07-gaps.md:L5502（ qlmc 能力缺口（v5.45 汇总；v5.59 收口 3 行，其余 11 行仍开）…） | — | L | ⬜ |
+| D01 | D-gaps | `docs/07-gaps.md §7.25`：`tools/stage0/` 的 `eprint(<含 sret 聚合调用>)` 寄存器分配 | `printf 'fn main() {\n    let x =\n}\n' > build/bad_syntax.qma && python3 tools/stage0/qlm_cli.py build bootstrap/qlmc/qlmc.qma --target win -o build/qlmc_stage1.exe && build/qlmc_stage1.exe build build/bad_syntax.qma`（期望 rc=2，不是 139） | docs/07-gaps.md §7.25；v5.63.1 复核：stage-0 编出的 stage-1 对坏语法 rc=2（不是 139）；✅ 429907b7 | — | M | ✅ |
+| D02 | D-gaps | `docs/07-gaps.md §7.50`：`now_ns` 缺陷 B：qlmc ELF 后端时钟/堆路径 | `python3 tools/dev/diff_sweep.py --dir tests/selfhost --only now_ns --only s91_now_ns_heap --qlmc build/qlmc.exe` | docs/07-gaps.md §7.50；v4.03 已修 / v5.13 复核；v5.63.1 diff_sweep now_ns + s91 四格 OK、0 DIFF（rc=0）；✅ 429907b7 | — | M | ✅ |
+| D03 | D-gaps | `docs/07-gaps.md §7.52`：`args()` 返回类型：stage-0 `[]str` vs qlmc `vec[str]`；qlmc 缺 `arg(i)` | `python3 tools/dev/diff_sweep.py --dir tests --only args --qlmc build/qlmc.exe` | docs/07-gaps.md §7.52；v5.13 已修；v5.63.1 diff_sweep args 四格 2 OK / 0 DIFF（rc=0）；✅ 429907b7 | — | S | ✅ |
+| D04 | D-gaps | `docs/07-gaps.md §7.60`：`to_int("-9223372036854775808")`：两侧都拒 INT64_MIN | `python3 tools/dev/diff_sweep.py --dir tests --only toint --qlmc build/qlmc.exe` | docs/07-gaps.md §7.60；v5.13 已定档；v5.63.1 diff_sweep toint 四格 OK、0 DIFF（rc=0）；✅ 429907b7 | — | S | ✅ |
+| D05 | D-gaps | `docs/07-gaps.md §7.63`：顶层函数重复定义：两侧诊断不一致 | `printf 'fn f() {}\nfn f() {}\nfn main() {}\n' > build/dup.qma && build/qlmc.exe build build/dup.qma --target pe`（两侧同 rc/同诊断） | docs/07-gaps.md §7.63；v5.63.1 实测：两编译器同文 `函数重复定义 f`，rc 分别为 2 / 1（不是语义分叉）；429907b7 | — | S | ⛔ 判据过期（同诊断已成立；rc 口径是两套 CLI 约定：qlmc 2 / stage-0 1） |
+| D06 | D-gaps | `docs/07-gaps.md §7.64`：vreg 编号位移触发的 f64 潜伏缺陷（当前只是被绕开） | `python3 tools/dev/diff_sweep.py tests/t148_f64_xmm.qma --qlmc build/qlmc.exe`（PRE-D 控制器移位编号后仍须 OK） | docs/07-gaps.md §7.64；v5.63.1 探针 tests/pit_u01_vreg_f64.qma 在 PE/ELF 都是 4/30/8；仍无最小复现（阻塞 PRE-D） | PRE-D | M | ⬜ |
+| D07 | D-gaps | `docs/07-gaps.md §7.69`：空体函数 `fn f() {}` 被当作无体声明，直接调用发假 IAT 槽 | `printf 'fn f() {}\nfn main() {\n    f()\n}\n' > build/empty_body.qma && build/qlmc.exe irdump build/empty_body.qma main --target win`（期望：不再出现 `CALLIAT`，或编译期显式拒绝） | docs/07-gaps.md §7.69；v5.13 已修；v5.63.1 irdump 空体函数：CALLIAT=0、CALL=1（不再发假 IAT 槽）；✅ 429907b7 | — | M | ✅ |
+| D08 | D-gaps | `docs/07-gaps.md §7.74`：qlmc 前端能力缺口剩余 11 行（聚合字段、`[]T`/`[N]T`/`chan[T]` 字段、接口动态分发、闭包、`?`、`option[T]`、多载荷 enum、`arena` 块、`@derive`+`macro`+`const fn`+泛型 struct；`float` 别名与 `len([N]T)` 已在 v5.59 收口，`map` 字段访问条目已过时） | 按行起最小探针、两编译器各编一次比 rc + stdout（逐条输出见 `docs/reports/DEFECTS2-REPORT.md` §5.3）；已收两行的判据是 `tests/qlmc_test.py` 的 CASES 差分：`tests/pit2_float_alias.qma` / `tests/pit2_len_array.qma` | docs/07-gaps.md §7.74；v5.63.1 逐行探针：11 行仍 qlmc rc=2 （逐行诊断见 DEFECT-LEDGER-V563.md §6.7）；float/len/map 字段 3 行已收 | — | L | ⬜ |
 
-## 7. E-gate（16 项：8 直接 + 8 前置；已完成 5）
+## 7. E-gate（16 项：8 直接 + 8 前置；已完成 15）
 
 | # | 类别 | 对象 | 判据 | 现状证据 | 依赖 | 规模 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -413,18 +413,18 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | E02 | E-gate | `tools/dev/check_names.py` | `python3 tools/dev/check_names.py --self-test && python3 tools/dev/check_names.py` | tools/dev/check_names.py；`--self-test`；✅ 6c99223 | — | S | ✅ |
 | E03 | E-gate | `tools/dev/check_origin.py` | `python3 tools/dev/check_origin.py --self-test && python3 tools/dev/check_origin.py` | tools/dev/check_origin.py；`--self-test`；✅ 3c8abfb | — | S | ✅ |
 | E04 | E-gate | `tools/dev/check_cases.py` | `python3 tools/dev/check_cases.py --self-test && python3 tools/dev/check_cases.py` | tools/dev/check_cases.py；`--self-test`；✅ e6174c7 | — | S | ✅ |
-| E05 | E-gate | `tools/dev/check_bad.py` | `python3 tools/dev/check_bad.py --self-test && python3 tools/dev/check_bad.py`（先补 `--self-test`） | tools/dev/check_bad.py；已有 `--self-test` | — | S | ⬜ |
-| E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py`（先补 `--self-test`） | tools/dev/check_static_words.py；已有 `--self-test` | — | S | ⬜ |
+| E05 | E-gate | `tools/dev/check_bad.py` | `python3 tools/dev/check_bad.py --self-test && python3 tools/dev/check_bad.py` | tools/dev/check_bad.py；`--self-test` 12 通过 / 0 失败 + 110 个负向用例实跑（0 个单侧分叉）；✅ 429907b7 | — | S | ✅ |
+| E06 | E-gate | `tools/dev/check_static_words.py` | `python3 tools/dev/check_static_words.py --self-test && python3 tools/dev/check_static_words.py` | tools/dev/check_static_words.py；`--self-test` 27 通过 / 0 失败 + 实跑 std 66 槽与 qlmc 19 个 SW_* 一致；✅ 429907b7 | — | S | ✅ |
 | E07 | E-gate | `tools/dev/check_status_doc.py` | `python3 tools/dev/check_status_doc.py --self-test && python3 tools/dev/check_status_doc.py` | tools/dev/check_status_doc.py；`--self-test`；✅ 574f425 | — | S | ✅ |
-| E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py`（先补 `--self-test`） | tools/dev/check_type_annot.py；已有 `--self-test` | — | S | ⬜ |
-| E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py`（需要 PRE-C 产物 / wine） | tests/irdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
-| E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（需要 PRE-C 产物 / wine） | tests/bodydiff.py；存在；构建/产物门禁 | PRE-C | M | ⬜ |
+| E08 | E-gate | `tools/dev/check_type_annot.py` | `python3 tools/dev/check_type_annot.py --self-test && python3 tools/dev/check_type_annot.py` | tools/dev/check_type_annot.py；`--self-test` 12 通过 / 0 失败 + 实跑“会红 0 处”（约 103 s）；✅ 429907b7 | — | S | ✅ |
+| E09 | E-gate | `tools/dev/qlmc_coverage.py` | `python3 tools/dev/qlmc_coverage.py`（需要 PRE-C 产物 / wine） | tools/dev/qlmc_coverage.py；v5.63.1 实跑 std/ 覆盖率 74/76，BASELINE 72→74（只许上调）；✅ 429907b7 | PRE-C | M | ✅ |
+| E10 | E-gate | `tests/parallel_j4_gate.py` | `python3 tests/parallel_j4_gate.py --runs 60`（需要 PRE-C 产物 / wine） | tests/parallel_j4_gate.py；v5.63.1 实跑 60 次 -j4 全部 == -j1 参考、-j auto == -j1；✅ 429907b7 | PRE-C | M | ✅ |
+| E11 | E-gate | `tests/elf_diff.py` | `python3 tests/elf_diff.py`（需要 PRE-C 产物 / wine） | tests/elf_diff.py；v5.63.1 实跑 323 通过 / 4 跳过 / 0 失败（327 用例）；✅ 429907b7 | PRE-C | M | ✅ |
+| E12 | E-gate | `tests/lexdiff.py` | `python3 tests/lexdiff.py`（需要 PRE-C 产物 / wine） | tests/lexdiff.py；v5.63.1 实跑 604 通过 / 0 失败（611 源文件，7 SKIP）；✅ 429907b7 | PRE-C | M | ✅ |
+| E13 | E-gate | `tests/parsediff.py` | `python3 tests/parsediff.py`（需要 PRE-C 产物 / wine） | tests/parsediff.py；v5.63.1 实跑 475 通过 / 0 失败（476 源文件）；✅ 429907b7 | PRE-C | M | ✅ |
+| E14 | E-gate | `tests/irdiff.py` | `python3 tests/irdiff.py`（需要 PRE-C 产物 / wine） | tests/irdiff.py；v5.63.1 实跑 188 通过 / 0 失败 / 142 跳过（修掉 t184 折叠常量与 a64_fs_io 内核 ABI 两处判据假红）；✅ 429907b7 | PRE-C | M | ✅ |
+| E15 | E-gate | `tests/emitdiff.py` | `python3 tests/emitdiff.py`（需要 PRE-C 产物 / wine） | tests/emitdiff.py；v5.63.1 实跑 10 通过 / 0 失败；✅ 429907b7 | PRE-C | M | ✅ |
+| E16 | E-gate | `tests/bodydiff.py` | `python3 tests/bodydiff.py`（诊断项，非门禁） | tests/bodydiff.py；v5.63.1 补上 build/_qp.qex 的生成步骤（之前无脚本、FileNotFound）；实跑一致 7020 / 分叉 3887；DEFECT-LEDGER-V563.md §4.2 | PRE-C | M | ❌ 可执行但诊断红（非门禁；dump 分叉 3887，等 body parser Phase 2） |
 
 ## 8. P0：`check_cases` 把 stage-0 自检记成了差分（第四个门禁盲区）
 
@@ -482,7 +482,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 不可执行（模板） | H-audit | 546–800 | 255 | “第 N 批”没有定义；8 目标 × 32 批是循环生成，`std/kv` 缺第 32 批正好暴露了填充本质。 |
 | 不可执行（不修） | D-gaps 7.68 | 373 | 1 | 07-gaps 明确“登记，不修”。 |
 | 已过时（已注册） | B-diff | 86、87、89、90、91、92、93、94、96、97、98、99、100、140、174、206、207、208、209、211 | 20 | 已在 `tests/qlmc_test.py` 的 `CASES`，差分门禁已覆盖。 |
-| 已过时（已修/已定档） | D-gaps | 73 节（明细见 §9.1，不压缩成假区间） | 59 | 07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |
+| 已过时（已修/已定档） | D-gaps | 74 节（明细见 §9.1，不压缩成假区间） | 59 | 07-gaps 该节标题已 ✅/已修（含 7.61 逐行核对后的 15 条）。 |
 | 已过时（已有自测） | E-gate | 382、383 | 2 | `check_builtin_arity` / `check_op_names` 已有 `--self-test`。 |
 | 太大（需拆分） | D-gaps 7.31 | 333 | 1 | `bench/speed` 三个独立瓶颈方向，拆成可独立验收的子项后才允许重入。 |
 | **合计** | | | **489** | |
@@ -503,7 +503,7 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 
 `t201_qlmc_mapnew.qma`、`t202_qlmc_simd.qma`、`t203_qlmc_aes.qma`、`t27_str.qma`、`t34_vec.qma`、`t40_mem.qma`、`t44_str.qma`、`t46_json.qma`、`t49_width.qma`、`t75_utf8.qma`、`t85_narrowstore.qma`
 
-**D-gaps 已过时/不修/太大（76 节，含旧清单之后新增的 7.70）**：
+**D-gaps 已过时/不修/太大（77 节，含旧清单之后新增的 7.70）**：
 
 | 节 | 行 | 处置 | 理由 |
 |---|---:|---|---|
@@ -568,21 +568,22 @@ deleted=489 template=406 obsolete=81 too_big=1 wontfix=1
 | 7.66 | 5163 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 | 7.67 | 5207 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 | 7.68 | 5272 | 不修 | 07-gaps 明确“登记，不修”，无可验收产出 |
-| 7.70 | 5362 | 不修 | 07-gaps 明确“不修”：根因是类型推断本体，超出单项范围 |
-| 7.71 | 5418 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.72 | 5450 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.73 | 5476 | 已过时 | 已收口：7.73.1 由块 2-a 帧槽门禁覆盖（12/12）；7.73.2 v5.59 起 A64 跳过整段 x86 运行库发射（hello 产物 5578→2581 B）；7.73.3 注释标签已改 v5.45 |
-| 7.75 | 5548 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.76 | 5580 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.77 | 5598 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.78 | 5613 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.79 | 5645 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.80 | 5699 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.81 | 5763 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.82 | 5835 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.83 | 5885 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.84 | 5940 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
-| 7.85 | 5991 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.70 | 5374 | 不修 | 07-gaps 明确“不修”：根因是类型推断本体，超出单项范围 |
+| 7.71 | 5430 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.72 | 5462 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.73 | 5488 | 已过时 | 已收口：7.73.1 由块 2-a 帧槽门禁覆盖（12/12）；7.73.2 v5.59 起 A64 跳过整段 x86 运行库发射（hello 产物 5578→2581 B）；7.73.3 注释标签已改 v5.45 |
+| 7.75 | 5560 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.76 | 5592 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.77 | 5610 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.78 | 5625 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.79 | 5657 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.80 | 5711 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.81 | 5775 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.82 | 5847 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.83 | 5897 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.84 | 5952 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.85 | 6003 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
+| 7.86 | 6065 | 已过时 | 07-gaps 该节已 ✅/已修/已定档 |
 
 **E-gate 382 / 383**：两个门禁都已有 `--self-test`，旧项“加一条它能抓的假想回归”已经完成，移出。
 
