@@ -740,6 +740,42 @@ def case_frame_slots():
             f"{line[-1] if line else r.stdout[-400:]}")
 
 
+def case_unroll_licm_ab():
+    """v5.63（task-8）：`--no-unroll` / `--no-licm` 的产物 A/B 与 LICM 审计门禁。
+
+    两个独立脚本：
+      * `tests/unroll_ab_test.py` —— 负向夹具默认 == `--no-unroll`（逐字节）、
+        正向夹具默认 != `--no-unroll`、`inv_arith` 的 IR 级 BINI 分布、
+        跨 print/syscall 外提扫描（含合成违例自检）；
+      * `tests/licm_audit_test.py` —— 构建并运行 `tools/qlm_licm_audit.qma`，
+        stage-0 off/on IR JSON 审计 rc=0 且非空跑、`--alloc` 路径、clobber 扫描、
+        `--no-licm` 语义等价。
+
+    两者都只依赖本仓库 + wine（qlmc PE），单次约十几秒，放这里保证常备回归会跑到。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.exists(qlmc):
+        skip("unroll/licm A/B 门禁：build/qlmc.exe 不存在，跳过")
+        return
+    for name in ("unroll_ab_test.py", "licm_audit_test.py"):
+        script = os.path.join(ROOT, "tests", name)
+        if not os.path.exists(script):
+            skip(f"{name} 不存在，跳过")
+            continue
+        try:
+            r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+                               cwd=ROOT, capture_output=True, text=True,
+                               errors="replace", timeout=900)
+        except subprocess.TimeoutExpired:
+            bad(f"{name} 超时")
+            continue
+        tail = [s for s in (r.stdout or "").strip().splitlines() if s.startswith("结论")]
+        if r.returncode == 0:
+            ok(f"{name}：{tail[-1] if tail else 'PASS'}")
+        else:
+            bad(f"{name} 失败 rc={r.returncode} {tail[-1] if tail else r.stdout[-400:]}")
+
+
 def case_encoding_diag():
     """源文件编码错误诊断 + CLI 诊断出口（v3.32，收 §7.11）。
 
@@ -2305,6 +2341,8 @@ def main():
     case_now_ns_heap()
     # v4.287：优化 pass 的 use 计数配对自检（--check-opt；t64_math 是实测触发点）。
     case_opt_check()
+    # v5.63（task-8）：`--no-unroll` / `--no-licm` 的产物 A/B 与 LICM 审计常备门禁。
+    case_unroll_licm_ab()
     # v3.42：网络内建端到端。
     # **不能用 case_selfcheck_to**：t186 会阻塞在 tcp_accept 上等客户端，
     # 没人连它就一直挂着。这里交给 net_e2e_test.py —— 它自己拉起 exe、
