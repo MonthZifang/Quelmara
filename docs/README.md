@@ -156,6 +156,7 @@
 | [`PARFOR-GRAIN-REPORT.md`](reports/PARFOR-GRAIN-REPORT.md) |
 | [`PERF-BASELINE-REPORT.md`](reports/PERF-BASELINE-REPORT.md) |
 | [`PERF-BASELINE.md`](reports/PERF-BASELINE.md) |
+| [`PERF-GATE.md`](reports/PERF-GATE.md) |
 | [`PERF-HEAD-AEF4BCB6.md`](reports/PERF-HEAD-AEF4BCB6.md) |
 | [`PERF-HEAD-AUDIT.md`](reports/PERF-HEAD-AUDIT.md) |
 | [`PERF-R2-B9ALIGN.md`](reports/PERF-R2-B9ALIGN.md) |
