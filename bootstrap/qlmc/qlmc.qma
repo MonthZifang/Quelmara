@@ -9255,6 +9255,32 @@ const C_RECILR = 440     // v5.62（M20b）：其中**根层**展开的个数（
 //   C_AVXENTRY = 函数入口 IR 下标 + 1（0 = 未记录，此时只走 SSE2 路径）。
 const C_AVXISA = 441
 const C_AVXENTRY = 442
+// v5.64.1（task-15）：**v4.118 通用叶子内联的"循环体调用方限流"位图**。
+//
+// 背景：b33_startup 的 `init()`（while + 局部 s/i + 末尾单 return）被 4 个
+// 调用点全内联，4 份同构循环体把调用方的寄存器压力翻 4 倍，分配器把其中
+// 3 份的累加器落帧槽，内层循环从 4 条寄存器指令退化成 load-add-store 链
+// （7.96 µs vs v5.60.1 的 1.95 µs，详见 docs/reports/B33-INLINE-REPORT.md）。
+// v5.60.1 之所以只内联 1 处，是 v4.118 **不截 vmap** 的副作用（局部名泄漏
+// 进调用方 → 后续调用点撞"名字碰撞"判据）；v5.61 补上 `_scope_pop`
+// （正确性修复，保留）后这个副作用消失，于是 4 处全内联。
+//
+// 本表是**显式**的限流状态：位上置 1 = 本调用方已经内联过该被调函数的
+// 循环体；同一调用方对同一被调函数最多内联 1 个调用点，其余保持 OP_CALL。
+// 非循环体不受影响（v4.117 / 非循环 v4.118 的既有多点内联不变）；
+// `--no-inline`（`_no_inline()==1`）时整条限流关闭 —— 旧路径逐字节不变，
+// 与 `--no-inline` 产物等于基线的红线一致。
+//
+// 为什么放 `cells` 而不加 `FnCtx` 字段：`FnCtx` 是聚合形参，加一个字段 =
+// 每个收 fc 的函数帧 +1 槽；`_lower_builtin` 贴着 416，冷编会报"需要 417
+// 个槽"（同 `C_ILSTK` 上方那段注释的教训）。
+//
+// 布局：`C_ILLPB0 + (fi >>> 6)` 一格 64 位，位号 `fi & 63`。当前 qlmc.qma
+// 有 1242 个函数，20 格 = 1280 位足够；`fi` 更大时 `_cell_set` 按需扩格，
+// `_fc_reset` 每次把 `C_ILLPB0` 以上**所有已存在的格**清零，所以跨函数、
+// 跨 worker 的残留位都不会漏进来（确定性，与 -j 无关）。
+const C_ILLPB0 = 500
+const C_ILLPBN = 20
 // v4.242：24 → 40。
 //
 // 起因：本版让 `_f64_bits` 能正确解析"十进制无法精确表示"的字面量
@@ -9857,6 +9883,16 @@ fn _fc_reset(fc: FnCtx) {
     _cell_set(fc, C_RECILR, 0)
     _cell_set(fc, C_AVXISA, 0)
     _cell_set(fc, C_AVXENTRY, 0)
+    // v5.64.1（task-15）：v4.118 循环体限流位图逐函数归零（同上：跨函数复用
+    // 的 cells 不清，产物就依赖"这个 worker 之前编过哪些函数"，即依赖 -j）。
+    // 清到 `len(fc.cells)` 而不是固定 20 格：`fi` 超过 1280 时 `_cell_set`
+    // 会扩格，扩出来的格也必须回到 0 才是确定性的。
+    _cell_ensure(fc, C_ILLPB0 + C_ILLPBN)
+    let mut lbi = C_ILLPB0
+    while lbi < len(fc.cells) {
+        _cell_set(fc, lbi, 0)
+        lbi = lbi + 1
+    }
     // v5.0：**不要 clear `fc.stmtline`**。它是 parse 期建好的只读平行表，
     // 跨函数/跨线程共享；这里清掉会让本函数之后的所有函数丢行号
     // （`_node_line` 的自检会当场报"节点缺少行号"）。
@@ -11520,6 +11556,58 @@ fn _inline_gen_walk(fc: FnCtx, f: Fn, head: int, stop: int,
     return 1
 }
 
+/// v5.64.1（task-15）：内联体里是否有循环（`S_WHILE`；`if` 两个子块递归）。
+///
+/// 候选闸（`_inline_gen_walk`）只允许 S_WHILE，S_FOR/S_FOREACH 在
+/// `_inline_gen_walk` 的 else 分支就被拒了，所以这里只认 S_WHILE 就够；
+/// 但递归 if 子块是必须的（`if (...) { while ... }` 也是循环体）。
+fn _inline_has_loop(fc: FnCtx, head: int, stop: int) -> int {
+    let mut cur = head
+    while cur >= 0 && cur != stop {
+        let nd = fc.nodes.get(cur)
+        if nd.op == S_WHILE {
+            return 1
+        }
+        if nd.op == S_IF {
+            if _inline_has_loop(fc, nd.b, -1) == 1 {
+                return 1
+            }
+            if _inline_has_loop(fc, nd.n, -1) == 1 {
+                return 1
+            }
+        }
+        cur = nd.nx
+    }
+    return 0
+}
+
+/// v5.64.1（task-15）：v4.118 循环体"每调用方 × 每被调函数最多 1 个调用点"。
+///
+/// 返回 1 = 允许本次内联（并在循环体时登记），0 = 拒绝（保持 OP_CALL）。
+///
+///   · `--no-inline` ⇒ 整个限流关闭（旧路径逐字节不变；见 `NOINLINE_BIT` 的
+///     "关掉新内联后产物回到旧路径"判据 —— 本限流属于新政策，不能改变旧路径）；
+///   · 非循环体 ⇒ 放行（v4.117 / 非循环 v4.118 的既有多点内联保持不变）；
+///   · 循环体 ⇒ 查位图：本调用方已内联过同一个 fi 就拒绝，否则登记并放行。
+///
+/// 只落在 AST 层可证的事实上（`fi` 是模块内函数下标、位图是"本次 lowering
+/// 这个调用方"的状态），不依赖 vreg 编号/寄存器分配 -> 自举不动点安全。
+fn _inline_loop_cap_ok(fc: FnCtx, fi: int, body: int, stop: int) -> int {
+    if _no_inline() == 1 {
+        return 1
+    }
+    if _inline_has_loop(fc, body, stop) == 0 {
+        return 1
+    }
+    let wi = C_ILLPB0 + (fi >>> 6)
+    let bit = 1 << (fi & 63)
+    if (_cell_get(fc, wi) & bit) != 0 {
+        return 0
+    }
+    _cell_set(fc, wi, _cell_get(fc, wi) | bit)
+    return 1
+}
+
 /// fi 是否可通用内联（判据见上）。
 fn _inline_candidate_gen(fc: FnCtx, fi: int) -> int {
     if fi < 0 || fi >= len(fc.fns) {
@@ -11562,6 +11650,11 @@ fn _inline_candidate_gen(fc: FnCtx, fi: int) -> int {
     cnt.push(0)
     let mut locals = vec[int].new(8)
     if _inline_gen_walk(fc, f, f.body, last, cnt, locals) == 0 {
+        return 0
+    }
+    // v5.64.1（task-15）：**循环体按「调用方 × 被调」限流 1 个调用点**。
+    // 只改"内联几处"，不改"能不能内联"的语义；非循环体不在此列。
+    if _inline_loop_cap_ok(fc, fi, f.body, last) == 0 {
         return 0
     }
     return 1
