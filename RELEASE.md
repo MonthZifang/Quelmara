@@ -1,71 +1,74 @@
-# v5.64 交付总览 —— 标量 codegen 窄修批 + 展开/LICM 基础设施 + 缺陷清账第一批
+# v5.64.1 交付总览 —— b33/b22 回归修复 + 自动向量化第三轮 + 性能回归门禁常备化
 
-> 日期：2026-12-17　基线：v5.63.0 → 本版 `VERSION` = **5.64.0**
+> 日期：2026-12-17　基线：v5.64.0 → 本版 `VERSION` = **5.64.1**
 
 ## 这一版做了什么
 
-v5.63.0 发布后，task-4 的低负载三编译器复核（`PERF-R2-V562.md`）给出 3 项
-**真实回退**：b47_bitcount / b85_count_ones（32B 取指窗落位）与 b33_startup
-（init() 4 点内联落帧槽）。v5.64.0 修掉前两项（b33 留 v5.64.1），同时落地
-循环展开/LICM 的 A/B 基础设施，并清掉第一批历史缺陷（线程 teardown 夹具、
-irdiff/bodydiff 假红、coverage 基线、07-gaps 台账）。
+v5.64.0 发布后暴露/遗留的三件事在 v5.64.1 收口：**b33_startup** 的
+多调用点全内联回归（task-15）、**b22_knapsack** 的 push 快路径回归（task-10
+撤回）、**s103 切片 f64 比较**潜伏缺陷（`cmp` → `ucomisd`）；同时交付
+**自动向量化第三轮**（AVXM 宽度/步长、AVXDP 点积、AVX2 加宽）与
+**性能回归门禁**（task-13，`perf_gate.py` + 冻结基线 + `gate_all --perf`）。
 
-## 性能（合入态，基线 = master 官方编译器 `af8de84c`）
+## 关键数字
 
-| 基准 | 基线 Q/C | 本版 Q/C | Δ |
-|---|---:|---:|---:|
-| b47_bitcount | 1.458× | **0.872×** | **−40.2%** |
-| b85_count_ones | 1.532× | **0.907×** | **−40.8%** |
-| b74_accum_poly | 1.504× | **1.276×** | −15.2% |
-| b78_sum_digits | 1.365× | **1.243×** | −8.9% |
-| b68_bit_matrix | 1.514× | 1.417× | −6.4%（归 task-10） |
+| 项 | 前 | 本版 |
+|---|---:|---:|
+| b33_startup（进程内 T） | 7.96 µs | **1.887 µs（−76.3%）** |
+| b22_knapsack | 1.24 ms（v5.64.0 后） | **0.78 ms（−39%）** |
+| b79_binary_tree | 1.311× | **1.00×（−23%）** |
+| AVXM 8 位连续拷贝（8MB×10） | 53.9 ms | **14.4 ms（3.75×）** |
+| AVXDP vec[int] 点积 | 47.9 ms | **22.8 ms（2.10×）** |
+| AVX2 加宽 b52 / b48 / b61 | — | **−12.4% / −8.5% / −8.2%** |
 
-- 76 项全表：Δratio 中位 −0.1%、p90 +3.8%，**无 >2% 真实回归**（min-of-10 +
-  复测收口）；侧收益 b14 −17.4%、b76 −14.2%、b71 −8.5% 等。
-- `--no-scalar2` 关闭时 83/83 源产物逐字节同 v5.63 基线。
+- 产物同一性：b33 修复 75/76 逐字节相同；AVXM 全表 72/76 相同（`--no-avx2`
+  时 76/76 同基线）。
+- `--no-inline` 逐字节：ELF/PE 各 440 夹具 0 差异。
+- b23_lcs 记账更正：v5.64.0 的 −16% 是 `--loop-align 16` 落位双峰巧合，
+  不是归纳变量改动的功劳（MEMVEC2-REPORT §9.4）。
 
 ## 三条线
 
-### 1) 标量 codegen 窄修批（task-7，bit 25 = `--no-scalar2`）
+### 1) b33 内联回归（task-15，bit 无新增开关）
 
-回边短跳、`sar $1` 后 `test` 消除、poly 三链就地化、常数除法搬移收紧、
-有符号魔数 gcc 同形（1074 万组模型验证）。b47/b85 内层体 23B→16B，落进
-单 32B 取指窗；b74/b78 去掉纯搬移。7 条正/负夹具 + 三端（ELF/PE/A64+qemu）
-判据；报告 `SCALAR2-REPORT.md`。
+v4.118 通用叶子内联没有调用点预算；v5.61 块作用域修复后 4 个 `init()` 调用点
+全部内联，4 份同构循环体把寄存器压力翻 4 倍。修法：同一调用方里，体内含
+`while` 的 v4.118 候选最多内联 1 个调用点（`C_ILLPB0` 位图，`_fc_reset` 清零）。
+报告 `B33-INLINE-REPORT.md`。
 
-### 2) 循环展开/LICM 基础设施（task-8，bit 23/24）
+### 2) b22 回归与 s103（task-10，v5.64.1 部分）
 
-`--no-unroll` / `--no-licm` 两个 A/B 开关；形参界"上界被写"保守拒绝展开；
-展开体 4 份副本复用同一外提值（默认预头 BINI=1、循环体 0 条）；审计脚本
-接入常备回归。505 份语料开关一致性 0 不一致；b53 已比 C 快 6.6–11.1%
-（任务书 8% 目标前提被实测推翻）。报告 `UNROLL-LICM2-REPORT.md`。
+push 尾复制快路径因同函数寄存器压力把 b22 的 DP 内层 `w`/`cand` 挤到帧槽
+（11 条 → 14 条指令），**整段回退**；保留 memmove 三分支、b23 归纳多写放宽、
+b79 break 体外移、s103 切片 f64 修复。报告 `MEMVEC2-REPORT.md`（§9 完整
+二分与反汇编证据）。
 
-### 3) 缺陷清账第一批（task-11）
+### 3) 自动向量化第三轮（task-9，bit 26–29）
 
-s67_thread_elf 线程 teardown flake 夹具稳定化（sleep_ms(30)，判据不放宽，
-1000 次 rc=0）；irdiff 两处假红修复；bodydiff 补 `_qp.qex` 生成 + 缩进修复；
-qlmc_coverage 基线 72→74；07-gaps §7.80；E-gate 八项实测。台账
-`DEFECT-LEDGER-V563.md`。
+AVXM 宽度/步长（8 位 3.75×、stride 2/4 +19%、≥1MB 回退标量）、`OP_AVXDP`
+点积（2.10×，逐位 mod 2^64）、AVXW 的 AVX2 加宽 + 小块闸（修 CPUID 探测
+4µs 拖慢小块热循环 16×）。f64 归约/点积显式拒绝（结合律）。报告
+`AUTOVEC7-REPORT.md`。
 
 ## 门禁与证据
 
-## 门禁与证据（release 提交 `149be914`，编译器 md5 `c0a5e94a`）
+## 门禁与证据（代码头 `250567f2`，编译器 md5 `c865425d`）
 
-- `gate_all` **24/24 PASS**（exit 0，head `149be914`，dirty=0）：qlmc_test 825/0、
-  elf_diff 323/0/4、gfx 25/0/1、bootstrap q1==q2、autovec 82/0/5、ucore PASS。
-- 自举：q1==q2（gate）；q2→q3→q4 逐字节（q3==q4=`c0a5e94a`）。
-- 76 项 A/B（`PERF-V564.md`）：中位 0.997×、几何 0.976×；b47/b85 0.587、
-  b74 0.766、b78 0.940；无 >2% 可判定回归；全表 Q/C 中位 1.095×（v5.63 为 1.131×）。
-- 三端：A64 12 级 PASS；A64 执行级全量 455 例 DIFF/TIMEOUT/EXEC_ERR=0；
-  elf_diff 323/0/4。win 套件基线证据见 `THREEEND-V562-FULL.md`。
+- `gate_all` **24/24 PASS**（exit 0，`/tmp/gate_v641b`）：qlmc_test 全量 0 失败、
+  elf_diff 333/0/4、gfx 25/0/1、bootstrap q1==q2、autovec_dot、autovec、ucore 全 PASS。
+  首轮唯一红 `autovec_dot`（负载敏感守卫 1.12×<1.2×）单独复跑 4/4 PASS 后复跑全套。
+- 自举：q1→q2==q3==`c865425d`（gate bootstrap q1==q2 PASS）。
+- 9 项定向 A/B（vs v5.64.0 `c0a5e94a`，min-of-15）：b33 0.238、b79 0.774、
+  b22 0.965、b23 1.005、b47 1.000、b68 1.025、b48 0.984、b52 0.925、b61 0.928；
+  无 >5% 回退。
+- 三端：A64 12 级 PASS；A64 执行级 462 例 DIFF/TIMEOUT/EXEC_ERR=0；
+  elf_diff 333/0/4。
 
 
 ## 已知问题
 
-- **b33_startup**（+348.6%）未修 → task-15（v5.64.1）：init() 4 点内联后
-  3 份累加器落帧槽。
-- b68_bit_matrix 1.417× → task-10（LICM/分配器 + vec push 快路径）。
-- 17 项 +3–9.5% 小位移（13 项两趟同向）→ task-15 复查。
-- P-D `i*C` 归纳强度削减未实现（INDUCT-LEA-REPORT §1.4）。
-- 版本开关位：`SW_TARGET` 19=`--no-induct`、20=`--no-lea`、21=`--no-inplace`、
-  22=`--no-avxf`、23=`--no-unroll`、24=`--no-licm`、25=`--no-scalar2`。
+- `b68_bit_matrix` 1.43–1.52×（push 快路径让位，需要不增 vreg 的实现）。
+- `b23_lcs` 布局敏感（`--loop-align` 双峰），不作为优化记账。
+- A64 侧 AVXM/AVXDP 新形状、16/32 位元素拷贝内建、P-D `i*C` 归纳强度削减
+  仍待后续版本。
+- `07-gaps` 的 D06/D08/§4.8/§4.11/§7.74 等未清项由 task-14 继续。
