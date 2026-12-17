@@ -46,6 +46,12 @@ unroll、autovec、inline、rec-inline、store-select、copy-coalescing、块作
 * `floyd`      Floyd 形状 min-plus 行更新（autovec v6 / `OP_AVXF`）：两行
                不相交/同行/部分重叠/非零起点/负起点 + 5 类负向近形（依赖链/
                条件反向/多一条 let/非连续 stride/指针不同/存错值）
+* `avxm32`     AVXM 宽度/步长扩展（autovec v7 / 仍是 `OP_AVXM`）：8 位元素
+               连续拷贝、stride=2/4 拷贝、别名（dst=src+1 传播语义必须回退）、
+               余数尾巴；上界由形参派生（运行期值，避免被归一成计数 for）
+* `avxdp`      `vec[int]` 两路运行期上界点积（autovec v7 / `OP_AVXDP`）：
+               非零起点、余数尾巴、自点积（同一句柄→形状拒绝）、
+               "多一条 let"的标量参照逐值对拍
 * `store_sel`  `if x > y { mem_store64(p,k,x) } else { mem_store64(p,k,y) }` 单 store 形态
 * `inline`     小叶子 helper 在循环里被反复调用
 * `rec`        朴素 `fib` 自递归（rec-inline 形状）
@@ -379,6 +385,97 @@ class Gen:
                   f"    while k {op} n {{ mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }}",
                   "    return avx_sum(p, m) + k * 13"]
         L += ["}", ""]
+        return "\n".join(L)
+
+    def _avxm32(self, idx, sig):
+        """AVXM 宽度/步长扩展（v5.64/task-9）：8 位元素连续拷贝 + stride=2/4。
+
+        形状（**运行期上界** B 由形参 q 派生 —— 字面量界会被 lower 成计数 for，
+        绕开 AVXM 入口）：
+            while k < B { mem_store8(dst, k, mem_load8(src, k))  k = k + 1 }
+            while k < B { mem_store64(dst, k, mem_load64(src, k))  k = k + 2/4 }
+        覆盖：非零起点、别名（dst=src+1 的前向传播语义必须交回标量）、
+        stride2/4 的余数尾巴；校验和按位置加权（对顺序/漏写敏感）。
+        """
+        mode = self.rng.choice(["byte", "byte", "byte", "alias",
+                                "stride2", "stride4"])
+        nmod = self.rng.choice([4, 5, 7, 9, 13])
+        nbase = self.rng.choice([16, 20, 17, 33])
+        start = self.rng.choice([0, 0, 1, 3])
+        a, b = self.c(1, 9), self.c(0, 99)
+        L = [sig,
+             f"    let n = q % {nmod} + {nbase}",
+             "    let m = n + 128",
+             "    let src = mem_alloc(m + 32)",
+             "    let dst = mem_alloc(m + 32)",
+             "    let mut i = 0",
+             f"    while i < m {{ mem_store8(src, i, (i * {a} + {b}) & 255)  i = i + 1 }}"]
+        if mode == "byte":
+            L += ["    let mut k = 0",
+                  "    while k < n { mem_store8(dst, k, mem_load8(src, k))  k = k + 1 }",
+                  "    let mut s = 0",
+                  "    let mut j = 0",
+                  "    while j < n { s = s + mem_load8(dst, j) * (j + 1)  j = j + 1 }",
+                  "    return s + k"]
+        elif mode == "alias":
+            # dst = src + 1：前向拷贝的传播语义必须由别名守卫整段交回标量
+            # 基址必须是**变量**（`src + 1` 是表达式，形状就会拒绝）；
+            # 赋给两个变量后形状命中、运行期别名守卫负责回退。
+            L += ["    let sp = src + 1",
+                  "    let mut k = 1",
+                  "    while k < n { mem_store8(sp, k, mem_load8(src, k))  k = k + 1 }",
+                  "    let mut s = 0",
+                  "    let mut j = 1",
+                  "    while j < n + 1 { s = s + mem_load8(src, j) * (j + 1)  j = j + 1 }",
+                  "    return s + k"]
+        else:
+            step = 2 if mode == "stride2" else 4
+            L += ["    let mut q0 = 0",
+                  f"    while q0 < n {{ mem_store64(dst, q0, q0 * {a} + {b})  q0 = q0 + {step} }}",
+                  "    let mut k = 0",
+                  f"    while k < n {{ mem_store64(dst, k, mem_load64(src, k))  k = k + {step} }}",
+                  "    let mut s = 0",
+                  "    let mut j = 0",
+                  f"    while j < n {{ s = s + mem_load64(dst, j)  j = j + {step} }}",
+                  "    return s + k"]
+        L.append("}")
+        return "\n".join(L)
+
+    def _avxdp(self, idx, sig):
+        """`vec[int]` 两路运行期上界点积（v5.64/task-9 / `OP_AVXDP`）。
+
+        形状：
+            while k < B { acc = acc + va.get(k) * vb.get(k)  k = k + 1 }
+        覆盖：非零起点、余数尾巴、自点积（同一句柄 → 形状拒绝，走标量）、
+        以及"多一条 let"的标量参照 —— 三者结果必须一致（mod 2^64）。
+        """
+        nmod = self.rng.choice([4, 5, 7, 9, 11])
+        nbase = self.rng.choice([4, 16, 15, 33])
+        start = self.rng.choice([0, 0, 1, 2])
+        a, b = self.c(1, 9), self.c(0, 97)
+        c, d = self.c(3, 13), self.c(0, 55)
+        L = [sig,
+             f"    let n = q % {nmod} + {nbase}",
+             "    let m = n + 8",
+             "    let va = vec[int].new(m)",
+             "    let vb = vec[int].new(m)",
+             "    let mut i = 0",
+             f"    while i < m {{ va.push((i * {a} + {b}) % {c})  vb.push((i * {a} + {d}) % 1000)  i = i + 1 }}",
+             f"    let mut acc = 0",
+             f"    let mut k = {start}",
+             "    while k < n { acc = acc + va.get(k) * vb.get(k)  k = k + 1 }",
+             "    let mut acc2 = 0",
+             "    let mut k2 = 0",
+             "    while k2 < n {",
+             "        let t = va.get(k2) * vb.get(k2)",
+             "        acc2 = acc2 + t",
+             "        k2 = k2 + 1",
+             "    }",
+             "    let mut selfd = 0",
+             "    let mut k3 = 0",
+             "    while k3 < n { selfd = selfd + va.get(k3) * va.get(k3)  k3 = k3 + 1 }",
+             "    return acc + acc2 * 3 + selfd * 5 + k"]
+        L.append("}")
         return "\n".join(L)
 
     def _store_sel(self, idx, sig):
@@ -788,7 +885,7 @@ class Gen:
     # 原因就是这条，用 stage-0 与 lmc 都能看到 CONST 54）。
     NPARAMS = {"licm": 1, "nest": 1, "bits": 1, "cse": 1, "scope": 1,
                "f64arith": 1, "f64loop": 1, "aggstruct": 1, "aggenum": 1,
-               "avxcopy": 1, "floyd": 1}
+               "avxcopy": 1, "floyd": 1, "avxm32": 1, "avxdp": 1}
 
     # kernel 返回类型：f64 形状直接 `print(f64)`（走 RT_F64FMT），其余按 int。
     RET_TY = {"f64arith": "f64", "f64loop": "f64"}
@@ -800,6 +897,7 @@ class Gen:
         "ifconv": "_ifconv", "scope": "_scope", "f64arith": "_f64arith",
         "f64loop": "_f64loop", "aggstruct": "_aggstruct", "aggenum": "_aggenum",
         "avxcopy": "_avxcopy", "floyd": "_floyd",
+        "avxm32": "_avxm32", "avxdp": "_avxdp",
     }
 
     # -- 拼装一个完整程序 ----------------------------------------------------
@@ -1115,6 +1213,7 @@ def _ir_facts(txt):
     facts = {"ir": int(m.group(1)) if m else 0,
              "avxv": "AVXV" in txt, "avxd": "AVXD" in txt, "avxw": "AVXW" in txt,
              "avxm": "AVXM" in txt, "avxf": "AVXF" in txt,
+             "avxdp": "AVXDP" in txt,
              "cmovc": "CMOVC" in txt,
              "calls": sum(1 for ln in lines if " CALL " in ln or " CALLRT " in ln),
              "jcjmp": sum(1 for ln in lines if " JCMP" in ln)}
@@ -1132,9 +1231,11 @@ def _ir_facts(txt):
 def coverage(runner, n_per_shape, seed, target="elf", feats=None):
     """每个形状生成 n 例，统计"优化器命中率"。命中率≈0 说明 fuzz 覆盖是假的。"""
     print(f"{'shape':<10}{'N':>4}{'hoist':>7}{'AVXV':>7}{'AVXW':>7}{'AVXM':>7}"
-          f"{'AVXF':>7}{'CMOVC':>7}{'CALL=0':>8}{'avg_ir':>8}")
+          f"{'AVXF':>7}{'AVXM32':>8}{'AVXDP':>7}{'CMOVC':>7}{'CALL=0':>8}"
+          f"{'avg_ir':>8}")
     for sh in (sorted(feats) if feats else sorted(Gen.KERNELS)):
         hoist = avxv = avxw = avxm = avxf = cmovc = call0 = 0
+        avxm32 = avxdp = 0
         irs = []
         ok = 0
         for i in range(n_per_shape):
@@ -1149,6 +1250,12 @@ def coverage(runner, n_per_shape, seed, target="elf", feats=None):
             avxw += 1 if f["avxw"] else 0
             avxm += 1 if f["avxm"] else 0
             avxf += 1 if f["avxf"] else 0
+            avxdp += 1 if f["avxdp"] else 0
+            # AVXM32 列 = "窄宽度/步长 AVXM"：源里出现 8 位访存（宽度扩展）或
+            # stride 自增，且 IR 命中 AVXM。
+            if f["avxm"] and ("mem_store8(" in src or "k + 2" in src or
+                              "k + 4" in src):
+                avxm32 += 1
             cmovc += 1 if f["cmovc"] else 0
             call0 += 1 if f["calls"] == 0 else 0
             irs.append(f["ir"])
@@ -1160,7 +1267,8 @@ def coverage(runner, n_per_shape, seed, target="elf", feats=None):
         # 其它形状没有循环头，标 `--` 免得被误读。
         hp = pct(hoist) if sh in ("licm", "nest") else f"{'--':>7}"
         print(f"{sh:<10}{ok:>4}{hp}{pct(avxv)}{pct(avxw)}{pct(avxm)}"
-              f"{pct(avxf)}{pct(cmovc)}{pct(call0)}{sum(irs) // len(irs):>8}")
+              f"{pct(avxf)}{pct(avxm32)}{pct(avxdp)}{pct(cmovc)}"
+              f"{pct(call0)}{sum(irs) // len(irs):>8}")
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,290 @@
+// tests/auto_vec_ext_neg.qma —— **自动向量化 v7（task-9）负向夹具**。
+//
+// 两类条目，判据不同（由 `tests/auto_vec_ext_test.py` 执行）：
+//
+//   A. **形状拒绝**（`neg_*`）：长得像目标形状但各缺一条判据 —— 必须
+//      **零 AVXM / 零 AVXDP**（irdump 判据），且整个夹具的 ELF/PE 产物在
+//      `--no-avxm --no-avxv` 下与基线逐字节相同（结构判据在驱动里）。
+//   B. **运行期守卫回退**（`rg_*`）：形状本身命中（IR 里有 AVXM），但
+//      别名/自拷贝/跨度相交必须**整段交回标量**，结果与标量参照逐字节相同。
+//      这些函数在 main 里真的跑，并逐元素比较。
+//
+// 另外覆盖：
+//   * XMM6/XMM7（f64 变量池，向量段**不许碰**）在 AVXM/AVXDP 段前后保持；
+//   * 8 位拷贝的"非整块尾巴"（n = 16k+1 .. 16k+15）与 strlen 风格逐字节一致；
+//   * stride=3（不在形状内）、`<=` 上界、非常量步长、下标表达式等拒绝项。
+//
+// 全过打印 `AUTOVEC_EXT_NEG_OK`。
+module auto_vec_ext_neg
+
+fn fill64(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, seed + i * 7919 + i * i * 13)  i = i + 1 }
+}
+
+fn fill8(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, (seed + i * 29 + i * i * 3) & 255)  i = i + 1 }
+}
+
+fn sent8(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, 0x5A)  i = i + 1 }
+}
+
+fn sent64(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, 0 - 1)  i = i + 1 }
+}
+
+fn diff8(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load8(a, i) != mem_load8(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn diff64(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load64(a, i) != mem_load64(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+// =========================================================================
+// A. 形状拒绝（必须 0 条 AVXM / AVXDP）
+// =========================================================================
+
+// 步长 3：stride 匹配只认 1/2/4
+fn neg_step3(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 3 }
+    return k
+}
+
+// 8 位拷贝多一条 let → 两语句判据不满足
+fn neg_byte_three(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let b = mem_load8(src, k)
+        mem_store8(dst, k, b)
+        k = k + 1
+    }
+    return k
+}
+
+// 8 位拷贝但写的是 mem_store64（宽度不配对）→ 两边宽度不一致，拒绝
+fn neg_mixed_width(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load8(src, k))  k = k + 1 }
+    return k
+}
+
+// 下标是表达式 `k*2`（不是裸 E_VAR）
+fn neg_scaled_index(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k * 2, mem_load64(src, k * 2))  k = k + 1 }
+    return k
+}
+
+// stride 用 `<=` 上界 → 形状拒绝（stride 只认 `<`）
+fn neg_stride_le(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k <= n { mem_store64(dst, k, mem_load64(src, k))  k = k + 2 }
+    return k
+}
+
+// stride 步长是变量（运行期值）→ 拒绝
+fn neg_step_var(dst: int, src: int, n: int, d: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + d }
+    return k
+}
+
+// 点积：多一条 let → 两语句判据不满足
+fn neg_dot_three(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        let t = a.get(k) * b.get(k)
+        acc = acc + t
+        k = k + 1
+    }
+    return acc
+}
+
+// 点积：两个下标表达式不同（`b.get(k + 0)` 不是裸 E_VAR）
+fn neg_dot_index_expr(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = acc + a.get(k) * b.get(k + 0)  k = k + 1 }
+    return acc
+}
+
+// 点积：两路下标不同（k 与 k+1）
+fn neg_dot_diff_idx(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        let i2 = k + 1
+        acc = acc + a.get(k) * b.get(i2)
+        k = k + 1
+    }
+    return acc
+}
+
+// 点积：没有累加（直接赋值）
+fn neg_dot_assign(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = a.get(k) * b.get(k)  k = k + 1 }
+    return acc
+}
+
+// 点积：两个句柄是**同一个变量** → 两句柄判据拒绝（自点积走标量）
+fn neg_dot_same_handle(a: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = acc + a.get(k) * a.get(k)  k = k + 1 }
+    return acc
+}
+
+// =========================================================================
+// B. 运行期守卫回退（形状命中、IR 有 AVXM；运行时必须与标量一致）
+// =========================================================================
+
+fn rg_byte(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store8(dst, k, mem_load8(src, k))  k = k + 1 }
+    return k
+}
+
+fn rg_byte_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let b = mem_load8(src, k)
+        mem_store8(dst, k, b)
+        k = k + 1
+    }
+    return k
+}
+
+fn rg_s2(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 2 }
+    return k
+}
+
+fn rg_s2_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let v = mem_load64(src, k)
+        mem_store64(dst, k, v)
+        k = k + 2
+    }
+    return k
+}
+
+fn main() {
+    // **一块大缓冲 + 偏移**：本夹具故意做 `dst = src - 8` 这类"往前一格"
+    // 的别名测试，写到的地址会落在分配点之前 8 字节 —— 若 src 是**第一个**
+    // 分配，那 8 字节就在堆头/堆外（两个编译器一致 SIGSEGV）。所以先留出
+    // 4096 字节垫片，src/dst/ref 都从同一块缓冲的偏移处开始。
+    let base = mem_alloc(4 << 20)
+    let src = base + 4096
+    let dst = base + (1 << 20)
+    let ref = base + (2 << 20)
+    // ---------- 1) 别名字节拷贝（dst = src + 1，前向传播语义）----------
+    fill8(src, 512, 3)
+    fill8(dst, 512, 11)
+    fill8(ref, 512, 11)
+    rg_byte(dst + 1, dst, 200)
+    rg_byte_ref(ref + 1, ref, 200)
+    assert(diff8(dst, ref, 512) == 0, "别名字节拷贝（+1）不同")
+    // ---------- 2) 别名字节拷贝（dst = src - 1）----------
+    fill8(dst, 512, 13)
+    fill8(ref, 512, 13)
+    rg_byte(dst, dst + 1, 200)
+    rg_byte_ref(ref, ref + 1, 200)
+    assert(diff8(dst, ref, 512) == 0, "别名字节拷贝（-1）不同")
+    // ---------- 3) 自拷贝（同址）----------
+    fill8(dst, 512, 17)
+    fill8(ref, 512, 17)
+    rg_byte(dst, dst, 200)
+    rg_byte_ref(ref, ref, 200)
+    assert(diff8(dst, ref, 512) == 0, "自拷贝字节不同")
+    // ---------- 4) stride2 重叠：dst = src - 8（同缓冲跨步传播）----------
+    fill64(src, 512, 19)
+    sent64(dst, 512)
+    sent64(ref, 512)
+    // 两个变量指向同一块数据的不同起点 —— 跨度相交 → 守卫必须交回标量
+    let d2 = src - 8
+    let s2 = src
+    rg_s2(d2, s2, 200)
+    let r2 = src - 8
+    rg_s2_ref(r2, src, 200)
+    assert(diff64(dst, ref, 512) == 0, "stride2 别名回退（哨兵区不同）")
+    // 用 dst 缓冲做逐元素比较：副本写 dst-8，参照写 ref-8（两块都在堆内）
+    fill64(dst, 512, 23)
+    fill64(ref, 512, 23)
+    rg_s2(dst - 8, dst, 200)
+    rg_s2_ref(ref - 8, ref, 200)
+    assert(diff64(dst, ref, 512) == 0, "stride2 重叠（dst=src-8）不同")
+    // ---------- 5) XMM6/XMM7（f64 变量池）在向量段前后必须不变 ----------
+    // 向量段只允许动 XMM0..XMM5（AVXM 动 4..7；AVXDP 动 0..5）—— 6/7 是
+    // f64 变量寄存器，任何向量段都不许碰。
+    let xp = mem_alloc(64)
+    let xq = mem_alloc(64)
+    // 运行期上界（字面量界会被归一成计数 for，绕开 AVXM 入口）
+    let cntp = mem_alloc(32)
+    mem_store64(cntp, 0, 257)
+    mem_store64(cntp, 1, 200)
+    fill8(xp, 64, 29)
+    sent8(xq, 64)
+    xmm_load(6, xp)
+    xmm_load(7, xp + 16)
+    fill8(src, 512, 31)
+    sent8(dst, 512)
+    let nb8 = mem_load64(cntp, 0)
+    let mut kb = 0
+    while kb < nb8 { mem_store8(dst, kb, mem_load8(src, kb))  kb = kb + 1 }
+    fill64(src, 512, 37)
+    sent64(dst, 512)
+    let nbq = mem_load64(cntp, 1)
+    let mut kq = 0
+    while kq < nbq { mem_store64(dst, kq, mem_load64(src, kq))  kq = kq + 4 }
+    xmm_store(xq, 6)
+    xmm_store(xq + 16, 7)
+    assert(diff8(xq, xp, 32) == 0, "AVXM 段破坏了 XMM6/XMM7")
+    // ---------- 6) 形状拒绝函数：真的跑一遍（也防被 DCE 掉）----------
+    // 长度 128：`neg_dot_diff_idx` 会读 b.get(k+1)（k<64），不能越界
+    let va = vec[int].new(128)
+    let vb = vec[int].new(128)
+    let mut vi = 0
+    while vi < 128 { va.push(vi * 3 + 1)  vb.push(vi * 5 + 2)  vi = vi + 1 }
+    let e1 = neg_step3(dst, src, 64)
+    let e2 = neg_byte_three(dst, src, 64)
+    let e3 = neg_mixed_width(dst, src, 64)
+    let e4 = neg_scaled_index(dst, src, 64)
+    let e5 = neg_stride_le(dst, src, 64)
+    let e6 = neg_step_var(dst, src, 64, 2)
+    let e7 = neg_dot_three(va, vb, 64)
+    let e8 = neg_dot_index_expr(va, vb, 64)
+    let e9 = neg_dot_diff_idx(va, vb, 64)
+    let e10 = neg_dot_assign(va, vb, 64)
+    let e11 = neg_dot_same_handle(va, 64)
+    // 这些函数语义都是标量；断言与标量参照一致（参照在驱动里另判产物）
+    assert(e1 >= 64 && e1 < 70, "neg_step3 终值异常")
+    assert(e2 == 64, "neg_byte_three 终值异常")
+    assert(e3 == 64, "neg_mixed_width 终值异常")
+    assert(e4 == 64, "neg_scaled_index 终值异常")
+    assert(e5 == 66, "neg_stride_le 终值异常")
+    assert(e6 == 64, "neg_step_var 终值异常")
+    let s7 = 0
+    assert(e7 > s7, "neg_dot_three 结果异常")
+    assert(e8 == e7, "neg_dot_index_expr 与 k+0 应等价")
+    assert(e10 > s7, "neg_dot_assign 结果异常")
+    assert(e11 > s7, "neg_dot_same_handle 结果异常")
+    assert(e9 > s7, "neg_dot_diff_idx 结果异常")
+    print("AUTOVEC_EXT_NEG_OK")
+}

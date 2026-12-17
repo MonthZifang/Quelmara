@@ -26,12 +26,13 @@ fn neg_three(a: vec[int], b: vec[int], n: int) -> int {
     return k
 }
 
-// 步长 2：`k = k + 2` 不是 `k = k + 1`
-fn neg_step2(a: vec[int], b: vec[int], n: int) -> int {
+// 步长 3：stride 扩展（v5.64）只认 2/4；`k = k + 3` 仍不在形状内。
+// （v5.64 之前这里用的是 `k = k + 2` —— 它现在是**正向**形状，故改成 3。）
+fn neg_step3(a: vec[int], b: vec[int], n: int) -> int {
     let ap = mem_load64(a, 0)
     let bp = mem_load64(b, 0)
     let mut k = 0
-    while k < n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 2 }
+    while k < n { mem_store64(bp, k, mem_load64(ap, k))  k = k + 3 }
     return k
 }
 
@@ -67,12 +68,18 @@ fn neg_val_expr(a: vec[int], b: vec[int], n: int) -> int {
     return k
 }
 
-// 字节访存（mem_store8/mem_load8），不是 64 位槽
+// 字节访存（mem_store8/mem_load8）+ **多一条语句**：v5.64（task-9）起
+// "两语句的 8 位连续拷贝"是**正向**形状（AVXM 宽度扩展），所以这里保留 8 位
+// 访存、用三语句形态维持负向判据。
 fn neg_store8(a: vec[int], b: vec[int], n: int) -> int {
     let ap = mem_load64(a, 0)
     let bp = mem_load64(b, 0)
     let mut k = 0
-    while k < n { mem_store8(bp, k, mem_load8(ap, k))  k = k + 1 }
+    while k < n {
+        let t = mem_load8(ap, k)
+        mem_store8(bp, k, t)
+        k = k + 1
+    }
     return k
 }
 
@@ -117,7 +124,7 @@ fn main() {
     while i < n + 4 { b.push(0)  i = i + 1 }
     print(neg_three(a, b, n))
     print(b.get(n - 1))
-    print(neg_step2(a, b, n))
+    print(neg_step3(a, b, n))
     print(neg_if(a, b, n))
     print(neg_index_expr(a, b, n))
     print(b.get(7))

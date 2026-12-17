@@ -164,7 +164,7 @@ POS_FNS = ["run_copy_lt", "run_copy_le", "run_copy_from", "keep_xmm_copy",
            "bench_vec", "overlap_right_case", "overlap_left_case",
            "self_copy_case"]
 NEG_FNS = ["ref_copy_lt", "ref_copy_le", "ref_copy_from", "bench_scalar"]
-NM_FNS = ["neg_three", "neg_step2", "neg_if", "neg_index_expr",
+NM_FNS = ["neg_three", "neg_step3", "neg_if", "neg_index_expr",
           "neg_val_expr", "neg_store8", "neg_gt", "neg_lit_bound",
           "neg_write_dst"]
 

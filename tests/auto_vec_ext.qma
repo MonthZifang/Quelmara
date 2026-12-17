@@ -1,0 +1,276 @@
+// tests/auto_vec_ext.qma —— **自动向量化 v7（task-9）正向夹具**：
+// AVXM 宽度/步长扩展（8 位元素连续拷贝、stride=2/4 拷贝） + `vec[int]` 点积
+// （OP_AVXDP）。
+//
+// 本夹具每一段都配"同源标量参照"（多一条 `let` 语句 → 形状不匹配，走标量），
+// 跑完逐元素/逐字节比较；另加 **canary**：拷贝/点积不该碰的区域先填哨兵，
+// 比较时一并检查（抓"向量段越过循环上界多写"这类 bug —— v5.64 的 stride
+// 首版就踩过：迭代数误用 B-k 而不是 ceil((B-k)/D)）。
+//
+// 覆盖：
+//   * 8 位元素连续拷贝：n = 0..70 全尺寸 + 100/257，非零起点，返回的终值 k；
+//   * 8 位拷贝别名回退：dst = src+1 / dst = src-1（跨度相交 → 交回标量，
+//     前向"传播语义"必须与标量逐字节一致）；
+//   * stride=2/4 拷贝：B = 30/31/32/33/36/40/100（含余数），整段（含 canary）
+//     逐元素比较；大跨度（≥1MB）走"跨度闸 → 标量"分支也必须逐元素一致；
+//   * `vec[int]` 点积：n = 0..40 全尺寸、1000、65536；自点积（同一句柄，形状
+//     拒绝）也会对拍；点积段与标量参照 mod 2^64 逐位相同；
+//   * XMM4/XMM5 保存恢复：拷贝/点积段前后 `xmm_load(4/5)` 的值必须原样还回。
+//
+// 失败即 assert 退出（rc=1）；全过打印 `AUTOVEC_EXT_OK`。
+module auto_vec_ext
+
+fn fill64(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, seed + i * 7919 + i * i * 13)  i = i + 1 }
+}
+
+fn fill8(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, (seed + i * 29 + i * i * 3) & 255)  i = i + 1 }
+}
+
+fn sent8(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, 0xA5)  i = i + 1 }
+}
+
+fn sent64(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, 0 - 1)  i = i + 1 }
+}
+
+fn diff8(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load8(a, i) != mem_load8(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn diff64(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load64(a, i) != mem_load64(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+// ---------------- 8 位元素连续拷贝（AVXM，w=1）----------------
+
+fn copy8(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store8(dst, k, mem_load8(src, k))  k = k + 1 }
+    return k
+}
+
+// 参照：多一条 let → 形状不匹配（标量）
+fn copy8_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let b = mem_load8(src, k)
+        mem_store8(dst, k, b)
+        k = k + 1
+    }
+    return k
+}
+
+// ---------------- stride=2/4 拷贝（AVXM，stride 模式）----------------
+
+fn copy_s2(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 2 }
+    return k
+}
+
+fn copy_s2_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let v = mem_load64(src, k)
+        mem_store64(dst, k, v)
+        k = k + 2
+    }
+    return k
+}
+
+fn copy_s4(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 4 }
+    return k
+}
+
+fn copy_s4_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let v = mem_load64(src, k)
+        mem_store64(dst, k, v)
+        k = k + 4
+    }
+    return k
+}
+
+// ---------------- vec[int] 点积（OP_AVXDP）----------------
+
+fn dot(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = acc + a.get(k) * b.get(k)  k = k + 1 }
+    return acc
+}
+
+fn dot_ref(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        let t = a.get(k) * b.get(k)
+        acc = acc + t
+        k = k + 1
+    }
+    return acc
+}
+
+fn fill_vec(v: vec[int], n: int, seed: int) {
+    let mut i = 0
+    while i < n { v.push(seed + i * 31 + i * i * 17)  i = i + 1 }
+}
+
+fn main() {
+    let src = mem_alloc(1 << 20)
+    let dst = mem_alloc(1 << 20)
+    let ref = mem_alloc(1 << 20)
+    // ============ 1) 8 位连续拷贝：全尺寸 + 非零起点 + canary ============
+    let mut n1 = 0
+    while n1 <= 70 {
+        fill8(src, 512, 3)
+        sent8(dst, 512)
+        sent8(ref, 512)
+        let k1 = copy8(dst, src, n1)
+        let k2 = copy8_ref(ref, src, n1)
+        assert(k1 == n1, "copy8 终值 k 应等于 n")
+        assert(k2 == n1, "copy8_ref 终值 k 应等于 n")
+        assert(diff8(dst, ref, 512) == 0, "8 位拷贝与标量参照逐字节不同")
+        n1 = n1 + 1
+    }
+    // 非零起点 + 尾部
+    fill8(src, 512, 7)
+    sent8(dst, 512)
+    sent8(ref, 512)
+    copy8(dst + 5, src + 5, 33)
+    copy8_ref(ref + 5, src + 5, 33)
+    assert(diff8(dst, ref, 512) == 0, "非零起点 8 位拷贝不同")
+    // 100 / 257 两个"多块 + 尾巴"
+    sent8(dst, 512)
+    sent8(ref, 512)
+    copy8(dst, src, 100)
+    copy8_ref(ref, src, 100)
+    assert(diff8(dst, ref, 512) == 0, "8 位拷贝 n=100 不同")
+    sent8(dst, 512)
+    sent8(ref, 512)
+    copy8(dst, src, 257)
+    copy8_ref(ref, src, 257)
+    assert(diff8(dst, ref, 512) == 0, "8 位拷贝 n=257 不同")
+    // ============ 2) 8 位拷贝别名回退（跨度相交 → 标量）============
+    fill8(src, 512, 11)
+    fill8(dst, 512, 13)
+    fill8(ref, 512, 13)
+    copy8(dst + 1, dst, 63)
+    copy8_ref(ref + 1, ref, 63)
+    assert(diff8(dst, ref, 512) == 0, "别名字节拷贝（dst=src+1）不同")
+    fill8(dst, 512, 17)
+    fill8(ref, 512, 17)
+    copy8(dst, dst + 1, 63)
+    copy8_ref(ref, ref + 1, 63)
+    assert(diff8(dst, ref, 512) == 0, "别名字节拷贝（dst=src-1）不同")
+    // ============ 3) stride=2/4 拷贝：尺寸 + canary ============
+    let mut bi = 0
+    while bi < 7 {
+        let mut B = 30 + bi
+        if bi == 6 { B = 100 }
+        fill64(src, 512, 5)
+        sent64(dst, 512)
+        sent64(ref, 512)
+        let ks1 = copy_s2(dst, src, B)
+        let ks2 = copy_s2_ref(ref, src, B)
+        assert(diff64(dst, ref, 512) == 0, "stride2 拷贝不同")
+        assert(ks1 == ks2, "stride2 终值 k 不同")
+        sent64(dst, 512)
+        sent64(ref, 512)
+        copy_s4(dst, src, B)
+        copy_s4_ref(ref, src, B)
+        assert(diff64(dst, ref, 512) == 0, "stride4 拷贝不同")
+        bi = bi + 1
+    }
+    // ============ 4) 大跨度 stride → 跨度闸 → 标量 ============
+    let big = 150000
+    let bsrc = mem_alloc(8 << 20)
+    let bdst = mem_alloc(8 << 20)
+    let bref = mem_alloc(8 << 20)
+    fill64(bsrc, 400000, 9)
+    sent64(bdst, 400000)
+    sent64(bref, 400000)
+    copy_s2(bdst, bsrc, big)
+    copy_s2_ref(bref, bsrc, big)
+    assert(diff64(bdst, bref, 400000) == 0, "大跨度 stride2 拷贝不同")
+    sent64(bdst, 400000)
+    sent64(bref, 400000)
+    copy_s4(bdst, bsrc, big)
+    copy_s4_ref(bref, bsrc, big)
+    assert(diff64(bdst, bref, 400000) == 0, "大跨度 stride4 拷贝不同")
+    // ============ 5) vec[int] 点积：全尺寸 + 大数组 + 自点积 ============
+    let va = vec[int].new(64)
+    let vb = vec[int].new(64)
+    fill_vec(va, 64, 3)
+    fill_vec(vb, 64, 5)
+    let mut n2 = 0
+    while n2 <= 40 {
+        let d1 = dot(va, vb, n2)
+        let d2 = dot_ref(va, vb, n2)
+        assert(d1 == d2, "点积与标量参照不同（mod 2^64）")
+        n2 = n2 + 1
+    }
+    let s1 = dot(va, va, 64)
+    let s2 = dot_ref(va, va, 64)
+    assert(s1 == s2, "自点积不同")
+    let ba = vec[int].new(65536)
+    let bb = vec[int].new(65536)
+    fill_vec(ba, 65536, 7)
+    fill_vec(bb, 65536, 11)
+    assert(dot(ba, bb, 65536) == dot_ref(ba, bb, 65536), "大数组点积不同")
+    assert(dot(ba, bb, 1000) == dot_ref(ba, bb, 1000), "1000 元素点积不同")
+    // ============ 6) XMM4/XMM5 保存恢复 ============
+    // **必须在 main 里内联**：xmm_load 装的值跨函数调用不保证（XMM0..5 是
+    // Win64 volatile），只有"同一函数内、向量段前后"才是发射器的保存契约。
+    let xp = mem_alloc(64)
+    let xq = mem_alloc(64)
+    // 内联循环的上界必须是**运行期值**：`while k < 257` 会被 lowering 归一成
+    // 计数 for 循环（走 `_avx_try` 而非 `_avxm_pre`），新形状就测不到了。
+    let cntp = mem_alloc(32)
+    mem_store64(cntp, 0, 257)
+    mem_store64(cntp, 1, 100)
+    mem_store64(cntp, 2, 256)
+    fill8(xp, 64, 21)
+    sent8(xq, 64)
+    xmm_load(4, xp)
+    xmm_load(5, xp + 16)
+    fill8(src, 512, 23)
+    sent8(dst, 512)
+    let nb8 = mem_load64(cntp, 0)
+    let mut k8 = 0
+    while k8 < nb8 { mem_store8(dst, k8, mem_load8(src, k8))  k8 = k8 + 1 }
+    fill64(src, 512, 27)
+    sent64(dst, 512)
+    let nbs = mem_load64(cntp, 1)
+    let mut ks3 = 0
+    while ks3 < nbs { mem_store64(dst, ks3, mem_load64(src, ks3))  ks3 = ks3 + 2 }
+    let vx = vec[int].new(256)
+    let vy = vec[int].new(256)
+    let mut fi = 0
+    while fi < 256 { vx.push(fi * 17 + 3)  vy.push(fi * 29 + 5)  fi = fi + 1 }
+    let nbd = mem_load64(cntp, 2)
+    let mut dacc = 0
+    let mut dk = 0
+    while dk < nbd { dacc = dacc + vx.get(dk) * vy.get(dk)  dk = dk + 1 }
+    xmm_store(xq, 4)
+    xmm_store(xq + 16, 5)
+    assert(dacc == dot_ref(vx, vy, 256), "点积（XMM 段）不同")
+    assert(diff8(xq, xp, 32) == 0, "向量段破坏了 XMM4/XMM5")
+    print("AUTOVEC_EXT_OK")
+}

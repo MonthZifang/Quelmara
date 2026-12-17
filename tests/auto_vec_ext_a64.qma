@@ -1,0 +1,166 @@
+// tests/auto_vec_ext_a64.qma —— **自动向量化 v7 的三端一致性夹具**（A64 可编）。
+//
+// 与 `tests/auto_vec_ext.qma` 的关系：后者用 `xmm_load/xmm_store` 验 XMM
+// 保存恢复，这两个内建是 x86-only，A64 编不了。本夹具只保留"三端都必须
+// 同 stdout / 同 rc"的部分：
+//   * 8 位元素连续拷贝 + 标量参照；
+//   * stride=2/4 拷贝 + 标量参照（含 canary）；
+//   * `vec[int]` 点积 + 标量参照（运行期上界）；
+//   * 别名/自拷贝回退（结果必须与标量逐字节相同）。
+//
+// x86-64 ELF 上这三段都走 `OP_AVXM` / `OP_AVXDP`；A64 上**不向量化**
+// （新形状只接 x86-64，见 AUTOVEC7-REPORT §6），走标量。两侧的 stdout 与
+// rc 必须逐字节相同 —— 这是"向量化没有偷偷改语义"的跨架构证据。
+//
+// 全过打印 `AUTOVEC_EXT_A64_OK`。
+module auto_vec_ext_a64
+
+fn fill64(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, seed + i * 7919 + i * i * 13)  i = i + 1 }
+}
+
+fn fill8(p: int, n: int, seed: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, (seed + i * 29 + i * i * 3) & 255)  i = i + 1 }
+}
+
+fn sent8(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, 0xA5)  i = i + 1 }
+}
+
+fn sent64(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, 0 - 1)  i = i + 1 }
+}
+
+fn diff8(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load8(a, i) != mem_load8(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn diff64(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load64(a, i) != mem_load64(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn copy8(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store8(dst, k, mem_load8(src, k))  k = k + 1 }
+    return k
+}
+
+fn copy8_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let b = mem_load8(src, k)
+        mem_store8(dst, k, b)
+        k = k + 1
+    }
+    return k
+}
+
+fn copy_s2(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 2 }
+    return k
+}
+
+fn copy_s2_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let v = mem_load64(src, k)
+        mem_store64(dst, k, v)
+        k = k + 2
+    }
+    return k
+}
+
+fn copy_s4(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n { mem_store64(dst, k, mem_load64(src, k))  k = k + 4 }
+    return k
+}
+
+fn copy_s4_ref(dst: int, src: int, n: int) -> int {
+    let mut k = 0
+    while k < n {
+        let v = mem_load64(src, k)
+        mem_store64(dst, k, v)
+        k = k + 4
+    }
+    return k
+}
+
+fn dot(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = acc + a.get(k) * b.get(k)  k = k + 1 }
+    return acc
+}
+
+fn dot_ref(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        let t = a.get(k) * b.get(k)
+        acc = acc + t
+        k = k + 1
+    }
+    return acc
+}
+
+fn main() {
+    let base = mem_alloc(1 << 20)
+    let src = base + 4096
+    let dst = base + (256 << 10)
+    let ref = base + (512 << 10)
+    // ---- 8 位拷贝（含非零起点）与标量参照 ----
+    let cntp = mem_alloc(32)
+    mem_store64(cntp, 0, 257)
+    mem_store64(cntp, 1, 100)
+    fill8(src, 1024, 3)
+    sent8(dst, 1024)
+    sent8(ref, 1024)
+    let nb = mem_load64(cntp, 0)
+    copy8(dst, src, nb)
+    copy8_ref(ref, src, nb)
+    assert(diff8(dst, ref, 1024) == 0, "A64: 8 位拷贝不同")
+    sent8(dst, 1024)
+    sent8(ref, 1024)
+    copy8(dst + 3, src + 3, 61)
+    copy8_ref(ref + 3, src + 3, 61)
+    assert(diff8(dst, ref, 1024) == 0, "A64: 8 位拷贝（非零起点）不同")
+    // ---- 别名回退 ----
+    fill8(dst, 1024, 11)
+    fill8(ref, 1024, 11)
+    copy8(dst + 1, dst, 200)
+    copy8_ref(ref + 1, ref, 200)
+    assert(diff8(dst, ref, 1024) == 0, "A64: 别名字节拷贝不同")
+    // ---- stride 2/4 与标量参照（哨兵 + canary）----
+    fill64(src, 2048, 5)
+    sent64(dst, 2048)
+    sent64(ref, 2048)
+    copy_s2(dst, src, 300)
+    copy_s2_ref(ref, src, 300)
+    assert(diff64(dst, ref, 2048) == 0, "A64: stride2 拷贝不同")
+    sent64(dst, 2048)
+    sent64(ref, 2048)
+    copy_s4(dst, src, 300)
+    copy_s4_ref(ref, src, 300)
+    assert(diff64(dst, ref, 2048) == 0, "A64: stride4 拷贝不同")
+    // ---- 点积（运行期上界）与标量参照 ----
+    let vx = vec[int].new(1024)
+    let vy = vec[int].new(1024)
+    let mut i = 0
+    while i < 1024 { vx.push(i * 17 + 3)  vy.push(i * 29 + 5)  i = i + 1 }
+    let nd = mem_load64(cntp, 1)
+    assert(dot(vx, vy, 1024) == dot_ref(vx, vy, 1024), "A64: 大数组点积不同")
+    assert(dot(vx, vy, nd) == dot_ref(vx, vy, nd), "A64: 100 元素点积不同")
+    print("AUTOVEC_EXT_A64_OK")
+}
