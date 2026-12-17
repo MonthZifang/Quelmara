@@ -260,12 +260,18 @@ def main():
         if txt is None:
             return None
         ins = parse_ir(txt)
+        # 第 2 个形参是 k（PARAM imm==1）；只数"读 k 的 BINI"（即 k*3），
+        # 不把循环里 `iv += 4` / 预头 `lim = hi - 4` 的 BINI 算进去。
+        kv = -1
+        for x in ins:
+            if x["op"] == "PARAM" and x["imm"] == 1:
+                kv = x["dst"]
         regs = loop_regions(ins)
-        if not regs:
+        if kv < 0 or not regs:
             return None
         head, back = regs[0]
-        pre = sum(1 for x in ins[:head] if x["op"] == "BINI")
-        inner = sum(1 for x in ins[head:back + 1] if x["op"] == "BINI")
+        pre = sum(1 for x in ins[:head] if x["op"] == "BINI" and x["a"] == kv)
+        inner = sum(1 for x in ins[head:back + 1] if x["op"] == "BINI" and x["a"] == kv)
         return pre, inner
 
     d_def = bini_split(())
