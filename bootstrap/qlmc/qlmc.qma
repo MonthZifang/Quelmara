@@ -6858,6 +6858,84 @@ fn _sse_st_disp(code: vec[int], x: int, base: int, disp: int) {
     }
 }
 
+// ---- v5.64（task-9）：8 字节 gather/scatter 编码（stride 拷贝用）----
+//
+// stride=2/4 的拷贝每次迭代只搬一个 qword，元素之间隔着 D*8 字节。
+// SSE2 没有 scatter，所以用"两个 qword 装进一个 XMM（movq + movhps）→
+// 再 movq + movhps 写回"的 2 元素批量：4 次迭代/块 = 4 load + 4 store。
+// 两条指令都**不要求对齐**，可以安全地用在任意地址上。
+//
+//   movq  xmm, [base+disp]  = F3 0F 7E /r   （低 64 位，高 64 位清零）
+//   movhps xmm, [base+disp] = 0F 16 /r      （高 64 位）
+//   movq  [base+disp], xmm  = 66 0F D6 /r
+//   movhps [base+disp], xmm = 0F 17 /r
+
+/// `movq xmm, [base+disp]`（F3 0F 7E /r）。
+fn _sse_q_ld(code: vec[int], x: int, base: int, disp: int) {
+    _b(code, 0xF3)
+    _rex2(code, 0, x, base)
+    _b(code, 0x0F)
+    _b(code, 0x7E)
+    if disp == 0 && base != RBP {
+        _modrm(code, 0, x, base)
+    } else if disp >= -128 && disp <= 127 {
+        _modrm(code, 1, x, base)
+        _b(code, disp & 0xFF)
+    } else {
+        _modrm(code, 2, x, base)
+        _w32(code, disp)
+    }
+}
+
+/// `movhps xmm, [base+disp]`（0F 16 /r）。
+fn _sse_h_ld(code: vec[int], x: int, base: int, disp: int) {
+    _rex2(code, 0, x, base)
+    _b(code, 0x0F)
+    _b(code, 0x16)
+    if disp == 0 && base != RBP {
+        _modrm(code, 0, x, base)
+    } else if disp >= -128 && disp <= 127 {
+        _modrm(code, 1, x, base)
+        _b(code, disp & 0xFF)
+    } else {
+        _modrm(code, 2, x, base)
+        _w32(code, disp)
+    }
+}
+
+/// `movq [base+disp], xmm`（66 0F D6 /r）。
+fn _sse_q_st(code: vec[int], x: int, base: int, disp: int) {
+    _b(code, 0x66)
+    _rex2(code, 0, x, base)
+    _b(code, 0x0F)
+    _b(code, 0xD6)
+    if disp == 0 && base != RBP {
+        _modrm(code, 0, x, base)
+    } else if disp >= -128 && disp <= 127 {
+        _modrm(code, 1, x, base)
+        _b(code, disp & 0xFF)
+    } else {
+        _modrm(code, 2, x, base)
+        _w32(code, disp)
+    }
+}
+
+/// `movhps [base+disp], xmm`（0F 17 /r）。
+fn _sse_h_st(code: vec[int], x: int, base: int, disp: int) {
+    _rex2(code, 0, x, base)
+    _b(code, 0x0F)
+    _b(code, 0x17)
+    if disp == 0 && base != RBP {
+        _modrm(code, 0, x, base)
+    } else if disp >= -128 && disp <= 127 {
+        _modrm(code, 1, x, base)
+        _b(code, disp & 0xFF)
+    } else {
+        _modrm(code, 2, x, base)
+        _w32(code, disp)
+    }
+}
+
 // ---- v5.64（task-9）：VEX / 256 位（YMM）编码 ----
 //
 // AVX2 加宽只需要少数几条指令，所以**不写通用编码器**，只落地在
@@ -18521,9 +18599,15 @@ fn _avxdp_pre(fc: FnCtx, nd: Node) -> int {
 // 时命中（A64 永远见不到 `OP_AVXM`，产物逐字节不变）。
 // ===========================================================================
 
-/// 形状匹配（只读）。成功时把 `[k vreg, B vreg, dst vreg, src vreg, is_le]`
-/// 写进 `out`；任何一条不满足返回 0。
-fn _avxm_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+/// 形状匹配（只读）。成功时把 `[k vreg, B vreg, dst vreg, src vreg, is_le,
+/// 元素字节数 w, 循环步长 step]` 写进 `out`；任何一条不满足返回 0。
+///
+/// v5.64（task-9）把口径参数化：
+///   * `w` = 元素字节数：8（`mem_load64/mem_store64`）或 1（`mem_load8/mem_store8`）；
+///   * `step` = 循环自增步长：1（连续）或 2/4（stride 拷贝，只配 w=8）。
+/// 调用方按"先旧形状（w=8,step=1）再新形状"的顺序试，保证 v5.62 的命中
+/// 路径 IR / vreg 顺序**一字不改**（产物逐字节同基线）。
+fn _avxm_match_w(fc: FnCtx, nd: Node, out: vec[int], w: int, step: int) -> int {
     // ---- 循环体：恰好两条语句，顺序固定 ----
     if nd.b < 0 { return 0 }
     let st1 = fc.nodes.get(nd.b)
@@ -18555,12 +18639,18 @@ fn _avxm_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
     let il = fc.nodes.get(inc.b)
     if il.op != E_VAR || il.a != knid { return 0 }
     let ir2 = fc.nodes.get(inc.c)
-    if ir2.op != E_NUM || ir2.a != 1 { return 0 }
+    if ir2.op != E_NUM || ir2.a != step { return 0 }
     // ---- 第一条：`mem_store64(dst, k, mem_load64(src, k))` ----
     let stx = fc.nodes.get(st1.a)
     if stx.op != E_CALL { return 0 }
     if stx.a < 0 || stx.a >= len(fc.names) { return 0 }
-    if fc.names.get(stx.a) != "mem_store64" { return 0 }
+    let mut stname = "mem_store64"
+    let mut ldname = "mem_load64"
+    if w == 1 {
+        stname = "mem_store8"
+        ldname = "mem_load8"
+    }
+    if fc.names.get(stx.a) != stname { return 0 }
     if _fn_index(fc, stx.a) >= 0 { return 0 }
     if stx.b < 0 || stx.c < 0 || stx.n < 0 { return 0 }
     if stx.slot >= 0 || stx.nx >= 0 { return 0 }
@@ -18571,7 +18661,7 @@ fn _avxm_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
     let ld = fc.nodes.get(stx.n)
     if ld.op != E_CALL { return 0 }
     if ld.a < 0 || ld.a >= len(fc.names) { return 0 }
-    if fc.names.get(ld.a) != "mem_load64" { return 0 }
+    if fc.names.get(ld.a) != ldname { return 0 }
     if _fn_index(fc, ld.a) >= 0 { return 0 }
     if ld.b < 0 || ld.c < 0 { return 0 }
     if ld.n >= 0 || ld.slot >= 0 || ld.nx >= 0 { return 0 }
@@ -18603,11 +18693,150 @@ fn _avxm_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
     if srcv < 0 { return 0 }
     if fc.vpin.get(srcv) != 1 { return 0 }
     if fc.vty.get(srcv) != TY_INT { return 0 }
+    // stride 形状只认 `<`（`<=` 的 +1 语义与 stride 组合没有真实用例，
+    // 保守拒绝；拒绝方向是标量，语义不变）。
+    if step != 1 && le == 1 { return 0 }
     out.set(0, kv)
     out.set(1, bv)
     out.set(2, dstv)
     out.set(3, srcv)
     out.set(4, le)
+    out.set(5, w)
+    out.set(6, step)
+    return 1
+}
+
+/// v5.64（task-9）：**stride=2/4 拷贝段**的守卫 + `OP_AVXM`（stride 编码）。
+///
+/// 形状：`while k < B { mem_store64(dst,k,mem_load64(src,k)); k = k + D }`，
+/// D ∈ {2,4}。标量前向拷贝在区间重叠时有传播语义，所以两段的**整体跨度**
+/// 必须不相交才向量化（保守，但方向是安全的）：
+///
+///     if k < 0                                  goto skip
+///     if k >= B                                 goto skip
+///     cnt = B - k
+///     if cnt <= 0                               goto skip
+///     if cnt < 4                                goto skip   // 不足 1 个 4 迭代块
+///     if cnt >= 2^50 || k >= 2^50               goto skip   // 大数闸
+///     dbase = dst + k*8 ; sbase = src + k*8
+///     if dbase/sbase 越界 [0,2^50)              goto skip
+///     span = cnt * D * 8                        // 整段跨度的保守上界
+///     if 两区间相交                              goto skip
+///     blocks = cnt >>> 2
+///     OP_AVXM dbase, sbase, blocks              // imm 第 62 位 = stride 模式、
+///                                               // 第 61..60 位 = D 编码
+///     k = k + blocks*4*D
+///   skip:
+///     <原 lowering，一行不动>                    // 标量尾
+fn _avxm_stride_emit(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+    let kv = out.get(0)
+    let bv = out.get(1)
+    let dstv = out.get(2)
+    let srcv = out.get(3)
+    let step = out.get(6)
+    let lskip = _newlab(fc.labs)
+    _avx_jcmpi(fc, 0x8C, kv, 0, lskip)                  // if k < 0 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, kv, bv, lskip)          // if k >= B goto skip
+    let cnt = _vnew(fc)
+    fc.vty.set(cnt, TY_INT)
+    _ir_emit(fc, OP_SUB, cnt, bv, kv, 0)
+    _avx_jcmpi(fc, 0x8E, cnt, 0, lskip)                 // if cnt <= 0 goto skip
+    _avx_jcmpi(fc, 0x8C, cnt, 4, lskip)                 // if cnt < 4 goto skip
+    let big = _vnew(fc)
+    fc.vty.set(big, TY_INT)
+    _ir_emit(fc, OP_CONST, big, 0, 0, 1125899906842624)
+    _ir_emit(fc, OP_JCMP, 0x8D, cnt, big, lskip)        // if cnt >= 2^50 goto skip
+    _ir_emit(fc, OP_JCMP, 0x8D, kv, big, lskip)         // if k >= 2^50 goto skip
+    // ---- **迭代次数** it = ceil((B-k)/D)（不是 B-k！）----
+    // 标量循环在 k >= B 时停，k 每次 +D，所以迭代数是 ceil((B-k)/D)。
+    // 首版把 cnt 当迭代数，向量段会多写 D-1 轮、越过 B —— 写坏循环边界外
+    // 的内存（夹具 canary 抓到）。it 之后：4*blocks <= it ⇒ 向量段不会越过 B。
+    let sp1 = _vnew(fc)
+    fc.vty.set(sp1, TY_INT)
+    _ir_emit(fc, OP_CONST, sp1, 0, 0, step - 1)
+    let c2 = _vnew(fc)
+    fc.vty.set(c2, TY_INT)
+    _ir_emit(fc, OP_ADD, c2, cnt, sp1, 0)
+    let shd = _vnew(fc)
+    fc.vty.set(shd, TY_INT)
+    let mut lsd = 1
+    if step == 4 { lsd = 2 }
+    _ir_emit(fc, OP_CONST, shd, 0, 0, lsd)
+    let it = _vnew(fc)
+    fc.vty.set(it, TY_INT)
+    _ir_emit(fc, OP_SHR, it, c2, shd, 0)
+    _avx_jcmpi(fc, 0x8C, it, 4, lskip)                  // if it < 4 goto skip
+    let dbase = _vnew(fc)
+    fc.vty.set(dbase, TY_INT)
+    _ir_emit(fc, OP_ADDRX, dbase, dstv, kv, 8)
+    let sbase = _vnew(fc)
+    fc.vty.set(sbase, TY_INT)
+    _ir_emit(fc, OP_ADDRX, sbase, srcv, kv, 8)
+    _avx_jcmpi(fc, 0x8C, dbase, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, dbase, big, lskip)
+    _avx_jcmpi(fc, 0x8C, sbase, 0, lskip)
+    _ir_emit(fc, OP_JCMP, 0x8D, sbase, big, lskip)
+    // ---- span = it * step * 8（整段跨度的保守上界；it 是迭代次数）----
+    let e8 = _vnew(fc)
+    fc.vty.set(e8, TY_INT)
+    _ir_emit(fc, OP_CONST, e8, 0, 0, 8)
+    let c8 = _vnew(fc)
+    fc.vty.set(c8, TY_INT)
+    _ir_emit(fc, OP_MUL, c8, it, e8, 0)
+    let stv = _vnew(fc)
+    fc.vty.set(stv, TY_INT)
+    _ir_emit(fc, OP_CONST, stv, 0, 0, step)
+    let span = _vnew(fc)
+    fc.vty.set(span, TY_INT)
+    _ir_emit(fc, OP_MUL, span, c8, stv, 0)
+    let dend = _vnew(fc)
+    fc.vty.set(dend, TY_INT)
+    _ir_emit(fc, OP_ADD, dend, dbase, span, 0)
+    let send = _vnew(fc)
+    fc.vty.set(send, TY_INT)
+    _ir_emit(fc, OP_ADD, send, sbase, span, 0)
+    // ---- 跨度闸：≥1MB 交回标量 ----
+    // 实测（AUTOVEC7-REPORT §5.3）：stride 拷贝搬到 L1/L2 驻留区 +24%
+    // （752µs→608µs）；16MB 跨度时是内存带宽/存储转发主导、向量化反而
+    // 慢 2.8%（向量与标量的 load/store 条数相同，只是少了循环开销）。
+    // 所以只在小跨度上走向量段；阈值取 1MB（与 AVXM 的 rep movsb 1024B
+    // 分界同一"按实测拐点定阈值"的手法）。
+    let cap = _vnew(fc)
+    fc.vty.set(cap, TY_INT)
+    _ir_emit(fc, OP_CONST, cap, 0, 0, 1048576)
+    _ir_emit(fc, OP_JCMP, 0x8D, span, cap, lskip)       // if span >= 1MB goto skip
+    // ---- 别名/自拷贝守卫：跨度相交就交回标量 ----
+    let lgo = _newlab(fc.labs)
+    _ir_emit(fc, OP_JCMP, 0x8D, dbase, send, lgo)
+    _ir_emit(fc, OP_JCMP, 0x8D, sbase, dend, lgo)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lskip)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lgo)
+    // ---- blocks = it >>> 2；stride 编码在 imm 高位 ----
+    let two = _vnew(fc)
+    fc.vty.set(two, TY_INT)
+    _ir_emit(fc, OP_CONST, two, 0, 0, 2)
+    let blocks = _vnew(fc)
+    fc.vty.set(blocks, TY_INT)
+    _ir_emit(fc, OP_SHR, blocks, it, two, 0)
+    let buf = _st_units(fc, 8)
+    let mut imm = buf | 4611686018427387904          // bit62 = stride 模式
+    if step == 4 {
+        imm = imm | 2305843009213693952              // 2<<60 = D=4
+    } else {
+        imm = imm | 1152921504606846976              // 1<<60 = D=2
+    }
+    _ir_emit(fc, OP_AVXM, dbase, sbase, blocks, imm)
+    // ---- k = k + blocks*4*step（blocks<<3 = D=2；blocks<<4 = D=4）----
+    let mut shv = 3
+    if step == 4 { shv = 4 }
+    let shc = _vnew(fc)
+    fc.vty.set(shc, TY_INT)
+    _ir_emit(fc, OP_CONST, shc, 0, 0, shv)
+    let nb = _vnew(fc)
+    fc.vty.set(nb, TY_INT)
+    _ir_emit(fc, OP_SHL, nb, blocks, shc, 0)
+    _ir_emit(fc, OP_ADD, kv, kv, nb, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
     return 1
 }
 
@@ -18620,18 +18849,34 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：8 槽缓冲（XMM4..XMM7 保存）+ 若干临时值可能落槽。
     if fc.cells.get(C_ST) + 16 > _slot_limit() { return 0 }
-    let out = vec[int].new(5)
-    out.push(0)
-    out.push(0)
-    out.push(0)
-    out.push(0)
-    out.push(0)
-    if _avxm_match(fc, nd, out) == 0 { return 0 }
+    let out = vec[int].new(7)
+    let mut z = 0
+    while z < 7 {
+        out.push(0)
+        z = z + 1
+    }
+    // 形状尝试顺序：**旧形状排第一**（w=8/step=1 的 IR/vreg 序列与 v5.62
+    // 逐字节一致），然后 8 位元素连续拷贝，最后 stride=2/4。
+    let mut hit = 0
+    if _avxm_match_w(fc, nd, out, 8, 1) == 1 {
+        hit = 1
+    } else if _avxm_match_w(fc, nd, out, 1, 1) == 1 {
+        hit = 1
+    } else if _avxm_match_w(fc, nd, out, 8, 2) == 1 {
+        hit = 1
+    } else if _avxm_match_w(fc, nd, out, 8, 4) == 1 {
+        hit = 1
+    }
+    if hit == 0 { return 0 }
     let kv = out.get(0)
     let bv = out.get(1)
     let dstv = out.get(2)
     let srcv = out.get(3)
     let le = out.get(4)
+    let w = out.get(5)
+    let step = out.get(6)
+    // stride 形状（k = k + 2/4）：单独的守卫与发射编码，见 `_avxm_stride_emit`。
+    if step != 1 { return _avxm_stride_emit(fc, nd, out) }
     let lskip = _newlab(fc.labs)
     // ---- ① 负起点：不向量化 ----
     _avx_jcmpi(fc, 0x8C, kv, 0, lskip)                  // if k < 0 goto skip
@@ -18653,8 +18898,9 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     }
     // ---- ③ 防御：cnt <= 0（含 `<=` 的 +1 回绕）→ 跳过 ----
     _avx_jcmpi(fc, 0x8E, cnt, 0, lskip)                 // if cnt <= 0 goto skip
-    // ---- ④ 不足一个 16B 块 → 跳过 ----
-    _avx_jcmpi(fc, 0x8C, cnt, 2, lskip)                 // if cnt < 2 goto skip
+    // ---- ④ 不足一个 16B 块 → 跳过（8 字节元素要 2 个、8 位元素要 16 个）----
+    let mincnt = 16 / w
+    _avx_jcmpi(fc, 0x8C, cnt, mincnt, lskip)            // if cnt < 16/w goto skip
     // ---- ⑤ 大数闸：cnt >= 2^50 / k >= 2^50 → 跳过 ----
     let big = _vnew(fc)
     fc.vty.set(big, TY_INT)
@@ -18664,22 +18910,26 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     // ---- 首字节地址 ----
     let dbase = _vnew(fc)
     fc.vty.set(dbase, TY_INT)
-    _ir_emit(fc, OP_ADDRX, dbase, dstv, kv, 8)
+    _ir_emit(fc, OP_ADDRX, dbase, dstv, kv, w)
     let sbase = _vnew(fc)
     fc.vty.set(sbase, TY_INT)
-    _ir_emit(fc, OP_ADDRX, sbase, srcv, kv, 8)
+    _ir_emit(fc, OP_ADDRX, sbase, srcv, kv, w)
     // ---- ⑥ 地址闸：[0, 2^50)（与 ⑤ 合起来保证 base+bytes 不回绕）----
     _avx_jcmpi(fc, 0x8C, dbase, 0, lskip)               // if dbase < 0 goto skip
     _ir_emit(fc, OP_JCMP, 0x8D, dbase, big, lskip)      // if dbase >= 2^50 goto skip
     _avx_jcmpi(fc, 0x8C, sbase, 0, lskip)               // if sbase < 0 goto skip
     _ir_emit(fc, OP_JCMP, 0x8D, sbase, big, lskip)      // if sbase >= 2^50 goto skip
-    // ---- bytes / 区间端点 ----
-    let eight = _vnew(fc)
-    fc.vty.set(eight, TY_INT)
-    _ir_emit(fc, OP_CONST, eight, 0, 0, 8)
-    let bytes = _vnew(fc)
-    fc.vty.set(bytes, TY_INT)
-    _ir_emit(fc, OP_MUL, bytes, cnt, eight, 0)
+    // ---- bytes / 区间端点（w==1 时 cnt 就是字节数）----
+    let mut bytes = cnt
+    if w == 8 {
+        let eight = _vnew(fc)
+        fc.vty.set(eight, TY_INT)
+        _ir_emit(fc, OP_CONST, eight, 0, 0, 8)
+        let bv2 = _vnew(fc)
+        fc.vty.set(bv2, TY_INT)
+        _ir_emit(fc, OP_MUL, bv2, cnt, eight, 0)
+        bytes = bv2
+    }
     let dend = _vnew(fc)
     fc.vty.set(dend, TY_INT)
     _ir_emit(fc, OP_ADD, dend, dbase, bytes, 0)
@@ -18693,10 +18943,13 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     _ir_emit(fc, OP_JCMP, 0x8D, sbase, dend, lgo)       // if sbase >= dend goto lgo
     _ir_emit(fc, OP_JMP, 0, 0, 0, lskip)                // 相交 → skip
     _ir_emit(fc, OP_LAB, 0, 0, 0, lgo)
-    // ---- blocks = cnt >>> 1；拷 blocks*16 字节 ----
+    // ---- blocks = cnt >>> sh（w=8: 每块 2 个元素；w=1: 每块 16 个）；
+    //      拷 blocks*16 字节 ----
+    let mut sh = 1
+    if w == 1 { sh = 4 }
     let one2 = _vnew(fc)
     fc.vty.set(one2, TY_INT)
-    _ir_emit(fc, OP_CONST, one2, 0, 0, 1)
+    _ir_emit(fc, OP_CONST, one2, 0, 0, sh)
     let blocks = _vnew(fc)
     fc.vty.set(blocks, TY_INT)
     _ir_emit(fc, OP_SHR, blocks, cnt, one2, 0)
@@ -27671,6 +27924,40 @@ fn _emit_avxm(fc: FnCtx, i: int) {
     let ins = fc.ir.get(i)
     let code = fc.code
     let buf = ins.imm & 0xFFFF
+    // v5.64（task-9）：imm 第 62 位 = stride 模式（第 61..60 位 = D 编码：
+    // 1 = stride 2、2 = stride 4）。第 62 位为 0 时是 v5.62 的连续拷贝，
+    // 机器码与基线逐字节相同。
+    let stride = (ins.imm >> 62) & 1
+    if stride == 1 {
+        let sc = (ins.imm >> 60) & 3
+        let mut d8 = 16
+        if sc == 2 { d8 = 32 }
+        let save = _slot_disp(buf + 3)
+        _to_reg(fc, RCX, ins.dst)
+        _to_reg(fc, RDX, ins.a)
+        _to_reg(fc, RAX, ins.b)
+        // 保存 XMM4/XMM5（用户可能用 xmm_load(4/5) 持有值）
+        _sse_mem(code, 2, 0x7F, 4, RBP, save)
+        _sse_mem(code, 2, 0x7F, 5, RBP, save + 16)
+        // 每块 4 次迭代：地址 0/d8/2d8/3d8 的 qword 两两装进 XMM 再写回
+        let head = len(code)
+        _sse_q_ld(code, 4, RDX, 0)
+        _sse_h_ld(code, 4, RDX, d8)
+        _sse_q_ld(code, 5, RDX, d8 * 2)
+        _sse_h_ld(code, 5, RDX, d8 * 3)
+        _sse_q_st(code, 4, RCX, 0)
+        _sse_h_st(code, 4, RCX, d8)
+        _sse_q_st(code, 5, RCX, d8 * 2)
+        _sse_h_st(code, 5, RCX, d8 * 3)
+        _alu_imm(code, 0, RDX, d8 * 4)
+        _alu_imm(code, 0, RCX, d8 * 4)
+        _alu_imm(code, 5, RAX, 1)
+        let p = _jcc(code, 0x85)
+        _patch32(code, p, head - (p + 4))
+        _sse_mem(code, 2, 0x6F, 4, RBP, save)
+        _sse_mem(code, 2, 0x6F, 5, RBP, save + 16)
+        return
+    }
     let save = _slot_disp(buf + 7)
     // ---- rcx = dst；rdx = src；rax = blocks（运行期）----
     _to_reg(fc, RCX, ins.dst)
