@@ -22187,6 +22187,159 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // v4.165：循环旋转（bottom-testing loop）。放在最后：它插入指令、改
     // 活跃区间，前面所有依赖 IR 下标的 pass 都必须先跑完。
     _opt_rotate(fc)
+    // v5.64（task-10）：`if cond { <赋值>; break }` 的体搬到循环出口之后。
+    // 放在 `_opt_rotate` 之后：它**只追加**指令（追加不动任何既有下标），
+    // 被替换掉的原体用 0 字节伪指令（OP_ALIGN imm=0）占位。
+    _opt_break_outofline(fc)
+}
+
+/// v5.64（task-10）：**循环内 `if { … break }` 的体外移到循环出口之后**。
+///
+/// ## 问题（b79_binary_tree 的 71% 时间在这一条循环）
+///
+/// `while j < n { if kp[j] > key { pos = j  break }  j = j + 1 }` 的线性扫描
+/// 每轮有**两条 taken 分支**：if 为假（没找到）跳去继续 + 回边跳回体。
+/// 现代 x86 前端每周期只能从一个 taken 目标取指，于是内层循环卡在
+/// ~3 拍/轮；gcc 对同形状（它把 break 块放到循环外）只要 1 条 taken
+/// 分支（~2 拍/轮）。实测 qlmc 扫描段 560 ms vs C 395 ms（**+42%**），
+/// 而 memmove/copy 段只差 9% —— b79 的 1.30× 差距几乎全在这里。
+///
+/// ## 形态（只认这一种，别的形状一格不动）
+///
+///     LAB head                      （循环体）
+///     …
+///     JCMP cc, a, b  → Lc           ← 落空进体、分支去"继续"
+///     <体：1..3 条 MOV/CONST，只写变量>
+///     JMP Lexit                     （break；Lexit = 循环出口）
+///     Lc:                           （继续）
+///
+/// ## 改写（**只追加 + 原地改**，不插入、不移动）
+///
+///     JCMP !cc, a, b → Lnew         ← 取反：常见路径（没找到）**落空**到 Lc
+///     ALIGN(0) × k                  ← 原体与 JMP 变 0 字节伪指令
+///     Lc: …
+///     …
+///     （函数末尾追加）Lnew: <体副本>  JMP Lexit
+///
+/// 语义逐条等价：条件取反后"跳转"只在 break 时发生，落空路径与原来完全一样
+/// 地执行继续段；break 路径跳到循环出口后执行体副本，再跳到 Lexit（与原来
+/// `体; JMP Lexit` 相同）。
+///
+/// ## 为什么安全
+///
+/// * **只追加**：新指令 append 到 `fc.ir` 末尾，既有下标（vstart/vend）不变；
+/// * 体副本只读写**变量**（`vpin==1`，固定寄存器/帧槽），不涉及按区间分配的
+///   临时值 —— 所以副本出现在活跃区间之外也不会踩别人的家；
+/// * 原体/JMP 用 `OP_ALIGN imm=0` 占位：**不发射任何字节**，也不删数组元素
+///   （删元素会让其后所有 vstart/vend 漂移）；
+/// * `i+1..Lc-1` 之间没有 `LAB`（否则跳进体中间，整条拒绝）、
+///   `JMP` 的目标必须是**本循环的出口标签**、体条数 <= 3、条件码可对偶。
+/// * 只处理每个循环里**第一处**命中的形态；别的循环形状（`continue`、
+///   `if-else`、`return` 体）一律不动，回落原 lowering。
+fn _bol_body_ok(fc: FnCtx, ir: vec[Ir], lo: int, hi: int) -> int {
+    let mut b = lo
+    while b < hi {
+        let w = ir.get(b)
+        if w.op == OP_LAB { return 0 }
+        if w.op != OP_MOV && w.op != OP_CONST { return 0 }
+        if w.dst <= 0 || w.dst >= len(fc.vpin) || fc.vpin.get(w.dst) != 1 { return 0 }
+        if w.op == OP_MOV {
+            if w.a <= 0 || w.a >= len(fc.vpin) || fc.vpin.get(w.a) != 1 { return 0 }
+        }
+        b = b + 1
+    }
+    return 1
+}
+
+fn _bol_try(fc: FnCtx, h: int, e: int, lexit: int) {
+    let ir = fc.ir
+    let mut i = h + 1
+    while i + 2 <= e {
+        let jc = ir.get(i)
+        if (jc.op == OP_JCMP || jc.op == OP_JCMPI) &&
+           jc.dst >= 0 && jc.dst <= 0x18F {
+            let cpos = _lab_index(ir, jc.imm)
+            if cpos > i + 1 && cpos <= e {
+                // Lc 之前可能有 NOP/ALIGN 填充：跳过它们找 JMP
+                let mut jj = cpos - 1
+                while jj > i && (ir.get(jj).op == OP_NOP || ir.get(jj).op == OP_ALIGN) {
+                    jj = jj - 1
+                }
+                if jj > i {
+                    let jmpi = ir.get(jj)
+                    if jmpi.op == OP_JMP && jmpi.imm == lexit &&
+                       jj - i - 1 >= 1 && jj - i - 1 <= 3 &&
+                       _bol_body_ok(fc, ir, i + 1, jj) == 1 {
+                        let inv = _rotate_cc_inv(jc.dst)
+                        if inv != 0 {
+                            let lnew = _newlab(fc.labs)
+                            let lskip = _newlab(fc.labs)
+                            // 追加块放在函数 IR 末尾 —— 它前面的最后一条指令
+                            // **不一定是终结指令**（返回值 MOV 之类），所以先放一条
+                            // `JMP Lskip` 把顺序流跳过去；块本身只被上面那条 jg 进入。
+                            ir.push(Ir { op: OP_JMP, dst: 0, a: 0, b: 0, imm: lskip })
+                            ir.push(Ir { op: OP_LAB, dst: 0, a: 0, b: 0, imm: lnew })
+                            let mut b = i + 1
+                            while b < jj {
+                                let w = ir.get(b)
+                                ir.push(Ir { op: w.op, dst: w.dst, a: w.a,
+                                             b: w.b, imm: w.imm })
+                                b = b + 1
+                            }
+                            ir.push(Ir { op: OP_JMP, dst: 0, a: 0, b: 0,
+                                         imm: lexit })
+                            ir.push(Ir { op: OP_LAB, dst: 0, a: 0, b: 0, imm: lskip })
+                            // 原分支取反 → 常见路径落空到 Lc
+                            ir.set(i, Ir { op: jc.op, dst: inv, a: jc.a,
+                                           b: jc.b, imm: lnew })
+                            // 原体 + JMP 变 0 字节伪指令（不删、不移动）
+                            b = i + 1
+                            while b <= jj {
+                                ir.set(b, Ir { op: OP_ALIGN, dst: 0, a: 0,
+                                               b: 0, imm: 0 })
+                                b = b + 1
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn _opt_break_outofline(fc: FnCtx) {
+    let ir = fc.ir
+    let n0 = len(ir)
+    let mut e = 0
+    while e < n0 {
+        let back = ir.get(e)
+        let mut isback = 0
+        if back.op == OP_JMP || back.op == OP_JCMP || back.op == OP_JCMPI {
+            isback = 1
+        }
+        if isback == 1 {
+            let h = _lab_index(ir, back.imm)
+            if h >= 0 && h < e && h + 1 < e {
+                // 循环出口标签 = 回边之后 4 条内的第一条 LAB
+                let mut lexit = -1
+                let mut k = e + 1
+                let mut stop = 0
+                while k < len(ir) && k <= e + 4 && stop == 0 {
+                    if ir.get(k).op == OP_LAB {
+                        lexit = ir.get(k).imm
+                        stop = 1
+                    }
+                    k = k + 1
+                }
+                if lexit >= 0 {
+                    _bol_try(fc, h, e, lexit)
+                }
+            }
+        }
+        e = e + 1
+    }
 }
 
 /// v4.165：**循环旋转** —— 把"头部守卫 + 尾部回跳"的计数循环改成
