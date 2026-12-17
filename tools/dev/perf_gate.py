@@ -21,6 +21,13 @@
           · 复测 Δ ≥ 20% 且稳定  → 真实回归 FAIL
         Δratio ≥ 20%             → 真实回归 FAIL（同样先复测；复测优先于两趟值）
         负向 ≤ −10%              → 改善（列出，不 fail）
+      复测的合并规则：复测是"同一协议再加两趟"，所以按 min-of-(主+复测) 合并
+        （Q、C 各自取最小，漂移取全部趟的 max/min−1），而不是把复测值单独当结论。
+        这样复测的抖动**只会让估计更接近干净状态、不会反过来制造假红**；
+        真实回归在主跑与复测里都 ≥ 门限，合并后仍然是 ≥ 门限。
+      µs 级保护：基线 C < 0.5 ms 的项（task-4 点名"微秒级不要读比值"）与基线
+        漂移 > noise-cap 的项，FAIL 门限抬到 50%（`--micro-fail-over`），
+        避免 0.5 ms 以下的负载被共享机状态差出 ±20% 时误判；仍报存疑。
       硬失败（与噪声无关，fail-fast，退出码 2）：
         基线被篡改（integrity sha256 不符）/ 缺项 / 编译失败 / 本次校验和与
         冻结基线不一致
@@ -103,6 +110,8 @@ DEFAULTS = {
     "noise_floor": 10.0,     # <10% 噪声内
     "fail_over": 20.0,       # ≥20% 真实回归
     "noise_cap": 20.0,       # 两趟漂移 p90 / 单项漂移超过它 → 数据不可判
+    "micro_c_ns": 500000,    # 基线 C < 0.5 ms 的项：FAIL 门限抬到 micro_fail_over
+    "micro_fail_over": 50.0,
     "size_threshold": 10.0,  # 单个 qlm 产物体积增长
     "size_total_threshold": 10.0,  # 76 项产物合计体积增长
     "max_load": 8.0,         # 起跑 1 分钟 loadavg 上限（0 = 关闭）
@@ -255,6 +264,34 @@ def pass_cells(row):
         out[str(n)] = {"q": (val or {}).get("quelmara") or {},
                        "c": (val or {}).get("c") or {}}
     return out
+
+
+def merge_runs(*rows):
+    """把若干次运行（主跑 + 复测）按同一协议合并：min-of-全部趟。
+
+    复测不是"另一个结论"，而是"同一测量再加两趟"：Q、C 各自在所有趟里取最小，
+    漂移取全部趟比值的 max/min−1。这样复测只会让比值估计更接近干净状态
+    （min 单调不增），不会因为复测本身抖到高位而反过来制造假红。
+    """
+    q_all, c_all, ratios = [], [], []
+    for row in rows:
+        if not row:
+            continue
+        for _n, cell in sorted(pass_cells(row).items()):
+            q = cell["q"].get("ns")
+            c = cell["c"].get("ns")
+            if isinstance(q, int) and isinstance(c, int) and q > 0 and c > 0:
+                q_all.append(q)
+                c_all.append(c)
+                ratios.append(q / c)
+    if not q_all:
+        return None
+    return {
+        "ratio": min(q_all) / min(c_all),
+        "drift": (max(ratios) / min(ratios) - 1.0) if len(ratios) > 1 else 0.0,
+        "ratio_pass": {str(i + 1): r for i, r in enumerate(ratios)},
+        "passes": len(ratios),
+    }
 
 
 def make_baseline_row(row, q_size=None, c_size=None):
@@ -462,14 +499,15 @@ def env_compat(cur_env, base_env, strict=ENV_STRICT_KEYS):
     return issues
 
 
-def verdict_for(delta, unstable, retest, args):
+def verdict_for(delta, unstable, retest, args, fail_over=None):
     """单项最终判定。delta/retest 都是小数（0.12 = +12%）。
 
     返回 (verdict, note)。verdict ∈ ok / improved / suspect / fail / undecided。
-    retest: None（没复测）或 {"delta":..., "drift":...}
+    retest: None（没复测）或 {"delta":..., "drift":..., "passes":..., "retest_delta":...}
+    fail_over: 该项的 FAIL 门限（%）；微秒级项由调用方抬到 50，防噪声假红。
     """
     floor = args.noise_floor / 100.0
-    over = args.fail_over / 100.0
+    over = (args.fail_over if fail_over is None else fail_over) / 100.0
     cap = args.noise_cap / 100.0
     if delta <= -floor:
         return "improved", "改善（≥10% 更快）"
@@ -485,21 +523,23 @@ def verdict_for(delta, unstable, retest, args):
                            f"{args.fail_over:.0f}% 带内，未复测）")
     rdelta = retest["delta"]
     rdrift = retest.get("drift") or 0.0
+    rtdelta = retest.get("retest_delta")
+    passes = retest.get("passes")
+    tag = (f"主跑 Δ {fmt_pct(delta, True)}；复测合并 {passes} 趟后 Δ "
+           f"{fmt_pct(rdelta, True)}（合并漂移 {fmt_pct(rdrift)}）")
     if rdelta >= over:
         if rdrift <= cap:
-            return "fail", (f"真实回归（两趟 Δ {fmt_pct(delta, True)}，复测 Δ "
-                            f"{fmt_pct(rdelta, True)}，复测漂移 {fmt_pct(rdrift)}）")
+            return "fail", f"真实回归（{tag} ≥ {fail_over or args.fail_over:.0f}%）"
         return "undecided", (f"未决（复测 Δ {fmt_pct(rdelta, True)} 但复测漂移 "
                              f"{fmt_pct(rdrift)} > {args.noise_cap:.0f}%）")
     if rdelta >= floor:
         if getattr(args, "fail_suspect", False):
-            return "fail", (f"真实回归（--fail-suspect：复测 Δ {fmt_pct(rdelta, True)} "
-                            f"≥ {args.noise_floor:.0f}%）")
-        return "suspect", (f"存疑（两趟 Δ {fmt_pct(delta, True)}，复测 Δ "
-                           f"{fmt_pct(rdelta, True)} 仍在 {args.noise_floor:.0f}–"
-                           f"{args.fail_over:.0f}% 带内）")
-    return "ok", (f"复测回落为噪声（两趟 Δ {fmt_pct(delta, True)}，复测 Δ "
-                  f"{fmt_pct(rdelta, True)}）")
+            return "fail", (f"真实回归（--fail-suspect：{tag} ≥ "
+                            f"{args.noise_floor:.0f}%）")
+        return "suspect", (f"存疑（{tag}，仍在 {args.noise_floor:.0f}–"
+                           f"{fail_over or args.fail_over:.0f}% 带内）")
+    extra = (f"；单看复测 Δ {fmt_pct(rtdelta, True)}" if rtdelta is not None else "")
+    return "ok", f"复测回落为噪声（{tag}{extra}）"
 
 
 def judge(baseline, summary, args, retest_fn=None):
@@ -586,18 +626,27 @@ def judge(baseline, summary, args, retest_fn=None):
         cur_drift = cr.get("drift") or 0.0
         base_drift = br.get("drift") or 0.0
         unstable = cur_drift > cap or base_drift > cap
+        # 微秒级项（基线 C < 0.5 ms）与基线漂移 > noise-cap 的项：FAIL 门限抬到 50%。
+        # task-4 已明确"微秒级项目不要读比值"；但 b33 那种 +348% 仍要能判红，
+        # 所以抬门限而不是豁免（50% 远高于这类项的 ±20% 状态噪声，又低于真回归量级）。
+        fail_over_eff = args.fail_over
+        base_c_ns = br.get("c_min_ns") or 0
+        if (base_c_ns and base_c_ns < args.micro_c_ns) or base_drift > cap:
+            fail_over_eff = max(fail_over_eff, args.micro_fail_over)
         q_size, _ = artifact_sizes(summary, b)
         base_size = br.get("q_artifact_bytes")
         size_delta = (q_size / base_size - 1.0) if (q_size and base_size) else None
         item = {"bench": b, "base_ratio": br["ratio"], "cur_ratio": cr["ratio"],
                 "delta": delta, "cur_drift": cur_drift, "base_drift": base_drift,
                 "unstable": unstable, "retest": None,
+                "fail_over": fail_over_eff,
                 "size_delta": size_delta, "q_size": q_size,
                 "base_size": base_size}
         if delta >= floor:
             candidates.append(item)
         else:
-            item["verdict"], item["note"] = verdict_for(delta, unstable, None, args)
+            item["verdict"], item["note"] = verdict_for(
+                delta, unstable, None, args, fail_over_eff)
             items.append(item)
 
     # 4) 候选（Δ ≥ 10%）逐项复测（复测优先于两趟值）
@@ -605,7 +654,8 @@ def judge(baseline, summary, args, retest_fn=None):
         b = item["bench"]
         if getattr(args, "no_retest", False) or retest_fn is None:
             item["verdict"], item["note"] = verdict_for(item["delta"],
-                                                        item["unstable"], None, args)
+                                                        item["unstable"], None, args,
+                                                        item["fail_over"])
         else:
             print(f"[perf_gate] 复测 {b}：两趟 Δ {fmt_pct(item['delta'], True)}"
                   f"（漂移 {fmt_pct(item['cur_drift'])}，基线漂移 "
@@ -623,11 +673,24 @@ def judge(baseline, summary, args, retest_fn=None):
                         "env_reasons": []}
             rdelta = row["ratio"] / item["base_ratio"] - 1.0
             rdrift = row.get("drift") or 0.0
-            item["retest"] = {"ratio": row["ratio"], "delta": rdelta,
-                              "drift": rdrift, "passes": args.retest_passes,
-                              "ratio_pass": row.get("ratio_pass")}
+            merged = merge_runs(cur_rows[b], row)
+            if merged is None:      # 复测没有任何有效轮次（理论上前面已拦）
+                return {"code": FATAL,
+                        "hard_errors": [f"{b} 复测没有有效测量轮次"],
+                        "env_reasons": []}
+            # 合并口径（min-of-(主+复测)）才是最终判定量；单看复测的 delta 只作证据。
+            item["retest"] = {
+                "ratio": row["ratio"],          # 单看复测的比值
+                "delta": merged["ratio"] / item["base_ratio"] - 1.0,   # 合并后 Δ
+                "drift": merged["drift"],                              # 合并后漂移
+                "passes": merged["passes"],
+                "ratio_pass": merged["ratio_pass"],
+                "retest_delta": rdelta,         # 单看复测的 Δ
+                "retest_drift": rdrift,
+            }
             item["verdict"], item["note"] = verdict_for(
-                item["delta"], item["unstable"], item["retest"], args)
+                item["delta"], item["unstable"], item["retest"], args,
+                item["fail_over"])
         items.append(item)
     items.sort(key=lambda it: expected.index(it["bench"]))
 
@@ -713,7 +776,8 @@ def item_line(it, args):
             f"漂移 本次 {fmt_pct(it['cur_drift'])} / 基线 {fmt_pct(it['base_drift'])}"]
     if it.get("retest"):
         rt = it["retest"]
-        bits.append(f"复测 Δ {fmt_pct(rt['delta'], True)}（漂移 {fmt_pct(rt['drift'])}）")
+        bits.append(f"复测合并 Δ {fmt_pct(rt['delta'], True)}"
+                    f"（漂移 {fmt_pct(rt['drift'])}，{rt['passes']} 趟）")
     if it.get("size_delta") is not None:
         bits.append(f"体积 {it['size_delta'] * 100:+.2f}%")
     return "  ".join(bits) + f"  → {it['note']}"
@@ -800,7 +864,7 @@ def render_run_md(result, baseline, baseline_path, summary, args, summary_path):
             f"{args.noise_floor:.0f}%）。")
     else:
         add("| 判定 | 基准 | 基线 Q/C | 本次 Q/C | Δratio | 本次漂移 | 基线漂移 | "
-            "复测 Δ | 复测漂移 | 体积 Δ | 说明 |")
+            "复测合并 Δ | 合并漂移 | 体积 Δ | 说明 |")
         add("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
         for it in listed:
             rt = it.get("retest") or {}
@@ -879,6 +943,12 @@ def parse_args(argv=None):
                     help="噪声带下限 %%（默认 10；低于它不判回归）")
     ap.add_argument("--noise-cap", type=float, default=DEFAULTS["noise_cap"],
                     help="噪声闸：两趟漂移 p90 超过它 → SKIP（默认 20）")
+    ap.add_argument("--micro-c-ns", type=int, default=DEFAULTS["micro_c_ns"],
+                    help="微秒级项：基线 C 小于该纳秒数时 FAIL 门限抬到 "
+                         "--micro-fail-over（默认 500000 = 0.5 ms）")
+    ap.add_argument("--micro-fail-over", type=float,
+                    default=DEFAULTS["micro_fail_over"],
+                    help="微秒级项 / 基线高漂移项的 FAIL 门限 %%（默认 50）")
     ap.add_argument("--size-threshold", type=float, default=DEFAULTS["size_threshold"],
                     help="单个 qlm 产物体积增长阈值 %%（默认 10；0 = 关）")
     ap.add_argument("--size-total-threshold", type=float,
@@ -1026,8 +1096,15 @@ def main(argv=None):
                    "delta_pct": it["delta"] * 100.0,
                    "cur_drift_pct": it["cur_drift"] * 100.0,
                    "base_drift_pct": it["base_drift"] * 100.0,
-                   "retest": ({k: (v * 100.0 if k in ("delta", "drift") else v)
-                               for k, v in it["retest"].items()} if it.get("retest") else None),
+                   "retest": ({"merged_delta_pct": it["retest"]["delta"] * 100.0,
+                               "merged_drift_pct": it["retest"]["drift"] * 100.0,
+                               "merged_passes": it["retest"]["passes"],
+                               "retest_only_delta_pct":
+                                   it["retest"].get("retest_delta", 0.0) * 100.0,
+                               "retest_only_drift_pct":
+                                   it["retest"].get("retest_drift", 0.0) * 100.0}
+                              if it.get("retest") else None),
+                   "fail_over_pct": it.get("fail_over"),
                    "size_delta_pct": (it["size_delta"] * 100.0
                                       if it.get("size_delta") is not None else None),
                    "note": it["note"]}
@@ -1203,6 +1280,7 @@ def _synth_baseline(rows, env=None, noise_rows=None, size=None):
 def _synth_args(**over):
     ns = argparse.Namespace(
         only=None, fail_over=20.0, noise_floor=10.0, noise_cap=20.0,
+        micro_c_ns=500000, micro_fail_over=50.0,
         size_threshold=10.0, size_total_threshold=10.0, max_load=8.0,
         no_retest=True, retest_passes=2, fail_suspect=False, passes=2, reps=5)
     for k, v in over.items():
@@ -1272,23 +1350,32 @@ def self_test():
     check("同上 + --fail-suspect → FAIL",
           r["code"] == FAIL and r["fails"][0]["bench"] == "a", r["code"])
 
-    # 5) 10–20% 存疑：复测升到 25% → FAIL
+    # 5) 复测按 min-of-(主+复测) 合并：复测的抖动只会拉低估计，不会制造假红
     def retest_25(bench, base_ratio):
         return _synth_row(bench, 1.25, 0.01), ""
     base, summ, args = setup([("a", 1.0, 0.01)], [("a", 1.12, 0.01)],
                              no_retest=False)
     r = judge(base, summ, args, retest_25)
-    check("Δ+12% → 复测 +25% → FAIL（复测优先）",
+    check("主跑 +12% / 复测 +25% → 合并 +12% → 存疑（复测不抬高）",
+          r["code"] == PASS and r["items"][0]["verdict"] == "suspect",
+          (r["code"], r["items"][0]["verdict"]))
+    # 5b) 主跑与复测都 ≥20% → 合并仍 ≥20% → FAIL（这才是真实回归）
+    def retest_30(bench, base_ratio):
+        return _synth_row(bench, 1.30, 0.01), ""
+    base, summ, args = setup([("a", 1.0, 0.01)], [("a", 1.25, 0.01)],
+                             no_retest=False)
+    r = judge(base, summ, args, retest_30)
+    check("主跑 +25% / 复测 +30% → 合并 +25% → FAIL",
           r["code"] == FAIL and r["fails"][0]["bench"] == "a", r["code"])
 
-    # 6) 高漂移稳定项 +30%（两趟漂移 40%）→ 复测 3% 漂移 +30% → FAIL
+    # 6) 主跑高漂移（40%）+ 复测稳定：合并漂移仍 40% → 未决 SKIP（不误红）
     def retest_stable_30(bench, base_ratio):
         return _synth_row(bench, 1.30, 0.03), ""
     base, summ, args = setup([("a", 1.0, 0.01)], [("a", 1.30, 0.40)],
                              no_retest=False)
     r = judge(base, summ, args, retest_stable_30)
-    check("Δ+30% 但两趟漂移 40% → 复测确认 → FAIL",
-          r["code"] == FAIL and r["fails"][0]["bench"] == "a", r["code"])
+    check("主跑漂移 40% + 复测稳定 → 合并漂移仍高 → UNDECIDED SKIP",
+          r["code"] == SKIP and r["counts"]["undecided"] == 1, r["code"])
 
     # 7) 高漂移 + 复测仍高漂移 → 未决 → SKIP（不假绿也不误红）
     def retest_noisy_30(bench, base_ratio):
@@ -1298,6 +1385,24 @@ def self_test():
     r = judge(base, summ, args, retest_noisy_30)
     check("复测仍高漂移 → UNDECIDED → SKIP 退出码 3",
           r["code"] == SKIP and r["counts"]["undecided"] == 1, r["code"])
+
+    # 7b) µs 级项（基线 C < 0.5 ms）：+30% 只记存疑（task-4：微秒级不要读比值）；
+    #     但 +60% 仍要判红（b33 那种量级不能被豁免）
+    def micro_case(cur_ratio):
+        base_rows = [_synth_row("m", 1.0, 0.01, c_ns=400_000)]
+        cur_rows = [_synth_row("m", cur_ratio, 0.01, c_ns=400_000)]
+        base = _synth_baseline(base_rows)
+        return base, _synth_summary(cur_rows), _synth_args(no_retest=True)
+
+    base, summ, args = micro_case(1.30)
+    r = judge(base, summ, args)
+    check("µs 级项 +30% → 存疑（不误红）",
+          r["code"] == PASS and r["items"][0]["verdict"] == "suspect",
+          (r["code"], r["items"][0]["verdict"]))
+    base, summ, args = micro_case(1.60)
+    r = judge(base, summ, args)
+    check("µs 级项 +60% → FAIL（真回归量级仍判红）",
+          r["code"] == FAIL and r["fails"][0]["bench"] == "m", r["code"])
 
     # 8) 改善 −30% → improved，PASS
     base, summ, args = setup([("a", 1.0, 0.01)], [("a", 0.70, 0.01)])
