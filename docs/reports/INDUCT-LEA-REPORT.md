@@ -392,7 +392,7 @@ rc=0）：三端 × 两编译器共 6 份输出一致。
 | 文档门禁 | `python3 tools/dev/check_docs.py` | **PASS**（rc=0；820 份 Markdown：无过期断言/索引完整/版本号同源） |
 | 夹具注册 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | **RATCHET PASS**（rc=0；107 个已知缺口 ≤ 108，无新增） |
 | qlmc 全套差分 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | **通过，失败 0**（合入前分支日志 `/tmp/licm_qlmc_test2.log`；精确计数只写在 `docs/06-status.md`；合入态由 gate_all 第 5 项复跑） |
-| 全套门禁 | `python3 tools/dev/gate_all.py` | <!--GATE_ALL--> |
+| 全套门禁 | `python3 tools/dev/gate_all.py --compiler build/qlmc.exe` | **24/24 PASS**（exit 0；`/tmp/gate_v563/summary.json`，编译器 md5 `c3d21e46`，08:33Z 跑完） |
 | 自举不动点 | `python3 tools/dev/build_all.py`（stage-1 == stage-2 口径） | **q1 == q2 == q3**（1,868,288 B；`/tmp/bootstrap_v563.log`：111/111 组一致、stage-2==stage-3、`-j auto` == `-j1`） |
 | 全关产物 | §3.2 脚本 | **76/76 逐字节同基线**（四条线全关） |
 
