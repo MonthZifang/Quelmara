@@ -6129,3 +6129,31 @@ for i in $(seq 1 200); do wine /tmp/s67.exe >/dev/null 2>&1; echo $?; done | sor
 并以本节作为 `thread_arg SIGSEGV` 台账的收口依据。
 
 - 完整台账：`docs/reports/DEFECT-LEDGER-V563.md`。
+
+### 7.87 ✅ 已修（v5.65，task-14）：编译器输入健壮性 5 类 + 运行时边界三端一致（OOM / 嵌套 / 字面量 / UTF-8 / `--out`）
+
+第一轮（`7.86` / `DEFECT-LEDGER-V563.md`）把缺陷从"文档断言"变成"可复现命令"，
+第二轮补的是**坏输入**这一面 —— 历史台账里从来没有一条是"畸形源码/恶意输入"
+（因为以前没人往编译器里喂坏代码）。
+
+| 类 | 修前实测 | 修后 |
+|---|---|---|
+| **嵌套过深** | qlmc 3000 层括号 **静默退出 1**（16 MB 栈耗尽、stderr 0 字节）；20000 层 `if` 块同样；stage-0 约 70 层就 `RecursionError` 的 Python traceback | 两侧在**解析之前**做一遍 O(n) token 扫描（`MAX_NEST_DEPTH=512`：括号层数 + 连续前缀运算符），同一条正文 `line N: 嵌套层次过深（括号/前缀运算符，上限 512 层）` |
+| **超 64 位整型字面量** | 静默回绕：`print(10^38)` 编过并打印 `687399551400673279`（两侧一致，差分门禁抓不到） | 词法累加时判 **uint64 上界**（`18446744073709551615`），超出则 `line L, col C: 整数常量超出 64 位范围…`；区间内的值仍按 int64 重解释（`0xFFFFFFFFFFFFFFFF` = `-1`，有正向夹具钉住） |
+| **非法 UTF-8 源码** | stage-0 rc=1 + 诊断，qlmc **rc=0 编过**并把裸字节搬进产物字符串（`print("\xff\xfe")` 的 stdout = `ff fe`） | qlmc 的 `_read_text` 做**严格 UTF-8** 校验（overlong/代理区/>U+10FFFF/截断都拒），正文与 stage-0 的 `qlm_src.read_source` **逐字相同** |
+| **堆耗尽（OOM）** | **三端三种表现**：PE **页故障**（`with_oom=0` 时 `__alloc` 在 `rsp≡8` 直接 `call ExitProcess`，违反 Win64 16 B 调用对齐 → wine 崩在 ntdll 读 `-1`）、x86 ELF `exit 3` 无诊断、A64 `exit_group(3)` 无诊断；stage-0 一直是对的（rc=1 + 消息） | x86 `with_oom` **不再按用途门控**（一律发 `RT_OOM`）；A64 冷路径改成 `write(2, msg, 46) + exit_group(1)`（消息内联在 `.text` 尾部、`adr` 取址、偏移回填；补 3 个 0 字节把 48 对齐，否则 `B.cond` 目标不是 4 的倍数）。**三端 rc=1 且 stderr 逐字节相同**（46 B，含串尾 NUL，与 stage-0 的 `emit_write(…,46)` 同契约） |
+| **`--out` 不可写/是目录** | stage-0 抛 Python traceback（`IsADirectoryError` 栈）；qlmc 侧本来是干净的（`write_text() failed` + rc=1） | `build()` 把写失败转成 `SyntaxError`：`[qlm] 编译错误：产物写入失败：<path>（<原因>）` + rc=1，无 traceback |
+
+**审计通过、不构成缺陷的 5 项**（详见 `DEFECT-R2-VULN.md` §2.6）：`import` 路径注入
+（模块名只接受 NAME，`..`/`/` 在词法层被拒）、`mem_copy` 重叠 = memmove 语义、
+`f64 -> int` 的 NaN/Inf/±2^63 = **已定档契约** `INT64_MIN`（改 fail-fast 是 breaking
+change）、fs double-close 返回确定值、`vec.new(负数)` 钳 0。
+
+**门禁**：新增 27 条健壮性断言（11 个文件 + 16 条运行期生成）；`robust_nest_expr/block`
+进 `NEGATIVE_BOTH_SIDES` 与 `check_bad` 两侧扫描；`check_docs` / `check_cases --strict`
+（108≤108）/ `check_bad`（112 两侧全拒、43 条正文逐字相同）已实测通过；
+自举不动点 `stage2 == stage3`（md5 `bc03bc25…`）。`qlmc_test` 全量与 `gate_all` 24 项
+因 lead 的发布门禁暂停请求未跑完，**在报告 §5.3 明确标为待复跑，不记 PASS**。
+
+- 完整报告：`docs/reports/DEFECT-R2-VULN.md`（含修前/修后命令、三端矩阵、台账清账表）。
+- 语言契约：`docs/02-language.md` §8.8（四条硬契约 + 为什么上限取 512/uint64）。
