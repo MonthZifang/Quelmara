@@ -45,9 +45,11 @@
 //   reactor_data(buf, i)                  reactor_buf(maxev)
 //   reactor_post(efd, val)                reactor_consume(efd)
 //
-// 事件缓冲由调用方持有（`reactor_buf(maxev)`），每条事件 **12 字节**
-// （packed `struct epoll_event`）—— 读用 `reactor_events/reactor_data`，
-// 不要自己按 16 字节步长解（会错位）。
+// 事件缓冲由调用方持有（`reactor_buf(maxev)`，一律按 **16 字节/条**分配，
+// 两端通用）—— 读用 `reactor_events/reactor_data`，不要自己按步长解：
+// `struct epoll_event` 在 x86-64 是 packed **12 字节**（data@+4），
+// 在 AArch64 是 **16 字节**（data@+8）；v5.62 A64-3b 起两端都由编译器
+// `_epoll_ev_bytes()` / `_epoll_ev_data_off()` 收口（见 `tests/a64_epoll_test.py`）。
 import std.core
 
 // epoll 事件位 / 控制字（<sys/epoll.h> 同值）
@@ -116,7 +118,8 @@ pub fn reactor_data(buf: int, i: int) -> int {
     return epoll_ev_data(buf, i)
 }
 
-/// 分配事件缓冲：`maxev * 16` 字节（每条事件实际用 12 字节）。
+/// 分配事件缓冲：`maxev * 16` 字节（x86-64 每条实际用 12、AArch64 用 16 ——
+/// 按 16 分配两端都够，且不会让 A64 内核写越界）。
 pub fn reactor_buf(maxev: int) -> int {
     return mem_alloc(maxev * EV_STRIDE)
 }

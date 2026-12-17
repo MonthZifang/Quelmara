@@ -1,22 +1,46 @@
-// a64_net_gate —— A64-3b 负控：poll 族仍必须**编译期点名拒绝**
+// a64_net_gate —— A64-3b 正控：tcp_send_n_to 的 poll 路径在 A64 上真能发数据
 //
-// `tcp_send_n_to(fd, ptr, n, ms)` 在 ELF x86-64 上走 `poll`（SYS_POLL=7）。
-// AArch64 没有 poll，只有 `ppoll`（73），且 timeout 是 timespec 而不是毫秒
-// —— 参数布局不同，不能只换号。A64-3a 只打通了阻塞 socket 族（含
-// setsockopt 的 SO_RCVTIMEO/SO_SNDTIMEO 路径），poll 这一条必须保持
-// "编译期明确拒绝（rc=2）+ 点名 A64-3"，**绝不能**编出一个跑起来静默错值的
-// 产物。
+// 历史：A64-3a 时这里的内容是**负控** —— `tcp_send_n_to` 内部走
+// `poll`(x86-64 syscall 7)，而 AArch64 没有 poll(2)，只有 `ppoll`(73)，
+// timeout 也从「毫秒 int」变成 `struct timespec*`（3 参 → 5 参）。参数布局
+// 没分叉前，发射同号会变成静默错值，所以当时要求**编译期点名拒绝**。
+//
+// v5.62 A64-3b 已把 poll → ppoll 的签名分叉做掉（`_a64_poll_ppoll`），
+// 本夹具因此改成**正控**：必须真的把数据发出去，而不是只证明「能编」。
+// 只编过不够 —— timespec 指针构造错时 ppoll 会 EFAULT，`send_n_to` 静默
+// 返回 0（旧负控判据完全看不出这个错）；所以这里用 loopback 对端**收回来
+// 的字节**做断言。
 //
 // 判据（tests/a64_net_test.py）：
-//   --target elf    rc=0（正常编过；顺手证明这个内建本身是好的）
-//   --target arm64  rc=2、stderr 含 "A64-3" 与 "poll"、且不产生产物
+//   --target elf    rc=0，stdout 固定
+//   --target arm64  rc=0（qemu），stdout/rc 与 elf **逐字节相同**
 import std.core
 
 fn main() {
-    let lfd = tcp_listen(39633)
-    let p = str_ptr("x")
-    let n = tcp_send_n_to(lfd, p, 1, 10)
-    print(n.to_str())
+    let port = 39634
+    let lfd = tcp_listen(port)
+    let cfd = tcp_connect("127.0.0.1", port)
+    let afd = tcp_accept(lfd)
+    print("fds-ok=" + (lfd > 2 && cfd > 2 && afd > 2).to_str())
+
+    // tcp_send_n_to 内部：poll(PPOLL, POLLOUT) → sendto，直到 n 字节发完。
+    // A64 上若 ppoll 的 timespec* 构造错（或漏 sigmask/sigsetsize），
+    // 这里会静默返回 0，下面的 recv 就收不到东西。
+    let msg = "poll-path-ok"
+    let n = tcp_send_n_to(cfd, str_ptr(msg), len(msg), 1000)
+    print("send-n-to=" + n.to_str())
+    let got = tcp_recv_to(afd, 64, 1000)
+    print("recv=" + got)
+    assert(n == len(msg), "tcp_send_n_to 必须发满")
+    assert(got == msg, "对端必须收到完整消息")
+
+    // n = 0：不调 poll、不发数据，返回 0（两端同口径）
+    let n0 = tcp_send_n_to(cfd, str_ptr(msg), 0, 1000)
+    print("n0=" + n0.to_str())
+    assert(n0 == 0, "0 字节发送必须返回 0")
+
+    tcp_close(cfd)
+    tcp_close(afd)
     tcp_close(lfd)
-    print("send-n-to-ok")
+    print("poll-ok")
 }

@@ -5636,11 +5636,11 @@ write_text/fs_mkdir/fs_remove` 全失败，网络内建无消息 `exit(2)`。**�
   `tests/a64_syscall_gate_test.py`（闸的 7 条边界）；`tools/dev/run_a64_gates.sh`
   第 9 级 `a64_exec`（420 夹具两格执行对拍，红判据 = DIFF/TIMEOUT/EXEC_ERR 为 0）。
   修复报告：`docs/reports/A64-SYSCALL-FIX-REPORT.md`。
-- **未做（A64-3b）**：`poll`→`ppoll`（timeout 是 timespec 不是毫秒）、
-  `epoll_create1/ctl/wait`（`epoll_wait` 在 AArch64 上只有 `epoll_pwait` 6 参
-  形态，且 `struct epoll_event` 是 16 字节 / data@+8，与 x86-64 packed 12 / +4
-  不同）、eventfd/timerfd —— 仍**显式拒绝**，不是静默错值。
-  **A64-3a（阻塞 socket 族 tcp/udp）已在 v5.62 打通**，见 §7.84。
+- **A64-3b（poll/epoll/eventfd/timerfd）已在 v5.62 打通**：`poll`→`ppoll`
+  （timeout 由毫秒变 `struct timespec*`，3 参→5 参）、`epoll_wait`→
+  `epoll_pwait`（4 参→6 参）、`struct epoll_event` 布局 12/4→16/8 都在
+  编译期按 `_cur_arch()` 分叉；见 §7.85。
+  **A64-3a（阻塞 socket 族 tcp/udp）在同一版打通**，见 §7.84。
 
 ### 7.79 ✅ 已修（v5.61）：`OP_ZERO` 不在分配器「跨调用」屏障清单 → CSE 跨聚合零初始化静默错值
 
@@ -5962,9 +5962,10 @@ stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF
   发射器装进 x0..x5）：socket 41→198、bind 49→200、listen 50→201、
   accept 43→202、connect 42→203、getpeername 52→205、sendto 44→206、
   recvfrom 45→207、setsockopt 54→208。
-- 仍拒绝（A64-3b）：poll/epoll/eventfd/timerfd（见 §7.78 末尾）。其中
-  `tcp_recv_to` / `udp_recvfrom_to` 走 `setsockopt(SO_RCVTIMEO)`，**已随
-  setsockopt 映射一起可用**；只有 `tcp_send_n_to` 仍走 poll，继续点名拒绝。
+- A64-3b（poll/epoll/eventfd/timerfd）在 v5.62 同版打通（见 §7.85）：
+  `tcp_recv_to` / `udp_recvfrom_to` 走 `setsockopt(SO_RCVTIMEO)`，随
+  setsockopt 映射可用；`tcp_send_n_to` 的 poll→ppoll 由 `_a64_poll_ppoll`
+  分叉（负控 `tests/a64_net_gate.qma` 已改为**正控**：loopback 必须真收回数据）。
 
 **判据**：
 
@@ -5973,8 +5974,8 @@ stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF
   的 bind/sendto/recvfrom + recvfrom_to 超时）：`--target elf` /
   `--target arm64`（qemu-aarch64）/ `--target win`（wine）三端 stdout 逐字节
   相同、rc 相同（`tests/a64_net_test.py`：21 通过 / 0 失败 / 0 跳过）。
-- 负控 `tests/a64_net_gate.qma`：`tcp_send_n_to`（poll）在 A64 上必须 rc=2、
-  stderr 点名 A64-3、**不产生产物**。
+- 正控 `tests/a64_net_gate.qma`（v5.62 A64-3b 前是负控）：`tcp_send_n_to`
+  （poll→ppoll）必须把数据真正发到 loopback 对端，双端 stdout/rc 逐字节同。
 - `tools/dev/run_a64_gates.sh` 清单 10→11 级（`a64_net`，缺 qemu 记 SKIP）。
 - A64 执行级全量扫描（432 夹具）：DIFF/TIMEOUT/EXEC_ERR = 0；相对修前
   A64_REJECT 102→92、SAME 244→253（移动的 12 项逐条归因：9 项网络夹具
@@ -5984,3 +5985,67 @@ stderr 三判据）+ 一条**独立于 stage-0 oracle** 的硬编码块（PE+ELF
   分支专用代码，见报告计数）。
 
 - 完整报告：`docs/reports/A64-NET-REPORT.md`。
+
+- 完整报告：`A64-NET-REPORT.md`。
+
+### 7.85 ✅ 已修（v5.62，task-123）：A64-3b —— epoll / eventfd / timerfd / poll 三端打通（`epoll_event` 12/4→16/8 + `epoll_pwait` 6 参 + `ppoll` 5 参）
+
+**症状**：`--target arm64` 上 `epoll_*` / `eventfd_*` / `timerfd_*` 内建与
+`tcp_send_n_to`（内部 `poll`）全部在 `_a64_syscall_gate` 编译期点名拒绝（A64-3b
+能力缺口）。AArch64 没有 `poll(2)` 与 `epoll_wait(2)`，同一编号在 AArch64 上是
+**另一个系统调用**，所以不能只换号；`struct epoll_event` 的布局也不同。
+
+**根因（两处 ABI 形状 + 一处结构）**：
+
+1. `ppoll(73)`：timeout 由「毫秒 int」变成 `struct timespec*`，3 参 → 5 参
+   （末尾 sigmask=NULL / sigsetsize=8）。
+2. `epoll_pwait(22)`：x86-64 `epoll_wait` 只有 4 参；AArch64 侧没有独立
+   `epoll_wait`，必须按 6 参发（补 sigmask/sigsetsize）。
+3. `struct epoll_event`：x86-64 是 **packed 12B**（events u32 @+0、data u64 @+4）；
+   AArch64 是 **16B**（data @+8）。只测一条事件时两种步长「碰巧都对」，
+   第 2 条事件起才会错位（症状：第二条连接永远收不到）。
+
+**修法**（`bootstrap/qlmc/qlmc.qma`，全部按编译期 `_cur_arch()` 分叉，
+x86-64/PE 发射路径一行未改）：
+
+- `_a64_sysno()` 补 7 个映射：poll 7→ppoll 73、epoll_create1 291→20、
+  epoll_ctl 233→21、epoll_wait 232→epoll_pwait 22、eventfd2 290→19、
+  timerfd_create 283→85、timerfd_settime 286→86。
+- 新增 `_epoll_ev_bytes()`（12/16）与 `_epoll_ev_data_off()`（4/8），替换
+  `EPOLL_EV_BYTES`/`EPOLL_EV_DATA_OFF` 的 4 个硬编码使用点。
+- `_bi_epoll_wait_elf`：A64 走 `_elf_syscall6(…, sigmask=0, sigsetsize=8)`。
+- 新增 `_a64_poll_ppoll`：`tmo<0` → `timespec* = NULL`（不限时）；否则
+  `{tmo/1000, (tmo%1000)*1e6}`，调 `ppoll` 5 参。`_bi_tcp_send_n_to_elf`
+  只在该处按 arch 分叉，x86-64 仍走 `poll`。
+
+**判据**：
+
+- `tests/a64_epoll_test.py`（新增，内嵌夹具源码；`run_a64_gates.sh` 第 12 级
+  `a64_epoll`）：同一 qlmc 编 `--target elf`（本机）与 `--target arm64`
+  （qemu-aarch64），stdout/stderr/rc 逐字节相同；核心断言 = **两条事件同轮返回**
+  且 data 111/222 各一次（专钉 12/4→16/8 步长坑）；win 目标负控 = rc=2 +
+  点名 epoll/eventfd/timerfd 的 Linux 诊断 + 无产物。**10 通过 / 0 失败 / 0 跳过**。
+- `tests/a64_net_gate.qma`：v5.62 前是「A64 必须拒绝 poll」的负控，本任务改成
+  **正控** —— `tcp_send_n_to` 必须在 loopback 上真发满并让对端收回
+  （只「能编」发现不了 `ppoll` 的 EFAULT → 静默返回 0）。
+  `tests/a64_net_test.py`：21 通过 / 0 失败 / 0 跳过。
+- `tests/a64_syscall_gate_test.py`：poll/epoll 探针从「A64 必须拒绝」改为
+  「A64 必须能编」；9 通过 / 0 失败。
+- `tools/dev/run_a64_gates.sh` 清单 11→12 级（`a64_epoll`）：12 PASS / 0 FAIL / 0 SKIP。
+- A64 执行级全量扫描（431 夹具）：DIFF/TIMEOUT/EXEC_ERR = 0；对比 A64-3a 的
+  `SAME 253 / A64_REJECT 92` → **SAME 259 / A64_REJECT 86**（6 项 epoll/poll 形状
+  转 SAME，逐条见报告）。
+- 产物红线：433 夹具 × {ELF, PE, A64}，旧编译器（a64net `789a5e15`）vs 本分支
+  （`0fa577d1`）：ELF 352 same / **0 changed**；PE 368 same / **0 changed**；
+  A64 260 same / **0 changed** / 6 NEW_COMPILES（全部为 epoll/poll 形状）。
+- 冷编不动点：stage-0 → s1 `54c9747f` → s2 `0fa577d1` → s3 `0fa577d1`，**s2==s3**；
+  `check_bad` 110/110、`check_cases --strict --max-gap 108` RATCHET PASS（108）、
+  `check_docs` / `backlog_gen --check` / `gen_status_doc --check --run --tier fast`
+  全 PASS。
+
+**边界**：EPOLLET/ONESHOT/EXCLUSIVE、eventfd `EFD_SEMAPHORE`、timerfd
+`TFD_TIMER_ABSTIME`、`epoll_pwait` 的真 sigmask、多线程 eventfd 唤醒未逐项构造；
+`std/net/reactor_linux.qma` 的端到端覆盖来自 `s110_epoll_echo` 的 SAME；
+stage-0 的 A64 仿真后端未同步本批映射（判据只走 qlmc 三端）。
+
+- 完整报告：`docs/reports/A64-EPOLL-REPORT.md`。
