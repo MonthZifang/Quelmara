@@ -39,6 +39,17 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
  23. autovec       python3 tests/auto_vec_test.py --qlmc <编译器>    （wine）
  24. ucore         python3 tests/unified_core_test.py --qlmc <编译器>（wine/strace）
 
+性能回归门禁（perf 层，**opt-in**：只有显式 `--perf` 才加进来；默认仍 24 项）：
+ 25. perf          python3 tools/dev/perf_gate.py --qlmc <编译器>
+    76 项 vs gcc -O2 冻结基线逐项阈值判定（两趟 × min-of-5；约 15–20 分钟）。
+    为什么 opt-in：它量的是 76 个基准的两趟全表，CI 时间会从 ~6 分钟涨到
+    20+ 分钟；而日常合入前的快速判定有 bench_gate（6 个形状）+ autovec
+    专项就够。**发版/合并前**跑一次 `--perf`。
+    空载/负载不满足（起跑 loadavg 超上限、两趟漂移 p90 超噪声闸）时
+    perf_gate 退出码 3 并打 `PERF_GATE: SKIP`，本脚本记 SKIP（**不算 PASS**，
+    不算 FAIL）—— 不因共享机噪声制造假红，也不把没测的数据记成绿。
+    判据细节见 `docs/reports/PERF-GATE.md`；`--only perf` 隐含 `--perf`。
+
 为什么有 aux 层：v5.59 集成时才暴露的两条红（`backlog_gen --check` 与
 `check_names`）都不在上面 8 项里，前者连 CI 也没接（CI 只跑 backlog_status）。
 于是出现"gate_all 8/8 PASS、台账/静态一致性却是红的"，只能靠人肉发现。
@@ -92,6 +103,8 @@ stderr），--json-out 另存一份。
     python3 tools/dev/gate_all.py --only aux            # 只跑 10 项辅助一致性门禁
     python3 tools/dev/gate_all.py --only feat           # 只跑 6 项特性专项门禁
     python3 tools/dev/gate_all.py --only docs,feat      # 层级/单项可自由组合
+    python3 tools/dev/gate_all.py --perf                # 24 项 + 76 项 vs C 性能回归门禁（25 项）
+    python3 tools/dev/gate_all.py --only perf --perf    # 只跑性能回归门禁（opt-in）
     python3 tools/dev/gate_all.py --no-feat             # 回退 18 项（main + aux）
     python3 tools/dev/gate_all.py --no-aux --no-feat    # 旧口径：只跑 8 项主门禁
     python3 tools/dev/gate_all.py --list
@@ -125,7 +138,8 @@ BASE_ENV = dict(os.environ, WINEDEBUG="-all", PYTHONUNBUFFERED="1")
 # bench_gate_test 走 stage-0 编译 + 本机执行，不需要 qlmc.exe/wine，故不在此列。
 COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test",
                   "std_elf_lib",
-                  "irdump", "qlmc_tail", "autovec_dot", "autovec", "ucore"}
+                  "irdump", "qlmc_tail", "autovec_dot", "autovec", "ucore",
+                  "perf"}
 
 # aux 层：台账/静态一致性门禁（默认同跑；--no-aux 回退旧口径）。
 # 选材判据：① 曾有"集成后才红"或长期红的历史；② 秒级、无副作用；
@@ -143,6 +157,14 @@ AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
 # §5）。feat 层不改判据，只把"漏跑"补成同一条命令。
 FEAT_IDS = ("irdump", "bench_gate", "qlmc_tail", "autovec_dot", "autovec",
             "ucore")
+
+# perf 层：性能回归门禁（**opt-in**，`--perf` 才进清单；默认 24 项逐字节不变）。
+# 它画的是 76 项 vs C 的全表（约 15–20 分钟），比 feat 层慢一个量级，所以不
+# 混进默认清单；发版/合并前用 `--perf` 或 `gate_all.py --only perf --perf`。
+PERF_IDS = ("perf",)
+# 这些门禁允许用「非零退出码 + 全 SKIP 计数」表达 SKIP（perf 是第一条）：
+# 环境噪声不满足时它退 3 并打 PERF_GATE: SKIP；没有这条映射会被 rc!=0 记成 FAIL。
+SKIP_RC_GATES = {"perf"}
 
 # 跨版本字节 A/B 会假红的套件：feat 层固定不传 --baseline，并剥掉环境里的
 # QLMC_BASELINE（理由见文件头"特性专项口径"）。
@@ -182,6 +204,8 @@ TIMEOUTS = {
     "autovec_dot": 1200,
     "autovec": 2400,
     "ucore": 1200,
+    # perf 层（opt-in）：两趟 × 76 项，空载约 15–20 分钟；超时给足（90 分钟）
+    "perf": 5400,
 }
 
 
@@ -237,6 +261,8 @@ def _have(tool: str) -> bool:
 
 def _tier(gate_id: str) -> str:
     """门禁项所属层：main / aux / feat（--list 与 JSON 摘要用）。"""
+    if gate_id in PERF_IDS:
+        return "perf"
     if gate_id in FEAT_IDS:
         return "feat"
     if gate_id in AUX_IDS:
@@ -256,6 +282,7 @@ RE_AUTO_VEC = re.compile(r"auto_vec_test: PASS=(\d+) FAIL=(\d+) SKIP=(\d+)")
 RE_AUTO_VEC_DOT = re.compile(
     r"auto_vec_dot_test: PASS=(\d+) FAIL=(\d+) SKIP=(\d+)")
 RE_UCORE = re.compile(r"(\d+)/(\d+) failed")
+RE_PERF_GATE = re.compile(r"^PERF_GATE: (PASS|FAIL|SKIP|FATAL)\s*$", re.M)
 
 
 def parse_counts(gate_id: str, text: str):
@@ -295,6 +322,16 @@ def parse_counts(gate_id: str, text: str):
         if m:
             fail, total = int(m.group(1)), int(m.group(2))
             return {"pass": max(0, total - fail), "fail": fail, "skip": 0}
+    elif gate_id == "perf":
+        # perf_gate 自带整门结论行 `PERF_GATE: PASS|FAIL|SKIP|FATAL`：
+        # 折成 1 个子项（PASS=1 / FAIL=1 / SKIP=1），让本脚本既有的
+        # 「rc=0 且全 SKIP → SKIP」「子项 FAIL>0 → 判红」两条兜底都生效。
+        m = RE_PERF_GATE.search(text)
+        if m:
+            v = m.group(1)
+            return {"pass": 1 if v == "PASS" else 0,
+                    "fail": 1 if v in ("FAIL", "FATAL") else 0,
+                    "skip": 1 if v == "SKIP" else 0}
     return None
 
 
@@ -404,9 +441,9 @@ def run_bootstrap(compiler, env, workdir, timeout):
 # ---------------------------------------------------------------------------
 # 清单
 # ---------------------------------------------------------------------------
-def gate_specs(compiler: str):
+def gate_specs(compiler: str, with_perf: bool = False, workdir: str = DEFAULT_WORKDIR):
     """返回 [(id, 标题, 类型, 命令, 超时, 需要的工具)]。"""
-    return [
+    specs = [
         ("docs", "文档门禁（过期断言/索引/版本号同源）", "cmd",
          [PY, "tools/dev/check_docs.py"], TIMEOUTS["docs"], ()),
         ("cases", "夹具注册门禁（--strict --max-gap 108）", "cmd",
@@ -468,6 +505,15 @@ def gate_specs(compiler: str):
          [PY, "tests/unified_core_test.py", "--qlmc", compiler],
          TIMEOUTS["ucore"], ("wine", "strace")),
     ]
+    if with_perf:
+        # 产物放 <workdir>/perf（不写仓库 build/，不碰 docs/reports/PERF-BASELINE.md）
+        perf_out = os.path.join(os.path.abspath(workdir), "perf")
+        specs.append(
+            ("perf", "76 项 vs C 性能回归门禁（冻结基线，opt-in，约 15–20 分钟）", "cmd",
+             [PY, "tools/dev/perf_gate.py", "--qlmc", compiler,
+              "--out", perf_out],
+             TIMEOUTS["perf"], ("wine", "gcc")))
+    return specs
 
 
 def install_compiler(compiler: str) -> dict:
@@ -518,13 +564,19 @@ def main():
                     help="跳过 aux 层（配 --no-feat 才是旧 8 项口径）")
     ap.add_argument("--no-feat", action="store_true",
                     help="回退 18 项（main + aux；跳过 feat 特性专项层）")
+    ap.add_argument("--perf", action="store_true",
+                    help="额外加跑 76 项 vs C 性能回归门禁（opt-in；默认 24 项不变；"
+                         "约 15–20 分钟，空载/负载不满足时记 SKIP）")
     ap.add_argument("--list", action="store_true",
                     help="按当前 --no-aux/--no-feat/--only 过滤后列出清单并退出")
     args = ap.parse_args()
 
     compiler_path = (os.path.abspath(args.compiler) if args.compiler
                      else BUILD_COMPILER)
-    specs_all = gate_specs(compiler_path)
+    if args.only and "perf" in [x.strip() for x in args.only.split(",")]:
+        args.perf = True          # --only perf 隐含 --perf
+    specs_all = gate_specs(compiler_path, with_perf=args.perf,
+                           workdir=args.workdir)
 
     specs = [s for s in specs_all
              if not (args.no_aux and s[0] in AUX_IDS)
@@ -552,7 +604,8 @@ def main():
     if args.list:
         for i, gate_id in enumerate(selected, 1):
             title = next(s[1] for s in specs if s[0] == gate_id)
-            label = {"main": "main", "aux": "aux ", "feat": "feat"}[_tier(gate_id)]
+            label = {"main": "main", "aux": "aux ", "feat": "feat",
+                     "perf": "perf"}[_tier(gate_id)]
             print("%2d. [%s] %-12s %s" % (i, label, gate_id, title))
         return 0
 
@@ -670,8 +723,16 @@ def main():
             verdict = "FAIL"
             note = "TIMEOUT（超过 %ds）" % timeout
         elif rc != 0:
-            verdict = "FAIL"
-            note = "rc=%d" % rc
+            c = item["counts"]
+            if (gate_id in SKIP_RC_GATES and c and c.get("fail", 0) == 0
+                    and c.get("skip", 0) > 0):
+                # perf 门禁在负载/漂移超噪声闸时退 3 并打 PERF_GATE: SKIP：
+                # 记 SKIP（不算 PASS，也不算 FAIL），不把共享机噪声当回归。
+                verdict = "SKIP"
+                note = "rc=%d（环境不满足，门禁记 SKIP）" % rc
+            else:
+                verdict = "FAIL"
+                note = "rc=%d" % rc
         else:
             c = item["counts"]
             if c and c.get("pass", 0) == 0 and c.get("skip", 0) > 0:
@@ -767,7 +828,7 @@ def main():
         print()
         print("== 汇总：%d PASS / %d FAIL / %d SKIP ==（总耗时 %s）"
               % (npass, nfail, nskip, _fmt_dur(total)))
-        for tier in ("main", "aux", "feat"):
+        for tier in ("main", "aux", "feat", "perf"):
             if tier in tiers:
                 d = tiers[tier]
                 print("== [%s] %d PASS / %d FAIL / %d SKIP =="

@@ -904,11 +904,18 @@ def render_report(args, env, passes, rows, summary, probe):
 
     # ---- 关键发现
     add("## 三、关键发现\n")
-    add(f"1. **总体已接近**：{summary['n']} 项可比里，比值中位数 "
-        f"**{fmt_ratio(summary['median'])}**、几何均值 **{fmt_ratio(summary['geomean'])}**；"
-        f"≤1.10× 的 {summary['le_110']} 项、≤1.50× 的 {summary['le_150']} 项、"
-        f">2× 的 {summary['gt_200']} 项（最大 {fmt_ratio(summary['max'])}）。"
-        "也就是说“大面积追平”已经成立，剩下的是**集中在少数几类**的差距。")
+    if summary.get("n"):
+        add(f"1. **总体已接近**：{summary['n']} 项可比里，比值中位数 "
+            f"**{fmt_ratio(summary['median'])}**、几何均值 **{fmt_ratio(summary['geomean'])}**；"
+            f"≤1.10× 的 {summary['le_110']} 项、≤1.50× 的 {summary['le_150']} 项、"
+            f">2× 的 {summary['gt_200']} 项（最大 {fmt_ratio(summary['max'])}）。"
+            "也就是说“大面积追平”已经成立，剩下的是**集中在少数几类**的差距。")
+    else:
+        # 全部项都失败（编译失败/缺项/校验和不一致）时 summary 只有 n=0：
+        # 不能去索引 median/geomean（以前直接 KeyError，把逐项原因盖成 traceback；
+        # perf_gate.py 的编译失败 fail-fast 就靠本报告与 summary.json 点名项）。
+        add("1. **没有任何一项拿到两侧有效数字**：本节没有可读的比值；"
+            "逐项原因见第二节“校验和与覆盖”与第九节“失败与缺项”。")
     add("")
     micro = [r for r in valid if (r.get("c_ns") or 0) < 500_000]
     micro_names = {r["bench"] for r in micro}
