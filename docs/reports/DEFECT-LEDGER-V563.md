@@ -20,7 +20,8 @@
   （VERSION 5.63.0，基线 master `4c37026a`；本任务分支 `defects`，复核
   commit `429907b7`）；stage-0 = `tools/stage0/qlm_cli.py`；Python 3.14.4；
   wine-10.0；GNU objdump 2.46；gcc 15.2.0。
-- 时间：2026-12-17（UTC）。工作树：`/root/Quelmara/wt-defects`。
+- 时间：2026-12-17（UTC）。本任务在独立 worktree `wt-defects`（分支 `defects`）
+  执行；下面的命令都可在仓库根目录复现。
 - 所有命令都可从仓库根目录直接复制执行（`build/qlmc.exe` 是 PE，Linux 上
   前面加 `wine`；`qlm_cli.py` 是 Python 前端，直接跑）。
 - 负载纪律：E09–E15 与探针在 loadavg ≈2–3 下串行跑（这些是正确性门禁，
@@ -320,7 +321,46 @@ md5sum /tmp/stage1.exe /tmp/stage2.exe /tmp/stage3.exe build/qlmc.exe
 
 ## 9. 门禁与提交（本任务收尾）
 
-{{GATE_SECTION}}
+## 9. 门禁与提交（本任务收尾）
+
+- 分支/提交：`defects`，从 master `4c37026a` 起；本任务提交范围
+  `429907b7..34ce7d35`（加本报告的收尾提交）。改动 10 个文件，**未改**
+  `bootstrap/`、`std/`、`bench/`、`build/qlmc.exe`（编译器与运行时一个字节没动）。
+- `python3 tools/dev/gate_all.py --compiler build/qlmc.exe`：**24/24 PASS，
+  退出码 0**（复跑；JSON：`pass=24 fail=0 skip=0`）。
+  - `qlmc_test` 811 通过 / 0 失败 / 0 跳过（4m38s）；
+  - `bootstrap` 自举不动点 PASS；`elf_diff` 323 通过 / 4 跳过 / 0 失败；
+    `gfx_test` 25 通过 / 1 跳过 / 0 失败；其余 20 项全 PASS。
+  - **首跑 23/24**：唯一红是 `origin`（依赖原创性）抓到本任务
+    `tests/bodydiff.py` 补丁里的一个缩进错误（`IndentationError`）——
+    门禁按预期工作，修复提交 `34ce7d35`（顺带删掉一段从未使用的死代码）。
+    首跑日志副本：`/tmp/defect563/gate_run1/`；复跑日志：`/tmp/gate/logs/`。
+- 单独复跑：`check_docs` PASS（823 个 Markdown）；`backlog_gen --check` PASS；
+  `backlog_status` PASS（313 条任务行）；`check_cases --strict --max-gap 108`
+  RATCHET PASS（107 ≤ 108）。
+- 自举：gate_all 的 bootstrap 级 PASS；本任务另用 stage-0 冷编的 stage-2/3
+  与发布编译器 md5 相同（§7），即 `stage2 == stage3 == build/qlmc.exe`。
+- 性能：本任务**不改编译器代码**，不引入性能变化；task-7 的计时 A/B 期间
+  本任务按 lead 要求暂停全部重负载（14:02 UTC 起 40 分钟只做只读/文档），
+  之后串行跑门禁（同一时间只有一个重项）。
+- 推送：本任务分支不直接推 origin，由 lead 合并到 master 后统一 push
+  （按人类目标"每新增一个版本推送一次"的纪律）。
+
+### 9.1 合并清单（10 个文件）
+
+| 文件 | 改动 |
+|---|---|
+| `docs/reports/DEFECT-LEDGER-V563.md` | **新增**：本台账（§1–§11） |
+| `docs/07-gaps.md` | 新增 §7.86（thread/AE 矩阵 + teardown 竞态收口）；§7.68 加 v5.63.1 复核 |
+| `docs/BACKLOG.md` | 由 `backlog_gen.py --write` 重新生成（E09–E15 转 ✅、E16 记"可执行但诊断红"、D01/02/03/04/07 ✅、D05 判据过期、D06/D08 仍开；META done=21） |
+| `docs/06-status.md` | §1.3 的 bodydiff 行：来源已可复现 + 当前实测数字 |
+| `docs/README.md` | 报告索引登记 `DEFECT-LEDGER-V563.md` |
+| `tests/irdiff.py` | 修两处判据假红（target_* 折叠 mov 立即数 1/2；a64_fs_io 的 open vs openat 内核 ABI 文件级 SKIP），自测 12 通过 |
+| `tests/bodydiff.py` | 补 `build/_qp.qex` 现编（原来无生成脚本、FileNotFoundError）；删除未使用的预扫描死代码；`py_compile` 通过 |
+| `tests/selfhost/s67_thread_elf.qma` | 末尾 `sleep_ms(30)` 收尾窗口（PE/wine teardown 竞态；不放松任何判据；1000 次全 rc=0） |
+| `tools/dev/backlog_gen.py` | 新增 `D_OVERRIDE`/`E_OVERRIDE`（按实测覆盖状态/证据，不手改 BACKLOG）；E16 blocked 渲染；`done` 计数含 D 类 |
+| `tools/dev/qlmc_coverage.py` | `BASELINE` 72 → 74（覆盖率棘轮只许上调；实测 74/76） |
+
 
 ## 10. 与既有报告的对账
 

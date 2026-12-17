@@ -71,26 +71,11 @@ def main():
     os.chdir(ROOT)
     build_body_parser()
     files, a, b = collect()
-    # stage-0 的键是 fn 名（astbody 输出按 fn 分组需重排——直接用行序列）
-    # 改为行级集合比对 + 函数级结论统计
+    # 行级集合比对（stage-0 的 astbody 一次跑全量、stage-1 的 --body 逐文件）。
+    # v5.63.1：删掉一段从未被使用的 stage-0 `qlm.parse_source` 预扫描
+    # （原代码把结果算完就丢，还让 `os` 变成 `main` 的局部名 → 后面的
+    # `os.chdir(ROOT)` 直接 UnboundLocalError；同时白跑 600 个文件的解析）。
     match = skip_sync = skip_mis = mis = 0
-    mismatches = []
-    for f in files:
-        try:
-            with open(f, encoding="utf-8") as fh:
-                src = fh.read()
-            import os
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__))), "tools", "stage0"))
-            import qlm  # noqa
-            _, _, fns, _, _, _, _ = qlm.parse_source(src)
-        except Exception:
-            continue
-        for fn in fns:
-            nm = fn["name"]
-            a_rows = [ln.split(" ", 1)[1] for ln in
-                      (r.stdout for r in [subprocess.run])] if False else None
-    # 简化：整体行集合比对
     r = subprocess.run([sys.executable, ASTBODY] + files,
                        capture_output=True, text=True, errors="replace")
     a_set = set()
