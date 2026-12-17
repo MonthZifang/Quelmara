@@ -1,0 +1,59 @@
+// tests/scalar2_popcount_pos.qma —— v5.64（task-7）标量 codegen 窄修**正向**夹具：
+// popcount 逐位循环形状（b47_bitcount / b85_count_ones 的源码形状）。
+//
+// 命中的是两处发射期窄修：
+//   * 回边短跳：`n > 0` 的底测回边从 6 字节 `0F 8F rel32` 变 2 字节 `7F rel8`；
+//   * `sar $1` 之后的 `test n,n` 被删（标志已精确，见 `_sar_guard_ok`）。
+// 合起来内层体 23B → 16B，**任何 16 字节对齐落点都整体落在一个 32B 取指窗内**
+// （v5.62 的 b47/b85 就是被 23B 跨窗落下 1.4–1.6× 的，PERF-R2-V562 §5 的
+// `--loop-align` 扫描是直接证据）。
+//
+// 判据：本夹具在 stage-0 与 qlmc 下 stdout/rc 逐字节相同；assert 钉住语义，
+// 不只靠差分。
+
+module scalar2_popcount_pos
+
+fn popcount(x: int) -> int {
+    let mut n = x
+    let mut c = 0
+    while n > 0 {
+        c = c + (n & 1)
+        n = n >> 1
+    }
+    return c
+}
+
+fn main() {
+    // ① 函数体热循环（b85 形状）：调用点内联后循环落在 main 里
+    let mut acc = 0
+    let mut i = 0
+    while i < 200000 {
+        acc = acc + popcount(i)
+        i = i + 1
+    }
+    assert(acc == 1730048, "popcount 0..199999")
+    print(acc)
+
+    // ② 显式内联副本（b47 形状：同一条循环体再写一遍在 main 里）
+    let mut acc2 = 0
+    let mut j = 0
+    while j < 200000 {
+        let mut n = j
+        let mut c = 0
+        while n > 0 {
+            c = c + (n & 1)
+            n = n >> 1
+        }
+        acc2 = acc2 + c
+        j = j + 1
+    }
+    assert(acc2 == 1730048, "inline popcount")
+    print(acc2)
+
+    // ③ 2 的幂与 2^k-1 边界（循环轮数 1 / 满轮）
+    assert(popcount(1) == 1, "pc 1")
+    assert(popcount(2) == 1, "pc 2")
+    assert(popcount(4611686018427387904) == 1, "pc 2^62")
+    assert(popcount(9223372036854775807) == 63, "pc 2^63-1")
+    print(popcount(9223372036854775807))
+}

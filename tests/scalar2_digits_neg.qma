@@ -1,0 +1,63 @@
+// tests/scalar2_digits_neg.qma —— v5.64（task-7）数位求和窄修的**负向**夹具。
+//
+// 判据：常数除法折魔数只对"被除数符号未知但有符号语义"的路径收紧搬移，
+// 向零截断与余数符号必须逐位保持 C 语义（含 INT64_MIN）。考：
+//   * 负数除/模（向零截断，余数同号于被除数）；
+//   * INT64_MIN / 10、INT64_MIN % 10（魔数链必须覆盖最小值）；
+//   * 负输入的逐位循环（`while x > 0` 一次都不进）；
+//   * 变量除数（走 idiv，不进魔数快路径，形状不得被当常量）；
+//   * i32 窄类型截断。
+
+module scalar2_digits_neg
+
+fn digit_sum_pos(n: int) -> int {
+    let mut x = n
+    let mut s = 0
+    while x > 0 {
+        let q = x / 10
+        s = s + (x - q * 10)
+        x = q
+    }
+    return s
+}
+
+fn main() {
+    // ① 向零截断：负数除以正数
+    assert((-7) / 10 == 0, "div trunc -7/10")
+    assert((-7) % 10 == -7, "mod -7%10")
+    assert(7 % 10 == 7, "mod 7%10")
+    assert((-1) / 10 == 0, "div -1/10")
+    assert((-1) % 10 == -1, "mod -1%10")
+    print((-7) / 10)
+    print((-7) % 10)
+
+    // ② INT64_MIN / 10 与 % 10（魔数链覆盖最小负数，余数同号于被除数）
+    let m = -9223372036854775807 - 1
+    let q = m / 10
+    let r = m % 10
+    assert(q == -922337203685477580, "min/10")
+    assert(r == -8, "min%10")
+    print(q)
+    print(r)
+
+    // ③ 负输入的逐位循环：条件一次都不成立
+    assert(digit_sum_pos(-12345) == 0, "digit_sum neg")
+    print(digit_sum_pos(-12345))
+
+    // ④ 变量除数：走 idiv 路径（形状像 b78，但除数不是常量）
+    let d = 10
+    let mut x = 123456789
+    let mut s = 0
+    while x > 0 {
+        let qq = x / d
+        s = s + (x - qq * d)
+        x = qq
+    }
+    assert(s == 45, "variable divisor")
+    print(s)
+
+    // ⑤ 混合宽度：i32 截断（2147483647 + 1 回绕成 -2147483648）
+    let mut w: i32 = 2147483647
+    w = w + 1
+    print(w)
+}

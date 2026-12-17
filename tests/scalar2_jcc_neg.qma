@@ -1,0 +1,132 @@
+// tests/scalar2_jcc_neg.qma —— v5.64（task-7）回边短跳的**负向/边界**夹具。
+//
+// 判据：短形态只在"目标标签已定义且 rel8 装得下"时使用。下面每条都在考
+// 落不进去或落错就会静默错控制流的一侧：
+//   * 循环体 > 127 字节 → rel8 装不下，必须退回近跳（E9/0F 8x rel32）；
+//   * 嵌套循环 + break / continue（向后跳的目标各不相同）；
+//   * 前置 continue（体首就是回跳）；
+//   * if/else 链的前向跳（仍是 4 字节回填，不得被短跳路径吞掉）；
+//   * 内层小循环（短跳命中）+ 外层大循环混排。
+// 全部输出必须与 stage-0 逐字节相同。
+
+module scalar2_jcc_neg
+
+// ① 循环体 >127 字节：回边必须退回近跳
+fn big_body() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 40 {
+        let a = i + 1
+        let b = i + 3
+        let c = a * b
+        let d = c - i
+        let e = d + a
+        let f = e * 2
+        let g = f - b
+        let h = g + c
+        let j = h - d
+        let k = j + e
+        let l = k * 3
+        let m = l - f
+        let n2 = m + g
+        let o = n2 - h
+        let p = o + j
+        let q = p * 2
+        let r = q - k
+        let t = r + l
+        acc = acc + t + m + n2 + o + p + q + r
+        i = i + 1
+    }
+    return acc
+}
+
+// ② 嵌套 + break / continue
+fn nested_break() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 30 {
+        let mut j = 0
+        while j < 30 {
+            j = j + 1
+            if j == 5 {
+                continue
+            }
+            if j == 20 {
+                break
+            }
+            acc = acc + i * j
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+// ③ 体首就是 continue（回跳到循环头）
+fn continue_first() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 100 {
+        i = i + 1
+        if i % 3 == 0 {
+            continue
+        }
+        acc = acc + i
+    }
+    return acc
+}
+
+// ④ if/else 链的前向跳 + 循环
+fn forward_jumps() -> int {
+    let mut x = 7
+    let mut i = 0
+    while i < 50 {
+        if i % 4 == 0 {
+            x = x + 3
+        } else if i % 4 == 1 {
+            x = x * 2
+        } else if i % 4 == 2 {
+            x = x - 5
+        } else {
+            x = x + 1
+        }
+        i = i + 1
+    }
+    return x
+}
+
+// ⑤ 内层小循环（短跳命中）+ 外层大循环
+fn nested_short() -> int {
+    let mut acc = 0
+    let mut i = 0
+    while i < 200 {
+        let mut j = 0
+        while j < 3 {
+            acc = acc + i * 2 + j
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() {
+    let a = big_body()
+    assert(a == 1924280, "big_body")
+    print(a)
+
+    let b = nested_break()
+    assert(b == 80475, "nested_break")
+    print(b)
+
+    let c = continue_first()
+    assert(c == 3367, "continue_first")
+    print(c)
+
+    let d = forward_jumps()
+    assert(d == 73730, "forward_jumps")
+    print(d)
+
+    let e = nested_short()
+    assert(e == 120000, "nested_short")
+    print(e)
+}

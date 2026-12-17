@@ -1,0 +1,67 @@
+// tests/scalar2_popcount_neg.qma —— v5.64（task-7）popcount 窄修的**负向**夹具。
+//
+// 判据：短跳/置空消除都只认"目标已定义的向后跳"和"紧邻同一 vreg 的 sar $1"。
+// 下面每一条都在考"不该命中"的一侧：
+//   * 负被移数（算术右移保号，`while n > 0` 一次都不进）；
+//   * INT64_MIN / 取到最小负数的回绕；
+//   * 变量移位量（不是 1）→ `_sar_guard_ok` 不得置空 test；
+//   * u8 窄类型截断（值与 int 不同源）；
+//   * 混合类型算术。
+// 全部输出必须与 stage-0 逐字节相同。
+
+module scalar2_popcount_neg
+
+fn popcount(x: int) -> int {
+    let mut n = x
+    let mut c = 0
+    while n > 0 {
+        c = c + (n & 1)
+        n = n >> 1
+    }
+    return c
+}
+
+// 变量移位量（i 从 0 到 63）：`-1 >> i` 恒 -1，累加 -64。
+// 这里的比较/回边都不是"sar $1 后 jg"，短跳可以命中、置空消除不该命中。
+fn shift_sum() -> int {
+    let neg = -1
+    let mut acc = 0
+    let mut i = 0
+    while i < 64 {
+        acc = acc + (neg >> i)
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() {
+    // ① 负输入：算术右移保号 → 循环条件一次都不成立（与 C 的 while(x>0) 同义）
+    assert(popcount(-1) == 0, "pc -1")
+    assert(popcount(-12345) == 0, "pc -12345")
+    assert(popcount(-9223372036854775807 - 1) == 0, "pc INT64_MIN")
+    print(popcount(-12345))
+
+    // ② 0 与相邻边界
+    assert(popcount(0) == 0, "pc 0")
+    assert(popcount(3) == 2, "pc 3")
+    print(popcount(0))
+
+    // ③ 变量移位（含负被移数）
+    let s = shift_sum()
+    assert(s == -64, "shift_sum")
+    print(s)
+
+    // ④ 混合类型：u8 截断后 0，再走同一条逐位循环
+    let mut b: u8 = 255
+    b = b + 1
+    assert(b == 0, "u8 wrap")
+    assert(popcount(b) == 0, "pc u8 0")
+    print(b)
+
+    // ⑤ 溢出边界：最大正数 + 1 回绕成最小负数，逐位循环必须一次都不跑
+    let mut m = 9223372036854775807
+    m = m + 1
+    assert(m == -9223372036854775807 - 1, "int wrap")
+    assert(popcount(m) == 0, "pc wrapped")
+    print(popcount(m))
+}

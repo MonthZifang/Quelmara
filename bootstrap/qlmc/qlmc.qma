@@ -1328,6 +1328,21 @@ const NOAVXF_BIT = 4194304
 /// `docs/reports/UNROLL-LICM2-REPORT.md` §1 的 B1/B2/B3 三条基线。
 const NOUNROLL_BIT = 8388608
 const NOLICM_BIT = 16777216
+/// v5.64（task-7）：**标量 codegen 窄修批总开关**，占 `SW_TARGET` 的 bit 25。
+///
+/// 一条开关盖住本批的四处窄修（都不改语义，只改发射形状）：
+///   * 回边短跳（`_jcc_lab` / `_jmp_lab`：目标已定义的向后跳用 2 字节形态）
+///   * `sar $1` 之后 `test r,r; jg/jle` 的置空消除（标志已精确）
+///   * `_opt_chain_add` 的 3 条链就地化（MUL/ADD/BINI 同 vreg 累加）
+///   * `_emit_divc` 有符号 DIV 路径的搬移收紧
+///
+/// 与 `NOINDUCT_BIT` / `NOLEA_BIT` / `NOINPLACE_BIT` / `NOAVXF_BIT` /
+/// `NOUNROLL_BIT` / `NOLICM_BIT` 同一手法：只在编译期读、不进产物；默认 0
+/// ⇒ 四处窄修全开。**验收判据**：`--no-scalar2` 时产物与 v5.63 基线编译器
+/// 逐字节相同（新增形状一处都不发），这是"没有偷偷改语义"的硬证据。
+///
+/// 位分配：23 = `--no-unroll`、24 = `--no-licm`（task-8），25 = 本批。
+const NOSCALAR2_BIT = 33554432
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -9448,8 +9463,16 @@ fn _newlab(labs: vec[int]) -> int {
     return len(labs) - 1
 }
 
+/// 记一个标签的**已定义**位置。
+///
+/// v5.64（task-7）：这里存 `len(code) + 1`（1 基），**0 表示"还没定义"**。
+/// 动机是回边短跳：`_jcc_lab` / `_jmp_lab` 在发射当刻要判断"目标标签是不是
+/// 已经在身后"，而 `_newlab` 的初值 0 与"标签恰好落在函数体偏移 0"撞车 ——
+/// 那种撞车会让一条**向前**跳（目标未定义，读 0）被误当成跳到偏移 0 的
+/// 回边，短形态就会跳错地方。1 基编码把这个歧义彻底消掉，代价只在下面两处
+/// 读点（函数记录写出、`_target_of`）各减 1，产物逐字节不变。
 fn _setlab(labs: vec[int], code: vec[int], id: int) {
-    labs.set(id, len(code))
+    labs.set(id, len(code) + 1)
 }
 
 fn _addfix(fixes: vec[Fix], pos: int, id: int, kind: int) {
@@ -9997,7 +10020,7 @@ fn _set_target(t: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT)) | t |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -10007,7 +10030,7 @@ fn _set_arch(a: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT)) |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -10087,6 +10110,18 @@ fn _no_unroll() -> int {
     return 0
 }
 
+/// v5.64（task-7）：`--no-scalar2` 开关。1 = 关掉本批标量 codegen 窄修。
+///
+/// 只被"配形状"的几处读（发射期的回边短跳 / 置空消除 / DIVC 收紧，优化期
+/// 的 3 条链就地化），产物里一个字节都不反映它；默认 0 时行为与不带开关
+/// 完全一致。关掉后必须回到 v5.63 基线产物逐字节相同。
+fn _no_scalar2() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOSCALAR2_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
 fn _set_no_unroll(v: int) {
     let raw = mem_load64(static_word(SW_TARGET), 0)
     if v == 1 {
@@ -10114,6 +10149,15 @@ fn _set_no_licm(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOLICM_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOLICM_BIT))
+    }
+}
+
+fn _set_no_scalar2(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOSCALAR2_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOSCALAR2_BIT))
     }
 }
 
@@ -21688,6 +21732,64 @@ fn _opt_chain_add(fc: FnCtx, ir: vec[Ir], use: vec[int], ndef: vec[int]) {
         }
         i = i + 1
     }
+    // ---- v5.64（task-7）：**3 条链** —— 多项式求值 `s = s*n + k*3 + 1` ----
+    //
+    // 形态（b74_accum_poly 的内层；IR 实测）：
+    //     MUL  t, v, x        ; t = v*x
+    //     ADD  w, t, y        ; w = t + y
+    //     BINI v, w, ADD, imm ; v = w + imm
+    // 上面两条改写都要求"第 2 条直接写回 v"，这条链三条全是临时值，于是
+    // 发射成两次纯搬移 + 三次运算：
+    //     mov r9,r14 ; imul r9,r13 ; add r8,r9 ; lea 1(r9),r14     （8 条/38B）
+    // gcc -O2 对同一份源是 4 条/16B（把 `k*3` 归纳成累加器后的形态）。这里把
+    // 整条链的目的寄存器统一成 v：
+    //     MUL  v, v, x ; ADD v, v, y ; BINI v, v, ADD, imm
+    // 发射成 `imul v,x ; add v,y ; add v,imm` —— 零搬移，循环携带链少一拍
+    // （imul 3 + add 1 + add 1 → 实测 41.2 → 37.x ms，见 SCALAR2-REPORT）。
+    //
+    // **语义**：三条同 vreg、顺序不变；`t`/`w` 是临时值（vpin=0）、单定义、
+    // 单使用；`d2.b`/`d3.a` 都不读 v 的旧值；乘法低 64 位有符号/无符号逐位
+    // 相同（模 2^64 回绕 = C 的 `int64_t` 语义）。
+    // **只放行 x86-64 + `--no-scalar2` 关闭**：A64 产物必须与基线逐字节相同。
+    if _no_scalar2() == 0 && _cur_arch() == ARCH_X64 {
+        i = 0
+        while i + 2 < n {
+            let e1 = ir.get(i)
+            let e2 = ir.get(i + 1)
+            let e3 = ir.get(i + 2)
+            if e1.op == OP_MUL && e2.op == OP_ADD && e3.op == OP_BINI &&
+               (e3.b == OP_ADD || e3.b == OP_SUB) {
+                let t = e1.dst
+                let w = e2.dst
+                let v = e3.dst
+                if t > 0 && t < nv && w > 0 && w < nv && v > 0 && v < nv &&
+                   t != v && w != v && t != w &&
+                   t < nu && t < nd && t < nvt && t < nvp &&
+                   w < nu && w < nd && w < nvt && w < nvp &&
+                   v < nu && v < nd && v < nvt && v < nvp &&
+                   fc.vpin.get(t) == 0 && ndef.get(t) == 1 &&
+                   use.get(t) == 1 &&
+                   fc.vpin.get(w) == 0 && ndef.get(w) == 1 &&
+                   use.get(w) == 1 &&
+                   fc.vty.get(t) == TY_INT && fc.vty.get(w) == TY_INT &&
+                   fc.vty.get(v) == TY_INT &&
+                   _ty_is_agg(fc.vty.get(t)) == 0 &&
+                   _ty_is_agg(fc.vty.get(w)) == 0 &&
+                   _ty_is_agg(fc.vty.get(v)) == 0 &&
+                   e1.a == v && e1.b != t && e1.b != w &&
+                   e2.a == t && e2.b != v && e2.b != t && e2.b != w &&
+                   e3.a == w {
+                    ir.set(i, Ir { op: OP_MUL, dst: v, a: v, b: e1.b, imm: 0 })
+                    ir.set(i + 1, Ir { op: OP_ADD, dst: v, a: v, b: e2.b, imm: 0 })
+                    ir.set(i + 2, Ir { op: OP_BINI, dst: v, a: v, b: e3.b,
+                                      imm: e3.imm })
+                    use.set(t, 0)
+                    use.set(w, 0)
+                }
+            }
+            i = i + 1
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -22259,6 +22361,51 @@ fn _rotate_one(fc: FnCtx) -> int {
                         ir.set(e2, Ir { op: guard.op, dst: inv, a: guard.a,
                                         b: guard.b, imm: back.imm })
                     }
+                    // ---- v5.64（task-7）：**SAR 尾守卫的入口副本** ----
+                    //
+                    // 旋转后的循环把"入口判断"和"回边判断"压成**同一条**
+                    // `JCMPI`（入口 `JMP L_test` 跳过来共用）。这挡掉了发射期
+                    // 的"`sar $1` 之后置空 test"窄修 —— 入口那次没有 sar 的
+                    // 标志。而那 3 字节正好是内层小循环 23B → 16B、能不能整体
+                    // 落进一个 32B 取指窗的关键（b47/b85 的 1.4–1.6× 差距）。
+                    //
+                    // 修法：命中"尾守卫紧跟在 `a = a sar 1` 之后、且比较 0"
+                    // 这个形状时，在尾守卫**之后**复制一份同样的守卫给入口用
+                    // （`JMP L_entry; ...; L_entry: <守卫>`）。
+                    //   * 入口副本每进一次循环才执行一次（b47 是外层 1e7 次、
+                    //     内层 ~24 次/外入 → 摊薄到 1/24）；
+                    //   * 尾部那条从此**只有落地一个入口**，`_sar_guard_ok`
+                    //     的"独占守卫点"判据才放行，从而置空 test。
+                    // 尺寸：尾部省 3B(test)，入口多 3B(test)+2B(短 jg)，
+                    // 但头部 `JMP L_test` 换成 `JMP L_entry` 长度不变 ——
+                    // 净 +2B/循环，换内层体 19B → 16B。
+                    let mut ent = lab
+                    // **只放行 x86-64**：入口副本是给"尾部 `sar $1` 置空 test"
+                    // 让路的（x86 标志语义红利）；A64 没有这条窄修，复制一份
+                    // 守卫只是每进一次循环多一条 cmp —— 纯开销。A64 产物必须
+                    // 与基线逐字节相同（三端/`--no-scalar2` 判据都靠它）。
+                    if _no_scalar2() == 0 && _cur_arch() == ARCH_X64 &&
+                       guard.b == 0 &&
+                       (inv == 0x8F || inv == 0x8E) && guard.a > 0 {
+                        let mut pb = e - 1
+                        while pb >= 0 && ir.get(pb).op == OP_NOP {
+                            pb = pb - 1
+                        }
+                        let mut dupe = 0
+                        if pb >= 0 {
+                            let q = ir.get(pb)
+                            if q.op == OP_BINI && q.b == OP_SAR && q.imm == 1 &&
+                               q.dst == guard.a && q.a == guard.a {
+                                dupe = 1
+                            }
+                        }
+                        if dupe == 1 {
+                            ent = _newlab(fc.labs)
+                            _ir_insert(fc, e + 2, OP_LAB, 0, 0, 0, ent)
+                            _ir_insert(fc, e + 3, OP_JCMPI, inv, guard.a,
+                                       guard.b, back.imm)
+                        }
+                    }
                     let mut g2 = gi
                     if g2 >= 0 && g2 < len(ir) {
                         ir.set(g2, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
@@ -22269,7 +22416,7 @@ fn _rotate_one(fc: FnCtx) -> int {
                     // LAB head 时地址已经是 16 字节边界。
                     // （反过来插会把填充塞进循环体，每轮都白跑几条 nop。）
                     _ir_insert(fc, h, OP_ALIGN, 0, 0, 0, _loop_align())
-                    _ir_insert(fc, h, OP_JMP, 0, 0, 0, lab)
+                    _ir_insert(fc, h, OP_JMP, 0, 0, 0, ent)
                     return 1
                 }
             }
@@ -23397,6 +23544,26 @@ fn _store_rax(fc: FnCtx, dloc: int) {
         }
     } else {
         _mov_store(fc.code, RBP, _slot_disp(-dloc - 1), RAX)
+    }
+}
+
+/// v5.64（task-7）：`_store_rax` 的"任意源寄存器"版本。
+///
+/// 常数除法链有几个变体的结果**天然落在 RDX**（`mul` 的高位）或 **RCX**
+/// （原来的被除数），过去统一先 `mov rax, ...` 再 `_store_rax` —— 多一条
+/// 纯搬移。这里直接落 dst，语义与 `_store_rax` 逐条对应（寄存器/帧槽/
+/// XMM 槽三种落点），只是源寄存器可指定。
+fn _store_reg(fc: FnCtx, dloc: int, src: int) {
+    if dloc >= XLOC {
+        _movq_x_from_r(fc.code, dloc - XLOC, src)
+        return
+    }
+    if dloc > 0 {
+        if dloc - 1 != src {
+            _mov_rr(fc.code, dloc - 1, src)
+        }
+    } else {
+        _mov_store(fc.code, RBP, _slot_disp(-dloc - 1), src)
     }
 }
 
@@ -24893,6 +25060,39 @@ fn _divc_magic(d: int, out: vec[int]) {
 /// 不含任何 sign 修正 —— 这是 `%100` 从 13 条符号链降到几条的关键。
 fn _emit_divc_umagic(fc: FnCtx, code: vec[int], ins: Ir, m: int, s: int) {
     let d = ins.imm
+    // v5.64（task-7）：**DIV 路径两条搬移可以省掉**。
+    //
+    // 旧序列（SUB_DIVU）：
+    //     mov rcx, x ; movabs rdx,m ; mov rax,rcx ; mul rdx ; shr rdx,s
+    //     mov rax,rdx ; mov dst,rax
+    // 其中 `mov rax,rcx` 是因为"x 先装在约定寄存器 RCX"；`mul` 只吃 RAX，
+    // 所以直接把 x 装 RAX 即可。`mul` 之后商天然在 **RDX**（`shr` 也在 RDX
+    // 上），所以最后那条 `mov rax,rdx` + `mov dst,rax` 可以合成一条
+    // `_store_reg(dst, RDX)`。8 条 → 6 条（b78 的 `x/10` 每位数省 2 条）。
+    //
+    // SUB_MODU 的尾部同理：`x` 必须活到 `sub`（mul 会毁 rax），所以那条
+    // `mov rax,rcx` 留着；但 `imul rdx,rdx,d` 之后 `sub rcx,rdx` 直接改
+    // RCX、再从 RCX 落 dst，可以省掉 `mov rax,rcx` 一条。
+    if _no_scalar2() == 0 && ins.b == SUB_DIVU {
+        _to_reg(fc, RAX, ins.a)                    // rax = x
+        _b(code, 0x48) _b(code, 0xBA) _w64(code, m) // movabs rdx, m
+        _b(code, 0x48) _b(code, 0xF7) _b(code, 0xE2) // mul rdx → rdx = high(x*m)
+        if s > 0 { _shift_imm(code, 5, RDX, s) }   // shr rdx, s → q
+        _store_reg(fc, fc.vloc.get(ins.dst), RDX)
+        return
+    }
+    if _no_scalar2() == 0 && ins.b == SUB_MODU {
+        _to_reg(fc, RCX, ins.a)                    // rcx = x
+        _b(code, 0x48) _b(code, 0xBA) _w64(code, m) // movabs rdx, m
+        _b(code, 0x48) _b(code, 0x89) _b(code, 0xC8) // mov rax, rcx
+        _b(code, 0x48) _b(code, 0xF7) _b(code, 0xE2) // mul rdx
+        if s > 0 { _shift_imm(code, 5, RDX, s) }
+        _b(code, 0x48) _b(code, 0x69) _b(code, 0xD2) // imul rdx, rdx, d
+        _w32(code, d)
+        _b(code, 0x48) _b(code, 0x29) _b(code, 0xD1) // sub rcx, rdx → r
+        _store_reg(fc, fc.vloc.get(ins.dst), RCX)
+        return
+    }
     _to_reg(fc, RCX, ins.a)                    // rcx = x
     _b(code, 0x48) _b(code, 0xBA) _w64(code, m) // movabs rdx, m
     _b(code, 0x48) _b(code, 0x89) _b(code, 0xC8) // mov rax, rcx
@@ -25225,25 +25425,90 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
     // v2.52：符号位**只算一次**。`mul` 会毁掉 rax/rdx，所以 v2.48 那版在算完 qa
     // 之后又重算了一遍 sign（`mov rdx,rcx; sar rdx,63`）。现在如果 `R11` 在这一点
     // 没被占，就把 sign 存在 R11 里 —— 省两条指令（`%` 18 → 15、`/` 15 → 12）。
-    _to_reg(fc, RCX, ins.a)                    // rcx = x（一直保留，取模要用）
     let mut useR11 = 0
     if _reg_busy_at(fc, R11, i) == 0 {
         useR11 = 1
+    }
+    // ---- v5.64（task-7 第二批）：**有符号魔数的 gcc 同形定式** ----
+    //
+    // 上面的 v5.64 第一版仍是"先取 |x|、走无符号魔数、再还原符号"：
+    //     mov rcx,x ; mov r11,rcx ; sar r11,63 ; mov rax,rcx ; xor rax,r11
+    //     sub rax,r11 ; movabs rdx,m ; mul rdx ; shr rdx,s ; xor rdx,r11
+    //     sub rdx,r11 ; imul rdx,rdx,d ; sub rcx,rdx ; mov dst,rcx      （14 条）
+    // 对同一个除数，gcc 用的是**有符号高位乘 + 加 x** 的定式（不需要 abs）：
+    //     q = ((high_signed(x*m) + x) >> s) + (x < 0 ? 1 : 0)
+    //     r = x - q*d
+    // 两者数学等价（`_divc_magic` 的 m/s 恰好也是这套定式的参数），但后者
+    // 少两条指令（14 → 12）、少一条循环携带依赖：
+    //     mov rcx,x ; mov r11,rcx ; sar r11,63       ; sign（保留到末尾）
+    //     mov rax,rcx ; movabs rdx,m ; imul rdx      ; rdx = high_signed(x*m)
+    //     add rdx,rcx ; sar rdx,s ; sub rdx,r11      ; rdx = q
+    //     imul rdx,rdx,d ; sub rcx,rdx ; mov dst,rcx ; MOD
+    //     mov dst,rdx                                ; DIV
+    //
+    // **语义**：`&divc_magic` 的公式在 |d| < 2^31（公式定义域）上对全部
+    // int64（含 INT64_MIN、±(2^63-1)）逐位等于 C 的向零截断（Python 穷举
+    // d=3..2e4 + 随机 d<2^31 × 3e4 个 x 验证，见 SCALAR2-REPORT §2.6）。
+    // `imul rdx` 是**有符号**单操作数乘（48 F7 EA），high 由硬件给出；
+    // `add rdx,rcx` 的 64 位回绕与 gcc 的 `lea` 一致。
+    // **边界**：d >= 2^31 时魔数公式本身已不可靠（既有行为），本版不动它
+    // （走下面的旧路径，保持与基线一致）；`--no-scalar2` 时整块不发。
+    if _no_scalar2() == 0 && useR11 == 1 && d < 2147483648 &&
+       (ins.b == OP_DIV || ins.b == OP_MOD) {
+        _to_reg(fc, RCX, ins.a)                // rcx = x（MOD 的余数要用）
+        _b(code, 0x49) _b(code, 0x89) _b(code, 0xCB)   // mov r11, rcx
+        _b(code, 0x49) _b(code, 0xC1) _b(code, 0xFB) _b(code, 63) // sar r11,63
+        _b(code, 0x48) _b(code, 0x89) _b(code, 0xC8)   // mov rax, rcx
+        _b(code, 0x48) _b(code, 0xBA) _w64(code, m)    // movabs rdx, m
+        _b(code, 0x48) _b(code, 0xF7) _b(code, 0xEA)   // imul rdx（有符号高位）
+        _b(code, 0x48) _b(code, 0x01) _b(code, 0xCA)   // add rdx, rcx
+        if s > 0 { _shift_imm(code, 7, RDX, s) }       // sar rdx, s
+        _b(code, 0x4C) _b(code, 0x29) _b(code, 0xDA)   // sub rdx, r11 → q
+        if ins.b == OP_MOD {
+            _b(code, 0x48) _b(code, 0x69) _b(code, 0xD2) // imul rdx, rdx, d
+            _w32(code, d)
+            _b(code, 0x48) _b(code, 0x29) _b(code, 0xD1) // sub rcx, rdx → r
+            _store_reg(fc, fc.vloc.get(ins.dst), RCX)
+        } else {
+            _store_reg(fc, fc.vloc.get(ins.dst), RDX)
+        }
+        return
+    }
+    // v5.64（task-7）：**DIV + R11 可用时不需要保留 x**（只有 MOD 的尾部
+    // `x - q*d` 还要 rcx；useR11=0 分支也要从 rcx 取原值），所以这时把 x
+    // 直接装进 RAX，省掉下面那条 `mov rax,rcx`。
+    // `--no-scalar2` 时退回原口径（先装 RCX 再搬），产物与基线逐字节相同。
+    if _no_scalar2() == 0 && ins.b == OP_DIV && useR11 == 1 {
+        _to_reg(fc, RAX, ins.a)                // rax = x
+    } else {
+        _to_reg(fc, RCX, ins.a)                // rcx = x（一直保留，取模要用）
     }
     if useR11 == 1 {
         // REX 是 **0x49**（W|B），不是 0x4D —— 0x4D 会多置 R 位，把 `mov r11,rcx`
         // 变成 `mov r11,r9`、把 `sar r11,63` 的 ext 从 7 变成 15（非法组）。
         // v2.52 第一版就是这么错的，表现是负数除法的 |x| 算成 0xFFFF…（无符号除）。
-        _b(code, 0x49)                         // mov r11, rcx
-        _b(code, 0x89)
-        _b(code, 0xCB)
-        _b(code, 0x49)                         // sar r11, 63      → sign（保留）
-        _b(code, 0xC1)
-        _b(code, 0xFB)
-        _b(code, 63)
-        _b(code, 0x48)                         // mov rax, rcx
-        _b(code, 0x89)
-        _b(code, 0xC8)
+        if _no_scalar2() == 0 && ins.b == OP_DIV {
+            // v5.64（task-7）：x 已经在 RAX 里（见上面 `_to_reg` 的分叉），
+            // 直接 `mov r11,rax` 取符号位，**不再需要 `mov rax,rcx`**。
+            _b(code, 0x49)                     // mov r11, rax
+            _b(code, 0x89)
+            _b(code, 0xC3)
+            _b(code, 0x49)                     // sar r11, 63      → sign（保留）
+            _b(code, 0xC1)
+            _b(code, 0xFB)
+            _b(code, 63)
+        } else {
+            _b(code, 0x49)                     // mov r11, rcx
+            _b(code, 0x89)
+            _b(code, 0xCB)
+            _b(code, 0x49)                     // sar r11, 63      → sign（保留）
+            _b(code, 0xC1)
+            _b(code, 0xFB)
+            _b(code, 63)
+            _b(code, 0x48)                     // mov rax, rcx
+            _b(code, 0x89)
+            _b(code, 0xC8)
+        }
         _b(code, 0x4C)                         // xor rax, r11
         _b(code, 0x31)
         _b(code, 0xD8)
@@ -25256,6 +25521,36 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
         _b(code, 0x48)                         // mul rdx
         _b(code, 0xF7)
         _b(code, 0xE2)
+        // v5.64（task-7）：`mul` 之后商的高位天然在 **RDX**，旧序列却先
+        // `mov rax,rdx` 再一路在 RAX 上算、最后再搬回 dst。这里直接在 RDX
+        // 上做完符号还原（`xor rdx,r11; sub rdx,r11`）：
+        //   * DIV：q 就在 RDX → `_store_reg(dst, RDX)`；
+        //   * MOD：`imul rdx,rdx,d; sub rcx,rdx`（rcx 是原来的 x）→ 余数在
+        //     RCX，再从 RCX 落 dst。
+        // 两条搬移（`mov rax,rdx` / `mov rax,rcx`）就此消失：有符号常数
+        // 除法/取模的定式从 15 条降到 13 条（b74 的 `s % 1000003` 每轮一次）。
+        if _no_scalar2() == 0 {
+            if s > 0 { _shift_imm(code, 5, RDX, s) }   // shr rdx, s
+            _b(code, 0x4C)                     // xor rdx, r11
+            _b(code, 0x31)
+            _b(code, 0xDA)
+            _b(code, 0x4C)                     // sub rdx, r11     → rdx = q
+            _b(code, 0x29)
+            _b(code, 0xDA)
+            if ins.b == OP_MOD {
+                _b(code, 0x48)                 // imul rdx, rdx, d
+                _b(code, 0x69)
+                _b(code, 0xD2)
+                _w32(code, d)
+                _b(code, 0x48)                 // sub rcx, rdx     → rcx = x - q*d
+                _b(code, 0x29)
+                _b(code, 0xD1)
+                _store_reg(fc, fc.vloc.get(ins.dst), RCX)
+            } else {
+                _store_reg(fc, fc.vloc.get(ins.dst), RDX)
+            }
+            return
+        }
         _b(code, 0x48)                         // mov rax, rdx
         _b(code, 0x89)
         _b(code, 0xD0)
@@ -25539,7 +25834,147 @@ fn _emit_trunc(fc: FnCtx, i: int) {
 ///   * `dst` 高位带 `FLAG_TEST`：`(a & b) == 0` 的融合形态，发
 ///     `test a, b` + `jcc`（v4.154，见 `_opt_and_test`）。`b` 槽在这里是
 ///     **掩码**而不是比较值 —— 只有 `_opt_and_test` 会造出这种形态。
+// ---------------------------------------------------------------------------
+// v5.64（task-7）：**回边短跳**（后向跳转的 2 字节形态）
+// ---------------------------------------------------------------------------
+//
+// 动机（实测，不是推测）：b47_bitcount / b85_count_ones 的内层 popcount 循环
+// 在 v5.60.1 里是 6 条/23B、起址 0xd40（mod32=0，整体落在一个 32B 取指窗内）
+// → 130.6 ms；v5.62 起同一条指令流被布局推到 0xe10（mod32=16，跨 0xe20 的
+// 32B 边界）→ 216.8 ms（+66%，单项交替复测 +85.6%）。同一编译器扫
+// `--loop-align`：0/32/64 都是 133–134 ms，8/16 都是 223–225 ms —— 机器码
+// 逐字节相同，**只有落位不同**。所以"循环体能不能整个落进一个 32B 窗"
+// 是 x86 后端的硬约束（DSB/loop buffer 前提），不是对齐玄学。
+//
+// 现状：`_jmp` 恒发 E9 rel32（5B）、`_jcc` 恒发 0F 8x rel32（6B），于是每个
+// 循环回边白花 3–4 字节，且内层小循环很容易被这几字节顶出 32B 窗。
+// x86 汇编器会给后向跳发 2 字节形态（EB rel8 / 7x rel8）—— 这不是"优化"，
+// 是**默认该有的编码选择**。
+//
+// 为什么能**不**做整段长度松弛：后向跳的目标标签在发射当刻已经定义
+// （`_setlab` 已把偏移写进 `fc.labs`），目标偏移是最终值（代码只追加、不改写
+// 中间字节），所以 rel8 能不能装下**当场就知道**。向前跳的目标未定义，继续
+// 走 `_jmp`/`_jcc` + `FK_LAB` 4 字节回填 —— 要改它得做两趟布局，量级不同，
+// 本版不做。
+//
+// 标签编码是 1 基（0 = 未定义，见 `_setlab` 的注释），所以"已定义"判据是
+// `labs.get(id) != 0`，而不是 `>= 0`。
+//
+// `--no-scalar2` 时两个函数退化成原来的近跳 + 回填，产物与基线逐字节相同。
+
+/// 后向**条件**跳转：目标已定义且 rel8 装得下 → `7x rel8`；否则近跳 + 回填。
+fn _jcc_lab(fc: FnCtx, code: vec[int], cc: int, lab: int) {
+    if _no_scalar2() == 0 && lab >= 0 && lab < len(fc.labs) {
+        let enc = fc.labs.get(lab)
+        if enc != 0 {
+            let at = len(code)
+            let disp = (enc - 1) - (at + 2)
+            if disp >= -128 && disp <= 127 {
+                _b(code, 0x70 | (cc & 0x0F))
+                _b(code, disp & 0xFF)
+                return
+            }
+        }
+    }
+    let p = _jcc(code, cc)
+    _addfix(fc.fixes, p, lab, FK_LAB)
+}
+
+/// 后向**无条件**跳转：同上，`EB rel8` / `E9 rel32`。
+fn _jmp_lab(fc: FnCtx, code: vec[int], lab: int) {
+    if _no_scalar2() == 0 && lab >= 0 && lab < len(fc.labs) {
+        let enc = fc.labs.get(lab)
+        if enc != 0 {
+            let at = len(code)
+            let disp = (enc - 1) - (at + 2)
+            if disp >= -128 && disp <= 127 {
+                _b(code, 0xEB)
+                _b(code, disp & 0xFF)
+                return
+            }
+        }
+    }
+    let p = _jmp(code)
+    _addfix(fc.fixes, p, lab, FK_LAB)
+}
+
+/// `JCMPI istest v, 0`（jg / jle）紧跟在 `v = v sar 1` 之后时，`test v,v` 是
+/// **多余**的 —— 标志已经精确描述了 `v`。
+///
+/// 依据（Intel SDM）：SAR 的计数为 1 时 **OF := 0**，SF/ZF := 结果符号/零。
+/// 于是 `jg`（`!ZF && SF==OF`）在 OF=0 下等价于 `SF==0 && ZF==0` ⟺ `v > 0`；
+/// `jle` 是它的取反 ⟺ `v <= 0`。这与 `test v,v; jg/jle` **逐位等价**，不需要
+/// "v 非负"这类范围假设 —— 用的是移位结果自己的符号位。
+///
+/// 窗口内只允许 NOP / LAB / ALIGN：它们一个字节都不发或只发 nop，**不改标志**；
+/// 也不允许别的指令写 `ins.a`（扫描在这里就退化成"相邻"判据）。
+/// 上限：`b` 必须是常量 0（`istest` 语义），cc 只放行 0x8F / 0x8E。
+fn _sar_guard_ok(fc: FnCtx, i: int, cc: int, ins: Ir) -> int {
+    if _no_scalar2() != 0 {
+        return 0
+    }
+    if ins.b != 0 {
+        return 0
+    }
+    if cc != 0x8F && cc != 0x8E {
+        return 0
+    }
+    let mut p = i - 1
+    let mut done = 0
+    let mut lab = -1
+    while p >= 0 && done == 0 {
+        let q = fc.ir.get(p)
+        if q.op == OP_LAB && lab < 0 {
+            // 记住紧邻的标签：它可能就是"入口与回边共用的守卫点"（见下面 ②）。
+            lab = q.imm
+            p = p - 1
+        } else if q.op == OP_NOP || q.op == OP_LAB || q.op == OP_ALIGN {
+            p = p - 1
+        } else {
+            done = 1
+        }
+    }
+    if done == 0 {
+        return 0
+    }
+    // ② **守卫必须只有回边一个入口**。
+    //
+    // 循环旋转的发散点是"入口 `JMP L_test` 与回边**共用**同一条守卫"：
+    // 入口那次执行时，上一条指令是 JMP（标志是任意残值），根本没有
+    // `sar $1` 的语义。若此时省掉 `test`，入口判断就变成"拿上一条无关指令
+    // 的标志做 n > 0"—— b47/b85 实测就是直接算出 0（v5.64 第一版踩过）。
+    // 于是要求：**没有任何别的跳转指向紧邻这个守卫的标签**。
+    // 配套改动见 `_opt_rotate`：命中 SAR 尾形态时给入口复制一份守卫，
+    // 把回边守卫变成"只有落地一个入口"，这条判据才会放行。
+    if lab >= 0 {
+        let mut k = 0
+        while k < len(fc.ir) {
+            if k != i {
+                let w = fc.ir.get(k)
+                if _nn_jump(w.op) == 1 && w.imm == lab {
+                    return 0
+                }
+            }
+            k = k + 1
+        }
+    }
+    let q = fc.ir.get(p)
+    if q.op == OP_BINI && q.b == OP_SAR && q.imm == 1 &&
+       q.dst == ins.a && q.a == ins.a {
+        return 1
+    }
+    return 0
+}
+
 fn _emit_jcmpi(fc: FnCtx, ins: Ir) {
+    _emit_jcmpi_at(fc, ins, 0)
+}
+
+/// v5.64（task-7）：带 IR 下标的版本 —— `_sar_guard_ok` 要看"上一条实指令"
+/// 是不是同一个 vreg 的 `sar $1`。拆成两层是为了**不给 `_emit_ir` 加局部变量**
+/// （那个函数的帧贴着 `SLOT_TEMP` 上限），其余调用点仍走原来的 2 参入口
+/// （`i = 0` 时 `_sar_guard_ok` 扫到 -1，退化成不省 test，语义安全）。
+fn _emit_jcmpi_at(fc: FnCtx, ins: Ir, i: int) {
     let code = fc.code
     let mut cc = ins.dst
     let mut istest = 0
@@ -25551,22 +25986,33 @@ fn _emit_jcmpi(fc: FnCtx, ins: Ir) {
         eprint("qlmc: 内部错误：OP_JCMPI 的条件码必须是 jcc（0x80..0x8F）")
         _die(2)
     }
+    // v5.64（task-7）：`sar $1` 之后 jg/jle 的标志已经够用 → 省掉 test。
+    //
+    // 注意：**不能**只在 `istest == 1` 时调 —— 尾部守卫来自 `_opt_rotate`
+    // 复制的那份 `JCMPI`，它的 dst 是 0x8F（普通 jcc），`b == 0` 走
+    // `_cmp_imm(ar, 0)`，而 `_cmp_imm` 对 0 也是发 `test`。两路的标志语义
+    // 完全相同，所以判据只认 `ins.b == 0` + 条件码 + 上一条 SAR。
+    let mut skip_cmp = 0
+    if _sar_guard_ok(fc, i, cc, ins) == 1 {
+        skip_cmp = 1
+    }
     // v2.76：值已经在寄存器里就直接比那个寄存器，别再为"约定 RCX"搬一趟。
     // `cmp r64, imm` 是只读操作数，任意寄存器都行。
-    let rr = _reg_hint(fc, ins.a)
-    let mut ar = RCX
-    if rr >= 0 {
-        ar = rr
-    } else {
-        _to_reg(fc, RCX, ins.a)
+    if skip_cmp == 0 {
+        let rr = _reg_hint(fc, ins.a)
+        let mut ar = RCX
+        if rr >= 0 {
+            ar = rr
+        } else {
+            _to_reg(fc, RCX, ins.a)
+        }
+        if istest == 1 {
+            _test_imm(code, ar, ins.b)
+        } else {
+            _cmp_imm(code, ar, ins.b)
+        }
     }
-    if istest == 1 {
-        _test_imm(code, ar, ins.b)
-    } else {
-        _cmp_imm(code, ar, ins.b)
-    }
-    let p = _jcc(code, cc)
-    _addfix(fc.fixes, p, ins.imm, FK_LAB)
+    _jcc_lab(fc, code, cc, ins.imm)
 }
 
 /// 条件减的无分支发射（v3.90；**v4.280 修溢出路径**）。
@@ -27784,8 +28230,8 @@ fn _emit_ir(fc: FnCtx, i: int) {
         return
     }
     if op == OP_JMP {
-        let p = _jmp(code)
-        _addfix(fc.fixes, p, ins.imm, FK_LAB)
+        // v5.64（task-7）：后向跳（目标已定义且 rel8 装得下）= 2 字节 `EB rel8`。
+        _jmp_lab(fc, code, ins.imm)
         return
     }
     if op == OP_JCMPVLEN || op == OP_JCMPSTR {
@@ -27795,7 +28241,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         // 抽成独立函数：`_emit_ir` 的帧贴着 `SLOT_TEMP`(416) 上限，
         // 在里面加局部变量会让 qlmc 编不过自己（v3.90 实测）。同
         // `_emit_f64` / `_emit_csubns` / `_emit_binop` 的理由。
-        _emit_jcmpi(fc, ins)
+        _emit_jcmpi_at(fc, ins, i)
         return
     }
     if op == OP_JCMP {
@@ -27817,20 +28263,19 @@ fn _emit_ir(fc: FnCtx, i: int) {
         } else {
             _alu_rm(code, 0x3B, ar, RBP, _slot_disp(-bloc - 1))
         }
-        let p = _jcc(code, ins.dst)
-        _addfix(fc.fixes, p, ins.imm, FK_LAB)
+        // v5.64（task-7）：同上，后向条件跳用 2 字节形态。
+        _jcc_lab(fc, code, ins.dst, ins.imm)
         return
     }
     if op == OP_JZ || op == OP_JNZ {
         _to_reg(fc, RAX, ins.a)
         _cmp_imm0(code, RAX)
-        let mut p = 0
+        // v5.64（task-7）：同上（顺带去掉 `p` 这个局部，帧只减不增）。
         if op == OP_JZ {
-            p = _jcc(code, 0x84)
+            _jcc_lab(fc, code, 0x84, ins.imm)
         } else {
-            p = _jcc(code, 0x85)
+            _jcc_lab(fc, code, 0x85, ins.imm)
         }
-        _addfix(fc.fixes, p, ins.imm, FK_LAB)
         return
     }
     if op == OP_ARG {
@@ -34183,7 +34628,8 @@ fn _compile_range(hdr: int, wid: int, nodes: vec[Node], stmtline: vec[int],
         let loff = off
         i = 0
         while i < len(labs) {
-            mem_store64(base, off / 8, labs.get(i))
+            // v5.64（task-7）：标签是 1 基编码（0 = 未定义），写记录时还原。
+            mem_store64(base, off / 8, labs.get(i) - 1)
             off = off + 8
             i = i + 1
         }
@@ -47481,7 +47927,8 @@ fn _target_of(ctx: Ctx, id: int, kind: int, rdata_rva: int, bss_rva: int,
         return ctx.fnpos.get(id)
     }
     if kind == FK_LAB {
-        return ctx.labs.get(id)
+        // v5.64（task-7）：标签是 1 基编码（0 = 未定义），这里还原成偏移。
+        return ctx.labs.get(id) - 1
     }
     if kind == FK_STR {
         if id == -2 {
@@ -48147,7 +48594,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-unroll] [--no-licm] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -48493,6 +48940,8 @@ fn _scan_cli_flags(a: []str) {
     // lex/parse 之前重扫一次，保证 lowering / 优化期看到的位已落位。
     let mut nu = 0
     let mut ncl = 0
+    // v5.64（task-7）：`--no-scalar2` —— 本批标量 codegen 窄修的总开关。
+    let mut ns = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -48516,6 +48965,9 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-licm" {
             ncl = 1
+        }
+        if a[i] == "--no-scalar2" {
+            ns = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -48553,6 +49005,7 @@ fn _scan_cli_flags(a: []str) {
     _set_noinplace(np)
     _set_no_unroll(nu)
     _set_no_licm(ncl)
+    _set_no_scalar2(ns)
 }
 
 // ---------------------------------------------------------------------------
@@ -49642,6 +50095,12 @@ fn main() {
         }
         if a[i] == "--no-inplace" {
             _set_noinplace(1)
+        }
+        // v5.64（task-7）：`--no-scalar2` —— 关掉本批标量 codegen 窄修
+        // （回边短跳 / SAR 后置零测试消除 / 3 条链就地化 / DIVC 搬移收紧）。
+        // 验收判据：传它时产物与 v5.63 基线编译器逐字节相同。
+        if a[i] == "--no-scalar2" {
+            _set_no_scalar2(1)
         }
         // v5.63（自动向量化 v6）：`--no-avxf` —— 关掉 Floyd 形状的 OP_AVXF。
         // 与 `--no-inline` 同一手法（`SW_TARGET` bit 22，只在编译期读），
