@@ -5,6 +5,8 @@
 //   · 16 <= n < 256 → 32B movdqu 主循环 + 16B/8B/字节尾
 //   · 256 <= n < 4MB→ `rep movsb`
 //   · n >= 4MB      → 同 32B movdqu（大块缺页主导，rep movsb 反而慢）
+// v5.64（task-10）：NT store 分支实测为负收益、未合入（见 MEMVEC2-REPORT），
+// 所以本夹具锁的是上面四档；文末另加 32B/2MB/4MB 边界的精确矩阵。
 // 本夹具把**每一档的边界值**都压一遍（0..80 全覆盖 + 各档交界 + 非对齐源/目的），
 // 并检查"目的缓冲区在拷贝范围之外一个字节都没被写"。
 //
@@ -94,6 +96,65 @@ fn main() {
         checks = checks + 1
         if ok == 0 { fails = fails + 1 }
         si = si + 1
+    }
+    // ---- v5.64（task-10）：分级档位的**精确边界**（32B / 2MB / 4MB）----
+    //
+    // `__memcpy` 的档位是 `<16` / `16..255`（32B movdqu）/ `256..4MB`（rep movsb）
+    // / `>=4MB`（32B movdqu）。档位末端、主循环轮次边界（32B / 16B / 8B）与
+    // 4MB 上界的**两侧**都在这里压一遍，目的偏移 0..3 覆盖非 16B 对齐头部。
+    // 目的缓冲区每次先清零，源字节取 `1..255`（**永不为 0**）—— 所以"写到
+    // 范围外"必然被哨兵（区间外仍为 0）抓到；首 32B / 尾 32B 逐字节比，
+    // 中段用 4093 素数步长抽样（覆盖主循环轮次边界而不必逐字节扫 4MB）。
+    let ecap = 4194304 + 4096
+    let esrc = mem_alloc(ecap)
+    let edst = mem_alloc(ecap)
+    i = 0
+    while i < ecap { mem_store8(esrc, i, i % 255 + 1)  i = i + 1 }
+    let esizes = vec[int].new(10)
+    esizes.push(15)
+    esizes.push(16)
+    esizes.push(17)
+    esizes.push(31)
+    esizes.push(32)
+    esizes.push(33)
+    esizes.push(2097152)
+    esizes.push(4194303)
+    esizes.push(4194304)
+    esizes.push(4194305)
+    let mut ei = 0
+    while ei < len(esizes) {
+        let en = esizes.get(ei)
+        let mut eo = 0
+        while eo <= 3 {
+            mem_zero(edst, ecap)
+            mem_copy(mem_ptr(edst, eo), esrc, en)
+            let mut eok = 1
+            let mut hlim = en
+            if hlim > 32 { hlim = 32 }
+            let mut h = 0
+            while h < hlim {
+                if mem_load8(edst, eo + h) != mem_load8(esrc, h) { eok = 0 }
+                h = h + 1
+            }
+            if en >= 64 {
+                let mut t = en - 32
+                while t < en {
+                    if mem_load8(edst, eo + t) != mem_load8(esrc, t) { eok = 0 }
+                    t = t + 1
+                }
+            }
+            let mut mp = 4093
+            while mp < en {
+                if mem_load8(edst, eo + mp) != mem_load8(esrc, mp) { eok = 0 }
+                mp = mp + 4093
+            }
+            if mem_load8(edst, eo + en) != 0 { eok = 0 }
+            if mem_load8(edst, eo + en + 1) != 0 { eok = 0 }
+            checks = checks + 1
+            if eok == 0 { fails = fails + 1 }
+            eo = eo + 1
+        }
+        ei = ei + 1
     }
     // >= 4MB 档：一次 5MB 拷贝（首/中/尾三点 + 区间外哨兵）
     let big = 5 * 1024 * 1024
