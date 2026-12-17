@@ -141,3 +141,30 @@ B1 与 B3 同时成立（产物等于 v5.63.0 发布编译器）。本报告按�
 ## 7. 三端夹具与全量门禁（待填）
 
 ## 8. 根因与结论（待填）
+
+## 9. 复现命令（待填实测结果后固化）
+
+```bash
+cd /root/Quelmara/wt-unroll-licm
+export WINEDEBUG=-all
+# 0) 编译器：v5.63.0 发布编译器编本分支源码 → q3；q3 编源码 → q4；q4 编源码 → q5
+wine /root/Quelmara/Quelmara/build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/ul2t8/q3.exe
+wine /tmp/ul2t8/q3.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/ul2t8/q4.exe
+wine /tmp/ul2t8/q4.exe build bootstrap/qlmc/qlmc.qma --target win -o /tmp/ul2t8/q5.exe
+cmp /tmp/ul2t8/q4.exe /tmp/ul2t8/q5.exe
+cp /tmp/ul2t8/q4.exe build/qlmc.exe
+# 1) 夹具与门禁
+python3 tests/unroll_ab_test.py --qlmc build/qlmc.exe --base /root/Quelmara/Quelmara/build/qlmc.exe
+python3 tests/licm_audit_test.py --qlmc build/qlmc.exe
+python3 tools/dev/check_docs.py
+python3 tools/dev/check_cases.py --strict --max-gap 108
+python3 tests/qlmc_test.py --qlmc build/qlmc.exe
+# 2) B2 参考编译器（pass 编译掉）与全语料逐字节：/tmp/ul2t8/refs.py + corpus_ab.py
+# 3) 76 项全表 A/B
+python3 tools/dev/ab_bench.py --compiler /root/Quelmara/Quelmara/build/qlmc.exe \
+        --compiler build/qlmc.exe --c --reps 5 --jobs 8
+# 4) b53 两趟 A/B
+python3 /tmp/ul2t8/b53_ab.py b53_thread_sim 31   # 跑两趟
+# 5) opt_diff_fuzz 覆盖率
+python3 tools/dev/opt_diff_fuzz.py --coverage 20 --only licm,nest --qlmc build/qlmc.exe
+```
