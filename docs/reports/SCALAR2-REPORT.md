@@ -559,7 +559,21 @@ stage-1 由 stage-0 冷编，代码量约 4×，按设计不是同一二进制�
 | aux（names / origin / ledger / ledger_status / stdlib_doc / builtin_arity / op_names / status_doc / std_import / std_elf_lib） | **9/10 PASS**；`ledger` FAIL —— 本批新增 7 条夹具后 `docs/BACKLOG.md` 未重生成（同 task-8 的模式），`backlog_gen.py --write` 重生成后**重跑 24/24 全绿**（第二轮证书，§5.5 末尾） |
 | feat（irdump / bench_gate / qlmc_tail / autovec_dot / autovec / ucore） | **6/6 PASS** |
 
-第二轮（干净重跑，`--workdir /tmp/gate_s2final2`）证书：FILL2
+第二轮（干净重跑，修完 ledger 后）证书：
+
+* 命令：`python3 tools/dev/gate_all.py --compiler build/qlmc_s2final.exe
+  --json-out /root/s2work/gate_s2final2.json --workdir /tmp/gate_s2final2`
+* **head `f2b62074`（branch `scalar2`，`dirty=0`）**，编译器 md5 `c0a5e94a…`
+  / 1,883,648 B；2026-12-17T15:24:46Z → 15:35:10Z，总耗时 10m24.4s。
+* **汇总：24 PASS / 0 FAIL / 0 SKIP**（main 8/8、aux 10/10、feat 6/6，
+  退出码 0）。
+* 关键项计数：`qlmc_test` 825 条用例 0 FAIL/0 SKIP（5m20s）；`elf_diff`
+  330 PASS / 0 FAIL / 4 SKIP（2m43s）；`gfx_test` 25 PASS / 0 FAIL /
+  1 SKIP（33s）；`bootstrap` PASS（q1 == q2，9.8s）；`autovec` 82 PASS /
+  0 FAIL / 5 SKIP；`autovec_dot` 14 PASS / 0 FAIL / 1 SKIP；`ucore`
+  20 PASS / 0 FAIL。
+* SKIP 明细都是工具/平台能力项（如 gfx 的 SKIP、elf_diff 的 4 条平台差异），
+  按仓库既有口径不计入 PASS、也不假绿。
 
 ## 6. 未达标项与后续
 
