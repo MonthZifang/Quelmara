@@ -35760,37 +35760,6 @@ fn _vec_elem_addr(fc: FnCtx, data: int, i: int, stride: int) -> int {
     return a
 }
 
-/// `vec.push` 的**尾巴**：把 `x` 写进 `data[len]`，再把长度 +1 落回头块。
-///
-/// v5.64（task-10）：从 `_lower_method` 的 push 分支里抽出来，供**快/慢两条
-/// 路径各发一份**（tail duplication）。抽函数不是为了复用，是为了压
-/// `_lower_method` 的局部变量数 —— 那边本来就贴着 `SLOT_TEMP` 上限，
-/// 在分支里新增 6 个局部变量会让自举 stage-2 编不过自己（§4.1 的老坑；
-/// `_foreach_load_elem` / `_bi_substr` 是同一处理）。
-///
-/// 入参 `len`/`data` 是**调用方已经读好**的值：快路径用 `JCMP` 前读的
-/// `len0`/`data0`（不跨调用），慢路径用扩容后重读的。语义与原先汇合点
-/// 之后的写法逐指令相同（ADDRX → STORE/COPY → ADD → ADDRF → STORE）。
-fn _vec_push_store(fc: FnCtx, hp: int, x: int, len: int, data: int,
-                   stride: int, eagg: int) {
-    let addr = _vec_elem_addr(fc, data, len, stride)
-    if eagg == 1 {
-        // 聚合元素：槽里存的是**值**，不是指针 → 整块拷进去
-        _ir_emit(fc, OP_COPY, 0, addr, x, stride)
-    } else {
-        _ir_emit(fc, OP_STORE, 0, addr, x, 8)
-    }
-    let one = _vnew(fc)
-    fc.vty.set(one, TY_INT)
-    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
-    let nl = _vnew(fc)
-    fc.vty.set(nl, TY_INT)
-    _ir_emit(fc, OP_ADD, nl, len, one, 0)
-    let ah = _vnew(fc)
-    fc.vty.set(ah, TY_INT)
-    _ir_emit(fc, OP_ADDRF, ah, hp, 0, 8)
-    _ir_emit(fc, OP_STORE, 0, ah, nl, 8)
-}
 
 /// `for x in vec[T]` 的单轮元素装载：把第 `idx` 个元素搬进循环变量 `iv`。
 ///
@@ -43502,37 +43471,40 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         }
         x = _pin(fc, x)
         let hp = _pin(fc, h)
-        // v5.64（task-10）：**快路径尾复制（tail duplication）**。
+        // v5.64.1（task-10，方案 B）：**push 快路径整段回退到 v3.92 原样**。
         //
-        // v5.62 的形状是"比较一次 → 满了进冷路径 → **汇合点之后重读**
-        // len/data → 写元素 → len+1 落头"。重读看着聪明（保证不跨调用、
-        // 不用 phi），代价是**快路径每元素白付两次 load**：len/data 在
-        // `JCMP` 之前就已经读出来了，汇合点又把它们从 vec 头读到另外两个
-        // vreg 里。b68_bit_matrix 的 push 每元素因此多 2 条 load（实测
-        // 内层 18 条里占 2 条，且两条都压在 store/load 端口上）。
-        //
-        // 现在把"写元素 + len+1"发**两份**：快路径直接用 JCMP 前读到的
-        // `len0`/`data0`（不跨任何调用，寄存器不会溢出），慢路径在
-        // `_vec_grow_body` 之后重读并再发一份。**语义一格没变**：
-        //   · 满/不满的判据同一条 `len < cap`（`jge` 进冷路径）；
-        //   · 扩容策略仍是 `_vec_grow_body` 的 cap*2、下限 4；
-        //   · 计数器与数据块的更新顺序、失败路径全部照旧。
-        // 代价：每个 push 点多 ~30 字节代码与 3 个短命 vreg（不落帧槽 ——
-        // 分配器按活跃区间复用临时槽），慢路径多两条 MOV。
+        // 原因见 docs/reports/MEMVEC2-REPORT.md §9：tail duplication 会把
+        // b22_knapsack 的 `w`/`cand` 挤出寄存器（0.79 → 1.25 ms）；"公共尾
+        // + 快路径不重读"又会让 len/data 跨扩容调用落到帧槽（b68 反比基线
+        // 慢 12%）。两条路要么伤 A、要么伤 B，而 b68 的收益（1.43→1.28）
+        // 抵不过 b22 的 +58%，收益让位。
+        // 常见路径只要"比较一次"：满了才进冷路径（_vec_grow_body 自己重读头字段）
         let len0 = _vec_field(fc, hp, 8)
         let cap0 = _vec_field(fc, hp, 16)
-        let data0 = _vec_field(fc, hp, 0)
-        let lslow = _newlab(fc.labs)
-        let lend = _newlab(fc.labs)
-        _ir_emit(fc, OP_JCMP, 0x8D, len0, cap0, lslow)   // jge（满）→ 冷路径
-        _vec_push_store(fc, hp, x, len0, data0, stride, eagg)
-        _ir_emit(fc, OP_JMP, 0, 0, 0, lend)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lslow)
+        let lpush = _newlab(fc.labs)
+        _ir_emit(fc, OP_JCMP, 0x8C, len0, cap0, lpush)   // jl：还有空间
         _vec_grow_body(fc, hp, stride)
-        // 扩容换过数据块：慢路径重读头字段再发同一段尾巴
-        _vec_push_store(fc, hp, x, _vec_field(fc, hp, 8), _vec_field(fc, hp, 0),
-                        stride, eagg)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lpush)
+        // 扩容会换数据块，所以 len/data 在汇合点之后重新读（顺带保证不跨调用）
+        let len = _vec_field(fc, hp, 8)
+        let data = _vec_field(fc, hp, 0)
+        let addr = _vec_elem_addr(fc, data, len, stride)
+        if eagg {
+            // 聚合元素：槽里存的是**值**，不是指针 → 整块拷进去
+            _ir_emit(fc, OP_COPY, 0, addr, x, stride)
+        } else {
+            _ir_emit(fc, OP_STORE, 0, addr, x, 8)
+        }
+        let one = _vnew(fc)
+        fc.vty.set(one, TY_INT)
+        _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+        let nl = _vnew(fc)
+        fc.vty.set(nl, TY_INT)
+        _ir_emit(fc, OP_ADD, nl, len, one, 0)
+        let ah = _vnew(fc)
+        fc.vty.set(ah, TY_INT)
+        _ir_emit(fc, OP_ADDRF, ah, hp, 0, 8)
+        _ir_emit(fc, OP_STORE, 0, ah, nl, 8)
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
         _ir_emit(fc, OP_CONST, d, 0, 0, 0)
