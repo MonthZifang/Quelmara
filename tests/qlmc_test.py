@@ -318,6 +318,12 @@ CASES = [
     # pow_mod shape, break/continue, name-collision skip, param-assign/defer/
     # multi-return/call fallbacks.
     ("inline_gen", "tests/s_inline_gen.qma"),
+    # v5.64.1（task-15）：v4.118 循环体「每调用方 × 每被调」最多内联 1 处。
+    # b33_startup 形状（同一调用方 4 个 while 体调用点）+ 带形参循环体 +
+    # if 内嵌 while + break/continue；另配非循环叶子的负向控制。
+    # 产物级判据见下方 INLINE-CAP 段（默认 vs --no-inline 的字节关系）。
+    ("inline_multisite", "tests/inline_multisite.qma"),
+    ("inline_multisite_neg", "tests/inline_multisite2.qma"),
     # v5.59 inline v1: multi-return-path merge / call chains / by-value param
     # copies; recursion, loops, aggregate returns and side-effecting callees must
     # stay out. `--no-inline` product must equal the old path byte-for-byte.
@@ -3842,6 +3848,56 @@ def main():
     _ret0_once(deep_src, os.path.join(BUILD, "ret0_deep_on.exe"),
                os.path.join(BUILD, "ret0_deep_off.exe"), b"tail-deep-ok\n",
                "尾递归循环改写（deep 1e6）")
+
+    # ---- v5.64.1（task-15）：v4.118 循环体多点内联限流（b33_startup 回归） ----
+    # 背景：init()（while + 局部 + 末尾单 return）在 v5.61 后 4 个调用点全内联，
+    # 4 份同构循环体把调用方寄存器压力翻 4 倍，3 份累加器落帧槽
+    # （7.96 µs vs v5.60.1 的 1.95 µs）。修法：同一调用方对同一"含循环"候选
+    # 最多内联 1 个调用点，其余保持 OP_CALL；`--no-inline` 时整条限流关闭
+    # （旧路径逐字节不变，见 NOINLINE_BIT 的判据）。
+    #
+    # 产物级判据（stdout 差分在 CASES 里，这里钉"内联几处"）：
+    #   · 正控 tests/inline_multisite.qma：只含 v4.118 循环体候选，所以默认
+    #     （限流 1 处）与 --no-inline（旧路径全内联）的差异**只**来自限流
+    #     → 两产物必须不同；若限流回退成"全内联"，两者会逐字节相同 → 判红。
+    #   · 负控 tests/inline_multisite2.qma：只含非循环候选（+ 本来就不内联的
+    #     形状）→ 默认与 --no-inline 都必须全内联 → 两产物必须逐字节相同。
+    print("== INLINE-CAP：v4.118 循环体多点内联限流（task-15 b33） ==")
+    cap_on = os.path.join(BUILD, "inline_cap_on.exe")
+    cap_off = os.path.join(BUILD, "inline_cap_off.exe")
+    cap2_on = os.path.join(BUILD, "inline_cap2_on.exe")
+    cap2_off = os.path.join(BUILD, "inline_cap2_off.exe")
+    cap_src = os.path.join(ROOT, "tests", "inline_multisite.qma")
+    cap2_src = os.path.join(ROOT, "tests", "inline_multisite2.qma")
+    try:
+        build_with(_exe_runner(QLMC) + ["build", cap_src, "-o", cap_on], cap_on)
+        build_with(_exe_runner(QLMC) + ["build", cap_src, "--no-inline",
+                                        "-o", cap_off], cap_off)
+        ba = open(cap_on, "rb").read()
+        bb = open(cap_off, "rb").read()
+        if ba == bb:
+            bad("INLINE-CAP 正控：默认产物 == --no-inline 产物 —— 循环体多点"
+                "内联限流失效（又回到 4 处全内联）")
+        else:
+            ok(f"INLINE-CAP 正控：默认 {len(ba)}B != --no-inline {len(bb)}B"
+               "（循环体每调用方每被调只内联 1 处，其余保持 call）")
+    except RuntimeError as ex:
+        bad(f"INLINE-CAP 正控编译失败：{ex}")
+    try:
+        build_with(_exe_runner(QLMC) + ["build", cap2_src, "-o", cap2_on],
+                   cap2_on)
+        build_with(_exe_runner(QLMC) + ["build", cap2_src, "--no-inline",
+                                        "-o", cap2_off], cap2_off)
+        ca = open(cap2_on, "rb").read()
+        cb = open(cap2_off, "rb").read()
+        if ca == cb:
+            ok("INLINE-CAP 负控：非循环叶子的默认产物与 --no-inline 逐字节相同"
+               "（限流只作用于循环体，未误伤非循环多点内联）")
+        else:
+            bad(f"INLINE-CAP 负控：默认 {len(ca)}B 与 --no-inline {len(cb)}B 不同"
+                " —— 限流误伤了非循环叶子（或其他内联路径）")
+    except RuntimeError as ex:
+        bad(f"INLINE-CAP 负控编译失败：{ex}")
 
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
