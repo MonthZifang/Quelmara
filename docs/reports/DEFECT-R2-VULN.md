@@ -140,6 +140,19 @@ python3 tools/stage0/qlm_cli.py build tests/bad/robust_nest_expr.qma --target wi
 两侧正文**逐字相同**（已进 `tests/qlmc_test.py` 的 `NEGATIVE_BOTH_SIDES` 与
 `tools/dev/check_bad.py` 的两侧扫描）。正向对照：400 层括号照常编过并跑出 `1`。
 
+**静态全仓扫描（判据不会误伤既有源码）**：用 stage-0 的词法器把仓里 **842 个
+`.qma`** 全扫一遍（`tests/` + `examples/` + `bootstrap/` + `std/` + `tools/` +
+`bench/` + `quelmara/` + `gfx/` + `fixtures/`）：
+
+| 指标 | 实测 |
+|---|---|
+| 词法失败（含新加的"字面量超出 64 位"判据） | **0 个文件** |
+| 最大嵌套深度（排除本轮两个故意超限的 `tests/bad/robust_nest_*`） | **14**（`bootstrap/qlmc/qlmc.qma` 自己）；第二名 `bootstrap/parser/qlm_parse.qma` 11 |
+| 非法 UTF-8 源文件 | **0 个** |
+
+也就是说 512 层的上限相对仓里最深的真实源码有 **36× 余量**，而"uint64 字面量
+上界"没有拒绝任何既有写法 —— 这两条正是"加固而不是改语义"的量化依据。
+
 ### 2.2 V2：超出 64 位的整型字面量**静默回绕**
 
 **复现**
