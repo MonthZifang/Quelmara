@@ -23,7 +23,10 @@
         负向 ≤ −10%              → 改善（列出，不 fail）
       硬失败（与噪声无关，fail-fast，退出码 2）：
         基线被篡改（integrity sha256 不符）/ 缺项 / 编译失败 / 本次校验和与
-        冻结基线不一致 / 机器或 gcc 口径变了（拿另一台机器的基线比没有意义）
+        冻结基线不一致
+      环境不兼容（退出码 3，SKIP）：CPU / 平台 / 核数 / gcc 口径与冻结基线
+        不同 —— 拿另一台机器的基线比没有意义，按 `bench_gate.py` 的既有约定
+        「宁可 SKIP，也不要制造假红」记 SKIP，并提示在参考机上 `--update` 重冻。
       产物体积：qlmc 生成的 ELF 逐项体积较基线增长超过 `--size-threshold`%，
         或合计体积增长超过 `--size-total-threshold`% → FAIL。
       噪声闸（SKIP，不是 PASS）：起跑 loadavg > `--max-load`，或本次两趟漂移
@@ -517,12 +520,9 @@ def judge(baseline, summary, args, retest_fn=None):
     else:
         expected = list(base_rows)
 
-    hard, warn = [], []
-    # 1) 环境/口径不兼容 → 另一台机器的基线没有可比性
+    hard = []
+    # 1) 环境/口径不兼容 → 另一台机器的基线没有可比性（记 SKIP，不判回归）
     env_issues = env_compat(cur_env, base_env)
-    if env_issues:
-        hard.append("测量环境与冻结基线不兼容（换机器/换 gcc 必须 --update）："
-                    + "；".join(env_issues))
     # 2) 缺项 / 新项 / 无效行 / 校验和
     if not only:
         for b in cur_rows:
@@ -544,6 +544,22 @@ def judge(baseline, summary, args, retest_fn=None):
                         f"（输出语义变了；先回退或 --update 基线）")
     if hard:
         return {"code": FATAL, "hard_errors": hard, "env_reasons": []}
+    if env_issues:
+        cur_noise = compute_noise([cur_rows[b] for b in expected])
+        zero = {"total": len(expected), "ok": 0, "improved": 0, "suspect": 0,
+                "fail": 0, "undecided": 0, "size_fail": 0, "retested": 0,
+                "env_noisy": 1}
+        return {
+            "code": SKIP, "hard_errors": [],
+            "env_reasons": ["测量环境与冻结基线不兼容（换机器/换 gcc 口径须在参考机上"
+                            "--update 重冻）：" + "；".join(env_issues)],
+            "env_note": "环境不兼容：本次不判回归",
+            "counts": zero, "items": [], "fails": [], "size_fails": [],
+            "size": {"cur_total": 0, "base_total": 0, "n": 0, "total_grow": None,
+                     "total_fail": False},
+            "noise_cur": cur_noise, "noise_base": baseline.get("noise") or {},
+            "cur_env": cur_env, "base_env": base_env,
+        }
 
     # 3) 噪声标尺（两趟漂移 p90）—— task-4 的阈值标定就来自它
     cur_noise = compute_noise([cur_rows[b] for b in expected])
@@ -1313,14 +1329,14 @@ def self_test():
     check("篡改基线 → canonical sha256 变",
           canonical_sha256(tampered) != base["integrity"]["sha256"])
 
-    # 12) 环境不兼容（CPU 变了）→ FATAL
+    # 12) 环境不兼容（CPU 变了）→ SKIP（不拿另一台机器的基线判红，也不假绿）
     base, summ, args = setup([("a", 1.0, 0.01)], [("a", 1.0, 0.01)],
                              env_cur=_synth_env(cpu="Another CPU"))
     r = judge(base, summ, args)
-    check("CPU 变了 → FATAL（环境不兼容）",
-          r["code"] == FATAL and any("环境与冻结基线不兼容" in m
-                                     for m in r["hard_errors"]),
-          r.get("hard_errors"))
+    check("CPU 变了 → SKIP（环境不兼容，不判红）",
+          r["code"] == SKIP and any("环境与冻结基线不兼容" in m
+                                    for m in r["env_reasons"]),
+          (r["code"], r.get("env_reasons")))
 
     # 13) 起跑负载超限 → SKIP（不假绿）
     base, summ, args = setup([("a", 1.0, 0.01)], [("a", 1.0, 0.01)],
