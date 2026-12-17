@@ -207,7 +207,7 @@ skip: <原 lowering 作标量尾（越界时 `.get` fail-fast 与标量版逐字
 
 ## 4. 三类新形状的实测
 
-（数字来自本机实跑；复现命令见 §11。TBD = 待填）
+（数字来自本机实跑；复现命令见 §11）
 
 ### 4.1 8 位元素连续拷贝
 
@@ -559,5 +559,7 @@ python3 tools/dev/check_frame_slots.py
 | `bdb1d694` | perf(qlmc): `OP_AVXW` 的 AVX2 加宽（CPUID+XGETBV 运行期探测 → SSE2 回退） |
 | `605c9df4` | perf(qlmc): `OP_AVXDP`（vec[int] 点积）+ `--avx2-dp` 开关 |
 | `a8e69d06` | perf(qlmc): AVXM 宽度/步长扩展（8 位元素 + stride=2/4）+ 迭代数 bug 修复 |
-| `6b6da2cb` | test(qlmc): 夹具/判据/opt_diff_fuzz 两形状与两列 |
-| 本报告 | docs(reports): AUTOVEC7 实测填表 + 门禁证书 |
+| `6b6da2cb` | test(qlmc): 夹具/判据/opt_diff_fuzz 两形状与两列、CASES 登记 |
+| `16c46d46` | docs(reports): AUTOVEC7 主体（形状/守卫/机器码/三类实测/f64 拒绝）+ 重生成 BACKLOG |
+| `c07f95c2` | perf(qlmc): AVX2 分支小块闸（CPUID 被劫持 → 小块走 SSE2）+ 负向夹具适配 v5.64 新正向形状 |
+| 本报告的收尾提交 | docs(reports): 全表/产物同一性/三端/门禁证书 + §8.3 gate_all 结果 |
