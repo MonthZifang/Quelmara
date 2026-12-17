@@ -2564,7 +2564,13 @@ def main():
                 os.remove(_o)
         rc0, se0, have0 = _try_build("s0", path, o0)
         rc1, se1, have1 = _try_build("q", path, o1)
-        b0, b1 = _diag_body(se0), _diag_body(se1)
+        # 这里**必须**用模块级的 `neg_msg_body`：它剥的是「两侧 CLI 前缀」
+        # （`[qlm] 编译错误：` / `error: `），与本文件 `_diag_body` 的
+        # `_DIAG_PREFIXES` 不同 —— 后者是给"诊断前面可能夹 wine 噪声"的
+        # 场景用的，只认 `[qlm] 编译错误：`/`qlmc: `，**不含 `error: `**。
+        # 第一版用 `_diag_body` 于是 11 条红全是同一个原因：正文其实逐字
+        # 相同，只是 qlmc 侧多带了 `error: ` 前缀没被剥掉。
+        b0, b1 = neg_msg_body(se0), neg_msg_body(se1)
         if (rc0 == want_rc[0] and rc1 == want_rc[1] and not have0 and not have1
                 and b0 == b1 and want_sub in b0):
             ok(f"{tag}：两侧都 fail-fast（rc={rc0}/{rc1}、无产物）且正文逐字相同"
