@@ -1,0 +1,88 @@
+// inline_multisite —— v5.64.1（task-15）v4.118 循环体多点内联限流的**正控**夹具
+//
+// 背景：b33_startup 的 `init()`（while + 局部 + 末尾单 return）在 v5.61 之后被
+// 4 个调用点**全部内联**，4 份同构循环体把调用方寄存器压力翻 4 倍，3 份累加器
+// 落帧槽（7.96 µs vs v5.60.1 的 1.95 µs，docs/reports/B33-INLINE-REPORT.md）。
+// 修法：同一调用方里"体内含循环"的 v4.118 候选最多内联 1 个调用点。
+//
+// 本夹具的函数**只有** v4.118 循环体候选这一种形状（没有 v4.117 纯表达式
+// 叶子、没有 v1/自递归候选），所以"默认产物 vs --no-inline 产物"的差异**只**
+// 来自这条限流：
+//   · 限流生效 → 默认只内联每函数 1 处，--no-inline 走旧路径全内联
+//     → 两产物必然不同（正控的判据）；
+//   · 限流回退 → 默认 == --no-inline 逐字节（旧路径 4 处全内联），判红。
+//
+// 语义判据：stage-0（不内联）与 qlmc（限流后仍内联 1 处）stdout 逐字节一致。
+
+// b33 形状：0 形参 + while 累加 + 末尾单 return
+fn init() -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < 1000 {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// 带形参的循环体（同一调用方 3 处：1 内联 + 2 call）
+fn scale_sum(n: int, k: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i * k
+        i = i + 1
+    }
+    return s
+}
+
+// if 里再套 while 的循环体（`_inline_has_loop` 必须递归进 if 子块）
+fn nest_loop(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        if i % 3 == 0 {
+            let mut j = 0
+            while j < 2 {
+                s = s + i
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return s
+}
+
+// break/continue 的循环体（v4.118 允许 S_BREAK/S_CONTINUE）
+fn odd_sum(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        i = i + 1
+        if i % 2 == 0 { continue }
+        if i > 15 { break }
+        s = s + i
+    }
+    return s
+}
+
+fn main() {
+    // b33 形状：同一调用方 4 个调用点（限流后 1 内联 + 3 call）
+    let a = init()
+    let b = init()
+    let c = init()
+    let d = init()
+    print(a + b + c + d)
+
+    // 带形参循环体：3 个调用点（1 内联 + 2 call）
+    let p = scale_sum(10, 3)
+    let q = scale_sum(20, 5)
+    let r = scale_sum(30, 7)
+    print(p + q + r)
+
+    // if 内嵌 while：2 个调用点
+    print(nest_loop(9) + nest_loop(10))
+
+    // break/continue 循环体：2 个调用点
+    print(odd_sum(20) + odd_sum(4))
+}

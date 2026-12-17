@@ -1,0 +1,53 @@
+// inline_multisite2 —— v5.64.1（task-15）v4.118 循环体限流的**负向控制**夹具
+//
+// 判据：限流只作用于"体内含 while 的 v4.118 候选"。本夹具里
+//   · `mix2` / `mix3`：**无循环**的 v4.118 候选（局部 + 末尾单 return），
+//     同一调用方多处调用 → 默认与 `--no-inline` 都走旧路径全内联
+//     → 两产物必须**逐字节相同**（限流没有误伤非循环多点内联）；
+//   · `for_sum`（S_FOR）、`early_ret`（循环 + 中途 return）：候选闸/v1 闸本来
+//     就拒，保持 OP_CALL（限流没把不该内联的形状放进来）。
+//
+// 语义判据：stage-0 与 qlmc 的 stdout 逐字节一致。
+
+// v4.118 非循环候选：S_LET + S_ASSIGN + 末尾单 return
+fn mix2(x: int) -> int {
+    let mut a = x * 3
+    a = a + 7
+    return a
+}
+
+// 另一个非循环候选（两个形参 / 两个局部）
+fn mix3(x: int, y: int) -> int {
+    let mut a = x + y
+    let mut b = a * a
+    b = b - a
+    return b
+}
+
+// 含 for：v4.118 候选闸拒 S_FOR（v1 也拒循环）→ 保持 call
+fn for_sum(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        s = s + i
+    }
+    return s
+}
+
+// 循环 + 中途 return：v4.118 拒中途 S_RETURN，v1 拒循环 → 保持 call
+fn early_ret(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        if i > 5 { return s }
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+fn main() {
+    print(mix2(1) + mix2(2) + mix2(3))
+    print(mix3(1, 2) + mix3(3, 4) + mix3(5, 6))
+    print(for_sum(10) + for_sum(20))
+    print(early_ret(20) + early_ret(3))
+}
