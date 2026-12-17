@@ -356,8 +356,8 @@ jle Ltop
    表达式 ≤32 是唯一的体积闸。
 6. **没有做重结合/多累加器**：b53 的真瓶颈（1 cycle/轮依赖链）需要代数
    变换，属另一个 pass，本任务明确不做（§4.2/§4.5）。
-7. **没有 `--no-unroll` 开关**：A/B 用"旧编译器 vs 新编译器"，与 M19 一致。
-8. **文档台账未同步**：`docs/07-gaps.md` §5 的 M19 行、`docs/BACKLOG.md` 的
+7. **没有 `--no-unroll` 开关**：A/B 用"旧编译器 vs 新编译器"，与 M19 一致。（**v5.63 task-8 已补** `--no-unroll` / `--no-licm`，见 `docs/reports/UNROLL-LICM2-REPORT.md` §2.1；b53 的形参界形状与 8% 目标复核见同报告 §5。）
+8. **文档台账未同步**（v5.63 task-8 复核：`docs/07-gaps.md` §5 L1036 仍是旧话，已记入 `UNROLL-LICM2-REPORT.md` §8.4 交集成侧）：`docs/07-gaps.md` §5 的 M19 行、`docs/BACKLOG.md` 的
    M19 状态仍写"只认字面量界"；本任务只交代码+夹具+报告，留给集成侧
    （task-43 audit）统一同步。
 9. **A64 只是抽查**：展开在 lowering 期、与后端无关；`unroll_var` /

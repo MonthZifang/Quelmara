@@ -1,0 +1,240 @@
+// tests/loop_unroll_neg.qma —— 形参界计数循环展开：**负向夹具**（不应展开）
+//
+// 判据（任务书 + v5.63 task-8 新增）：
+//   * 上界变量在循环体里被写（`bound_written`）→ v5.63 起保守拒绝展开，
+//     产物回到标量路径；
+//   * break / continue / return、体内 let、体内调用/访存（别名疑义）、
+//     上界是表达式、嵌套循环、while 循环 → 全部不在形状内，一格 IR 不改。
+//
+// 每个形状都配手写 `while` 未展开对照 + assert（语义正确性）；**产物**
+// 层面由 `tests/unroll_ab_test.py` 钉住：本文件默认编译产物必须与
+// `--no-unroll` 的产物**逐字节相同**（整份文件没有任何应展开的形状）。
+//
+// 为什么上界被写要拒绝：`for` 的上下界在入口求值一次（标量路径也一样），
+// 所以展开前后语义都等价；但"上界不变"是本轮要求先证明的前提，不能把
+// "入口冻结"的形状与"每轮重读上界"的形状混在一起，否则将来改回逐轮比较
+// 就会静默错次数。拒绝的代价只是少一次优化，失败方向安全。
+module loop_unroll_neg
+
+fn double(x: int) -> int {
+    return x * 2
+}
+
+// ---- 1) 上界变量在体内被写 → 拒绝展开（标量路径：按入口值）----
+fn bound_written(n: int) -> int {
+    let mut hi = n
+    let mut s = 0
+    for i in 0..hi {
+        hi = hi - 1
+        s = s + i
+    }
+    return s * 100 + hi
+}
+fn bound_written_ref(n: int) -> int {
+    let mut hi = n
+    let lim = hi
+    let mut s = 0
+    let mut i = 0
+    while i < lim {
+        hi = hi - 1
+        s = s + i
+        i = i + 1
+    }
+    return s * 100 + hi
+}
+
+// ---- 2) 体内 break → 拒绝展开 ----
+fn with_break(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        if i == 3 {
+            break
+        }
+        s = s + i
+    }
+    return s
+}
+fn with_break_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        if i == 3 {
+            break
+        }
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 3) 体内 continue → 拒绝展开 ----
+fn with_continue(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        if (i & 1) == 0 {
+            continue
+        }
+        s = s + i
+    }
+    return s
+}
+fn with_continue_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        if (i & 1) == 0 {
+            i = i + 1
+            continue
+        }
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 4) 体内 let → 拒绝展开（4 份副本各占一个变量寄存器）----
+fn with_let(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        let t = i * 2
+        s = s + t
+    }
+    return s
+}
+fn with_let_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        let t = i * 2
+        s = s + t
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 5) 体内调用（副作用/ABI）→ 拒绝展开 ----
+fn with_call(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        s = s + double(i)
+    }
+    return s
+}
+fn with_call_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + double(i)
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 6) 体内访存（别名疑义）→ 拒绝展开 ----
+fn with_mem(n: int) -> int {
+    let p = mem_alloc(64)
+    let mut s = 0
+    for i in 0..n {
+        mem_store64(p, i, i + 1)
+        s = s + mem_load64(p, i)
+    }
+    return s
+}
+fn with_mem_ref(n: int) -> int {
+    let p = mem_alloc(64)
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        mem_store64(p, i, i + 1)
+        s = s + mem_load64(p, i)
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 7) 上界是表达式 → 拒绝展开 ----
+fn expr_hi(n: int) -> int {
+    let mut s = 0
+    for i in 0..n * 2 - 1 {
+        s = s + i
+    }
+    return s
+}
+fn expr_hi_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    let lim = n * 2 - 1
+    while i < lim {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 8) while 计数循环 → 不是 `for` 形状，不展开 ----
+fn while_loop(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+fn while_loop_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+// ---- 9) 体内嵌套循环 → 拒绝展开 ----
+fn nested(n: int) -> int {
+    let mut s = 0
+    for i in 0..n {
+        let mut j = 0
+        while j < 2 {
+            s = s + 1
+            j = j + 1
+        }
+    }
+    return s
+}
+fn nested_ref(n: int) -> int {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        let mut j = 0
+        while j < 2 {
+            s = s + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return s
+}
+
+fn check(n: int) {
+    assert(bound_written(n) == bound_written_ref(n), "bound_written vs while")
+    assert(with_break(n) == with_break_ref(n), "with_break vs while")
+    assert(with_continue(n) == with_continue_ref(n), "with_continue vs while")
+    assert(with_let(n) == with_let_ref(n), "with_let vs while")
+    assert(with_call(n) == with_call_ref(n), "with_call vs while")
+    assert(with_mem(n) == with_mem_ref(n), "with_mem vs while")
+    assert(expr_hi(n) == expr_hi_ref(n), "expr_hi vs while")
+    assert(while_loop(n) == while_loop_ref(n), "while_loop vs while")
+    assert(nested(n) == nested_ref(n), "nested vs while")
+}
+
+fn main() {
+    check(-3)
+    check(0)
+    check(1)
+    check(3)
+    check(4)
+    check(9)
+    print("loop-unroll-neg ok")
+}

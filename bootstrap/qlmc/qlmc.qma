@@ -1307,6 +1307,27 @@ const NOINPLACE_BIT = 2097152
 /// 21=`--no-inplace`、22=`--no-avxf`。原本两条线各自把首个开关放在 19，
 /// 合入时把 AVXF 挪到 22，两个开关互不串扰。
 const NOAVXF_BIT = 4194304
+/// v5.63（task-8）：**展开器 / LICM 的 A/B 开关**，占 `SW_TARGET` 的
+/// bit 23 / 24。
+///
+///   `NOUNROLL_BIT` —— `--no-unroll`：关掉 lowering 期的计数循环展开
+///                     （字面量界 `_unroll_try` 与形参界 `_unroll_try_varhi`
+///                     两条形状一起关），回退到原来的标量循环。
+///   `NOLICM_BIT`    —— `--no-licm`：关掉优化期 `_opt_licm`（循环不变量
+///                     外提）。`_opt_load_hoist` 是另一个 pass，不受它影响 ——
+///                     这样 A/B 只改一个变量，审计工具（`tools/qlm_licm_audit.qma`）
+///                     的"off / on"口径与 `--no-licm` 一一对应。
+///
+/// 与 `NOINLINE_BIT` / `NOAVXF_BIT` 同一手法：只在编译期读，**不进产物**；
+/// 默认 0（两条 pass 都开）。位段 0..22 已被容器/架构/其它开关占满，23/24
+/// 是紧随其后的两个空位 —— 不新开 static_word 槽（`STATIC_SLOTS` 已满 128，
+/// 扩槽会改每个产物的 .bss 大小，直接撞 x86 产物逐字节红线）。
+///
+/// 用法（验收判据）：`--no-unroll` 编出的产物必须与"把展开调用编译掉"的
+/// 参考编译器逐字节相同；`--no-licm` 同理。见
+/// `docs/reports/UNROLL-LICM2-REPORT.md` §1 的 B1/B2/B3 三条基线。
+const NOUNROLL_BIT = 8388608
+const NOLICM_BIT = 16777216
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -9976,7 +9997,7 @@ fn _set_target(t: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT)) | t |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -9986,7 +10007,7 @@ fn _set_arch(a: int) {
     mem_store64(static_word(SW_TARGET), 0,
                 (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
-                        NOAVXF_BIT)) |
+                        NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -10051,6 +10072,48 @@ fn _set_no_avxf(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | NOAVXF_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOAVXF_BIT))
+    }
+}
+
+/// v5.63（task-8）：`--no-unroll` 开关。1 = 不展开计数循环。
+///
+/// 只被 `_lower_for_range` 的入口读：为 1 时**一条展开判据都不跑**，
+/// 逐条复刻原来的标量循环序列（该序列自 v5.57 起没变过）。产物里一个
+/// 字节都不反映这个位。
+fn _no_unroll() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOUNROLL_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_unroll(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOUNROLL_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOUNROLL_BIT))
+    }
+}
+
+/// v5.63（task-8）：`--no-licm` 开关。1 = 不跑 `_opt_licm`。
+///
+/// 只被 `_opt` 的 pass 序列读；`_opt_load_hoist` 不在这个开关的管辖内
+/// （它是"vec 头指针装载外提"，与纯算术 LICM 是两套判据）。关掉时
+/// `_opt_licm` 一条 IR 都不插，产物回到"没有 LICM"的路径。
+fn _no_licm() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & NOLICM_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_licm(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | NOLICM_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - NOLICM_BIT))
     }
 }
 
@@ -14791,6 +14854,34 @@ fn _unroll_reads_var(fc: FnCtx, head: int, iv: int) -> int {
     return 0
 }
 
+/// 展开体里有没有**写**变量 `name`？（含 if 的 then/else 子块）
+///
+/// v5.63（task-8）varhi 判定第 ① 条的配套：上界变量在循环内被写时保守拒绝
+/// 展开。语义上展开与标量都按入口值（见 `_unroll_try_varhi` 的长注释），
+/// 但"上界不变"是任务要求的可证明前提；不能把它与"每轮重读上界"的形状
+/// 混在一起，否则将来有人改回逐轮比较就会静默错次数。拒绝的代价只是少一次
+/// 优化，产物回到标量路径。
+fn _unroll_writes_var(fc: FnCtx, head: int, name: int) -> int {
+    let mut cur = head
+    while cur >= 0 {
+        let nd = fc.nodes.get(cur)
+        if nd.op == S_ASSIGN {
+            if nd.a == name {
+                return 1
+            }
+        } else if nd.op == S_IF {
+            if _unroll_writes_var(fc, nd.b, name) == 1 {
+                return 1
+            }
+            if _unroll_writes_var(fc, nd.n, name) == 1 {
+                return 1
+            }
+        }
+        cur = nd.nx
+    }
+    return 0
+}
+
 /// 尝试展开；返回 1 = 已发射（调用方直接 return），0 = 不匹配。
 fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
     if nd.n < 0 {
@@ -14896,6 +14987,23 @@ fn _unroll_try(fc: FnCtx, nd: Node, ep: int) -> int {
 /// 剩下的 `i` 回绕要跑到 `2^63` 量级（从不超过 2^40 起步、每轮 +1），物理上
 /// 到不了。
 ///
+/// ## v5.63（task-8）补的四条安全证明（缺一条就不展开）
+///
+///   ① **上界入口冻结**：`hi` 在预头求值一次并钉进 `hiv`，循环内不再重读
+///      变量。这是与标量路径（`_lower_for_range` 的 `hiv`）**逐条同源**的
+///      口径：`for` 的上下界本来就只求值一次。因此"上界不变"不是额外假设，
+///      而是两条路径共同的语义；反过来若 body 里**写**了上界变量，展开
+///      前后虽然都按入口值，但判据无法把它与"靠每轮重读"的形状区分开 ——
+///      本轮起**保守拒绝**（`_unroll_writes_var`），把这类循环留给标量路径，
+///      产物与 `--no-unroll` 逐字节相同（夹具 `tests/loop_unroll_neg.qma`）。
+///   ② **非负不改语义**：不要求 `hi >= 0`。运行期 `hi < lo` / `hi < 0` 由
+///      预头 `iv >= hi` 守卫挡住（0 次迭代），也保证走 `hi - 4` 时不下溢。
+///   ③ **无副作用**：body 白名单 `_unroll_walk` 只允许纯算术表达式与对
+///      已有局部变量的纯赋值；调用/索引/字段/`let` 一律拒绝（无别名分析，
+///      失败方向是"少优化"）。
+///   ④ **无 break / continue / return**：白名单里没有这三种语句，控制流
+///      不可能从副本中间跳出。
+///
 /// 失败方向安全：所有判定在**发一条 IR 之前**做完；不匹配返回 0，调用方
 /// 依次尝试字面量界展开 / 原标量循环，产物与改动前逐字节相同。
 fn _unroll_try_varhi(fc: FnCtx, nd: Node, ep: int) -> int {
@@ -14935,6 +15043,11 @@ fn _unroll_try_varhi(fc: FnCtx, nd: Node, ep: int) -> int {
     let mut cnt = vec[int].new(1)
     cnt.push(0)
     if _unroll_walk(fc, nd.n, nd.a, cnt) == 0 {
+        return 0
+    }
+    // v5.63（task-8）：上界变量在 body 里被写 → 保守拒绝（见函数头第 ① 条）。
+    // 这是"先证上界不变"的可执行形式；不满足就一格 IR 不改。
+    if _unroll_writes_var(fc, nd.n, hi.a) == 1 {
         return 0
     }
 
@@ -14996,14 +15109,21 @@ fn _lower_for_range(fc: FnCtx, id: int, ep: int) {
     // v5.61：循环变量与 -2 内部变量属于**循环语句自己的作用域** ——
     // `for` 结束后不可见，且不得覆盖外层同名变量（stage-0 同口径）。
     let vbase = len(fc.vmap)
-    // v5.58（M19b）：运行期上界（字面量 lo..变量 hi）走第二种形状。
-    if _unroll_try_varhi(fc, nd, ep) == 1 {
-        _scope_pop(fc, vbase)
-        return
-    }
-    if _unroll_try(fc, nd, ep) == 1 {
-        _scope_pop(fc, vbase)
-        return
+    // v5.63（task-8）：`--no-unroll` 把**两条展开形状一起关**（字面量界
+    // `_unroll_try` 与形参界 `_unroll_try_varhi`）。开关只在这里读一次：
+    // 为 1 时一条展开判据都不跑，下面逐条复刻的标量序列就是 v5.57 的原样。
+    // 为什么不放进两个 `_unroll_try*` 里各读一次：那会让"关掉"取决于两个
+    // 函数内部的顺序，将来新增第三种形状时又漏一个；入口门控是结构性的。
+    if _no_unroll() == 0 {
+        // v5.58（M19b）：运行期上界（字面量 lo..变量 hi）走第二种形状。
+        if _unroll_try_varhi(fc, nd, ep) == 1 {
+            _scope_pop(fc, vbase)
+            return
+        }
+        if _unroll_try(fc, nd, ep) == 1 {
+            _scope_pop(fc, vbase)
+            return
+        }
     }
     // 与 stage-0 同口径：上下界各求值**一次**，循环变量是隐藏的 int 变量
     let lo = _lower_expr(fc, nd.b)
@@ -20294,6 +20414,16 @@ fn _licm_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                 fc.vpin.set(nwire, 0)
                 _ir_insert(fc, h, w.op, nwire, w.a, w.b, w.imm)
                 ir.set(k + 1, Ir { op: OP_MOV, dst: w.dst, a: nwire, b: 0, imm: 0 })
+                // v5.63（task-8）：**展开体复用同一份外提值**。
+                //
+                // 展开器把同一个 AST 体 lower 了 4 遍，每份副本各有一个
+                // 独立临时值；`_opt_cse` 不认 `BINI`（b 槽是子操作码/立即数）
+                // 和已经强度削减的常量运算，于是 4 份相同的 `k*3` 留在循环
+                // 里每轮重算 —— 只提其中一条的话，另外 3 条还在。这里把
+                // 循环内**逐操作数相同**的等价指令改成 `MOV dst, nv`，
+                // 后续 `_opt_copy` 把单次使用的 MOV 转发进消费者、DCE 收走，
+                // 净效果是"每轮一次外提值"而不是"每轮 4 次算术"。
+                _licm_share_eq(fc, ir, w, nwire, h + 1, e + 1, ndef, e + 1)
                 // 插入后的回边下标是 e+1；**重算全部区间**并断言。
                 _licm_ranges(fc, nwire, h, e + 1)
                 done_heads.push(lid)
@@ -20314,6 +20444,80 @@ fn _licm_head_cnt(done: vec[int], lid: int) -> int {
         i = i + 1
     }
     return c
+}
+
+/// v5.63（task-8）：`v` 的每个读点都落在 `(k, e]` 内吗？
+///
+/// 多使用者外提的唯一新增前提。`v` 是单定义临时值，但"单次使用"放宽后必须
+/// 逐读点确认：
+///   * 读点在 `k` 之前 —— 读到的是**上一轮**的值（循环携带），外提后读到的
+///     是入口值，语义可能不同 → 拒绝；
+///   * 读点在 `e` 之后 —— 循环结束后读最后一次的值，零次迭代时原代码读未
+///     定义值，外提后读到入口算出的值 → 可能有可观察差异，拒绝；
+///   * 读点在 `h..k` 但 `v` 在循环内定义 —— 同第一类，拒绝。
+///
+/// 函数全扫（不只是 `[h,e]`）是为了把循环外读点也抓住；`v` 的读点数量很少
+/// （窄口径），代价可忽略。
+fn _licm_uses_ok(ir: vec[Ir], v: int, k: int, e: int) -> int {
+    let mut m = 0
+    while m < len(ir) {
+        if _licm_reads(ir.get(m), v) > 0 {
+            if m <= k || m > e {
+                return 0
+            }
+        }
+        m = m + 1
+    }
+    return 1
+}
+
+/// 等价共享的目标 vreg 合格吗？（与 `_licm_cand_ok` 的 dst 判据同源）
+fn _licm_share_dst_ok(fc: FnCtx, d: int) -> int {
+    if d <= 0 || d >= len(fc.vty) {
+        return 0
+    }
+    if fc.vpin.get(d) != 0 {
+        return 0
+    }
+    if _ty_is_agg(fc.vty.get(d)) == 1 || fc.vty.get(d) == TY_F64 {
+        return 0
+    }
+    return 1
+}
+
+/// v5.63（task-8）：把循环里与 `w` **逐操作数相同**的指令改成 `MOV dst, nv`，
+/// 让它们复用同一条外提值。返回改了几条。
+///
+/// 为什么只在这个窄形状上做：展开器把同一份 AST 体 lower 4 遍，4 份副本的
+/// 不变量算术（尤其强度削减后的 `BINI dst,a,imm`）在 `_opt_cse` 里认不出来
+/// （`BINI` 的 b 槽不是 vreg，CSE 的键做不了），于是每轮重算 4 次。把它们
+/// 全部指向外提值后，`_opt_copy` 会把"单次使用"的 MOV 转发进消费者，DCE
+/// 再收走 MOV —— 循环体里只剩读 `nv`。
+///
+/// 判据（任一不满足就跳过这一条，失败方向安全）：
+///   · op / a / b / imm 与 `w` 完全一致 —— 操作数已由 `_licm_cand_ok` 证明
+///     对本循环不变（同一组寄存器/立即数就是同一个值）；
+///   · 目标 dst 是临时值、全函数单定义、非聚合/非 f64（`vpin==1` 的变量
+///     不能动，它的定义是用户可见语义）；
+///   · dst 的每个读点都在该指令之后、循环回边之内（`_licm_uses_ok`）——
+///     否则可能读到上一轮/未定义值。
+fn _licm_share_eq(fc: FnCtx, ir: vec[Ir], w: Ir, nv: int,
+                  lo: int, hi: int, ndef: vec[int], last: int) -> int {
+    let mut n = 0
+    let mut i = lo
+    while i <= hi && i < len(ir) {
+        let x = ir.get(i)
+        if x.op == w.op && x.a == w.a && x.b == w.b && x.imm == w.imm &&
+           x.dst > 0 && x.dst != nv && x.dst != w.dst &&
+           x.dst < len(ndef) && ndef.get(x.dst) == 1 &&
+           _licm_share_dst_ok(fc, x.dst) == 1 &&
+           _licm_uses_ok(ir, x.dst, i, last) == 1 {
+            ir.set(i, Ir { op: OP_MOV, dst: x.dst, a: nv, b: 0, imm: 0 })
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
 }
 
 /// `v` 相对循环 `[h, e]` 不变吗？
@@ -20440,13 +20644,21 @@ fn _licm_cand_ok(fc: FnCtx, ir: vec[Ir], w: Ir, k: int, h: int, e: int,
     if _ty_is_agg(fc.vty.get(d)) == 1 || fc.vty.get(d) == TY_F64 {
         return 0
     }
-    // 单次使用：读恰好一次，且在循环体内、在定义之后 —— 这样
-    // `_opt_copy` 之后即使把 `MOV dst,nv` 转发成直接读 nv，读点也不出循环。
-    if d >= len(uc) || uc.get(d) != 1 {
+    // 使用点：必须**全部**在循环体内、且在定义之后。
+    //
+    // v5.63（task-8）把原来的"恰好读一次"放宽到"至少读一次"：展开器把
+    // 同一个 AST 体 lower 4 遍，`_opt_cse` 之后同一个不变量可能被 4 份副本
+    // 共用（读 4 次），旧判据会整条拒绝 —— 于是"展开了但每轮仍重算"。
+    // 放宽的安全性由 `_licm_uses_ok` 的全量扫描保证：循环外 / 定义前读到
+    // 的是上一轮或未定义的值，外提会改变语义，一律拒绝。
+    if d >= len(uc) || uc.get(d) < 1 {
         return 0
     }
     let u = up.get(d)
     if u <= k || u > e {
+        return 0
+    }
+    if _licm_uses_ok(ir, d, k, e) == 0 {
         return 0
     }
     // 操作数：本循环不变
@@ -21794,7 +22006,12 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // 插入后由 `_licm_ranges` 重算全部 vreg 的区间并断言。只开纯算术
     // 窄口径，不投机提 LOAD（v2.60 教训）。详见 LICM-REPORT.md。
     // 放在这里（它插入指令、改活跃区间，之后不再有依赖 IR 下标的 pass）。
-    _opt_licm(fc, ndef)
+    // v5.63（task-8）：`--no-licm` 只关这一条 pass（`_opt_load_hoist` 是
+    // 另一套判据，不受影响）。失败方向安全：一句都不插，后面的区间/use
+    // 重算照常跑，产物回到"没有 LICM"的路径。
+    if _no_licm() == 0 {
+        _opt_licm(fc, ndef)
+    }
     _tri("    opt: licm ir=", len(ir))
     // v4.116：vec 头指针装载外提（判据见 _opt_load_hoist）。同样插指令、
     // 改活跃区间，紧跟 LICM，之后统一重算 use/ndef。
@@ -47930,7 +48147,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-unroll] [--no-licm] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -48272,6 +48489,10 @@ fn _scan_cli_flags(a: []str) {
     // 显式 `--lea` 才开；默认 off 时 b14 产物与基线逐字节相同。
     let mut nl = 1
     let mut np = 0
+    // v5.63（task-8）：展开 / LICM 的 A/B 开关。理由同上面三条：在
+    // lex/parse 之前重扫一次，保证 lowering / 优化期看到的位已落位。
+    let mut nu = 0
+    let mut ncl = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -48289,6 +48510,12 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--no-inplace" {
             np = 1
+        }
+        if a[i] == "--no-unroll" {
+            nu = 1
+        }
+        if a[i] == "--no-licm" {
+            ncl = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -48324,6 +48551,8 @@ fn _scan_cli_flags(a: []str) {
     _set_noinduct(ni)
     _set_nolea(nl)
     _set_noinplace(np)
+    _set_no_unroll(nu)
+    _set_no_licm(ncl)
 }
 
 // ---------------------------------------------------------------------------
@@ -49421,6 +49650,20 @@ fn main() {
         if a[i] == "--no-avxf" {
             _set_no_avxf(1)
         }
+        // v5.63（task-8）：`--no-unroll` / `--no-licm` —— 两个正交的 A/B
+        // 开关（`SW_TARGET` bit 23/24）。
+        //
+        // `--no-unroll` 在 lowering 期被 `_lower_for_range` 读：关掉不是
+        // "少展开一个形状"，而是**两条展开形状一起关**（字面量界 + 形参界），
+        // 回退到标量循环；`--no-licm` 在优化期被 `_opt` 读，只关 `_opt_licm`。
+        // 两个都只在编译期生效，产物里一个字节都不反映它们；同时传
+        // （连同 `--no-inline` / `--no-avxf` 等）就是"优化全关"的参照口径。
+        if a[i] == "--no-unroll" {
+            _set_no_unroll(1)
+        }
+        if a[i] == "--no-licm" {
+            _set_no_licm(1)
+        }
         if a[i] == "--check-opt" {
             _set_optcheck(1)
         }
@@ -49547,6 +49790,12 @@ fn main() {
         // 与 `--serial` 同一条通路（bit 16），同样必须早于 `parse`。
         // 文件不存在 → 空操作（产物逐字节不变）；非法值 → 点名 + rc=2。
         _apply_toml_serial()
+    } else if cmd == "irdump" {
+        // v5.63（task-8）：`irdump` 也吃同一套 A/B 开关（`--no-licm` /
+        // `--no-unroll` / `--no-avxf` ...），这样审计门禁可以直接比
+        // "LICM 开 / 关"的 IR，而不必再编一颗关掉 pass 的编译器。
+        // 默认（不带开关）逐字节不变；只扫描开关，不读 TOML（只读工具）。
+        _scan_cli_flags(a)
     }
     let text = _read_text(src)
 
