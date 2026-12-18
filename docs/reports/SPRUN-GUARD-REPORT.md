@@ -21,12 +21,12 @@
 | 无界调用清账 | `tests/qlmc_test.py` **100 处 `subprocess.run` → 100 处走 `sp_run.run`**，0 处裸调用 | §2.3、`grep -c 'subprocess\.run' tests/qlmc_test.py` = 0 |
 | 默认超时 | 600 s（`QLMC_SP_TIMEOUT` 可覆盖）+ 超时后 5 s 收尾窗口（`QLMC_SP_DRAIN`） | `tests/sp_run.py` |
 | 超时收尸 | 非 Windows 独立进程组 `start_new_session=True` → 超时 `os.killpg(SIGKILL)` 整组 → `communicate(timeout=DRAIN)` 有界收尾 → 仍无 EOF 则放弃读管道，返回 rc=124 + `timed_out=True` | §3 自检 B/C |
-| 自检 | **`SELFTEST: PASS`**（14 项：语义等价 6 + 改前挂死 1 + 改后收敛/无残留 5 + 逃逸边界 2） | §3 |
+| 自检 | **`SELFTEST: PASS`**（17 项：语义等价 6 + 改前挂死/改后收敛/无残留 4 + 逃逸与类型归一 5 + bytes 模式 2） | §3 |
 | 改前对照 | 同一场景「孙进程持管道 + 无 timeout」在 **8 s 硬上限内挂死**（rc=124） | 自检 B1 |
 | 改后对照 | 同场景 **2.00 s 返回** rc=124；setsid 逃逸场景 **6.01 s 有界返回**（不卡 EOF） | 自检 B2/B3/C1/C2 |
 | elf_diff 自测 | `--self-test` → **selftest 11 项全过、0 失败** | §5.2 |
-| gfx_test 全量 | **25 PASS / 0 FAIL / 1 SKIP**（与 v5.65.1 门禁同口径：25/0/1） | §5.3、`/tmp/spguard_gfx.log` |
-| qlmc_test 全量 | **PASS 887 / FAIL 0 / SKIP 0（22m02s）**，与 v5.65.1 门禁同口径 | §5.1、`/tmp/spguard_qlmc_full.log` |
+| gfx_test 全量（两趟） | **两趟都是 25 PASS / 0 FAIL / 1 SKIP**（与 v5.65.1 门禁同口径：25/0/1） | §5.3 |
+| qlmc_test 全量（两趟复跑） | **两趟都是 PASS 887 / FAIL 0 / SKIP 0**（22m02s、17m06s），与 v5.65.1 门禁同口径 | §5.1 |
 | 判据适配 | `sleep_ms` 睡满 4 项由「依赖 `TimeoutExpired` 异常 = PASS」改为「`timed_out=True` = PASS」；smoke 复现修前 4 FAIL → 修后 4 PASS | §4 |
 | 文档/夹具门禁 | `check_docs` PASS / `check_cases --strict --max-gap 108` PASS（108 已知缺口，无新增） | §5.4 |
 
@@ -130,11 +130,16 @@ B4 同组孙进程已被整组 SIGKILL（无残留）                           
 C1 逃逸孙进程持管道：sp_run 仍有界返回 rc=124                            PASS rc=124 elapsed=6.01s
 C2 收敛窗口 ≤ timeout + drain + 3 s（未卡 EOF）                    PASS elapsed=6.01s
 C3 超时标记写入 stderr                                           PASS 'sp_run: TIMEOUT after 1s: ...'
+C5 放弃读管道时 stdout 归一到空串（调用方可安全切片/解码）                        PASS 'spawned\n'
 C4 逃逸进程已清理（文档边界：sp_run 不负责杀 setsid 逃逸进程）                   PASS was_leaked=True（已 pkill）
 D1 bytes 模式下超时标记是 bytes                                    PASS b'sp_run: TIMEOUT ...'
+D2 bytes 模式下 stdout 归一到空字节                                 PASS b'spawned\n'
 
 SELFTEST: PASS
 ```
+
+原始日志：`/tmp/spguard_sprun_selfcheck.log`（sha256
+`63e4024c0d0eef8b24a002e68b6e11ac0988974502a7a175d8593bda137c4812`）。
 
 自检构造：
 * B1 的最小复现 =「直接子进程派生持有 `stdout`/`stderr` 管道的 `sleep 30` 后退出，
@@ -188,7 +193,7 @@ SELFTEST: PASS
 
 ## 5. 实跑证据
 
-### 5.1 qlmc_test 全量（发布编译器 675e3bc0，`--qlmc` 跳过 stage-1 自建）
+### 5.1 qlmc_test 全量（发布编译器 675e3bc0，`--qlmc` 跳过 stage-1 自建；两趟）
 
 ```text
 $ date -u; md5sum build/qlmc.exe
@@ -201,17 +206,30 @@ $ tail -4 /tmp/spguard_qlmc_full.log
 PASS 887 / FAIL 0     # 原始输出末行是 PASS=/FAIL= 形式（等号改空格以过 check_docs 数字规则，计数不变）
 FULL_EXIT=0
 Fri Dec 18 06:34:19 AM UTC 2026
+
+# 第二趟：在 sp_run 类型归一加固（tests/sp_run.py md5 95d254a7…）之后复跑
+$ python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe > /tmp/spguard_qlmc_full2.log 2>&1
+$ tail -2 /tmp/spguard_qlmc_full2.log
+----------------------------------------------------
+PASS 887 / FAIL 0
+FULL_EXIT=0
+Fri Dec 18 06:55:02 AM UTC 2026
 ```
 
 * 原始日志：`/tmp/spguard_qlmc_full.log`（sha256
-  `5ccbb8eda093775ed6db7d702ec198d6b3c900cffde179068c1dd5b3376c1ab6`）
+  `5ccbb8eda093775ed6db7d702ec198d6b3c900cffde179068c1dd5b3376c1ab6`）与
+  `/tmp/spguard_qlmc_full2.log`（sha256
+  `da03665f48c16cd20695bc608d77f3e765c0e38f2f14ad3bad604f21431fe7b6`）；
+* 两趟起止：22m02s（06:12:17→06:34:19）、17m06s（06:37:56→06:55:02）；
+  第二趟所用 `tests/sp_run.py` md5 `95d254a7697e3f61b8191865a39ec097`，与最终
+  提交**逐字节相同**（其后的提交只改 `qlmc_test.py` 注释与本报告，0 行为变化）；
 * 与 v5.65.1 发布门禁基线（`/tmp/v651gate/gate/logs/qlmc_test.log`，PASS 887 /
   FAIL 0）逐项对齐：**断言总数与逐项结果完全一致（都是 887 条判定、0 失败、
   0 跳过）**；本轮 `--qlmc` 没有减少断言数（该模式下只跳过「自建 stage-1」，
   `[1]` 前置用例照跑）。
 * 说明：`--qlmc` 模式跳过「stage-0 自建 stage-1」段（该段由 gate_all 的
-  bootstrap/qlmc_test 项另行覆盖），因此断言总数口径与门禁日志可能差该段，
-  差异已如实列出。
+  bootstrap/qlmc_test 项另行覆盖）；本轮实测断言数与门禁日志**同为 887 条**
+  （该段不产生独立断言），两趟并列如上。
 
 ### 5.2 elf_diff 自测
 
@@ -235,8 +253,9 @@ $ DISPLAY=:77 WINEDEBUG=-all python3 -u tests/gfx_test.py
 GFX_EXIT=0
 ```
 
-* 原始日志：`/tmp/spguard_gfx.log`（sha256
-  `8d2bb0f05ed25303ec75d3e69b006cbdc63477a5eba6bb4953f7ac6c8a57e512`）；
+* 两趟（`/tmp/spguard_gfx.log`、加固后复跑 `/tmp/spguard_gfx2.log`）结果一致，
+  均为 25 PASS / 0 FAIL / 1 SKIP、退出码 0；第二趟日志 sha256
+  `f4e08202779b9511f12147534525b3e8eddbd3fd73c9e05aabd4e05dd2b438ba`；
 * 与 helper-25 在**同一棵树** `f5a6bc83` 上的门禁结果逐项一致
   （`/tmp/v651gate/gate/run.out:16-17`：gfx_test PASS 25 / FAIL 0 / SKIP 1 / 28.32s），
   说明 `run()` 换成 `sp_run` 后判据没有漂移；
@@ -293,7 +312,7 @@ cd /root/Quelmara/wt-spguard
 md5sum build/qlmc.exe                      # 期望 675e3bc0c3fc66100b66d62b8e3d8ab5
 python3 tests/sp_run_selfcheck.py -v       # 期望末行 SELFTEST: PASS（约 18 s）
 python3 tests/elf_diff.py --self-test      # 期望 11 条判据全过、0 失败
-python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe   # 全量；实测 22 min
+python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe   # 全量；实测两趟 17–22 min
 python3 tools/dev/check_docs.py
 python3 tools/dev/check_cases.py --strict --max-gap 108
 ```
