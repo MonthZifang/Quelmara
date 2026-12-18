@@ -171,6 +171,8 @@ def part_c_escaped():
           elapsed <= 1.0 + sp_run.DRAIN + 3.0, "elapsed=%.2fs" % elapsed)
     check("C3 超时标记写入 stderr", "sp_run: TIMEOUT" in (r.stderr or ""),
           repr((r.stderr or "")[:80]))
+    check("C5 放弃读管道时 stdout 归一到空串（调用方可安全切片/解码）",
+          r.stdout is not None and isinstance(r.stdout, str), repr(r.stdout))
     leaked = _pgrep(marker)
     _cleanup(marker)
     time.sleep(0.2)
@@ -185,6 +187,8 @@ def part_d_timeout_marker_bytes():
     check("D1 bytes 模式下超时标记是 bytes",
           r.timed_out is True and isinstance(r.stderr, bytes)
           and b"sp_run: TIMEOUT" in r.stderr, repr((r.stderr or b"")[:60]))
+    check("D2 bytes 模式下 stdout 归一到空字节",
+          r.stdout is not None and isinstance(r.stdout, bytes), repr(r.stdout))
     _cleanup(marker)
 
 

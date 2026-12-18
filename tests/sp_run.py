@@ -78,9 +78,27 @@ def _timeout_text(seconds):
         ("%g" % seconds),)
 
 
-def _finish(args, rc, out, err, timed_out, text_mode, seconds):
+def _finish(args, rc, out, err, timed_out, text_mode, seconds,
+            encoding=None, errors=None):
     """组装 CompletedProcess；text 模式下把超时标记写进 stderr。"""
+    # 超时异常里携带的 partial 输出在标准库实现中恒为 **bytes**（即使 text=True），
+    # 这里按调用方模式归一，保证调用方拿到的类型与 subprocess.run 一致。
+    if text_mode:
+        codec = encoding or "utf-8"
+        if isinstance(out, bytes):
+            out = out.decode(codec, errors or "replace")
+        if isinstance(err, bytes):
+            err = err.decode(codec, errors or "replace")
+    else:
+        codec = encoding or "utf-8"
+        if isinstance(out, str):
+            out = out.encode(codec, errors or "replace")
+        if isinstance(err, str):
+            err = err.encode(codec, errors or "replace")
     if timed_out:
+        # 管道被放弃读取时可能是 None：归一到空串/空字节，调用方照常能切片/解码。
+        if out is None:
+            out = "" if text_mode else b""
         marker = _timeout_text(seconds)
         if text_mode:
             err = (err or "") + marker
@@ -142,14 +160,19 @@ def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
                      or kwargs.get("universal_newlines"))
 
     if os.name == "nt":  # 仓库测试实际不在 Windows 上跑；保证有界即可
+        wkw = dict(kwargs)
+        if input is not None:
+            wkw.pop("stdin", None)  # 标准库 run(input=...) 会自己设 stdin=PIPE
         try:
             result = subprocess.run(cmd, timeout=timeout, check=False,
-                                    input=input, **kwargs)
+                                    input=input, **wkw)
             return _checked(result, check)
         except subprocess.TimeoutExpired:
             args = cmd if isinstance(cmd, (list, tuple)) else [cmd]
             return _checked(_finish(args, TIMEOUT_RC, None, None, True,
-                                    text_mode, timeout), check)
+                                    text_mode, timeout,
+                                    kwargs.get("encoding"),
+                                    kwargs.get("errors")), check)
 
     # POSIX：独立进程组 + 整组 SIGKILL + 二次限时收尾
     kwargs.pop("start_new_session", None)
@@ -157,7 +180,8 @@ def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
     try:
         out, err = proc.communicate(input, timeout=timeout)
         return _checked(_finish(proc.args, proc.returncode, out, err, False,
-                                text_mode, timeout), check)
+                                text_mode, timeout, kwargs.get("encoding"),
+                                kwargs.get("errors")), check)
     except subprocess.TimeoutExpired as exc:
         first_out = getattr(exc, "output", None)
         first_err = getattr(exc, "stderr", None)
@@ -175,7 +199,8 @@ def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
             out, err = first_out, first_err
             rc = TIMEOUT_RC
         return _checked(_finish(proc.args, rc, out, err, True, text_mode,
-                                timeout), check)
+                                timeout, kwargs.get("encoding"),
+                                kwargs.get("errors")), check)
     finally:
         if proc.poll() is None:  # 极小概率：收尸后仍有残留状态
             _kill_group(proc)
