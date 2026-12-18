@@ -21,7 +21,7 @@
 
 | 项 | 结果 | 证据 |
 |---|---|---|
-| `run_win_tests._sp_run` 统一 | 删除本地 `_sp_kill_group`/Popen 实现，改为共享 `tests/sp_run.py` 的**薄包装**；38 处 call site 一行未改 | §2、`tests/run_win_tests.py:47-50,101-116` |
+| `run_win_tests._sp_run` 统一 | 删除本地 `_sp_kill_group`/Popen 实现，改为共享 `tests/sp_run.py` 的**薄包装**；38 处 call site 一行未改 | §2、`tests/run_win_tests.py:47-50,108-117` |
 | 超时判据不变 | 超时仍 `rc=124`、`timed_out=True`；stderr 归一 `"timeout"`/`b"timeout"`（与旧本地实现逐字节同口径） | §2.2 对照表、§5.1 |
 | 默认超时不再无界 | 未显式给 `timeout=` 时用 `sp_run` 默认 **600 s**（`QLMC_SP_TIMEOUT` 可覆盖；旧本地实现默认 `None`） | `tests/sp_run.py:237-238` |
 | setsid 逃逸孙进程 | Linux 超时路径按**本次管道 inode** 清扫持有者：`/proc/<pid>/fd/* -> pipe:[<ino>]`，最多 3 轮有界重扫；不按 env/名字匹配 | §3、`tests/sp_run.py:148-227` |
@@ -78,7 +78,7 @@ tests/run_win_tests.py     | 88 +++++++++++++----------------------------
 ### 2.1 做法
 
 `tests/run_win_tests.py` 顶部显式把脚本目录插入 `sys.path` 后
-`import sp_run as _sp_run_shared`（`:47-50`），并把旧本地实现换成薄包装（`:101-116`）：
+`import sp_run as _sp_run_shared`（`:47-50`），并把旧本地实现换成薄包装（`:108-117`）：
 
 ```python
 def _sp_run(cmd, *, timeout=None, **kwargs):
