@@ -1,0 +1,6 @@
+// substr 运行期越界（v5.65 / task-14）：fail-fast，rc=1。
+fn main() {
+    let s = "abcdef"
+    let n = len(args()) + 10
+    print(substr(s, 4, n))
+}

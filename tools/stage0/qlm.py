@@ -143,6 +143,72 @@ CLOSURE_FIELDS = (("code", ("named", "int")), ("env", ("named", "int")))
 
 SYMBOLS = sorted(FOUR_CHAR | THREE_CHAR | TWO_CHAR | set(ONE_CHAR), key=len, reverse=True)
 
+# ---------------------------------------------------------------------------
+# 输入健壮性（v5.65 / task-14）：**递归下降之前**的嵌套深度上限
+#
+# 与 qlmc 的 `MAX_NEST_DEPTH` / `_nest_guard` 是同一套判据（同一条诊断正文），
+# 判据见 `bootstrap/qlmc/qlmc.qma` 同名常量上方的长注释。要点：
+#   * 解析是递归下降，`((((…))))` 每层多走一整条 parse_expr→…→parse_primary，
+#     qlmc 在 3000 层括号下**静默退出 1**（16 MB 栈耗尽，stderr 一个字没有），
+#     stage-0 在约 70 层就 RecursionError（traceback 当诊断）；
+#   * 512 层比两侧安全边界低一个量级，正常源码（含生成代码）碰不到；
+#   * 判据在**词法之后、解析之前**做一遍 O(n) 扫描 —— 不碰 parser 递归结构。
+# ---------------------------------------------------------------------------
+MAX_NEST_DEPTH = 512
+
+# 512 层括号 × 约 14 个 Python 帧/层 ≈ 7200 帧，超过 CPython 默认的 1000。
+# 抬到 30000 是"守卫之后仍要够用"的余量；**判据仍是 `nest_guard`**，
+# 不是这个数字（否则两侧正文不可能一致）。
+if sys.getrecursionlimit() < 30000:
+    sys.setrecursionlimit(30000)
+
+
+def nest_guard(toks, max_depth=MAX_NEST_DEPTH):
+    """括号层数 + 连续前缀运算符个数超上限就抛 SyntaxError（正文与 qlmc 同文）。"""
+    depth = run = 0
+    for t in toks:
+        if t.kind == "SYM":
+            v = t.val
+            if v in ("(", "[", "{"):
+                depth += 1
+                if depth + run > max_depth:
+                    raise SyntaxError(
+                        f"line {t.line}: 嵌套层次过深（括号/前缀运算符，上限 {max_depth} 层）")
+            elif v in (")", "]", "}"):
+                if depth > 0:
+                    depth -= 1
+                run = 0
+            elif v in ("-", "!", "~"):
+                run += 1
+                if depth + run > max_depth:
+                    raise SyntaxError(
+                        f"line {t.line}: 嵌套层次过深（括号/前缀运算符，上限 {max_depth} 层）")
+            else:
+                run = 0
+        else:
+            run = 0
+
+
+# v5.65（task-14）：整型字面量的 uint64 上界（与 qlmc 的 `_int_lit_lim` 同源）。
+# 超过它的常量在两侧都**拒绝**而不是静默回绕 —— 修前 `print(10^38)` 能编过并
+# 打印 `687399551400673279`（10^38 mod 2^64 的有符号重解释）。
+U64_MAX = (1 << 64) - 1
+
+
+def _int_lit_overflow(tok_text, base, line, col):
+    """把字面量文本按 base 解析；超过 uint64 就抛带行列的 SyntaxError。"""
+    v = 0
+    for ch in tok_text:
+        if ch == "_":
+            continue
+        d = int(ch, base)
+        if v * base + d > U64_MAX:
+            raise SyntaxError(
+                f"line {line}, col {col}: 整数常量超出 64 位范围（最大 18446744073709551615）")
+        v = v * base + d
+    return v
+
+
 
 class Tok:
     __slots__ = ("kind", "val", "line")
@@ -219,7 +285,8 @@ def tokenize(src, keep_comments=False):
                 raise SyntaxError(
                     f"line {line}, col {i - line_start + 1}: "
                     f"{src[i:i + 2]} 后面缺少数字")
-            toks.append(Tok("INT", int(src[i + 2:j].replace("_", ""), base), line))
+            toks.append(Tok("INT", _int_lit_overflow(
+                src[i + 2:j], base, line, i - line_start + 1), line))
             i = j
             continue
         if c.isdigit():
@@ -253,7 +320,8 @@ def tokenize(src, keep_comments=False):
                     j += 1
                 toks.append(Tok("FLOAT", (float(text), width), line))
             else:
-                toks.append(Tok("INT", int(text), line))
+                toks.append(Tok("INT", _int_lit_overflow(
+                    text, 10, line, i - line_start + 1), line))
             i = j
             continue
         if c.isalpha() or c == "_":
@@ -788,6 +856,11 @@ def _ret_terminates(stmts):
 class Parser:
     def __init__(self, toks, consts=None, generic_fns=None, ifaces=None,
                  lenient_iface=False, src=None):
+        # v5.65（task-14）：递归下降之前判嵌套深度（见 MAX_NEST_DEPTH）。
+        # 放在 Parser 入口而不是 tokenize 出口：tokenize 要给
+        # tools/dev/tokfmt.py 与 tests/lexdiff.py 当纯词法 oracle，
+        # 而所有会递归的路径都要构造 Parser。
+        nest_guard(toks)
         self.toks, self.pos = toks, 0
         # doc comment（v1.92）：src= 给出源码文本时按行号把 `///` 挂到声明上。
         # 不给就完全跳过（第一次宽松扫描、单测里手工喂记号时不需要）。

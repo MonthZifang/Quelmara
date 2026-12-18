@@ -1,0 +1,7 @@
+// 巨型 vec 申请（v5.65 / task-14）：`new(2e8)` 要 2e8*8 = 1.6 GB，
+// 超过两侧堆上限 → 必须走同一条 OOM 诊断 + rc=1（不是静默退 3、不是页故障）。
+fn main() {
+    print(2)
+    let v = vec[int].new(200000000)
+    print(len(v))
+}

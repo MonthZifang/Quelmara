@@ -779,6 +779,92 @@ fn _tok(toks: vec[Tok], k: int, n: int, s: str, line: int) {
     toks.push(Tok { k: k, n: n, s: s, line: line })
 }
 
+/// 输入健壮性（v5.65 / task-14）：**递归下降之前**的嵌套深度上限。
+///
+/// 为什么需要：qlmc 的表达式/语句解析是递归下降 —— `((((…1…))))` 每多一层
+/// 就多走一整条 `_or_e → … → _primary` 的调用链（实测约 5 KB 栈）。发布
+/// 编译器（v5.64.1）在 2000 层括号下正常、**3000 层直接静默退出 1**
+/// （16 MB 栈耗尽，连 `_die` 都没跑到，stderr 一个字都没有）；20000 层嵌套
+/// 块同理。stage-0 更早：约 70 层括号就 `RecursionError`（Python traceback
+/// 当诊断）。「静默崩」和「拿 traceback 当诊断」都不是 fail-fast 诊断。
+///
+/// 判据放在**词法之后、解析之前**的一遍 O(n) 扫描（不碰 parser 递归结构，
+/// 见 docs/11-agent-rules.md R2「编译器核心改动拆到最小」）：括号层数 +
+/// 连续前缀运算符（`-`/`!`/`~`）个数就是递归深度的上界。512 层比两侧的实测
+/// 安全边界（qlmc 2000 / stage-0 涨限后 ≥1000）低一个量级，正常源码
+/// （含生成代码）碰不到。
+///
+/// 与 stage-0 的 `qlm.py` 的 `MAX_NEST_DEPTH` / `nest_guard` 是**同一套判据**：
+/// 同一份坏输入两侧必须给出同一条正文（`tests/bad/robust_nest_*.qma`）。
+const MAX_NEST_DEPTH = 512
+
+fn _nest_depth_fail(line: int) {
+    _err_line(line, "嵌套层次过深（括号/前缀运算符，上限 512 层）")
+}
+
+// 输入健壮性（v5.65 / task-14）：**超出 64 位的整型字面量**必须拒绝。
+//
+// 为什么：词法器按 `v = v * base + dv` 累加，发布编译器对
+// `print(99999999999999999999999999999999999999)` **编过并静默回绕**成
+// `687399551400673279`（10^38 mod 2^64 的有符号重解释）。常量写错一位数字
+// 却照样能跑，是比编译失败坏得多的失败模式。
+//
+// 边界取 **uint64**（18446744073709551615）而不是 int64：本仓源码大量用
+// `0xFFFFFFFFFFFFFFFF` 这类"全 1 掩码"（实测 266 处 16 位十六进制字面量，
+// 无一处超过 2^64-1），它们在 int64 解释下就是 -1，属既有语义，不动。
+// 拒绝的只有"连 64 位都装不下"的常量 —— 那在任何解释下都不是用户想要的值。
+//
+// 正文与 stage-0 的 `qlm.py` 同一套判据（`_int_lit_overflow`）。
+fn _int_lit_fail(line: int, col: int) {
+    eprint("error: line " + line.to_str() + ", col " + col.to_str() +
+           ": 整数常量超出 64 位范围（最大 18446744073709551615）")
+    _die(2)
+}
+
+// `base` 进制下"再加一位数字仍不溢出 uint64"的最大前缀值：
+// 三个常量是 `(2^64-1) / base` 的整数部分 —— 16 进制 0x0FFF_FFFF_FFFF_FFFF，
+// 8 进制 0x1FFF_FFFF_FFFF_FFFF，2 进制 0x7FFF_FFFF_FFFF_FFFF。
+fn _int_lit_lim(base: int) -> int {
+    if base == 16 {
+        return 1152921504606846975
+    }
+    if base == 8 {
+        return 2305843009213693951
+    }
+    return 9223372036854775807
+}
+
+fn _nest_guard(toks: vec[Tok]) {
+    let n = len(toks)
+    let mut depth = 0
+    let mut run = 0
+    let mut i = 0
+    while i < n {
+        let t = toks[i]
+        let mut nrun = 0
+        if t.k == T_PUNCT {
+            let p = t.n
+            if p == P_LPAREN || p == P_LBRACK || p == P_LBRACE {
+                depth = depth + 1
+                if depth + run > MAX_NEST_DEPTH {
+                    _nest_depth_fail(t.line)
+                }
+            } else if p == P_RPAREN || p == P_RBRACK || p == P_RBRACE {
+                if depth > 0 {
+                    depth = depth - 1
+                }
+            } else if p == P_MINUS || p == P_NOT || p == P_TILDE {
+                nrun = run + 1
+                if depth + nrun > MAX_NEST_DEPTH {
+                    _nest_depth_fail(t.line)
+                }
+            }
+        }
+        run = nrun
+        i = i + 1
+    }
+}
+
 /// 词法：把源码切成记号表。只认 S1 的记号集；不认识的字符直接 fail-fast
 /// （静默跳过 = 后面报一堆莫名其妙的语法错）。
 /// qlmc 尚未实现插值字符串 `f"..."` —— 遇到就给出可操作的诊断（v4.238）。
@@ -833,6 +919,7 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                 let mut j = i + 2
                 let mut v = 0
                 let mut cnt = 0
+                let lim = _int_lit_lim(base)
                 while j < n {
                     let d = src[j]
                     if d == 95 {
@@ -842,6 +929,12 @@ fn lex(src: str, toks: vec[Tok]) -> int {
                     let dv = _digval(d)
                     if dv < 0 || dv >= base {
                         break
+                    }
+                    // v5.65（task-14）：64 位都装不下的常量直接拒绝，不回绕。
+                    // `v < 0` 表示uint64 值已经 ≥ 2^63（int64 溢出成负），
+                    // 再拼一位必然 > 2^64-1。
+                    if v < 0 || v > lim {
+                        _int_lit_fail(line, col)
                     }
                     v = v * base + dv
                     cnt = cnt + 1
@@ -909,7 +1002,20 @@ fn lex(src: str, toks: vec[Tok]) -> int {
             while q < i {
                 let d = src[q]
                 if d != 95 {
-                    v = v * 10 + (d - 48)
+                    let dv = d - 48
+                    // v5.65（task-14）：十进制同样的 uint64 上界判据。
+                    // 阈值随末位数字变（(2^64-1)/10 的整数部分：末位 ≤5 时
+                    // 1844674407370955161，≥6 时 1844674407370955160），
+                    // 所以不能只用一个常量 —— 否则 `18446744073709551615`
+                    // 这个合法的"全 1"字面量会被误拒。
+                    let mut lim = 1844674407370955161
+                    if dv > 5 {
+                        lim = 1844674407370955160
+                    }
+                    if v < 0 || v > lim {
+                        _int_lit_fail(line, col)
+                    }
+                    v = v * 10 + dv
                 }
                 q = q + 1
             }
@@ -6102,6 +6208,13 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
          fns: vec[Fn], cname: vec[int], cval: vec[int], stt: vec[int],
          imports: vec[str], fdll: vec[str], fsym: vec[str],
          cisk: vec[int], cstr: vec[int], gtok: vec[Tok]) -> int {
+    // v5.65（task-14）：**递归下降之前**先判嵌套深度（见 `MAX_NEST_DEPTH`）。
+    // 放在 `parse` 入口而不是 `lex` 出口：`lex` 必须保持"纯词法"（
+    // `tools/dev/tokfmt.py` 的 oracle 与 `tests/lexdiff.py` 逐 token 对拍都用它，
+    // 词法层不该因为"解析会递归"而拒文件）；而所有真正会递归的入口
+    // （build / dump / irdump / import 模块 / 泛型模板重 parse）都要造 Parser，
+    // 也就是都要过这里。**同一份坏输入在两侧的正文必须逐字相同**（check_bad）。
+    _nest_guard(toks)
     // v4.239：`"true"` / `"false"` **必须在这里**（parse 的最开头）占掉
     // 串表下标 0 / 1，因为 `bool.to_str()` 的 lowering 在 `_lower_expr` 里
     // 只拿得到 `FnCtx`（没有 `P`），无法现查 `p.strs`。
@@ -45909,7 +46022,9 @@ fn _a64_gen_memcmp_a64(ctx: Ctx) {
 ///     的尺寸类时与 x86 同形）；
 ///   * 首次调用才向内核要堆：`mmap(堆字节数, PROT_READ|WRITE,
 ///     MAP_PRIVATE|ANON, -1, 0)`（syscall 222）；
-///   * OOM（新游标 > 上限）：`exit_group(3)` —— x86 `with_oom=0` 分支同口径。
+///   * OOM（新游标 > 上限）：`write(2, …)` + `exit_group(1)`，消息与退出码
+///     与 x86 `_gen_oom` / stage-0 `gid_oom` **逐字节一致**（v5.65 / task-14
+///     修：以前是裸 `exit_group(3)`，qemu 上既无诊断、退出码也与 x86 不同）。
 ///
 /// ## 堆状态在 `.bss` 的前四个槽（与 x86 **完全同一套偏移**）
 ///
@@ -45993,13 +46108,41 @@ fn _a64_gen_alloc_a64(ctx: Ctx, with_free: int) {
     _a64_put(code, _a64_cmp(3, 4, 0))
     let pok = len(code)
     _a64_put(code, _a64_bcond_ph(9))                    // b.ls .ok（LS = 9）
-    // ---- OOM：释锁 → exit_group(3) ----
+    // ---- OOM：释锁 → 诊断 → exit_group(1) ----
+    //
+    // v5.65（task-14）：与 x86 `_gen_oom` / stage-0 `gid_oom` **逐字节同一条
+    // 消息、同一个退出码**。修前这里是裸 `exit_group(3)`：qemu 上堆耗尽
+    // stderr 一个字都没有，退出码还和 x86（3）不同 —— 三端里最不可查的一档。
+    //
+    // 消息字节直接内联在本例程尾部（同一段 .text），用 `adr` 取地址：
+    //   ① `adr` 的偏移在发完消息后回填（`_a64_adr` + `_a64_patch_word`），
+    //      距离只有几十字节，远在 ±1 MiB 内；
+    //   ② 不走字符串表 —— 与 x86 侧同一理由（`strs`/`strpos` 的预分配时机
+    //      让运行期再 push 的串下标不可靠，见 `_gen_oom` 的注释）；
+    //   ③ 不需要新的 fixup 种类，也不给 A64 加 `RT_EPRINT` 依赖。
+    // 写 **46 字节**（含串尾 NUL）与 stage-0 的 `emit_write(…, 46)` 对齐。
     _a64_adrp_add_seq(ctx, 1, 8, FK_BSS)
     _a64_put(code, _a64_movz(2, 0, 0))
     _a64_put(code, _a64_stlr(2, 1))                     // stlr x2, [x1]
-    _a64_mov_imm(code, 0, 3)
-    _a64_mov_imm(code, 8, 94)
+    let oom_adr = len(code)
+    _a64_put(code, 0)                                   // adr x1, .msg（占位，稍后回填）
+    _a64_mov_imm(code, 0, 2)                            // x0 = fd 2（stderr）
+    _a64_mov_imm(code, 2, 46)                           // x2 = 46（45 字节消息 + NUL）
+    _a64_mov_imm(code, 8, 64)                           // x8 = write
     _a64_put(code, _a64_svc(0))
+    _a64_mov_imm(code, 0, 1)                            // rc = 1（与 x86/stage-0 一致）
+    _a64_mov_imm(code, 8, 94)                           // x8 = exit_group
+    _a64_put(code, _a64_svc(0))
+    let oom_msg = len(code)
+    _bytes(code, "quelmara: heap_limit_mb exceeded (fail-fast)\n")
+    _b(code, 0)
+    _b(code, 0)
+    _b(code, 0)
+    // 上面三个 0：45 字节消息 + 串尾 NUL = 46，补到 48 =
+    // 4 的倍数。**不是随便加的**：`.ok` 是 `B.cond` 的目标，
+    // `_a64_pc_rel` 要求 target-pc ≡ 0 (mod 4)（第一版没补，实测
+    // 报 "B.cond: target-pc=98 不是 4 的倍数"）。补的字节永不执行。
+    _a64_patch_word(code, oom_adr, _a64_adr(1, oom_adr, oom_msg))
     let lok = len(code)
     _a64_bcond_to(code, pok, lok, 9)
     _a64_put(code, _a64_str(3, 17, 0))                  // [cursor] = new
@@ -50171,7 +50314,153 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int], bss_size: int) -> i
 /// 文件这一路已被 `file_exists` 预检，只剩权限/IO 错误才会看到差别；
 /// 若要逐字节保持旧契约，得另加 `_qlm_read_file` 内建（方案 A'，未做）。
 fn _read_text(path: str) -> str {
-    return read_text(path)
+    let t = read_text(path)
+    // v5.65（task-14）：源文件必须是合法 UTF-8（见 `_utf8_guard`）。
+    // 放在这里而不是 lex 里：import 的每个模块、Quelmara.toml、`dump`/`irdump`
+    // 都经这一个入口，一个点覆盖全部读文件路径。
+    _utf8_guard(path, t)
+    return t
+}
+
+// ---------------------------------------------------------------------------
+// v5.65（task-14）：**源码 UTF-8 严格校验**（与 stage-0 `read_source` 同口径）
+//
+// 为什么：lexer 是按**字节**扫的，非法字节原本会原样搬进产物字符串 ——
+// 实测 `print("\xff\xfe")` 在 qlmc 上 **rc=0 编过**、产物 stdout 就是 `ff fe`；
+// 而 stage-0 的 `open(encoding="utf-8")` 会拒绝它（rc=1 + 诊断）。
+// 同一份坏输入两侧一个拒一个收，这是最坏的一类分叉（坏数据静默进产物）。
+//
+// 判据是**严格 UTF-8**（与 CPython 解码器逐字节同源）：拒绝 overlong
+// （C0/C1、E0 80..9F、F0 80..8F）、拒绝代理区（ED A0..BF）、拒绝 > U+10FFFF
+// （F4 90..FF、F5..FF）、拒绝截断序列。报**首个非法序列的起始字节**的行列。
+//
+// 消息体与 stage-0 的 `qlm_src.read_source` 逐字相同（含 `basename:line:col:`），
+// 这样才能进 `tests/qlmc_test.py` 的 `NEGATIVE_BOTH_SIDES`。
+// ---------------------------------------------------------------------------
+
+/// 一个字节序列的合法长度（1..4）；0 = 从 `i` 开始是非法 UTF-8。
+fn _utf8_seq_len(s: str, i: int) -> int {
+    let n = len(s)
+    let b = s[i]
+    if b < 0x80 {
+        return 1
+    }
+    if b < 0xC2 {
+        return 0                                   // 0x80..0xC1：续字节或 overlong 首字节
+    }
+    if b < 0xE0 {                                  // 2 字节：C2..DF
+        if i + 1 < n && _utf8_cont(s[i + 1]) {
+            return 2
+        }
+        return 0
+    }
+    if b == 0xE0 {                                 // E0 要求次字节 A0..BF（拒绝 overlong）
+        if i + 2 < n && s[i + 1] >= 0xA0 && s[i + 1] <= 0xBF &&
+           _utf8_cont(s[i + 2]) {
+            return 3
+        }
+        return 0
+    }
+    if b < 0xED {                                  // E1..EC
+        if i + 2 < n && _utf8_cont(s[i + 1]) && _utf8_cont(s[i + 2]) {
+            return 3
+        }
+        return 0
+    }
+    if b == 0xED {                                 // ED 要求次字节 80..9F（拒绝代理区）
+        if i + 2 < n && s[i + 1] >= 0x80 && s[i + 1] <= 0x9F &&
+           _utf8_cont(s[i + 2]) {
+            return 3
+        }
+        return 0
+    }
+    if b < 0xF0 {                                  // EE..EF
+        if i + 2 < n && _utf8_cont(s[i + 1]) && _utf8_cont(s[i + 2]) {
+            return 3
+        }
+        return 0
+    }
+    if b == 0xF0 {                                 // F0 要求次字节 90..BF（拒绝 overlong）
+        if i + 3 < n && s[i + 1] >= 0x90 && s[i + 1] <= 0xBF &&
+           _utf8_cont(s[i + 2]) && _utf8_cont(s[i + 3]) {
+            return 4
+        }
+        return 0
+    }
+    if b < 0xF4 {                                  // F1..F3
+        if i + 3 < n && _utf8_cont(s[i + 1]) && _utf8_cont(s[i + 2]) &&
+           _utf8_cont(s[i + 3]) {
+            return 4
+        }
+        return 0
+    }
+    if b == 0xF4 {                                 // F4 要求次字节 80..8F（上界 U+10FFFF）
+        if i + 3 < n && s[i + 1] >= 0x80 && s[i + 1] <= 0x8F &&
+           _utf8_cont(s[i + 2]) && _utf8_cont(s[i + 3]) {
+            return 4
+        }
+        return 0
+    }
+    return 0                                       // F5..FF
+}
+
+fn _hexdig(d: int) -> str {
+    if d < 10 {
+        return chr(48 + d)
+    }
+    return chr(97 + d - 10)
+}
+
+fn _hex2(v: int) -> str {
+    return _hexdig((v >> 4) & 15) + _hexdig(v & 15)
+}
+
+/// 路径的 basename（与 stage-0 的 `os.path.basename` 同口径：`/` 与 `\` 都算分隔符）。
+fn _base_of(path: str) -> str {
+    let mut i = len(path) - 1
+    while i >= 0 {
+        let c = path[i]
+        if c == 47 || c == 92 {
+            return substr(path, i + 1, len(path) - i - 1)
+        }
+        i = i - 1
+    }
+    return path
+}
+
+fn _utf8_src_fail(path: str, line: int, col: int, b: int) {
+    eprint("error: " + _base_of(path) + ":" + line.to_str() + ":" +
+           col.to_str() + ": 源文件不是合法的 UTF-8 （字节 0x" + _hex2(b) +
+           " 无法解码）。常见原因：编辑器按 GBK/ANSI 保存，或存成了 UTF-16。" +
+           "请转成 UTF-8（无 BOM）。")
+    _die(2)
+}
+
+fn _utf8_guard(path: str, s: str) {
+    let n = len(s)
+    let mut i = 0
+    let mut line = 1
+    let mut col = 1
+    while i < n {
+        let b = s[i]
+        if b == 10 {
+            line = line + 1
+            col = 1
+            i = i + 1
+            continue
+        }
+        if b < 0x80 {
+            col = col + 1
+            i = i + 1
+            continue
+        }
+        let ln = _utf8_seq_len(s, i)
+        if ln == 0 {
+            _utf8_src_fail(path, line, col, b)
+        }
+        col = col + ln
+        i = i + ln
+    }
 }
 
 /// `write_file(path, buf) -> int`：整块字节写入（v5.14 起改用语言内建）。
@@ -52341,10 +52630,17 @@ fn main() {
     }
     // OOM 诊断：与 stage-0 的 `gid_oom` **逐字节一致**（46 B 消息 + exit 1）。
     // 消息字节由 `_gen_oom` 直接内联进 .text（不占字符串表下标）。
-    let mut with_oom = 0
-    if uses_free == 1 || uses_heapcfg == 1 {
-        with_oom = 1
-    }
+    //
+    // v5.65（task-14）：**不再按"用没用 heap_*/mem_free"门控**，一律发射。
+    // 修前是 `uses_free || uses_heapcfg` 才发，于是普通程序的堆耗尽走的是
+    // 兜底分支 —— 实测 PE 侧**页故障**（`__alloc` 在 OOM 点 rsp≡8，直接
+    // `call ExitProcess` 违反 16 字节对齐 → wine 崩在 ntdll 读 -1），
+    // ELF 侧**静默 exit 3**（stderr 一个字都没有）。同一个漏洞在两端的表现
+    // 还不一样，正是"三端诊断一致"要收的那类。
+    // 代价：每个产物 +约 180 B（运行库 + 消息）；收益：堆耗尽在三端都是
+    // 「一条 stderr 消息 + exit 1」，且 PE 不再崩。`tests/robust_oom_*.qma`
+    // 钉住三端口径。
+    let with_oom = 1
     let mut bss_sz = BSS_SIZE
     if uses_free == 1 {
         bss_sz = BSS_SIZE + FREE_HEADS_BYTES

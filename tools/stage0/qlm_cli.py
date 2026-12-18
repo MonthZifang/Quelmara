@@ -213,12 +213,23 @@ def build(src, target=DEFAULT_TARGET, out=None, dump_ir=False, optimize=True,
 
     rec = qlm_cache.Closure(root) if key else _NoRec()
     with rec:
-        if target == "win":
-            # --dbg-info 只对 Windows PE 有意义（.qlmdbg 调试节 + qlm_dbg）
-            out, size, cfg = fn(src, out, dump_ir=dump_ir, optimize=optimize,
-                                dbg=dbg_info)
-        else:
-            out, size, cfg = fn(src, out, dump_ir=dump_ir, optimize=optimize)
+        try:
+            if target == "win":
+                # --dbg-info 只对 Windows PE 有意义（.qlmdbg 调试节 + qlm_dbg）
+                out, size, cfg = fn(src, out, dump_ir=dump_ir, optimize=optimize,
+                                    dbg=dbg_info)
+            else:
+                out, size, cfg = fn(src, out, dump_ir=dump_ir, optimize=optimize)
+        except OSError as exc:
+            # v5.65（task-14）：产物写不出去（路径不可写 / `-o` 指到目录）必须
+            # 是**一条诊断 + rc=1**，而不是 Python traceback。修前
+            # `qlm_cli.py build x.qma -o /tmp` 直接抛 IsADirectoryError 栈，
+            # 与 qlmc 侧（`quelmara: write_text() failed (fail-fast)` + rc=1）
+            # 的"干净 fail-fast"差一整个数量级。用 SyntaxError 而不是
+            # RuntimeError：CLI 顶层只把 SyntaxError 打成
+            # `[qlm] 编译错误：…`（rc=1），RuntimeError 会带 traceback。
+            raise SyntaxError(
+                f"产物写入失败：{out}（{exc.strerror or exc}）") from None
     info["ms"] = (time.perf_counter() - t0) * 1000.0
     if key:
         # 闭包为空就不写缓存（记录失败的条目比没有缓存更危险）。
