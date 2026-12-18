@@ -48,7 +48,39 @@ stderr `timeout` 判据不变）；`sp_run` 超时路径新增 Linux「管道 in
 
 ## 五、门禁与三端
 
-<!-- GATE_SECTION -->
+### 5.1 门禁（发布树 `c281877b`，编译器 `ddf3c9b0`）
+
+`gate_all --compiler build/qlmc.exe` → **24/24 PASS / 0 FAIL / 0 SKIP**
+（exit 0，`/tmp/gate_v653/summary.json`，head `c281877b`，dirty 0，72m55s）：
+qlmc_test **887/0**（42m33s）、elf_diff **350/4/0**（18m52s）、
+bootstrap `q1==q2==ddf3c9b0`、gfx 25/0/1、autovec/autovec_dot、ucore 全 PASS。
+
+### 5.2 自举
+
+q1 = `ddf3c9b0`（v5.65.2 编译器 aad8e838 编本版源码）→ **q2 == q3 == `ddf3c9b0`**
+（1,965,568 B）；gate bootstrap `q1==q2` PASS。
+
+### 5.3 性能回归门禁（`perf_gate`，76 项 vs 冻结基线 = v5.64.1 发布编译器）
+
+**PASS**（exit 0，起跑 loadavg 1.79，`/tmp/v653gate/perf/summary.json`）：
+**真实回归 0**、改善 7、存疑 2、体积回归 0；体积 556,013 B（+1.38%）。
+- 改善：b3 **−100.0%**、b77 **−100.0%**（**algorithmic(binrec-dp)，O(2^n)→O(n)，
+  Q/C 对这两项不再有跨语言意义**，表中仅作"不再计时递归"的记录）、
+  b33 −75.8%、b61 −17.8%、b23 −15.0%、b52 −13.5%、b48 −13.1%。
+- 存疑：b42_matrix_transpose +14.4%（漂移 10.6%）、b86_matrix_diag +15.6%
+  （4 趟合并 +12.9%、漂移 43.9%），均在 10–20% 带内，非判定回归。
+- 76 项产物：默认仅 b3/b77 变（148/148 其余逐字节同基线）；
+  `--no-binrec` **152/152 同基线**。
+
+### 5.4 三端
+
+- **A64 12 级：12 PASS / 0 FAIL / 0 SKIP**（122.33 s，628 子项 PASS + 84 SKIP，
+  `/tmp/v653gate/a64.log`）。
+- A64 执行级 sweep：**476 例无分叉**（SAME 295 / ENV_DIFF 2 / A64_REJECT 93 /
+  SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF/TIMEOUT/EXEC_ERR=0，131.9 s）。
+- `run_win_tests`（winsuite 加固 runner + spguard2 收口）：**发布后补证**
+  （本报告随后追加；v5.65.1 树同 runner 为 340/0/17，2595 s）。
+
 
 ## 六、已知问题
 

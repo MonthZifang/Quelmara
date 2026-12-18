@@ -31,7 +31,17 @@ binrec 的 `c==1` 形状从累加器循环再降为 **lag-2 双累加器 DP（�
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（发布树 `c281877b`，编译器 `ddf3c9b0`）
+
+- `gate_all` **24/24 PASS**（dirty 0，72m55s）：qlmc_test 887/0、elf_diff 350/4/0、
+  bootstrap q1==q2==ddf3c9b0、gfx 25/0/1。
+- `perf_gate` **PASS**（真实回归 0、改善 7、存疑 2）：b3/b77 **algorithmic
+  −100%**（O(2^n)→O(n)，Q/C 不适用）、b33 −75.8%、b23 −15.0%、b48 −13.1% 等；
+  存疑 b42 +14.4%、b86 +15.6%（带内）。
+- A64 12 级 **12/12**；sweep **476 例无分叉**。
+- win 全量：发布后补证（v5.65.1 树同 runner 340/0/17）。
+- 报告：`docs/reports/BINREC-DP-REPORT.md`、`SPRUN-GUARD2-REPORT.md`。
+
 
 ## 已知问题
 
