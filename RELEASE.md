@@ -1,53 +1,39 @@
-# v5.65.2 交付总览 —— A64 侧自动向量化（AVXM/AVXDP）+ 测试工具链有界执行器
+# v5.65.3 交付总览 —— c==1 fib 形自递归 DP 化 + OP_BINI.b 诊断缺陷修复 + 测试执行器收口
 
-> 日期：2026-12-18　基线：v5.65.1 → 本版 `VERSION` = **5.65.2**
+> 日期：2026-12-18　基线：v5.65.2 → 本版 `VERSION` = **5.65.3**
 
 ## 这一版做了什么
 
-补齐三端向量化最后一块：**AArch64 发射器接 AVXM（连续/stride 拷贝）与
-AVXDP（`vec[int]` 点积）**，qemu 实测 1.62× / 2.86×，x86 路径零变化；
-同时把测试工具链挂死根治到公共层（`tests/sp_run.py` 有界子进程执行器）。
+binrec 的 `c==1` 形状从累加器循环再降为 **lag-2 双累加器 DP（调用数 0）**；
+修掉 `_ir_emit` 把 `OP_BINI.b` 误当 vreg 的潜伏诊断缺陷；测试执行器收口
+（`run_win_tests._sp_run` → 共享 `tests/sp_run.py` + setsid 逃逸管道清扫）。
+
+**口径**：b3/b77 自本版起是 **algorithmic（O(2^n)→O(n)）**，不再度量递归调用
+开销，Q/C 对这两项无跨语言意义，基准表标注 `algorithmic(binrec-dp)`。
 
 ## 关键数字
 
-| 项 | 值 |
-|---|---|
-| A64 AVXM 连续拷贝（32 MiB） | **1.62×**（285.3→176.2 ms，qemu） |
-| A64 AVXDP 点积 | **2.86×**（226.6→79.3 ms，qemu） |
-| x86 76 项 bench ELF | 与基线**逐字节相同** |
-| 自举 | **q1==q2==q3==`aad8e838`** |
-| 测试工具链自检 | 17/17 PASS；挂死场景 8 s→2.00 s 收敛 |
+| 项 | 前 | 本版 |
+|---|---:|---:|
+| b3_recursion（algorithmic） | 4.84–5.00 ms | **210–213 ns** |
+| b77_rec_fib（algorithmic） | 425–427 µs | **187–192 ns** |
+| 76 项产物（默认） | — | **148/148 其余逐字节同基线** |
+| `--no-binrec` | — | **152/152 同基线** |
+| 自举 | — | **q1==q2==q3==`ddf3c9b0`** |
 
-## 两条线
+## 三条线
 
-### 1) A64 AVXM/AVXDP 发射器（task-24）
-
-16 B/块 `ldr q/str q` 循环 + stride 2/4 偏移寻址；点积 4 对/轮展开（NEON 无
-64×64→64 乘）。架构闸 X64|A64，Mach-O 短路；x86 一字未动。
-报告 `AUTOVEC8-A64-REPORT.md`。
-
-### 2) 测试工具链有界执行器（task-26）
-
-`tests/sp_run.py`（start_new_session + killpg + 有界收尾 + rc=124/timed_out），
-qlmc_test 100 处/elf_diff/gfx 全接入；自检 17/17。
-报告 `SPRUN-GUARD-REPORT.md`。
+1. **c==1 fib 形 DP 化**（task-27）：`_binrec_try` lag-2 双累加器；c≥2 路径
+   未动；`--no-binrec` 门控；A64 不接。报告 `BINREC-DP-REPORT.md`。
+2. **OP_BINI.b 诊断修复**：子操作码不再被当 vreg 校验，DP 函数开头可正常发
+   BINI；既有程序产物不变。
+3. **测试执行器收口**（spguard2）：`_sp_run` 统一 + 逃逸管道清理，自检 21 项。
 
 ## 门禁与证据
 
-## 门禁与证据（发布树 `1ea26ae7`，编译器 `aad8e838`）
-
-- `gate_all` **24/24 PASS**（dirty 0，47m31s）：qlmc_test 887/0、elf_diff 350/4/0、
-  bootstrap q1==q2==aad8e838、gfx 25/0/1。
-- `perf_gate` **PASS**（真实回归 0、改善 6、存疑 1）：b33 −75.7%、b52 −24.4%、
-  b23 −16.5%、b77 −11.4% 等；x86 代码零变化（qma diff 0 行、76 项产物同基线）。
-- A64 12 级 **12/12**；sweep **476 例无分叉**；auto_vec_a64_test 63/0/0。
-- win runner 加固已入库；v5.65.1 树 win 全量 340/0/17（2595 s）。
-- 报告：`docs/reports/V652-RELEASE-GATE.md`、`AUTOVEC8-A64-REPORT.md`、
-  `SPRUN-GUARD-REPORT.md`、`WIN-SUITE-V565.md`。
-
+<!-- GATE_SECTION -->
 
 ## 已知问题
 
-1. setsid 逃逸孙进程不在 killpg 范围。
-2. `run_win_tests.py` 的 `_sp_run` 未并入 sp_run（task-23 已加固）。
-3. b68/push 快路径、P-D `i*C`、binrec 窄 CSE 仍待。
+1. b3/b77 algorithmic，Q/C 不适用；需另立递归基准。
+2. b68/P-D/A64 NEON 点积分块仍待；`07-gaps` 残余待缺陷线。
