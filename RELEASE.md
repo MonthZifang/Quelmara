@@ -34,7 +34,17 @@ qlmc_test 100 处/elf_diff/gfx 全接入；自检 17/17。
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（发布树 `1ea26ae7`，编译器 `aad8e838`）
+
+- `gate_all` **24/24 PASS**（dirty 0，47m31s）：qlmc_test 887/0、elf_diff 350/4/0、
+  bootstrap q1==q2==aad8e838、gfx 25/0/1。
+- `perf_gate` **PASS**（真实回归 0、改善 6、存疑 1）：b33 −75.7%、b52 −24.4%、
+  b23 −16.5%、b77 −11.4% 等；x86 代码零变化（qma diff 0 行、76 项产物同基线）。
+- A64 12 级 **12/12**；sweep **476 例无分叉**；auto_vec_a64_test 63/0/0。
+- win runner 加固已入库；v5.65.1 树 win 全量 340/0/17（2595 s）。
+- 报告：`docs/reports/V652-RELEASE-GATE.md`、`AUTOVEC8-A64-REPORT.md`、
+  `SPRUN-GUARD-REPORT.md`、`WIN-SUITE-V565.md`。
+
 
 ## 已知问题
 

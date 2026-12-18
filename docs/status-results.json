@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-18T07:03:34Z",
+  "updated_at": "2026-12-18T08:32:59Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "bdaa7687",
+  "commit": "9513b771",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,11 +171,11 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 15.5,
+      "elapsed_s": 19.03,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-18T07:03:34Z",
+      "collected_at": "2026-12-18T08:32:59Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "bdaa7687",
+      "commit": "9513b771",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,

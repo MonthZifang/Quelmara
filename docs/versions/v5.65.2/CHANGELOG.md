@@ -38,7 +38,42 @@ x86 代码路径零变化。
 
 ## 四、门禁与三端
 
-<!-- GATE_SECTION -->
+### 4.1 门禁（发布树 `1ea26ae7`，编译器 `aad8e838`）
+
+`gate_all --compiler build/qlmc.exe` → **24/24 PASS / 0 FAIL / 0 SKIP**
+（exit 0，`/tmp/gate_v652/summary.json`，head `1ea26ae7`，dirty 0，47m31s）：
+qlmc_test **887/0**（1535.6 s）、elf_diff **350/4/0**（1032.2 s）、
+bootstrap `q1==q2==aad8e838`、gfx 25/0/1、autovec 82/0/5、autovec_dot 14/0/1、
+ucore 20/0、bad 112 负向、cases 354。
+
+### 4.2 自举
+
+q1 = `aad8e838`（v5.65.1 编译器 675e3bc0 编本版源码）→ **q2 == q3 == `aad8e838`**
+（1,963,008 B）；gate bootstrap `q1==q2` PASS。
+
+### 4.3 性能回归门禁（`perf_gate`，76 项 vs 冻结基线 = v5.64.1 发布编译器）
+
+**PASS**（exit 0，`/tmp/perf_v652/summary.json`）：**真实回归 0**、改善 6、
+存疑 1、体积回归 0。
+- 改善：b33 **−75.7%**、b52 −24.4%、b61 −17.6%、**b23 −16.5%**、
+  b48 −15.1%、b77 −11.4%。
+- 存疑：b86_matrix_diag +26.9%（4 趟合并漂移 29.6%，10–50% 带内，非判定
+  回归）。
+- 体积合计 556,429 B（+1.46%），逐项超阈值 0。
+- x86 零变化：`git diff 5661bf10 HEAD -- bootstrap/qlmc/qlmc.qma` = 0 行，
+  76 项 bench ELF 与基线编译器 675e3bc0 逐字节相同。
+
+### 4.4 三端
+
+- **A64 12 级：12 PASS / 0 FAIL / 0 SKIP**（`/tmp/a64_v652.log`，176.8 s；
+  a64_exec 295 PASS / 0 FAIL / 86 SKIP）。
+- A64 执行级 sweep：**476 例无分叉**（SAME 295 / ENV_DIFF 2 / A64_REJECT 93 /
+  SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF/TIMEOUT/EXEC_ERR=0，105.2 s）。
+- 本版形状专项：`auto_vec_a64_test` **63/0/0**、`auto_vec_ext_test` **26/0/2**
+  （2 SKIP 为 x86-only 夹具格）。
+- `run_win_tests`：winsuite 加固 runner 已随本版入库（v5.65.1 树实跑
+  **340/0/17**，2595 s；本版 x86 路径零变化）。
+
 
 ## 五、已知问题
 
