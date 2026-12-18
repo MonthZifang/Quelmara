@@ -246,6 +246,9 @@ v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递
 6. 性能：b3/b77 min-of-5 相对基线改善 ≥80%（实测 0.00004 / 0.0005）；
 7. `--bootstrap`：q1==q2==q3。
 
+已通过 `tests/run_win_tests.py` 的 `case_binrec_dp()` 接入常备 win 回归
+（传 `--no-perf`；性能数字仍由本报告与独立命令测）。
+
 `tests/binrec_ab_test.py`：**5 PASS / 0 FAIL**（正/负夹具、三项基准抽检）。
 本任务同时修了它的一处**口径漂移**：基线编译器（master v5.65.2）默认也
 开 binrec，旧测试拿 `--no-binrec` 产物去比**基线默认产物**；现在两边都传
@@ -255,7 +258,7 @@ v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| 文档 | `python3 tools/dev/check_docs.py` | **PASS**（842 份 Markdown，无过期断言/索引完整） |
+| 文档 | `python3 tools/dev/check_docs.py` | **PASS**（843 份 Markdown，无过期断言/索引完整） |
 | 夹具注册 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | **RATCHET PASS**（108 个已知缺口 ≤ 基线 108） |
 | 回归差分 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | **见 §9.1** |
 | binrec 专项 | `python3 tests/binrec_ab_test.py --qlmc build/qlmc.exe --baseline build/qlmc_base.exe` | **5/5 PASS** |
@@ -323,6 +326,7 @@ python3 /tmp/binrec-dp/perf.py /tmp/q1.exe
 | `bootstrap/qlmc/qlmc.qma` | `_binrec_try` 增加 c==1 DP 分支；`_ir_emit` 修正 `OP_BINI.b` 误判（只对超界 BINI 跳过） |
 | `tests/binrec_dp_test.py` | **新增**：DP 专项门禁（31 项判据） |
 | `tests/binrec_ab_test.py` | 基线 `--no-binrec` 对照改为同 flags（口径修正） |
+| `tests/run_win_tests.py` | 新增 `case_binrec_dp()`：把 DP 专项门禁接进常备回归（`--no-perf`） |
 | `docs/reports/BINREC-DP-REPORT.md` | **新增**：本报告 |
 | `docs/README.md` | 报告索引登记一行 |
 
