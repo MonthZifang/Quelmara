@@ -9929,6 +9929,37 @@ fn _call_rt(ctx: Ctx, k: int) {
     _addfix(ctx.fixes, p, k, FK_RT)
 }
 
+/// 跳到运行库例程（`jmp rel32`，与 `_call_rt` 同一套 FK_RT 回填口径）。
+///
+/// 为什么需要：v5.65.1 把 OOM 诊断例程挪到 `.text` 末尾后，`__alloc` 的
+/// OOM 出口要用一条**不压返回地址**的跳转过去 —— 例程以 `exit_group(1)`
+/// 收尾、永不返回，`jmp` 既省字节，又让例程入口的 rsp 保持常规的 ≡ 8
+/// （与 `_gen_oom` 里既有的栈对齐假设一致，不必再加 `sub rsp,8`）。
+fn _jmp_rt(ctx: Ctx, k: int) {
+    let p = _jmp(ctx.code)
+    _addfix(ctx.fixes, p, k, FK_RT)
+}
+
+/// 修前 OOM 兜底路径的**字节数**（只量长度、不落进产物）。
+///
+/// v5.65.1：`__alloc` 的 OOM 出口要用 `jmp 冷例程 + nop` 原地替换掉这条
+/// 兜底路径，且**必须等长** —— 运行库长度一变，后面所有用户函数的绝对
+/// 地址就整体平移（b13/b45 的 +21%/+23% 回归就是这么来的）。所以这里用
+/// 一个 64 字节的草稿 vec 把同一条路径再发一遍来量长度，避免把编码长度
+/// （`_mov_imm` 的 xor/mov 分派、PE 的 `call [rip]`）在调用点硬编码。
+fn _oom_fb_len(ctx: Ctx) -> int {
+    let tmp: vec[int] = vec[int].new(64)
+    if ctx.target == 1 {
+        _mov_imm(tmp, RAX, 3)
+        _elf_exit(tmp)
+    } else {
+        _b(tmp, 0xB9)                      // mov ecx, 3
+        _w32(tmp, 3)
+        let _c9 = _call_rip(tmp)           // call [rip+ExitProcess]（6 B，含 disp32）
+    }
+    return len(tmp)
+}
+
 fn _name_id_ro(ctx: Ctx, s: str) -> int {
     let mut i = 0
     while i < len(ctx.names) {
@@ -49042,27 +49073,45 @@ fn _gen_alloc(ctx: Ctx, with_free: int, heapcfg: int, with_oom: int) {
     _addfix(ctx.fixes, p9, lok, 1)
     _setlab(labs, code, loom)
     if with_oom == 1 {
-        // v4.306：带诊断地失败（消息+exit1，与 stage-0 一致）。
+        // v5.65.1（发布前性能回归修复）：OOM 出口改成 **jmp 到 .text 末尾的
+        // 冷例程**，并用 nop 补齐到与兜底路径**等长**（长度由 `_oom_fb_len`
+        // 现量，不硬编码 —— 两边编码分派不同，硬编码曾把运行库多发 16 B，
+        // 用户函数整体 +16 后 b13/b45 仍然慢 13%）。
         //
-        // **栈对齐**：`__alloc` 在 OOM 点 rsp ≡ 8（入口 8，无 push），直接
-        // `call` 会让被调方入口 ≡ 0 —— 而 RT_OOM 内部的 WriteFile 调用要求
-        // "call 那一刻 rsp ≡ 0"，于是整条链错位 8（实测 unhandled exception）。
-        // 先 `sub rsp,8` 把调用点的 rsp 抬到 ≡ 0，被调方入口就回到常规的 ≡ 8。
-        _sub_rsp(code, 8)
-        _call_rt(ctx, RT_OOM)
-        // 理论上不可达；保留原来的裸 exit 作为兜底。
-    }
-    if ctx.target == 1 {
-        // ELF：直接 exit_group(3)，不经过 IAT
-        _mov_imm(code, RAX, 3)
-        _elf_exit(code)
+        // 为什么这样改（v5.65.0 的 perf_gate 真实回归）：task-14 把
+        // `with_oom` 恒置 1 后，OOM 例程 + 46 B 消息被发射在**用户函数之前**
+        // 的运行库段，所有用户函数的绝对地址整体平移 → 短循环跨 32 B 窗：
+        // b13_collatz +21.7%（1.23×→1.49×）、b45_accumulate +23.5%
+        // （1.04×→1.28×），4 趟复测稳定、逐字节可复现（关闭该发射即恢复）。
+        // 本修法把例程移到用户函数之后（与 `__now` / `__fparse_elf` /
+        // `mem_move` 的既有先例同构，见 `main` 里 v4.224/v4.227 的注释），
+        // 出口原地用**等长填充**占位 —— 运行库长度与修前逐字节一致，
+        // 用户函数产物零位移（判据：b13/b45 产物 `cmp` 与 v5.64.1 基线相同）。
+        let fblen = _oom_fb_len(ctx)
+        if fblen < 5 {
+            eprint("qlmc: 内部错误：OOM 兜底路径不足 5 字节（" +
+                   fblen.to_str() + "），无法用 jmp 等长替换")
+            _die(2)
+        }
+        _jmp_rt(ctx, RT_OOM)               // E9 rel32（5 B）
+        let mut pad = 5
+        while pad < fblen {
+            _b(code, 0x90)
+            pad = pad + 1
+        }
     } else {
-        _b(code, 0xB9)                     // mov ecx, 3
-        _w32(code, 3)
-    }
-    if ctx.target != 1 {
-        let c9 = _call_rip(code)           // ExitProcess(3)
-        _addfix(ctx.fixes, c9, I_EXIT, 3)
+        if ctx.target == 1 {
+            // ELF：直接 exit_group(3)，不经过 IAT
+            _mov_imm(code, RAX, 3)
+            _elf_exit(code)
+        } else {
+            _b(code, 0xB9)                     // mov ecx, 3
+            _w32(code, 3)
+        }
+        if ctx.target != 1 {
+            let c9 = _call_rip(code)           // ExitProcess(3)
+            _addfix(ctx.fixes, c9, I_EXIT, 3)
+        }
     }
     _setlab(labs, code, lok)
     _b(code, 0x4C)                         // mov [rip+HEAP], r8
@@ -52705,9 +52754,9 @@ fn main() {
     _gen_memcpy(ctx)
     _gen_cpuid1ecx(ctx)
     _gen_alloc(ctx, uses_free, uses_heapcfg, with_oom)
-    if with_oom == 1 {
-        _gen_oom(ctx)                        // v4.306：堆上限耗尽诊断（gated）
-    }
+    // v5.65.1：`_gen_oom` **不再在这里**发射（v5.65.0 的 perf 回归根因：
+    // 运行库段增长会让用户函数绝对地址整体平移）。改到用户函数拼接之后，
+    // 与 `__now` / `__fparse_elf` / `mem_move` 同批 —— 见下方发射点。
     if uses_free == 1 {
         _gen_free(ctx)                       // v4.305：尺寸类空闲链回收
     }
@@ -52915,6 +52964,19 @@ _gen_memcmp(ctx)
     if _cur_arch() != ARCH_A64 {
         _gen_memmove(ctx)
         _gen_strcmp(ctx)
+    }
+    // v5.65.1（发布前性能回归修复）：OOM 诊断例程**追加在用户函数之后**。
+    //
+    // 与上面 v4.224 `RT_NOWN` / v4.227 `mem_move` 完全同一先例：例程通常
+    // 在函数之前发射，新增一个例程会让**所有用户函数的绝对地址整体平移**；
+    // 放到末尾后，原有函数偏移与改动前逐字节一致（CALLRT 走 FK_RT 回填，
+    // `resolve_seq` 时才取 `rt_pos`，顺序不影响正确性）。
+    //
+    // 修前（v5.65.0）它跟着 `_gen_alloc` 在运行库段发射，实测 b13_collatz
+    // +21.7% / b45_accumulate +23.5%（perf_gate 判真实回归）。A64 不走这段
+    // （A64 的 OOM 由 `_a64_gen_alloc_a64` 自己发射，产物零变化）。
+    if _cur_arch() != ARCH_A64 && with_oom == 1 {
+        _gen_oom(ctx)                        // v4.306：堆上限耗尽诊断（gated）
     }
 
     // ---- 布局与回填：PE 和 ELF 的基址/对齐完全不同 ----
