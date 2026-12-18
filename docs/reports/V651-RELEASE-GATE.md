@@ -13,10 +13,12 @@
 - A64/三端图形/统一核心 **12/12 PASS**，A64 执行级 sweep **476 夹具无分叉**；
 - `perf_gate` 76 项 vs 冻结基线：**PASS**（真实回归 0、改善 5、存疑 3，噪声 p90 9.3%）；
 - PE 线程 teardown 缺陷形状 **2000/2000 rc=0**（232.3 s），长活线程不挂死（0.12 s 自然退出）。
+- **win 全量套件在 v5.65.1 树实跑：PASS 340 / FAIL 0 / SKIP 17（357 条判定，
+  2595.0 s，06:48–07:31 UTC）**，SKIP 全部为平台性（非 Windows 的 PE 服务端/调试 API），
+  见 §5.4。
 
-唯一未覆盖格：**win 全量套件在 v5.65.1 树上未重跑（记 SKIP）**，原因见 §5.4；
-PE 面由 gate_all 的 qlmc_test（887/0，含 PE 差分全量）、elf_diff、gfx_test 与
-§5.3 的 tstart 2000 次压测兜底。
+三端覆盖已闭合：ELF（stage-0 差分）/ PE（wine）/ A64（qemu）三面均有发布树实跑证据；
+仍无真 Windows 机器，Windows 原生执行维持历史未覆盖口径（见 §6）。
 
 ## 1. 树指纹与环境
 
@@ -36,6 +38,8 @@ PE 面由 gate_all 的 qlmc_test（887/0，含 PE 差分全量）、elf_diff、g
 | Python | 3.14.4 |
 | gate_all 起跑 loadavg | 2.90 2.60 3.01；全表期间 1.9–4.4 波动（win 套件同机尾部重叠，见 §5.4） |
 | perf_gate 起跑 loadavg | 1.57 1.57 2.19（06:10 UTC） |
+| win 套件起跑 loadavg | 2.71 2.75 2.87（06:48 UTC）；[9b] 期间 spguard/gate_v652 并发，峰值 ~4.5，结束 3.47 |
+| win 套件 runner | winsuite 分支加固版 `tests/run_win_tests.py`，md5 `ddb8bf9254bda34991982026773e14b9`，硬上限 5400 s |
 
 工作区：`/root/Quelmara/wt-v651gate`（分支 `v651gate`，从 `f5a6bc83` 起；
 `build/` 为忽略目录），`gate_all`/`perf_gate` 均在此跑，主树只读。
@@ -95,8 +99,6 @@ python3 tools/dev/gate_all.py --compiler build/qlmc.exe \
 即：发布编译器编自己 = 自己编自己 = 发布编译器本身（q1==q2==`675e3bc0`），
 且与 V651 集成树 `q1==q2==q3=675e3bc0` 一致 —— v5.65.1 的编译器是稳定不动点。
 （本树源码与基线编译器同源，故 q1 与基线 md5 相同；gate_all 判据本身只要求 q1==q2。）
-
-## 4. 性能回归门禁 perf_gate（76 项 vs 冻结基线）
 
 ## 4. 性能回归门禁 perf_gate（76 项 vs 冻结基线）
 
@@ -181,8 +183,6 @@ SKIP_BOTH（两侧都编不出）不是红（口径见 `docs/reports/A64-EXEC-SW
 
 ### 5.3 PE 线程 teardown 2000 次压测（v5.65.1 新修，直接证据）
 
-### 5.3 PE 线程 teardown 2000 次压测（v5.65.1 新修，直接证据）
-
 命令：
 
 ```bash
@@ -200,28 +200,49 @@ python3 tests/tstart_teardown_test.py --qlmc build/qlmc.exe --runs 2000
 - 结论 **PASS**：退出期回收 + 长活线程不挂死。
 
 
-### 5.4 win 套件：v5.65.1 记 SKIP + v5.65.0 历史口径补证
+### 5.4 win 全量套件（v5.65.1 发布树实跑，06:48–07:31 UTC）
 
-**v5.65.1（675e3bc0 / f5a6bc83）不重跑，记 SKIP。** 原因（按 lead 时限决定）：
-完整 win 套件在本机单轮约 60–80 min，超过发版时限；且 v5.65.1 的 PE 面已由
-gate_all #5 qlmc_test（887/0，PE 差分全量）、#7 elf_diff、#8 gfx_test 与 §5.3
-tstart 压测直接覆盖（v5.65.1 的 PE 改动只有 `thread_start` teardown，命中夹具
-`tests/tstart_longrun.qma` 已在 qlmc_test CASES 内）。
+命令（worktree 从 `winsuite` 分支取 helper-23 加固 runner，跑完 `git checkout --`
+还原，不把 runner 差异带进证据分支）：
 
-**v5.65.0 树补证（历史口径，仅证明 runner 加固有效与 v5.65.0 基线健康，
-不得当作 v5.65.1 证据）**：helper-23 在 `wt-winsuite`（HEAD c73d6d73，
-起跑编译器 61fc589b）用加固后的 `tests/run_win_tests.py` 跑完整套件：
-
+```bash
+cd /root/Quelmara/wt-v651gate
+md5sum build/qlmc.exe                    # 675e3bc0c3fc66100b66d62b8e3d8ab5
+git show winsuite:tests/run_win_tests.py > tests/run_win_tests.py
+md5sum tests/run_win_tests.py            # ddb8bf9254bda34991982026773e14b9（_sp_run 加固版）
+timeout 5400 python3 -u tests/run_win_tests.py \
+    > /tmp/v651gate/win/win_suite_v651.log 2>&1
+git checkout -- tests/run_win_tests.py
 ```
-PASS 336 / FAIL 1 / SKIP 18   耗时 4729.7 s   WIN_SUITE_EXIT=1
-```
 
-唯一 FAIL：`[9b] qlmc 差分：超时（2700 s 上限，已杀进程组）`。归因：本轮
-gate_all #5 的 qlmc_test 在同一台机并行跑（04:54 起），且本机 qlmc_test 全量
-实测 2960.8 s **> 2700 s 上限本身**（见 §2 #5）——即该 FAIL 是**超时阈值偏低
-+ 并发放大**，不是产品失败；其后的 `case_parallel_j4_gate` 因 stage-2 未生成记
-SKIP。建议（交 helper-23/WIN-SUITE-V565）：把该步 timeout 从 2700 s 提到
-3600 s，并保持单独占跑。
+原始日志：`/tmp/v651gate/win/win_suite_v651.log`（21,533 B，sha256
+`8a28932eab57beab14afae2b3f900ce1c6b68de602f94328f4a4536ca8fbd270`）。
+
+**结果：PASS 340 / FAIL 0 / SKIP 17（357 条判定），耗时 2595.0 s（43m15s），
+WIN_SUITE_EXIT=0，无超时、无产品失败。**
+
+- `[9b]` stage-1 编译器差分：**qlmc_test 887/0**；自举五级链 PASS
+  （stage-2 可用且与 stage-1 逐字节等价）；parser 声明级对拍 **503/0**（504 源文件）；
+  并行编译门禁 stage-2 `-j4 × 60` 全成功且产物 `== -j1`。
+  v5.65.0 同一步曾因与发布 gate 双重并发撞 2700 s 上限记 FAIL（环境假红），
+  本版未复现（[9b] 在 2700 s 上限内完成）。
+- 起跑编译器 **675e3bc0**（日志表头核对）；结束时 `build/qlmc.exe` = `ff19d808`
+  （13,283,328 B）是 `[9b]` 内 `bootstrap_test.py --strict` 内建 stage-1 的既定覆盖
+  行为（与 v5.65.0 门禁相同），不是发布编译器被替换的证据。
+- **17 条 SKIP 全部为平台性**（非 Windows 环境无 PE 服务端运行时/调试 API）：
+  gzip zlib 互操作、IOCP reactor、网络内建 E2E、对端地址 E2E、UDP 内建 E2E、
+  UDP 发送 E2E、UDP6 发送 E2E、跨模块 const、tcp_connect E2E、args E2E、
+  交叉验证（需 Windows+WSL）、调试链路、http_router E2E、gzip HTTP E2E、
+  reactor 双栈、WebSocket E2E、SSE E2E。无产品失败被记为 SKIP；无 FAIL 需归因。
+- 并发背景（如实记录）：起跑 loadavg 2.71；`[9b]` 与 helper-26 的 spguard
+  qlmc_test（06:37–06:55）及 `/tmp/gate_v652` 的 gate_all qlmc_test（07:04 起）
+  同机重叠，全程 loadavg 2.7–4.5、结束 3.47；该负载下仍 0 FAIL。
+- 与 v5.65.0 树（winsuite 分支 c73d6d73 / 编译器 61fc589b，同一加固 runner）对账：
+  **336 PASS / 1 FAIL / 18 SKIP（355 判定，4729.7 s）** → 本版
+  **340 / 0 / 17（357 判定，2595.0 s）**：唯一 FAIL（[9b] 并发超时假红）消失，
+  `并行编译门禁` 由 SKIP 转 PASS；判定数 +2 即 v5.65.0 因 [9b] 超时提前 return
+  而未执行的「自举五级链」「parser 声明级对拍」两项（本版各计 1 条 PASS）。
+  v5.65.0 数据仅作历史对照，不作 v5.65.1 证据。
 
 ## 6. 覆盖矩阵（哪一格由哪次实跑覆盖 / 未覆盖及原因）
 
@@ -236,15 +257,16 @@ SKIP。建议（交 helper-23/WIN-SUITE-V565）：把该步 timeout 从 2700 s �
 | 特性专项（autovec/tail/ucore/irdump/bench） | gate_all #19–24 | PASS |
 | perf_gate（76 项 vs 冻结基线） | PASS（真实回归 0、改善 5、存疑 3、噪声 p90 9.3%） | PASS |
 | PE 线程 teardown | tstart 2000/2000 rc=0 + longrun 0.12 s 退出 | PASS |
-| win 全量套件（v5.65.1） | 未跑，SKIP（§5.4） | SKIP（有兜底） |
+| win 全量套件（v5.65.1） | 340 PASS / 0 FAIL / 17 SKIP（357 判定，2595.0 s，§5.4） | PASS |
 | Windows 原生（真 Windows 机） | 无 | 未覆盖（wine 口径，历史同） |
 
 ## 7. 与 v5.65.0 发布门禁的差异
 
 - v5.65.0 gate_all 1864 s → 本树 **4040 s**：qlmc_test 2960.8 s（同机同日
   两次 win 套件/qmlc_test 重叠 + 本机较慢），elf_diff 949.9 s；全项 24/24 无红。
-- v5.65.0 的 win 套件因 wine 管道挂死记 SKIP；本版 runner 已由 helper-23 加固
-  （`_sp_run` 进程组 + 超时收敛），v5.65.0 树完整跑完 4729.7 s 验证加固有效。
+- win 套件：v5.65.0 树 336/1/18（4729.7 s，唯一 FAIL 为 [9b] 并发超时假红，
+  由加固 runner 的进程组收尾可见）→ v5.65.1 树 **340/0/17（2595.0 s）**，
+  0 超时 0 FAIL；runner 加固（`_sp_run` 进程组 + 超时收敛）在两棵树均验证有效。
 - v5.65.1 新增的 b23 归纳放宽与 PE teardown 修在本门禁内全部可见：
   qlmc_test/elf_diff 无新增回归，tstart 压测直接验证 teardown。
 
@@ -270,4 +292,10 @@ python3 tools/dev/a64_exec_sweep.py --qlmc build/qlmc.exe --jobs 4
 
 # 5) PE teardown 2000 次（约 5–8 min）
 python3 tests/tstart_teardown_test.py --qlmc build/qlmc.exe --runs 2000
+
+# 6) win 全量套件（约 43 min；winsuite 分支加固 runner，跑完还原）
+git show winsuite:tests/run_win_tests.py > tests/run_win_tests.py
+timeout 5400 python3 -u tests/run_win_tests.py \
+    > /tmp/v651gate/win/win_suite_v651.log 2>&1
+git checkout -- tests/run_win_tests.py
 ```
