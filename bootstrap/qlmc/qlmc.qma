@@ -6551,6 +6551,11 @@ const R8 = 8
 const R9 = 9
 const R10 = 10
 const R11 = 11
+// v5.66：非易失寄存器（进程入口的线程回收循环用；Win64 下三个都被被调方保存）
+const R12 = 12
+const R13 = 13
+const R14 = 14
+const R15 = 15
 // v2.55：XMM 寄存器编号（SSE 指令的 modrm/REX 用同一套 0..15）
 const XMM0 = 0
 const XMM1 = 1
@@ -7393,6 +7398,14 @@ fn _lea_rsp(code: vec[int], dst: int, disp: int) {
 fn _lea_rip(code: vec[int], dst: int, disp: int) {
     _rex2(code, 1, dst, 0)
     _b(code, 0x8D)
+    _modrm(code, 0, dst, 5)
+    _w32(code, disp)
+}
+
+// mov dst, [rip+disp32]：disp 稍后回填（v5.66：进程入口读线程回收链表头用）
+fn _mov_load_rip(code: vec[int], dst: int, disp: int) {
+    _rex2(code, 1, dst, 0)
+    _b(code, 0x8B)
     _modrm(code, 0, dst, 5)
     _w32(code, disp)
 }
@@ -9896,7 +9909,12 @@ const RT_FREE = 37
 /// 消息与退出码**与 stage-0 完全一致**（`quelmara: heap_limit_mb exceeded (fail-fast)\n`，
 /// exit 1），这样四格夹具能钉住两侧行为。
 const RT_OOM = 38
-const RT_COUNT = 39      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+// v5.66：thread_start 专用线程入口包装（只在程序用到 thread_start 时发射）。
+// 理由见 _gen_tstart_wrap：RT_SPAWN 是 spawn 与 thread_start 共用的线程入口，
+// 要在线程"从用户函数返回之后"记 teardown 标志只能包一层；直接改 RT_SPAWN
+// 会让所有程序（含不用线程的）产物变化。
+const RT_TSTART_WRAP = 39
+const RT_COUNT = 40      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -34058,6 +34076,39 @@ fn _gen_join_elf(ctx: Ctx) {
     _ret(code)
 }
 
+/// v5.66：`thread_start` 的 PE 线程入口包装（`RT_TSTART_WRAP`）。
+///
+/// 只在程序用到 `thread_start` 时发射（main 里按 AST 扫出来的 `uses_tstart`），
+/// 所以不用它的程序：bss、入口、运行库逐字节不变。
+///
+/// 为什么不能直接改 `RT_SPAWN`：它同时服务 `spawn`（用户会 `join`，块 `[+24]`
+/// 在 PE 上没人用）与 `thread_start`。给 PE 的 `[+24]` 写 teardown 标志放在
+/// 共用入口里会让**所有**程序的产物变化；包一层只影响用到 `thread_start` 的。
+///
+/// 调用约定与 ThreadProc 完全一致：`rcx` = 块指针，入口 `rsp≡8 (mod 16)`。
+/// 流程：`call RT_SPAWN`（它跑用户函数、写回 `[+0]`）→ 块 `[+24]=1` →
+/// 返回 0 给 BaseThreadInitThunk（由它调 ExitThread 真正结束线程）。
+///
+/// 栈布局：`sub rsp,0x30` —— 低 32 字节是给被调方的 Win64 影子空间，
+/// `[rsp+0x20]` 是自己的块指针槽；调用前 `rsp≡0 (mod 16)`（入口 8 → push
+/// rbp 后 0 → 减 0x30 仍是 0），符合 Win64 ABI。
+fn _gen_tstart_wrap(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    ctx.rt_pos.set(RT_TSTART_WRAP, len(code))
+    _push_rbp(code)                            // 55
+    _mov_rbp_rsp(code)                         // 48 89 E5
+    _sub_rsp(code, 0x30)                       // 48 81 EC 30 00 00 00
+    _mov_store_rsp(code, 0x20, RCX)            // mov [rsp+0x20], rcx（块指针）
+    _call_rt(ctx, RT_SPAWN)                    // 跑用户函数；它自己处理栈对齐/非易失寄存器
+    _mov_rsp_load(code, RDX, 0x20)             // mov rdx, [rsp+0x20]（块指针）
+    _mov_imm_mem(code, RDX, 24, 1)             // mov qword [rdx+24], 1（teardown 标志）
+    _b(code, 0x31)                             // xor eax, eax（ThreadProc 返回 0）
+    _b(code, 0xC0)
+    _mov_rsp_rbp(code)                         // mov rsp, rbp（丢弃本帧）
+    _pop_rbp(code)                             // pop rbp
+    _ret(code)                                 // 返回 BaseThreadInitThunk → ExitThread
+}
+
 /// v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）。bp 在 rcx。
 /// 为子线程 mmap THREAD_STACK_BYTES（16 MB）栈，把 bp 存到栈顶，clone(CLONE_THR_FLAGS)，父返回 [tid,bp] 记录，
 /// 子线程 pop 出 bp 后 call RT_SPAWN（通用入口），由 RT_SPAWN 置 done+exit(0)。
@@ -41204,10 +41255,46 @@ fn _bi_thread_start(fc: FnCtx, fv: int, av: int) -> int {
         _ir_emit(fc, OP_CALLRT, d, 0, 0, RT_SPAWN_ELF)
         return d
     }
+    // v5.66：PE 侧线程回收协议（缺陷「s67 退出期 SIGSEGV」）。
+    //
+    // `th` = bss 里回收链表头的偏移（0 = ELF/A64，不走这套）。
+    // 偏移与 main 的 bss 布局同一公式：BSS_SIZE 之后是 uses_free 的
+    // 空闲链表表头（256B），再往后是本次新增的 8B 链表头。这里不用静态字
+    // 传值：`uses_free` 已有 `_uses_free_now()` 可读，而"PE 上走到内建
+    // thread_start"本身就意味着 main 已按 AST 打开 uses_tstart（用户定义
+    // 同名函数时走不到这里），两处判据天然一致。
+    // 做三件事：
+    //   ① 清块 [+24]（teardown 标志，必须在 CreateThread **之前**写 ——
+    //      否则线程跑完时入口可能读到未初始化的垃圾，把长活线程误判成
+    //      "已收尾"去等它，进程退出挂死）；
+    //   ② 线程入口换成 RT_TSTART_WRAP（跑完用户函数后置 [+24]=1）；
+    //   ③ CreateThread 成功后分配 24B 记录 [句柄,块,next] 并原子头插进
+    //      链表（`mem_xchg`，多线程同时起线程也不丢记录）。
+    // 返回值仍是 CreateThread 句柄，语义与 v5.65 相同。
+    let mut th = 0
+    if fc.target != 1 {
+        th = BSS_SIZE
+        if _uses_free_now() == 1 {
+            th = BSS_SIZE + FREE_HEADS_BYTES
+        }
+    }
+    if th != 0 {
+        let zd3 = _vnew(fc)
+        fc.vty.set(zd3, TY_INT)
+        _ir_emit(fc, OP_CONST, zd3, 0, 0, 0)
+        let ad3 = _vnew(fc)
+        fc.vty.set(ad3, TY_INT)
+        _ir_emit(fc, OP_ADDRF, ad3, bp, 0, 24)
+        _ir_emit(fc, OP_STORE, 0, ad3, zd3, 8)
+    }
     // CreateThread(0, 0, &__spawn_entry, blk, 0, 0)：后两个实参走栈
     let entry = _vnew(fc)
     fc.vty.set(entry, TY_INT)
-    _ir_emit(fc, OP_RTADDR, entry, 0, 0, RT_SPAWN)
+    if th != 0 {
+        _ir_emit(fc, OP_RTADDR, entry, 0, 0, RT_TSTART_WRAP)
+    } else {
+        _ir_emit(fc, OP_RTADDR, entry, 0, 0, RT_SPAWN)
+    }
     let ep = _pin(fc, entry)
     let z1 = _vnew(fc)
     fc.vty.set(z1, TY_INT)
@@ -41235,6 +41322,40 @@ fn _bi_thread_start(fc: FnCtx, fv: int, av: int) -> int {
     fc.vty.set(h, TY_INT)
     _ir_emit(fc, OP_CALLIAT, h, 0, 0, I_CREATE)
     _emit_call_free(fc, stk)
+    if th != 0 {
+        // 记录 [句柄, 块, next]，头插进 bss 链表。创建失败（h == 0）不登记。
+        let lskip = _newlab(fc.labs)
+        _ir_emit(fc, OP_JZ, 0, h, 0, lskip)
+        let rsz = _vnew(fc)
+        fc.vty.set(rsz, TY_INT)
+        _ir_emit(fc, OP_CONST, rsz, 0, 0, 24)
+        _ir_emit(fc, OP_ARG, 0, rsz, 0, 0)
+        let rec = _vnew(fc)
+        fc.vty.set(rec, TY_INT)
+        _ir_emit(fc, OP_CALLRT, rec, 0, 0, RT_ALLOC)
+        let rp = _pin(fc, rec)
+        let a0r = _vnew(fc)
+        fc.vty.set(a0r, TY_INT)
+        _ir_emit(fc, OP_ADDRF, a0r, rp, 0, 0)
+        _ir_emit(fc, OP_STORE, 0, a0r, h, 8)
+        let a1r = _vnew(fc)
+        fc.vty.set(a1r, TY_INT)
+        _ir_emit(fc, OP_ADDRF, a1r, rp, 0, 8)
+        _ir_emit(fc, OP_STORE, 0, a1r, bp, 8)
+        let hd = _vnew(fc)
+        fc.vty.set(hd, TY_INT)
+        _ir_emit(fc, OP_BSSADDR, hd, 0, 0, th)
+        _ir_emit(fc, OP_ARG, 0, hd, 0, 0)         // rcx = &链表头
+        _ir_emit(fc, OP_ARG, 0, rp, 0, 1)         // rdx = 新记录
+        let old = _vnew(fc)
+        fc.vty.set(old, TY_INT)
+        _ir_emit(fc, OP_CALLRT, old, 0, 0, RT_MEMXCHG)
+        let a2r = _vnew(fc)
+        fc.vty.set(a2r, TY_INT)
+        _ir_emit(fc, OP_ADDRF, a2r, rp, 0, 16)
+        _ir_emit(fc, OP_STORE, 0, a2r, old, 8)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
+    }
     return h
 }
 
@@ -49381,7 +49502,23 @@ fn _gen_oom(ctx: Ctx) {
 /// 库的真实用途是被别的产物链接 —— qlmc 目前没有链接器，所以 lib 模式的
 /// 现实价值是**验证 std/ 的模块能编译**（把"没有 main"这一类阻塞消掉），
 /// 为后续的链接支持铺路。
-fn _gen_entry(ctx: Ctx) {
+/// PE 进程入口。
+///
+/// v5.66：`track == 1` 时在 `call main` 之后插入**线程 teardown 回收协议**
+/// （见 `_gen_tstart_wrap` 与 `_bi_thread_start` 的注释）。背景缺陷：main
+/// 返回立刻 ExitProcess/TerminateProcess 时，若某个 `thread_start` 线程刚好
+/// 从用户函数返回、还在 ntdll 的线程 teardown 路径上，wine 会与进程终止并发
+/// 访问已释放的 TEB/栈 → 偶发 SIGSEGV（`s67_thread_elf` 去掉 sleep 后实测
+/// 2/300；stdout 每次正确，崩在最后一行之后）。对照实验：对 4 个刚返回的
+/// 线程句柄 `WaitForSingleObject(INFINITE)` 再退出，800 次全 rc=0。
+///
+/// 判据只等"已从用户代码返回"的线程（块 `[+24]==1`）：它们正在收尾，必须
+/// 等真正终止；`[+24]==0` 的长活线程（reactor 等）**不等** —— 保持
+/// "main 返回即杀线程"的既有语义，不引入挂死。
+///
+/// 寄存器：rbx = main 返回值（退出码，callee-saved），r14 = 链表游标，
+/// r15 = 记录里的线程句柄，r13 = 临时；Win32 调用不会踩这些非易失寄存器。
+fn _gen_entry(ctx: Ctx, track: int, toff: int) {
     let code: vec[int] = ctx.code
     if ctx.is_lib == 1 {
         _ret(code)                          // 0xC3
@@ -49390,6 +49527,48 @@ fn _gen_entry(ctx: Ctx) {
     _sub_rsp(code, 0x28)
     let p = _call_rel(code)
     _addfix(ctx.fixes, p, -1, 0)           // id -1 = main
+    if track == 1 {
+        let lloop = _newlab(ctx.labs)
+        let lnext = _newlab(ctx.labs)
+        let ldone = _newlab(ctx.labs)
+        _mov_rr(code, RBX, RAX)             // rbx = 退出码
+        let at1 = len(code) + 3
+        _mov_load_rip(code, R14, 0)         // r14 = bss[toff]（链表头）
+        _addfix(ctx.fixes, at1, toff, FK_BSS)
+        _setlab(ctx.labs, code, lloop)
+        _test_rr(code, R14, R14)
+        let pz = _jcc(code, 0x84)           // jz .done
+        _addfix(ctx.fixes, pz, ldone, FK_LAB)
+        _mov_load(code, R15, R14, 0)        // r15 = rec[0]（线程句柄）
+        _test_rr(code, R15, R15)
+        let pz2 = _jcc(code, 0x84)          // jz .next（句柄 0 = 未登记）
+        _addfix(ctx.fixes, pz2, lnext, FK_LAB)
+        _mov_load(code, R13, R14, 8)        // r13 = rec[8]（块）
+        _mov_load(code, R13, R13, 24)       // r13 = 块[+24]（teardown 标志）
+        _cmp_imm(code, R13, 1)
+        let pne = _jcc(code, 0x85)          // jne .next（仍在用户代码里跑：不等）
+        _addfix(ctx.fixes, pne, lnext, FK_LAB)
+        _mov_rr(code, RCX, R15)
+        // 有界等待（2000 ms），**不是 INFINITE**：正常收尾的线程在 µs 级
+        // 就终止（等待立即返回），而实测 1/2000 出现 wine 侧线程收尾卡死
+        // —— INFINITE 会把进程一起挂死。2000 ms 对"正常 teardown"绰绰有余，
+        // 又给病态情况一个上界（超时后退回"进程终止杀掉它"的原语义）。
+        _mov_imm(code, RDX, 2000)
+        let pw = _call_rip(code)
+        _addfix(ctx.fixes, pw, I_WAIT, FK_IAT)
+        _mov_rr(code, RCX, R15)
+        let pc = _call_rip(code)
+        _addfix(ctx.fixes, pc, I_CLOSE, FK_IAT)
+        _setlab(ctx.labs, code, lnext)
+        _mov_load(code, R14, R14, 16)       // rec = rec[16]（next）
+        let pj = _jmp(code)
+        _addfix(ctx.fixes, pj, lloop, FK_LAB)
+        _setlab(ctx.labs, code, ldone)
+        _mov_rr(code, RCX, RBX)
+        let pe = _call_rip(code)
+        _addfix(ctx.fixes, pe, I_EXIT, FK_IAT)
+        return
+    }
     _mov_rr(code, RCX, RAX)
     let p2 = _call_rip(code)
     _addfix(ctx.fixes, p2, I_EXIT, 3)
@@ -52605,6 +52784,21 @@ fn main() {
     // 静态字 SW_USESFREE 供 lowering 期（worker 线程里）读，避免给 FnCtx 加字段。
     let uses_free = _ast_uses_free(nodes, names, fns)
     mem_store64(static_word(SW_USESFREE), 0, uses_free)
+    // v5.66：PE 侧 `thread_start` 线程回收协议（缺陷「s67 退出期 SIGSEGV」）。
+    //
+    // 只有 **PE 目标 + 程序真的用了内建 thread_start**（用户没定义同名函数）
+    // 才开：此时 bss 末尾多 8 字节链表头、入口多一段回收循环、运行库多一个
+    // RT_TSTART_WRAP、thread_start 多一段登记代码。**其余程序逐字节不变**
+    // （与 uses_free 同口径：用不到就一个字节都不动）。
+    //
+    // 为什么在发运行库之前定：运行库/入口都在 lowering 之前发射；同理
+    // `_bi_thread_start` 在并行 worker 里，只能读静态字（见 SW_TSTART_HEAD）。
+    let mut uses_tstart = 0
+    if tgt != 1 && _fn_named(fns, names, "thread_start") == 0 {
+        if _ast_uses_thread_start(nodes, names) {
+            uses_tstart = 1
+        }
+    }
     // v4.306：堆上限观测/调参内建的使用情况（决定 OOM 诊断与 init 夹取是否发射）。
     let uses_heapcfg = _ast_uses_heapcfg(nodes, names, fns)
     // v5.59（task-50）：字符串运行时快路径的用量判定。
@@ -52645,6 +52839,14 @@ fn main() {
     if uses_free == 1 {
         bss_sz = BSS_SIZE + FREE_HEADS_BYTES
     }
+    // v5.66：thread_start 回收链表头放在现有 bss 之后（不在中间插 —— 既有
+    // 偏移（堆游标/静态字/时钟/argc/argv/空闲链）全部不变，于是不用
+    // thread_start 的程序连 bss 大小都不变）。链表头 8 字节，零初始化 = 空表。
+    let mut tstart_head = 0
+    if uses_tstart == 1 {
+        tstart_head = bss_sz
+        bss_sz = bss_sz + 8
+    }
     let ctx = Ctx { code: code, labs: labs, fixes: fixes, nodes: nodes,
                     names: names, strs: strs, fns: fns, fnpos: fnpos,
                     rdata: rdata, strpos: strpos, str_true: s_true, str_false: s_false,
@@ -52679,7 +52881,7 @@ fn main() {
             _gen_ncores_elf(ctx)             // v4.99：可用 CPU 数
         }
     } else {
-        _gen_entry(ctx)
+        _gen_entry(ctx, uses_tstart, tstart_head)
         _gen_print_i64(ctx)
         _gen_print_str(ctx)
         _gen_print_bool(ctx)
@@ -52727,6 +52929,12 @@ fn main() {
         _gen_spawn(ctx)
         if tgt == 1 {
             _gen_spawn_elf_caller(ctx)          // v4.85：ELF 原生 spawn（RT_SPAWN_ELF=32）
+        }
+        // v5.66：thread_start 的 PE 线程入口包装（gated：只给真用到
+        // thread_start 的 PE 程序；其余程序产物零变化）。它必须在
+        // `_gen_spawn` 之后发射（要引用 RT_SPAWN）。
+        if uses_tstart == 1 {
+            _gen_tstart_wrap(ctx)
         }
     }
     // v4.248：**`RT_EPRINT` 必须按 target 分叉**。

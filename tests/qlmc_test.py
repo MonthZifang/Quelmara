@@ -376,6 +376,14 @@ CASES = [
     # 独占的 16 字节槽（共享不相交、无竞赛），钉句柄/arg 传递/不串写/
     # 可重复调用四件事，逐字节可复现。
     ("thread_elf", "tests/selfhost/s67_thread_elf.qma"),
+    # v5.66：thread_start 退出期回收协议的**反方向**判据 —— 长活线程
+    # （用户函数不返回）不能被进程入口等待，否则 main 返回后进程退不出去。
+    # 这条是差分用例：stage-0 也是"main 返回即杀线程"，两侧 stdout/rc
+    # 必须一致；真回归表现为**超时**（qlmc_test 的子进程有超时）。
+    # 缺陷正方向（main 不等 join 直接返回，旧编译器 ~1% 退出期 SIGSEGV）
+    # 是统计判据，源码在 tests/tstart_teardown_test.py 里内联（不进 CASES：
+    # stage-0 没修，放差分档会把它的既有缺陷变成随机红）。
+    ("tstart_longrun", "tests/tstart_longrun.qma"),
     # v4.254：`file_size` 的 ELF 分叉。**这条夹具此前根本没进 CASES**
     # —— s51_fs 早在 v4.233 就存在，却一直没有被注册，于是它连同
     # `elf_diff.py` 的自动差分一起漏掉，两个缺陷（qlmc 无 ELF 分支 →
