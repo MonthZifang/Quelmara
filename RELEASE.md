@@ -1,51 +1,43 @@
-# v5.65.1 交付总览 —— b23_lcs 嵌套归纳变量放宽 + PE 线程 teardown 竞态真修
+# v5.65.2 交付总览 —— A64 侧自动向量化（AVXM/AVXDP）+ 测试工具链有界执行器
 
-> 日期：2026-12-18　基线：v5.65.0 → 本版 `VERSION` = **5.65.1**
+> 日期：2026-12-18　基线：v5.65.1 → 本版 `VERSION` = **5.65.2**
 
 ## 这一版做了什么
 
-两项 v5.65.0 遗留：`b23_lcs` 的 v5.64.1 既存回归（+18~22%）与 PE 线程 teardown
-竞态（s67 去 sleep 后 ~1% rc=139）。无新增开关位。
+补齐三端向量化最后一块：**AArch64 发射器接 AVXM（连续/stride 拷贝）与
+AVXDP（`vec[int]` 点积）**，qemu 实测 1.62× / 2.86×，x86 路径零变化；
+同时把测试工具链挂死根治到公共层（`tests/sp_run.py` 有界子进程执行器）。
 
 ## 关键数字
 
-| 项 | 前 | 本版 |
-|---|---:|---:|
-| b23_lcs（AB 3 轮 × min-of-11） | 6.69 ms（Q/C 1.81×） | **5.53 ms（−17.3~18.2%，Q/C 1.60×）** |
-| b23 内层 `%4` 指令 | 9 条有符号模链 | **5 条（`and rax,3`）** |
-| s67 去 sleep（PE teardown） | 300 次 ~2/300 rc=139 | **2000/2000 rc=0** |
-| 76 项产物 | — | **75/76 逐字节相同，仅 b23 变** |
-| 自举 | — | **q1==q2==q3==`675e3bc0`** |
+| 项 | 值 |
+|---|---|
+| A64 AVXM 连续拷贝（32 MiB） | **1.62×**（285.3→176.2 ms，qemu） |
+| A64 AVXDP 点积 | **2.86×**（226.6→79.3 ms，qemu） |
+| x86 76 项 bench ELF | 与基线**逐字节相同** |
+| 自举 | **q1==q2==q3==`aad8e838`** |
+| 测试工具链自检 | 17/17 PASS；挂死场景 8 s→2.00 s 收敛 |
 
 ## 两条线
 
-### 1) b23_lcs 嵌套归纳变量放宽（task-21）
+### 1) A64 AVXM/AVXDP 发射器（task-24）
 
-多写路径放宽「入口定义不能落在回边区间」闸门 + AVXM w=8 的 k 推进改为两次
-加法 + `_nn_step_nonneg` 证明非负。`ivar_two==1` 逐字节不变。
-夹具 `nn_nested_ivar_{pos,neg}.qma`（四路一致）；报告
-`NN-NESTED-IVAR-REPORT.md`。
+16 B/块 `ldr q/str q` 循环 + stride 2/4 偏移寻址；点积 4 对/轮展开（NEON 无
+64×64→64 乘）。架构闸 X64|A64，Mach-O 短路；x86 一字未动。
+报告 `AUTOVEC8-A64-REPORT.md`。
 
-### 2) PE 线程 teardown 竞态真修（task-19）
+### 2) 测试工具链有界执行器（task-26）
 
-`RT_TSTART_WRAP` 线程入口置 teardown 标志 + `thread_start` 记录链表 +
-`_gen_entry` 有界（2000ms）等待收尾线程。仅 PE + 用到 `thread_start` 生效。
-夹具 `tstart_longrun.qma` + 统计脚本 `tstart_teardown_test.py`；报告
-`TSTART-TEARDOWN-REPORT.md`。
+`tests/sp_run.py`（start_new_session + killpg + 有界收尾 + rc=124/timed_out），
+qlmc_test 100 处/elf_diff/gfx 全接入；自检 17/17。
+报告 `SPRUN-GUARD-REPORT.md`。
 
-## 门禁与证据（发布树 `f5a6bc83`，编译器 `675e3bc0`）
+## 门禁与证据
 
-- `gate_all` **24/24 PASS**（exit 0，dirty 0，67m20s）：qlmc_test 887/0、
-  elf_diff 350/4/0、bootstrap q1==q2==675e3bc0、gfx 25/0/1。
-- `perf_gate` **PASS**（真实回归 0、改善 5、存疑 3、噪声 p90 9.3%）；
-  b23 **−17.3%**（Q/C 1.81→1.60×）；76 项产物仅 b23 变。
-- A64 12 级 **12/12**；sweep **476 例无分叉**；teardown **2000/2000 rc=0**。
-- `run_win_tests` 在 v5.65.1 树记 SKIP（原因见 V651-RELEASE-GATE §5.4）。
-- 报告：`docs/reports/V651-RELEASE-GATE.md`、`V651-INTEGRATION-VERIFY.md`。
-
+<!-- GATE_SECTION -->
 
 ## 已知问题
 
-1. `join(thread_start(...))` 仍不支持；stage-0 运行库未改。
-2. `b68_bit_matrix` 1.43–1.52×、A64 侧 AVXM/AVXDP 新形状、P-D `i*C` 仍待。
-3. binrec 未达 ≥20%（B 线窄 CSE 待）；`07-gaps` 残余待缺陷线。
+1. setsid 逃逸孙进程不在 killpg 范围。
+2. `run_win_tests.py` 的 `_sp_run` 未并入 sp_run（task-23 已加固）。
+3. b68/push 快路径、P-D `i*C`、binrec 窄 CSE 仍待。
