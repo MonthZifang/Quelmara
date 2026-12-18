@@ -44,7 +44,16 @@ int64 重解释）、qlmc 严格 UTF-8 校验（正文与 stage-0 逐字相同�
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（发布树 `f4d1ecfe`，编译器 `61fc589b`）
+
+- `gate_all` **24/24 PASS**（exit 0，`/tmp/gate_v650b`，dirty 0，1864 s）。
+- 自举：q1 `8aa50831` → **q2==q3==`61fc589b`**。
+- `perf_gate`（基线重锚到 v5.64.1 发布编译器）：**PASS**（真实回归 0，噪声 p90 7.2%）；
+  改善 b33 −78.3% / b22 −35.8% / b84 −14.2% / b52 −13.3%；
+  b13/b45 布局回归已修（1.007× / 0.996×）；b23_lcs 记 v5.64.1 既存回归，转 v5.65.1。
+- A64 12 级 **12/12**；OOM 三端 rc=1 + 46 B stderr 逐字节相同。
+- `run_win_tests` / `a64_exec_sweep`：见 `docs/reports/V565-RELEASE-GATE.md`。
+
 
 ## 已知问题
 

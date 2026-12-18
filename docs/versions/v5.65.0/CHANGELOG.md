@@ -46,7 +46,43 @@ v5.65.0 交付两条线：**递归热路径**（task-16：fib 形二叉自递归
 
 ## 四、门禁与三端
 
-<!-- GATE_SECTION -->
+### 4.1 门禁（发布树 `f4d1ecfe`，编译器 `61fc589b`）
+
+`gate_all --compiler build/qlmc.exe` → **24/24 PASS / 0 FAIL / 0 SKIP**
+（exit 0，`/tmp/gate_v650b`，head `f4d1ecfe`，dirty 0，1864 s）：qlmc_test 全量、
+elf_diff、gfx、bootstrap 不动点、autovec/autovec_dot、ucore 全 PASS。
+`qlmc_test` 在 r2vuln 分支 rebase 后 881/0（task-14 实测），本树 gate 内同样通过。
+
+### 4.2 自举
+
+q1 = `8aa50831`（旧编译器 3c49a21c 编本版源码）→ **q2 == q3 == `61fc589b`**
+（1,950,208 B）；gate bootstrap `q1==q2` PASS。
+
+### 4.3 性能回归门禁（`perf_gate`，基线重锚到 v5.64.1 发布编译器）
+
+基线重锚（`28aef078`）：旧基线 `20374dcc/323ea699` 是 v5.64.1 **发布前**快照，
+`b23_lcs` 的 +18~22% 回归在 v5.64.1 发布时已带入，故按"对上一个发布"口径
+重锚到 v5.64.1 编译器（同协议两趟×min-of-5）。
+- 重锚后全表：**PASS**（OK 70 / 改善 5 / 存疑 1 / **真实回归 0** / 体积回归 0；
+  噪声 p90 7.2%）。
+- 改善项：b33 **−78.3%**、b22 **−35.8%**、b84 −14.2%、b52 −13.3%、b61 −16.3%
+  （v5.64.1 修复在本版保持）。
+- **b13/b45 真实回归已修**（`4941ba9a`）：r2vuln 把 OOM 诊断块无条件下沉到
+  运行库段、位于用户函数之前（+112 B）→ 热循环落位偏移（b13 +21.7%、
+  b45 +23.5%）；修法 = OOM 诊断块移到 `.text` 末尾 + 分配出口等长填充，
+  用户代码零位移；复测 b13 **1.007×**、b45 **0.996×**。
+- `b23_lcs`：v5.64.1 既存回归（+18~22%），**转 v5.65.1 必修**（已立 task-21）。
+
+### 4.4 三端
+
+- **A64 12 级：12 PASS / 0 FAIL / 0 SKIP**（`/tmp/relgate/a64_gates.log`；
+  修掉 r2vuln 夹具把 `mem_copy` 实现细节当契约造成的 a64_exec 唯一 DIFF：
+  293 SAME / 0 DIFF / 86 SKIP，overall 138.45 s）。
+- `mem_copy` 语义勘误：`docs/02-language.md:947` 契约为准（mem_copy 仅非重叠；
+  dst>src 重叠用 mem_move），夹具重写 + `DEFECT-R2-VULN.md` errata。
+- OOM 三端诊断：PE / ELF / A64 均 rc=1，stderr 载荷 46 B 逐字节相同。
+- elf_diff（gate 内）PASS；`run_win_tests` 与 `a64_exec_sweep`：见 §4.5。
+
 
 ## 五、已知问题
 
