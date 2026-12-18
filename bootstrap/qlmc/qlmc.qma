@@ -2392,6 +2392,21 @@ fn _en_ptype(p: P, ei: int, vi: int) -> int {
     return p.stt.get(_en_base(ei) + 2 + vi * 3 + 2)
 }
 
+/// 返回类型解析：**接受 `void`**。stage-0 把 `-> void` 与"无返回标注"当等价
+/// （`fn g() -> void { ... }` 实测 rc=0）；qlmc 内部 `TY_VOID` 早就存在，只是
+/// `_type()` 不认识这个关键字，于是同一份源码在 qlmc 上 `未知类型 void`。
+///
+/// **只在返回位放开**：`let x: void` / `fn f(a: void)` 这类仍走 `_type()`
+/// 报"未知类型"（两编译器都拒绝这种写法，只是正文不同 —— 不属于类型系统缺口）。
+fn _ret_type(p: P, pos: vec[int]) -> int {
+    let t = _cur(p, pos)
+    if t.k == T_NAME && t.s == "void" {
+        _adv(pos)
+        return TY_VOID
+    }
+    return _type(p, pos)
+}
+
 /// 类型：`int|bool|str|StructName|[N]T`
 fn _type(p: P, pos: vec[int]) -> int {
     let t = _cur(p, pos)
@@ -2473,6 +2488,27 @@ fn _type(p: P, pos: vec[int]) -> int {
         // `rt.s == "f64" || rt.s == "float"`，说明别名是既定口径，只是
         // 类型解析器漏了 —— 与 §7.72 的"双路径只有一边置标志"同型。
         if t.s == "float" { return TY_F64 }
+        // v5.66（task-38）：**`i64` 是 `int` 的别名**。stage-0 的 CTYPE 表里
+        // `"i64": "int64_t"`（`qlm.py:5741`），与 `int` 逐位同语义。v3.91 补窄
+        // 整数时只接了 6 种窄类型（u8/u16/u32/i8/i16/i32），漏了**等宽**的
+        // `i64`，于是 stage-0 合法源码在 qlmc 上直接 `未知类型 i64`（rc=2）。
+        if t.s == "i64" { return TY_INT }
+        // v5.66（task-38）：`byte` 在参考实现里**不是窄类型**。
+        // `qlm.py` 的 `CTYPE.get(name, "int64_t")` 兜底把它映射成 int64_t：
+        // 实测 `let b: byte = 300`→300、`vec[byte].push(300)`→300、`255+1`→256
+        // （stage-0 的 PE / ELF / A64 三后端一致，均无截断）。差分 Oracle 是
+        // stage-0，所以对齐只能别名成 `int`；若未来决定把 `byte` 收紧成 `u8`，
+        // **必须 stage-0 与 qlmc 同时改**（否则差分门禁红），见 07-gaps §7.74。
+        if t.s == "byte" { return TY_INT }
+        // v5.66（task-38）：stage-0 有、qlmc **没有对应语义**的类型给明确诊断，
+        // 不再报"未知类型"。u64 需要无符号 64 位比较/div/mod/右移（别名成 int
+        // 会静默错值）；f32 需要真 32 位浮点（别名成 f64 会静默改精度）。
+        if t.s == "u64" {
+            _fail(p, pos, "暂不支持 64 位无符号类型 u64（参考编译器支持；见 docs/07-gaps.md §7.74）")
+        }
+        if t.s == "f32" {
+            _fail(p, pos, "暂不支持 32 位浮点类型 f32（参考编译器支持；见 docs/07-gaps.md §7.74）")
+        }
         // v3.91 窄整数（收 §7.46）
         if t.s == "u8" { return TY_U8 }
         if t.s == "u16" { return TY_U16 }
@@ -4663,7 +4699,7 @@ fn _primary(p: P, pos: vec[int]) -> int {
         let mut rt = TY_VOID
         if _is_p(p, pos, P_ARROW) {
             _adv(pos)
-            rt = _type(p, pos)
+            rt = _ret_type(p, pos)
         }
         let lname = _name_id(p, "__lambda_" + len(p.fns).to_str())
         let body = _block(p, pos)
@@ -5587,7 +5623,7 @@ fn _fn(p: P, pos: vec[int], ffi_idx: int, aline: int, pubb: int,
     let mut rt = TY_VOID
     if _is_p(p, pos, P_ARROW) {
         _adv(pos)
-        rt = _type(p, pos)
+        rt = _ret_type(p, pos)
     }
     // v3.62：**只在同一模块内**判重复（跨模块同名私有函数合法）。
     // `std/http` 的 `_fail(int)->int` 与 `std/net/reactor` 的 `_fail(str)`
