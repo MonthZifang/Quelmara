@@ -41,7 +41,40 @@ v5.65.1 必修正）与 PE 线程 teardown 竞态（task-19）。无新增开关
 
 ## 四、门禁与三端
 
-<!-- GATE_SECTION -->
+### 4.1 门禁（发布树 `f5a6bc83`，编译器 `675e3bc0`）
+
+`gate_all --compiler build/qlmc.exe` → **24/24 PASS / 0 FAIL / 0 SKIP**
+（exit 0，`/tmp/v651gate/gate/summary.json`，head `f5a6bc83`，dirty 0，67m20s）：
+qlmc_test **887/0**、elf_diff **350/4/0**、bootstrap `q1==q2==675e3bc0`、
+gfx 25/0/1、autovec/autovec_dot、ucore 全 PASS。
+
+### 4.2 自举
+
+q1（v5.65.0 编译器 61fc589b 编本版源码）→ **q2 == q3 == `675e3bc0`**
+（1,957,888 B）；gate bootstrap `q1==q2` PASS。集成树（v651prep）独立复核
+q1==q2==q3 同 md5。
+
+### 4.3 性能回归门禁（`perf_gate`，76 项 vs 冻结基线 = v5.64.1 发布编译器）
+
+**PASS**（exit 0，`/tmp/v651gate/perf/summary.json`，起跑 loadavg 1.57、噪声
+p90 9.3%）：**真实回归 0**、改善 5、存疑 3、体积回归 0。
+- **b23_lcs**：AB 交替 3 轮 × min-of-11 **−17.3%**（6.69→5.53 ms），
+  Q/C 1.81×→1.60×；内层 `%4` 9 条模链→5 条（`cqo` 1→0）；校验和 `1498` 不变。
+- 76 项产物：**75/76 逐字节相同，仅 b23 变**（join-fix 不碰 benchmark）。
+
+### 4.4 三端
+
+- **A64 12 级：12 PASS / 0 FAIL / 0 SKIP**（498 s，`/tmp/a64_v651.log`；
+  含 a64_exec 295 PASS / 0 FAIL / 86 SKIP 与 gfx 25/0/1）。
+- A64 执行级 sweep：**476 例无分叉**（SAME 295 / ENV_DIFF 2 / A64_REJECT 93 /
+  SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF=0 / TIMEOUT=0 / EXEC_ERR=0）。
+- PE 线程 teardown：`tstart_teardown_test.py --runs 2000` → **{0: 2000}**
+  （232.3 s），长活线程 0.12 s 自然退出；不用 `thread_start` 的 PE 产物逐字节不变。
+- `run_win_tests`：**v5.65.1 树未重跑，记 SKIP**（原因见
+  `V651-RELEASE-GATE.md` §5.4：v5.65.0 树 336/1/18 中的唯一 FAIL 是与发布
+  gate 并发争用导致的 [9b] 超时；runner 已在 task-23 加固）。PE 面由 gate 内
+  qlmc_test/elf_diff/gfx 与上述 teardown 压测兜底。
+
 
 ## 五、已知问题
 

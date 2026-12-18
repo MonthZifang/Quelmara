@@ -35,7 +35,16 @@
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（发布树 `f5a6bc83`，编译器 `675e3bc0`）
+
+- `gate_all` **24/24 PASS**（exit 0，dirty 0，67m20s）：qlmc_test 887/0、
+  elf_diff 350/4/0、bootstrap q1==q2==675e3bc0、gfx 25/0/1。
+- `perf_gate` **PASS**（真实回归 0、改善 5、存疑 3、噪声 p90 9.3%）；
+  b23 **−17.3%**（Q/C 1.81→1.60×）；76 项产物仅 b23 变。
+- A64 12 级 **12/12**；sweep **476 例无分叉**；teardown **2000/2000 rc=0**。
+- `run_win_tests` 在 v5.65.1 树记 SKIP（原因见 V651-RELEASE-GATE §5.4）。
+- 报告：`docs/reports/V651-RELEASE-GATE.md`、`V651-INTEGRATION-VERIFY.md`。
+
 
 ## 已知问题
 
