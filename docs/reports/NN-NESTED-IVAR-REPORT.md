@@ -34,7 +34,7 @@
 | 0.5 | 语义 | b23 校验和 `1498` 修前修后逐字节同；`opt_diff_fuzz --n 120` **120 pass / 0 semantic** | §4.5、§6 |
 | 0.6 | 夹具 | 新增 `tests/nn_nested_ivar_pos.qma` / `tests/nn_nested_ivar_neg.qma`，登记 `CASES`；stage-0 PE、qlmc PE（修前/修后）、qlmc ELF、qemu-aarch64 四路 stdout 逐字节同 | §5 |
 | 0.7 | 自举 | `q1 == q2 == q3`（`37acadce…`） | §4.6 |
-| 0.8 | 轻门禁 | `check_docs` PASS（835 个 md）；`check_cases --strict --max-gap 108` RATCHET PASS | §6 |
+| 0.8 | 门禁 | `check_docs` PASS（836 个 md）；`check_cases --strict --max-gap 108` RATCHET PASS；`qlmc_test` 全量 **885 PASS / 0 FAIL** | §6 |
 
 **一句话**：b23 的差距不在布局，而在**嵌套循环多写归纳变量被两处保守判据整条拒绝**，
 导致热循环每格退回有符号魔数模链；把「多写路径的入口定义回边闸门」和「AVXM 动态推进
@@ -255,7 +255,7 @@ q1 == q2 == q3 = 37acadce71dbee817219f282cd5332ad
 |---|---|
 | `python3 tools/dev/check_docs.py` | **PASS**（835 个 Markdown；无过期断言/索引完整/版本号同源） |
 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | **RATCHET PASS**（108 <= 108；新增两个夹具已登记） |
-| `python3 tests/qlmc_test.py --qlmc build/q2.exe`（全量） | **PASS=… / FAIL=0**（见附录 A 日志；本行在收尾时回填） |
+| `python3 tests/qlmc_test.py --qlmc build/q2.exe`（全量） | **通过 885 项、失败 0 项**（exit 0；含 415 个 CASES 双格差分 + 全部附加块；日志见附录 A） |
 | `python3 tools/dev/opt_diff_fuzz.py --n 120 --jobs 3 --qlmc build/q2.exe` | **120 pass / 0 semantic** |
 | b23/夹具 `--check-opt` | 静默通过（use/def 计数一致） |
 
