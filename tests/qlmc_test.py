@@ -109,6 +109,16 @@ CASES = [
     # 非尾自递归深栈 1200。展开层数不进 stdout，本夹具钉的是第二层合并
     # 标签 / 结果 vreg / 形参拷贝的语义（差分判据 stage-0 vs qlmc）。
     ("rec_inline2", "tests/rec_inline2.qma"),
+    # v5.65（task-16）：二叉加法自递归（fib 形）累加器循环化专项。
+    # 正向：`if n<K {return n}` + `f(n-c)+f(n-c-1)` 七种形状（`<`/`<=` 基、
+    # 操作数交换、c=2、c=3、K=0、K=7）与 n=0/1/2/K±1 边界 + fib(30) 大值；
+    # 反向：16 个必须被形状闸拒掉的形态（三路自递归 / 多语句 / base 非 n /
+    # 条件反向 / 非常数减数 / 非相邻减数 / 两形参 / f64 / 尾部单自调用 /
+    # 多 return / then 两条语句 / 调别的函数 / 嵌套减法）—— 反向夹具默认
+    # 产物必须与 `--no-binrec`、并与基线编译器逐字节相同。
+    # 逐字节/形状/三端判据由 `tests/binrec_ab_test.py` 判（这里管语义差分）。
+    ("binrec_pos", "tests/binrec_pos.qma"),
+    ("binrec_neg", "tests/binrec_neg.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),

@@ -1381,6 +1381,14 @@ const NOAVX2_BIT = 268435456
 /// AVX2 代码保留给全宽 256 位机器与 A/B。`OP_AVXW` 的 AVX2 主循环是
 /// **默认开**的（b52 −18.3%、b48 −6.8%、b61 −6.3%，同类机器实测）。
 const AVX2DP_BIT = 536870912
+/// v5.65（task-16）：`--no-binrec` —— 关掉"二叉加法自递归（fib 形）累加器
+/// 循环化"（`_binrec_try`），占 `SW_TARGET` 的 bit 30。
+///
+/// 与 `NOINLINE_BIT` / `NOAVXF_BIT` 同一手法：只在编译期读、**不进产物**；
+/// 默认 0（循环化生效）。**验收判据**：`--no-binrec` 时 76 项 bench 与既有
+/// 夹具的产物必须与 v5.64.1 基线编译器**逐字节相同**（本 pass 一行 IR /
+/// 一个 vreg / 一个帧槽都不发）。
+const BINREC_BIT = 1073741824
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -10354,7 +10362,8 @@ fn _set_target(t: int) {
                 (raw & (SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
                         NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
-                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT)) | t |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT |
+                        BINREC_BIT)) | t |
                 (((raw >>> ARCH_SHIFT) & 255) << ARCH_SHIFT))
 }
 
@@ -10365,7 +10374,8 @@ fn _set_arch(a: int) {
                 (raw & (0xFF | SERIAL_BIT | NOINLINE_BIT | RECINLINE_BIT |
                         NOINDUCT_BIT | NOLEA_BIT | NOINPLACE_BIT |
                         NOAVXF_BIT | NOUNROLL_BIT | NOLICM_BIT | NOSCALAR2_BIT |
-                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT)) |
+                        NOAVXM_BIT | NOAVXV_BIT | NOAVX2_BIT | AVX2DP_BIT |
+                        BINREC_BIT)) |
                 (a << ARCH_SHIFT))
 }
 
@@ -10575,6 +10585,26 @@ fn _set_avx2_dp(v: int) {
         mem_store64(static_word(SW_TARGET), 0, raw | AVX2DP_BIT)
     } else {
         mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - AVX2DP_BIT))
+    }
+}
+
+/// v5.65（task-16）：`--no-binrec` 开关。1 = 不把 fib 形二叉加法自递归循环化。
+///
+/// 只在 lowering 期被 `_binrec_try` 读，不进产物。默认 0 ⇒ 循环化生效；
+/// 关闭时整段 pass 零发射（产物与 v5.64.1 基线逐字节相同）。
+fn _no_binrec() -> int {
+    if (mem_load64(static_word(SW_TARGET), 0) & BINREC_BIT) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn _set_no_binrec(v: int) {
+    let raw = mem_load64(static_word(SW_TARGET), 0)
+    if v == 1 {
+        mem_store64(static_word(SW_TARGET), 0, raw | BINREC_BIT)
+    } else {
+        mem_store64(static_word(SW_TARGET), 0, raw & (0 - 1 - BINREC_BIT))
     }
 }
 
@@ -19480,6 +19510,154 @@ fn _avxf_pre(fc: FnCtx, nd: Node) -> int {
     return 1
 }
 
+// ---------------------------------------------------------------------------
+// v5.65（task-16）：二叉加法自递归（fib 形）累加器循环化
+//
+// 形状（全部 AST 层可证，不看 vreg/寄存器分配 -> 自举不动点安全）：
+//
+//   fn f(n: int) -> int {
+//       if n < K { return n }            // 或 n <= K
+//       return f(n - c) + f(n - c - 1)   // c >= 1，两操作数次序任意
+//   }
+//
+// 恒等式（int64 加法结合律/交换律成立；溢出也是模 2^64）：
+//   f(n) = f(n-c) + f(n-c-1) = f(n-c) + f(n-(c+1))
+//   f(n-(c+1)) 仍是同一递推（n' = n-(c+1)：f(n') = f(n'-c) + f(n'-(c+1))）
+//   ⇒ 循环不变量 `f(param) = acc + f(param)`：
+//      while !(base(param)): acc += f(param - c); param -= c + 1
+//      return acc + param
+//
+// 退出时 param 满足 base 条件，而 base 分支恰为 `return n`，所以 f(param)=param。
+// 调用数：朴素 fib(30) 2,692,537 次 → 1,346,269 次（恰为一半，实测见报告）。
+//
+// 只接 x86-64（`_cur_arch() == ARCH_X64`）：A64 后端未验证，保持逐字节不变。
+// 关闭开关 `--no-binrec`（BINREC_BIT）时一行 IR / 一个 vreg / 一个帧槽都不发，
+// 走原 `_lower_block` → 产物与基线逐字节相同。
+// ---------------------------------------------------------------------------
+
+/// `node` 恰是"对 fi 的 1 参数自调用、实参为 `n - c`（c>=1）"时返回 c；否则 0。
+fn _binrec_call_c(fc: FnCtx, node: int, fi: int, pname: int) -> int {
+    if node < 0 { return 0 }
+    let nd = fc.nodes.get(node)
+    if nd.op != E_CALL { return 0 }
+    if nd.a != fc.fns.get(fi).name { return 0 }
+    if nd.b < 0 || nd.c >= 0 || nd.n >= 0 || nd.slot >= 0 || nd.nx >= 0 {
+        return 0
+    }
+    let arg = fc.nodes.get(nd.b)
+    if arg.op != E_BIN || arg.a != P_MINUS { return 0 }
+    if arg.b < 0 || arg.c < 0 { return 0 }
+    let lv = fc.nodes.get(arg.b)
+    let rv = fc.nodes.get(arg.c)
+    if lv.op != E_VAR || lv.a != pname { return 0 }
+    if rv.op != E_NUM { return 0 }
+    if rv.a < 1 { return 0 }
+    return rv.a
+}
+
+/// 形状判据（纯函数，不改任何状态）。命中返回 1 并写 out：
+/// out[0]=c，out[1]=base 条件节点，out[2]=应累加的调用节点（实参 n-c）。
+fn _binrec_shape(fc: FnCtx, fi: int, out: vec[int]) -> int {
+    if fi < 0 || fi >= len(fc.fns) { return 0 }
+    let f = fc.fns.get(fi)
+    if f.body < 0 { return 0 }
+    if f.np != 1 || f.ret_t != TY_INT { return 0 }
+    if _param_type(fc, f, 0) != TY_INT { return 0 }
+    let pname = _param_name(fc, f, 0)
+    if pname == f.name { return 0 }
+    // 语句链恰为两条：S_IF（then 恰为 return n、无 else）后接 S_RETURN
+    let s1 = f.body
+    if fc.nodes.get(s1).op != S_IF { return 0 }
+    let nth = fc.nodes.get(s1)
+    if nth.n >= 0 { return 0 }
+    if nth.b < 0 { return 0 }
+    if fc.nodes.get(nth.b).nx >= 0 { return 0 }
+    let th = fc.nodes.get(nth.b)
+    if th.op != S_RETURN || th.a < 0 { return 0 }
+    let tv = fc.nodes.get(th.a)
+    if tv.op != E_VAR || tv.a != pname { return 0 }
+    let s2 = nth.nx
+    if s2 < 0 { return 0 }
+    let rn = fc.nodes.get(s2)
+    if rn.op != S_RETURN || rn.nx >= 0 || rn.a < 0 { return 0 }
+    // 条件：`n < K` 或 `n <= K`
+    let cn = nth.a
+    if cn < 0 { return 0 }
+    let cnd = fc.nodes.get(cn)
+    if cnd.op != E_BIN { return 0 }
+    if cnd.a != P_LT && cnd.a != P_LE { return 0 }
+    if cnd.b < 0 || cnd.c < 0 { return 0 }
+    let cl = fc.nodes.get(cnd.b)
+    let cr = fc.nodes.get(cnd.c)
+    if cl.op != E_VAR || cl.a != pname { return 0 }
+    if cr.op != E_NUM { return 0 }
+    // 返回表达式：恰为两个自调用之和
+    let addn = fc.nodes.get(rn.a)
+    if addn.op != E_BIN || addn.a != P_PLUS { return 0 }
+    if addn.b < 0 || addn.c < 0 { return 0 }
+    let k1 = _binrec_call_c(fc, addn.b, fi, pname)
+    let k2 = _binrec_call_c(fc, addn.c, fi, pname)
+    if k1 <= 0 || k2 <= 0 { return 0 }
+    // 两个实参的减数必须相差恰 1；累加的是"减得少"（实参更大）的那个
+    let mut c = 0
+    let mut accnode = addn.b
+    if k1 + 1 == k2 {
+        c = k1
+    } else if k2 + 1 == k1 {
+        c = k2
+        accnode = addn.c
+    } else {
+        return 0
+    }
+    out.set(0, c)
+    out.set(1, cn)
+    out.set(2, accnode)
+    return 1
+}
+
+/// 命中形状则直接降低整段函数体（循环化）；未命中/开关关返回 0，调用方走原路径。
+fn _binrec_try(fc: FnCtx, fi: int) -> int {
+    if _no_binrec() == 1 { return 0 }
+    if _cur_arch() != ARCH_X64 { return 0 }
+    let out = vec[int].new(4)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    if _binrec_shape(fc, fi, out) == 0 { return 0 }
+    let c = out.get(0)
+    let cond = out.get(1)
+    let calln = out.get(2)
+    let f = fc.fns.get(fi)
+    let pv = _var_id(fc, _param_name(fc, f, 0))
+    // acc = 0
+    let acc = _new_var(fc, -1, TY_INT)
+    let z = _vnew(fc)
+    fc.vty.set(z, TY_INT)
+    _ir_emit(fc, OP_CONST, z, 0, 0, 0)
+    _ir_emit(fc, OP_MOV, acc, z, 0, 0)
+    let ltop = _newlab(fc.labs)
+    let lbody = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    // base 条件成立 ⇒ 退出（return acc + n）；否则进循环体
+    _lower_cond(fc, cond, lbody, 1)
+    let rv = _vnew(fc)
+    fc.vty.set(rv, TY_INT)
+    _ir_emit(fc, OP_ADD, rv, acc, pv, 0)
+    _ir_emit(fc, OP_RET, 0, rv, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lbody)
+    // acc += f(n - c) —— 调用点仍走既有 `_lower_expr` 路径（v5.60/v5.62 的
+    // 自递归内联照常生效）。注意这里只降低**一个**自调用点（另一个子问题已经
+    // 被 `n -= c+1` 折成下一轮迭代），所以是 3 份副本 / 4 个叶子 CALL ——
+    // 基线根层是 2 个自调用点、7 份副本 / 8 个叶子 CALL。内联策略本身不动；
+    // 帧也因此从 96B 降到 48B（见 BINREC-REPORT §2）。
+    let cv = _lower_expr(fc, calln)
+    _ir_emit(fc, OP_ADD, acc, acc, cv, 0)
+    // n -= c + 1
+    _ir_emit(fc, OP_BINI, pv, pv, OP_SUB, c + 1)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    return 1
+}
+
 fn _lower_fn(fc: FnCtx, fi: int) {
     let f = fc.fns.get(fi)
     fc.cells.set(C_CFI, fi)
@@ -19609,7 +19787,11 @@ fn _lower_fn(fc: FnCtx, fi: int) {
     // v5.63：记下函数体开始处的 IR 下标（+1，0 = 未记录），供 `_avxf_pre`
     // 首次命中时在入口插一次 CPUID（运行期 ISA 探测，只做一次/函数）。
     _cell_set(fc, C_AVXENTRY, len(fc.ir) + 1)
-    _lower_block(fc, f.body, ep)
+    // v5.65（task-16）：fib 形二叉加法自递归 → 累加器循环（命中时整段函数体
+    // 由 `_binrec_try` 降低；未命中/开关关返回 0，原路径一字不改）。
+    if _binrec_try(fc, fi) == 0 {
+        _lower_block(fc, f.body, ep)
+    }
     if _ty_is_agg(f.ret_t) {
         _ir_emit(fc, OP_RETSRET, 0, 0, 0, 0)
     } else {
@@ -50155,7 +50337,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avx2] [--avx2-dp] [--no-unroll] [--no-licm] [--no-scalar2] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avx2] [--avx2-dp] [--no-unroll] [--no-licm] [--no-scalar2] [--no-binrec] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -50508,6 +50690,8 @@ fn _scan_cli_flags(a: []str) {
     let mut nxv = 0
     let mut nx2 = 0
     let mut nxd = 0
+    // v5.65（task-16）：`--no-binrec` —— 关 fib 形二叉加法自递归循环化（bit 30）。
+    let mut nbr = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -50546,6 +50730,9 @@ fn _scan_cli_flags(a: []str) {
         }
         if a[i] == "--avx2-dp" {
             nxd = 1
+        }
+        if a[i] == "--no-binrec" {
+            nbr = 1
         }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
@@ -50588,6 +50775,7 @@ fn _scan_cli_flags(a: []str) {
     _set_no_avxv(nxv)
     _set_no_avx2(nx2)
     _set_avx2_dp(nxd)
+    _set_no_binrec(nbr)
 }
 
 // ---------------------------------------------------------------------------
@@ -51683,6 +51871,11 @@ fn main() {
         // 验收判据：传它时产物与 v5.63 基线编译器逐字节相同。
         if a[i] == "--no-scalar2" {
             _set_no_scalar2(1)
+        }
+        // v5.65（task-16）：`--no-binrec` —— 关 fib 形二叉加法自递归循环化。
+        // 验收判据：传它时产物与 v5.64.1 基线编译器逐字节相同。
+        if a[i] == "--no-binrec" {
+            _set_no_binrec(1)
         }
         // v5.63（自动向量化 v6）：`--no-avxf` —— 关掉 Floyd 形状的 OP_AVXF。
         // 与 `--no-inline` 同一手法（`SW_TARGET` bit 22，只在编译期读），
