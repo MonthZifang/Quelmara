@@ -93,6 +93,9 @@ BUILD = os.path.join(ROOT, "build")
 QLMC = os.environ.get("GFX_QLMC") or os.path.join(BUILD, "qlmc.exe")
 FIX = os.path.join(ROOT, "tests", "gfx")
 ENV = dict(os.environ, WINEDEBUG="-all")
+# 统一有界子进程执行器（超时 → 整组 SIGKILL + 有界收尾；见 tests/sp_run.py）。
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+import sp_run  # noqa: E402
 
 _results = []
 
@@ -104,13 +107,16 @@ def record(name, verdict, detail=""):
 
 
 def run(cmd, cwd=ROOT, timeout=180, env=None):
-    """跑一条命令，返回 (rc, out, err)。超时 rc=-9。"""
-    try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                           timeout=timeout, env=env or ENV)
-        return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired:
+    """跑一条命令，返回 (rc, out, err)。超时 rc=-9（沿用旧判据语义）。
+
+    v5.65.2：改走 `sp_run.run`——超时先 SIGKILL 整个进程组再限时收尾，
+    不再只杀直接子进程；返回码仍映射为 -9，判据不变（见 tests/sp_run.py）。
+    """
+    r = sp_run.run(cmd, cwd=cwd, capture_output=True, text=True,
+                   timeout=timeout, env=env or ENV)
+    if getattr(r, "timed_out", False):
         return -9, "", "TIMEOUT"
+    return r.returncode, r.stdout, r.stderr
 
 
 def have(tool):
