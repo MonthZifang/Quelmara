@@ -1,31 +1,43 @@
-// `mem_copy` 的重叠语义（v5.65 / task-14 审计）：实现是 **memmove 语义**
-// （dst>src 反向搬、dst<src 正向搬），所以重叠区拷贝结果是确定的
-// （不是 C memcpy 的 UB）。这条夹具把两个方向的结果都钉住。
+// `mem_copy` / `mem_move` 的**文档语义**（v5.65 / task-18 校正）。
+//
+// 依据 `docs/02-language.md` §8 内建函数表：
+//   * `mem_copy` 是**前向**拷贝，**重叠会破坏源数据**（不承诺 memmove 语义）；
+//   * `mem_move` 是**反向**批量拷贝，用于 `dst > src` 且区间重叠的**后移**。
+//
+// 本夹具只钉文档承诺的两种确定用法；**不**钉"mem_copy 重叠 = memmove" ——
+// 那是实现细节：x86 的 `__memcpy` 在 n<16 走整块 8B load+store、n>=32 走 32B
+// 块，A64 走逐字节前向，两者在重叠区的破坏形态不同（n=100 / dst=src+2 实测：
+// x86 在 32B 块边界被破坏成 `31 32`、A64 逐字节传播成 `1 2 1 2 …`）。
+// 原 r2vuln 夹具把该实现细节当契约、且 A64 那格从未实跑，见
+// `docs/reports/DEFECT-R2-VULN.md` 的勘误与
+// `docs/reports/V565-RELEASE-GATE.md` §4.1。
 fn main() {
     let n = 16
+    // ① mem_copy 非重叠：必须逐字节正确（三端一致）
     let p = mem_alloc(n)
+    let q = mem_alloc(n)
     let mut i = 0
     while i < n {
         mem_store8(p, i, i + 1)
         i = i + 1
     }
-    mem_copy(p + 2, p, 8)          // dst > src：必须是反向搬
+    mem_copy(q, p, n)
     let mut j = 0
-    while j < 10 {
-        print(mem_load8(p, j))
+    while j < n {
+        print(mem_load8(q, j))
         j = j + 1
     }
-    // dst < src：正向搬，结果 = 原串左移
-    let q = mem_alloc(n)
+    // ② mem_move 的文档用法：dst > src 且区间重叠（后移）→ 反向搬，结果确定
+    let r = mem_alloc(n)
     let mut k = 0
     while k < n {
-        mem_store8(q, k, k + 1)
+        mem_store8(r, k, k + 1)
         k = k + 1
     }
-    mem_copy(q, q + 2, 8)
+    mem_move(r + 2, r, 8)
     let mut m = 0
-    while m < 8 {
-        print(mem_load8(q, m))
+    while m < 10 {
+        print(mem_load8(r, m))
         m = m + 1
     }
 }
