@@ -277,7 +277,7 @@ $ python3 tools/dev/check_cases.py --strict --max-gap 108 → RATCHET PASS（108
    该探针是单进程 fixture，无外部孙进程持有管道，且改动需跑整套 Xvfb+wine 验证；
    登记为后续项（与 §2.2 的 `run()` 接入不冲突）。
 3. **未重跑 win 套件**：本分支不改 `tests/run_win_tests.py`；v5.65.0 树上的完整
-   实跑（336/1/18）与 runner 加固证据见 `WIN-SUITE-V565.md`。合并后由 v5.65.2/v5.66
+   实跑（336/1/18）与 runner 加固证据见 `WIN-SUITE-V565.md`。合并后由后续版本
    门禁复跑覆盖。
 4. **全量 qlmc_test 用 `--qlmc` 模式**（跳过 stage-1 自建段）——该段正是本次改动
    暴露「预期超时接口」的地方，已在 §5.1 对齐说明；stage-0 自建段由 gate_all

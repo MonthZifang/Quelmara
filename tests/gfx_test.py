@@ -109,7 +109,7 @@ def record(name, verdict, detail=""):
 def run(cmd, cwd=ROOT, timeout=180, env=None):
     """跑一条命令，返回 (rc, out, err)。超时 rc=-9（沿用旧判据语义）。
 
-    v5.65.2：改走 `sp_run.run`——超时先 SIGKILL 整个进程组再限时收尾，
+    本轮：改走 `sp_run.run`——超时先 SIGKILL 整个进程组再限时收尾，
     不再只杀直接子进程；返回码仍映射为 -9，判据不变（见 tests/sp_run.py）。
     """
     r = sp_run.run(cmd, cwd=cwd, capture_output=True, text=True,

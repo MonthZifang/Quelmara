@@ -2341,7 +2341,7 @@ def main():
         if len(outs) != 2:
             continue
         for tag, out in outs.items():
-            # v5.65.2：sp_run 超时不再抛 TimeoutExpired，而是返回 rc=124 +
+            # sp_run 迁移：超时不再抛 TimeoutExpired，而是返回 rc=124 +
             # `timed_out=True`（进程组已 SIGKILL、管道已收尾）；判据不变：
             # 「5 s 内没退出且没打 done」= 睡满，PASS。
             r = sp_run.run(_exe_runner(out), capture_output=True, timeout=5)
