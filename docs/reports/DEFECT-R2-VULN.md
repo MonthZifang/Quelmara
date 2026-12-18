@@ -17,12 +17,15 @@
 
 - 平台/工具链：Linux x86-64（24 核）；`wine-10.0`；`qemu-aarch64`；`gcc 15.2.0`；
   GNU objdump 2.46；Python 3.14.4。
-- 工作区：独立 worktree `/root/Quelmara/wt-r2vuln`（分支 `r2vuln`），基线 master
-  `323ea699`（v5.64.1 merge）。
+- 工作区：独立 worktree `/root/Quelmara/wt-r2vuln`（分支 `r2vuln`）。取数时的基线是
+  master `323ea699`（v5.64.1 merge）；收口前按 lead 指示 **rebase 到 `e86ef36c`**
+  （v5.64.1 发布 + AVXM + binrec），rebase 后的重建与门禁复跑见 §5.6。
 - 三端口径：**PE/wine**（`--target pe`）、**ELF/x86-64**（`--target elf`，本机直接
   执行）、**A64/qemu**（`--target arm64` + `qemu-aarch64`）。
-- 修后编译器（本报告的 `build/qlmc.exe`）：md5 `bc03bc25303bc645601236e495ec7362`，
-  自举不动点 `stage2 == stage3`（§5.2）。
+- 修后编译器（本报告的 `build/qlmc.exe`，rebase 后）：md5
+  `3c49a21c9b0d7df98956d5362bd6eb44`（1,949,184 B），自举不动点 `q2 == q3`（§5.6）。
+  §2–§5.5 的「修后」实测是在 rebase 前的同源分支上做的（md5 `bc03bc25…`，
+  `stage2 == stage3`），rebase 后新编译器对同一批夹具的冒烟与全量门禁同样全绿。
 
 ## 0. 方案（R2：先写方案，后改编译器核心）
 
@@ -505,6 +508,42 @@ python3 tools/dev/gate_all.py --compiler build/qlmc.exe --json-out /tmp/r2/gate_
 夹具后，`docs/BACKLOG.md` 的 C-builtin 行号与 B-diff 注册计数（218→227）过期。
 按仓库惯例用 `python3 tools/dev/backlog_gen.py --write` **重新生成**（不手改），
 `--check` 转 PASS。
+
+### 5.6 rebase 到 `e86ef36c`（v5.64.1 发布 + AVXM + binrec）之后
+
+lead 在 v5.64.1（`89aeb8d5`）发布并合入 AVXM / binrec 之后要求把 `r2vuln` rebase 到
+`e86ef36c`。实测结果：
+
+| 步骤 | 命令 | 实测 |
+|---|---|---|
+| rebase | `git rebase e86ef36c` | 8 个提交全部 apply；**唯一冲突是 `docs/BACKLOG.md`**（生成物），其余（`bootstrap/qlmc/qlmc.qma` 的 parser/诊断、`tests/qlmc_test.py` 的 CASES/负向表）都自动合并成功 —— 本轮的改动区（lexer/parse 入口、运行库 OOM 出口、`std` 外文件）与 v5.64.1 的 `_lower_fn`/发射器/开关位（bit 29/30）**不相邻** |
+| 冲突处置 | `python3 tools/dev/backlog_gen.py --write` | 重新生成（不手改），`--check` PASS |
+| 重建 q1 | `wine <master>/build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win -o q1.exe` | rc=0，1,949,184 B，md5 `60e0e0a1365be3dd3a9aa5ac341fc977` |
+| 重建 q2 | `wine q1.exe build bootstrap/qlmc/qlmc.qma -o q2.exe` | rc=0，1,949,184 B，md5 `3c49a21c9b0d7df98956d5362bd6eb44` |
+| 重建 q3 | `wine q2.exe build bootstrap/qlmc/qlmc.qma -o q3.exe` | rc=0，1,949,184 B，md5 `3c49a21c9b0d7df98956d5362bd6eb44` |
+| **不动点** | `md5sum q2 q3` | **q2 == q3** ✅（q0 = master `e86ef36c` 当前 `build/qlmc.exe` = `c865425d…`；q1 由 q0 编出，按定义不必等于 q2） |
+| `build/qlmc.exe` | `cp q2.exe build/qlmc.exe` | md5 `3c49a21c…` |
+| 冒烟（rebase 后） | `robust_nest_expr` / `big38` / `badutf8` / `robust_oom_alloc` | 五类判据全部照常生效（`line 5: 嵌套层次过深…` / `line 2, col 11: 整数常量超出 64 位范围…` / `badutf8.qma:2:12: 源文件不是合法的 UTF-8…` / OOM `rc=1` + 46 B） |
+| `qlmc_test` 全量 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | **881 通过 / 0 失败**（rebase 后多了 AVXM/binrec 的 16 条，865→881） |
+| `gate_all` 24 项 | `python3 tools/dev/gate_all.py --compiler build/qlmc.exe --workdir /tmp/gate_r2v` | **24 PASS / 0 FAIL / 0 SKIP**（总耗时 15m41.9s）：main 8/8（含 qlmc_test 881/0、bootstrap 不动点、elf_diff）、aux 10/10、feat 6/6 |
+
+**rebase 后 head**：就是包含本报告的这次提交（`git log --oneline -1`）；它之前是 8 个 rebase 后的功能/测试/文档提交，全部落在 `e86ef36c` 之上。
+
+**合并清单（相对 `e86ef36c`，20 个文件，+2688/−132）**
+
+| 文件 | 改动 |
+|---|---|
+| `bootstrap/qlmc/qlmc.qma` | +316：`MAX_NEST_DEPTH`/`_nest_guard`（parse 入口）、`_int_lit_fail`/`_int_lit_lim`（词法上界）、`_utf8_guard`/`_utf8_seq_len`/`_base_of`/`_hex2`（`_read_text` 严格 UTF-8）、`with_oom=1`、A64 OOM 消息 |
+| `tools/stage0/qlm.py` | +77：`MAX_NEST_DEPTH`/`nest_guard`（`Parser.__init__`）、`_int_lit_overflow`、`setrecursionlimit(30000)` |
+| `tools/stage0/qlm_cli.py` | +23：`build()` 把产物写失败转成 `SyntaxError`（一条诊断 + rc=1） |
+| `tests/qlmc_test.py` | +222：9 个 `robust_*` 进 `CASES`、2 个 nest 进 `NEGATIVE_BOTH_SIDES`、16 条生成式断言 |
+| `tests/robust_*.qma`（9 个） | 运行期边界夹具（越界×3、OOM×2、f64 契约、int 回绕对照、mem_copy 重叠、UTF-8 转义对照） |
+| `tests/bad/robust_nest_{expr,block}.qma` | 600 层嵌套（两侧同一条正文） |
+| `docs/reports/DEFECT-R2-VULN.md` | 本报告 |
+| `docs/02-language.md` | §8.8 四条硬契约 + §2.3 字面量范围 + §9 陷阱 13（vec 子切片） |
+| `docs/07-gaps.md` | §7.87 |
+| `docs/README.md` | 报告索引登记 |
+| `docs/BACKLOG.md` | 由 `backlog_gen.py --write` 重生成（不手改） |
 
 ## 6. 三端验证矩阵
 
