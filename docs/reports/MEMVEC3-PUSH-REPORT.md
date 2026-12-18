@@ -424,7 +424,20 @@ SAME mem_copy_edge      rc=0 stdout=12B stderr=0B   [ELF(s0,q) PE(s0,q) A64(s0,q
 - `robust_vec_bounds` 三端都是 `rc=1` + 46 B 的
   `quelmara: vec index out of bounds (fail-fast)` —— **越界 fail-fast 与 stage-0 同口径**。
 
-### 8.5 未触碰
+### 8.5 附加：ELF 差分全量（stage-0 native vs qlmc elf，354 例）
+
+```
+python3 tests/elf_diff.py（把脚本里的 QLMC 指向候选 q2）
+  -> PASS 349 / SKIP 4 / KNOWN-RED 0 / FAIL 1（用例 354/354）
+  -> FAIL 用例：a64_net_gate（两侧 stdout 都为空、rc 1 vs 3：端口/时序瞬态）
+```
+
+`a64_net_gate` 单独复跑 **3/3 PASS**（逐字节一致，56 B / rc=0），首跑失败不是
+miscompile：它跑在长套件末尾，两侧都是空 stdout，只有退出码不同 —— 典型的
+bind/connect 时序瞬态。基线门禁（`/tmp/gate_v653`，10:16）同一套件是
+`PASS 350 / SKIP 4 / FAIL 0`，与本候选只差这一项瞬态。
+
+### 8.6 未触碰
 
 `VERSION` / `RELEASE.md` / `CHANGELOG` / `docs/06-status.md` 均未改；
 主树 `/root/Quelmara/Quelmara` 未动；未 push、未合并。
