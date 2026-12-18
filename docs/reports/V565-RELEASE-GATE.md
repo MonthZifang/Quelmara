@@ -3,7 +3,11 @@
 > **目标锚**：人类目标「所有改动合入 master 并通过 check_docs/check_cases/qlmc_test/
 > 自举不动点与性能回归门禁」「在三端进行完整的测试」。
 >
-> **本报告的定位**：v5.65.0 的发版树是 master `36342ff7`（`merge(r2vuln)`，父
+> **发布态**：v5.65.0 已发布为 `bac00301`（tag `v5.65.0`，`origin/master` 已同步，
+> 2026-12-18）；发布提交只加 `VERSION`/`RELEASE`/`CHANGELOG`/`06-status`/`status-results`
+> 与版本号常量，**代码树**就是本文验证的 `36342ff7` + 本报告 §2/§3.2/§4.1 所列修复。
+>
+> **本报告的定位**：v5.65.0 的验证树是 master `36342ff7`（`merge(r2vuln)`，父
 > `e86ef36c` + `5176a24e`；`git diff 5176a24e 36342ff7` 为空 —— 合并没有引入内容
 > 变更）。`DEFECT-R2-VULN.md` §7.2/§7.3 自认：r2vuln 树上的
 > **`run_a64_gates.sh`（A64 12 级）/ `tests/run_win_tests.py` / `a64_exec_sweep.py` /
@@ -39,7 +43,7 @@
 | b13/b45 真实回归 | **已修**（`4941ba9a`） | b13 1.007×、b45 0.996×（回基线）；全表重跑两项均 OK |
 | 冻结基线 | **重锚到 v5.64.1 发布编译器**（`28aef078`） | 新基线 76 项，漂移中位 3.2% / p90 9.1% |
 | A64 12 级 | **12 PASS / 0 FAIL / 0 SKIP** | a64_exec 293 SAME / 0 DIFF / 86 SKIP，总 138.45 s |
-| win 套件（Linux + wine） | <!-- TBD-WINVERDICT --> | <!-- TBD-WINCOUNT --> |
+| win 套件（Linux + wine） | **未完成**（wine 管道 EOF 挂死，lead kill；按 SKIP 处理，不记 PASS） | 跑 75.8 min 无输出、SIGTERM 143；PE 覆盖由 `gate_all` 的 `qlmc_test`/`elf_diff` 提供 |
 | OOM 三端诊断 | **无回归** | ELF/PE/A64 均 rc=1、stderr 载荷 46 B 逐字节相同 |
 | 自举不动点 | **成立** | `q1 == q2 == 61fc589b…`（修复后编译器） |
 
@@ -248,7 +252,26 @@ export XDG_RUNTIME_DIR=/tmp/xdg WINEDEBUG=-all
 python3 tests/run_win_tests.py
 ```
 
-<!-- TBD-WIN -->
+### 6.1 结论：**未完成（工具链挂死，不是产品失败；记 SKIP 不记 PASS）**
+
+```text
+02:33:42 起跑（第二隔离树，build/qlmc.exe = 61fc589b…）
+03:49:28 被 lead kill（SIGTERM）；WIN_SUITE_EXIT=143；随后 wineserver -k 清场
+实际 75.8 min；/tmp/relgate/win_suite.log 自 02:39 起停在 241 B 不再增长
+build/qlmc.exe 结束时 = b3dd5049…（12 MB stage-1 —— 套件内嵌 qlmc_test 的既定覆盖行为）
+```
+
+- **现象**：`run_win_tests.py` 主进程存活、但 stdout 管道不再产出；套件卡在一个永不
+  返回的 wine 子进程调用上（`wine` 管道 EOF 挂死坑，与 task-19 记录的同一类）。
+  它既不是 PASS 也不是 FAIL，是**无法判定**；lead 判定后 kill 并 `wineserver -k`。
+  全程在隔离树 `/root/Quelmara/wt-relgate-win`，主树/发布树未被触碰。
+- **为什么不再重跑**（lead 决定）：v5.65.0 的 PE 覆盖已由发布门禁 `gate_all` 提供 ——
+  `qlmc_test` 全量（845 通过 / 0 失败，PE 侧）、`elf_diff`（338/0/4）、`gfx_test`
+  （25/0/1），证据钉在合并树/发布树（§1.1 与 `/tmp/r2/re_gate_summary.json`）。
+- **未完成的含义**：win 套件的 334 条 Linux+wine 执行级用例（含 headless wine 的 2 条
+  已知环境假红）**没有**在 v5.65.0 发布树上复核；这是本报告唯一没跑完的格，按 R4
+  记 SKIP。建议 v5.65.1 的发布门禁把 win 套件改成"分段 + 每段独立超时 + unbuffered
+  管道"再补跑一次。
 
 ## 7. 待决 / 未覆盖（诚实清单）
 
@@ -264,9 +287,12 @@ python3 tests/run_win_tests.py
    复跑（见附录）。
 5. **三端图形矩阵**（`gfx_test.py`）由 A64 12 级第 4 级覆盖（25/0/1 SKIP）；
    `elf_diff` 由 `abd9e56c` re-gate 覆盖（338/0/4）。
-6. **win 套件已知环境假红**（与 v5.62/v5.63 报告同口径）：headless wine 的
-   `err:systray:` 噪声未被 `_WINE_NOISE_KEYS` 过滤 → assert 失败路径可能 1 条假红；
-   `bootstrap_test --strict` 五级链用套件内嵌 stage-1 可能超时 1 条。均给最小复现。
+6. **win 套件未完成（SKIP，不记 PASS）**：v5.65.0 发布树上的 win 套件跑 75.8 min 后
+   因 wine 管道 EOF 挂死被 kill（§6.1）。PE 覆盖由 `gate_all` 的 `qlmc_test`/`elf_diff`
+   提供；win 套件本身的 334 条执行级用例留待 v5.65.1 补跑（分段 + 独立超时 +
+   unbuffered 管道）。另外两条与 v5.62/v5.63 同口径的已知假红（headless wine
+   `err:systray:` 噪声、`bootstrap_test --strict` 用套件内嵌 stage-1 超时）在补跑时
+   仍可能出现，不是产品缺陷。
 
 ## 8. 复跑命令（一条条可复制）
 
@@ -321,9 +347,10 @@ wine build/qlmc.exe build tests/robust_oom_alloc.qma --target arm64 -o /tmp/oom.
 | `/tmp/relgate/a64f_summary.txt` | A64 12 级摘要（`0311925c…`） |
 | `/tmp/relgate/a64f/a64exec/sweep.json` | A64 执行级全量 JSON 明细（`abbdd598…`） |
 | `/tmp/relgate/a64_gates.log` | 夹具重写前的首跑（11 PASS / 1 FAIL，留证） |
-| `/tmp/relgate/win_suite.log` | win 套件完整日志（见 §6） |
+| `/tmp/relgate/win_suite.log` | win 套件日志（未完成；挂死至 SIGTERM，`b3ad31b5…`，见 §6.1） |
 | `/tmp/r2/re_gate_summary.json` | `abd9e56c` 的 24/24 re-gate（`b0405b1a…`，引用） |
 
 修复分支：`/root/Quelmara/wt-relgate`，分支 `relgate`；提交链：
-`4941ba9a`（OOM 布局回归修复）→ `0d40f306`（本报告首版）→ `28aef078`
-（基线重锚 + 夹具重写 + 勘误）→ 本报告终版。主树 / `VERSION` / `RELEASE.md` 全程未动。
+`4941ba9a`（OOM 布局回归修复）→ `0d40f306`/`d37e579f`（本报告）→ `28aef078`
+（基线重锚 + 夹具重写 + 勘误），已随 v5.65.0 发布（`bac00301`，tag `v5.65.0`）；
+本文件的 §6 win 回填是发布后的证据补充 commit（只改文档）。
