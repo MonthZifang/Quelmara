@@ -1,63 +1,44 @@
-# v5.65 交付总览 —— fib 形自递归累加器循环化（binrec）+ 编译器输入健壮性第二轮
+# v5.65.1 交付总览 —— b23_lcs 嵌套归纳变量放宽 + PE 线程 teardown 竞态真修
 
-> 日期：2026-12-18　基线：v5.64.1 → 本版 `VERSION` = **5.65.0**
+> 日期：2026-12-18　基线：v5.65.0 → 本版 `VERSION` = **5.65.1**
 
 ## 这一版做了什么
 
-v5.65.0 交付两条线：**递归热路径**（task-16：fib 形二叉自递归 → 累加器循环，
-`--no-binrec` 门控，x86-64）与**编译器输入健壮性第二轮**（task-14：嵌套深度上限、
-整型字面量越界、非法 UTF-8、堆耗尽三端统一、`--out` 目录诊断），并保留
-v5.64.1 的全部修复（b33 内联限流、b22 回归、AVXM/AVXDP）。
+两项 v5.65.0 遗留：`b23_lcs` 的 v5.64.1 既存回归（+18~22%）与 PE 线程 teardown
+竞态（s67 去 sleep 后 ~1% rc=139）。无新增开关位。
 
 ## 关键数字
 
 | 项 | 前 | 本版 |
 |---|---:|---:|
-| b3_recursion（ABBA min-of-5） | 5.335 ms / 35.39M 指令 | **4.771 ms（−10.6%）/ 31.47M（−11.1%）** |
-| b77_rec_fib | 0.475 ms / 3.26M 指令 | **0.455 ms（−4.2%）/ 2.90M（−11.2%）** |
-| 源码级递归调用数（b3） | 2,692,537 | **1,346,269（恰一半）** |
-
-- `--no-binrec` 76 项 × {ELF,PE} **152/152 产物逐字节同基线**；默认开只有
-  b3/b77 的 4 份变化（148/148 其余同基线）。
-- **未达 ≥20% 目标**（如实记录）：调用减半但单次调用体量摊薄、循环控制占回
-  收益；gcc 的 23.28M 来自多级内联 + 纯调用 CSE。B 线（窄 CSE）另立。
-- 自举：q1==q2==q3=`66489c9f`（分支）；合入树 q2==q3=`3c49a21c`。
+| b23_lcs（AB 3 轮 × min-of-11） | 6.69 ms（Q/C 1.81×） | **5.53 ms（−17.3~18.2%，Q/C 1.60×）** |
+| b23 内层 `%4` 指令 | 9 条有符号模链 | **5 条（`and rax,3`）** |
+| s67 去 sleep（PE teardown） | 300 次 ~2/300 rc=139 | **2000/2000 rc=0** |
+| 76 项产物 | — | **75/76 逐字节相同，仅 b23 变** |
+| 自举 | — | **q1==q2==q3==`675e3bc0`** |
 
 ## 两条线
 
-### 1) fib 形自递归累加器循环化（task-16，bit 30 = `--no-binrec`）
+### 1) b23_lcs 嵌套归纳变量放宽（task-21）
 
-纯 AST 形状闸（失败零发射）：`if n<K { return n }`（`<`/`<=`）+
-`return f(n-c) + f(n-c-1)`，单 int 形参/返回 → 累加器循环；循环体调用仍走
-既有 `_lower_expr`。7 个正控 + 15 类反例夹具 + `binrec_ab_test.py`（三端 +
-`--no-binrec` 逐字节 + irdump 形状信号），接 `run_win_tests.case_binrec_ab`。
-报告 `BINREC-REPORT.md`。
+多写路径放宽「入口定义不能落在回边区间」闸门 + AVXM w=8 的 k 推进改为两次
+加法 + `_nn_step_nonneg` 证明非负。`ivar_two==1` 逐字节不变。
+夹具 `nn_nested_ivar_{pos,neg}.qma`（四路一致）；报告
+`NN-NESTED-IVAR-REPORT.md`。
 
-### 2) 编译器输入健壮性第二轮（task-14）
+### 2) PE 线程 teardown 竞态真修（task-19）
 
-嵌套深度 512 上限（两侧同一条诊断）、超 64 位字面量拒绝（uint64 边界内按
-int64 重解释）、qlmc 严格 UTF-8 校验（正文与 stage-0 逐字相同）、堆耗尽
-三端统一「一条消息 + exit 1」（ELF 与 A64 的 stderr 逐字节相同）、stage-0
-`--out` 目录诊断。27 条健壮性用例（11 文件 + 16 条运行期断言）；台账
-`DEFECT-LEDGER-V563 §8` **0 个“未修且未解释”**（6 修 / 4 解释 / 5 转 task）。
-报告 `DEFECT-R2-VULN.md`。
+`RT_TSTART_WRAP` 线程入口置 teardown 标志 + `thread_start` 记录链表 +
+`_gen_entry` 有界（2000ms）等待收尾线程。仅 PE + 用到 `thread_start` 生效。
+夹具 `tstart_longrun.qma` + 统计脚本 `tstart_teardown_test.py`；报告
+`TSTART-TEARDOWN-REPORT.md`。
 
 ## 门禁与证据
 
-## 门禁与证据（发布树 `f4d1ecfe`，编译器 `61fc589b`）
-
-- `gate_all` **24/24 PASS**（exit 0，`/tmp/gate_v650b`，dirty 0，1864 s）。
-- 自举：q1 `8aa50831` → **q2==q3==`61fc589b`**。
-- `perf_gate`（基线重锚到 v5.64.1 发布编译器）：**PASS**（真实回归 0，噪声 p90 7.2%）；
-  改善 b33 −78.3% / b22 −35.8% / b84 −14.2% / b52 −13.3%；
-  b13/b45 布局回归已修（1.007× / 0.996×）；b23_lcs 记 v5.64.1 既存回归，转 v5.65.1。
-- A64 12 级 **12/12**；OOM 三端 rc=1 + 46 B stderr 逐字节相同。
-- `run_win_tests` / `a64_exec_sweep`：见 `docs/reports/V565-RELEASE-GATE.md`。
-
+<!-- GATE_SECTION -->
 
 ## 已知问题
 
-1. binrec 只接 x86-64（A64 产物与基线逐字节相同，文档化边界）；未达 ≥20%。
-2. `b68_bit_matrix` 1.43–1.52×、`b23_lcs` 布局敏感仍未解。
-3. `07-gaps` 残余（D06/D08/§4.8/§4.11/§7.74）转后续缺陷线。
-4. 运行库 join 语义、A64 侧 AVXM/AVXDP 新形状、P-D `i*C` 仍待。
+1. `join(thread_start(...))` 仍不支持；stage-0 运行库未改。
+2. `b68_bit_matrix` 1.43–1.52×、A64 侧 AVXM/AVXDP 新形状、P-D `i*C` 仍待。
+3. binrec 未达 ≥20%（B 线窄 CSE 待）；`07-gaps` 残余待缺陷线。

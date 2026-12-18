@@ -119,6 +119,13 @@ CASES = [
     # 逐字节/形状/三端判据由 `tests/binrec_ab_test.py` 判（这里管语义差分）。
     ("binrec_pos", "tests/binrec_pos.qma"),
     ("binrec_neg", "tests/binrec_neg.qma"),
+    # v5.66（task-21）：嵌套循环多写归纳变量的非负性 / 有符号取模边界。
+    # pos = 外层循环体内的入口定义 + 4 处非负写（b23 形状）+ AVXM 回拷
+    # 循环（动态推进写 c=c+blocks 两遍，`_nn_step_nonneg` 的判据）；
+    # neg = 负写入 / 负初值 / 两写路径入口在回边内（必须保持有符号模，
+    # 修前若误走 `& 3` 会打 72 15 而不是 48 7）。两侧都按 stage-0 差分。
+    ("nn_nested_ivar_pos", "tests/nn_nested_ivar_pos.qma"),
+    ("nn_nested_ivar_neg", "tests/nn_nested_ivar_neg.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),
@@ -376,6 +383,14 @@ CASES = [
     # 独占的 16 字节槽（共享不相交、无竞赛），钉句柄/arg 传递/不串写/
     # 可重复调用四件事，逐字节可复现。
     ("thread_elf", "tests/selfhost/s67_thread_elf.qma"),
+    # v5.66：thread_start 退出期回收协议的**反方向**判据 —— 长活线程
+    # （用户函数不返回）不能被进程入口等待，否则 main 返回后进程退不出去。
+    # 这条是差分用例：stage-0 也是"main 返回即杀线程"，两侧 stdout/rc
+    # 必须一致；真回归表现为**超时**（qlmc_test 的子进程有超时）。
+    # 缺陷正方向（main 不等 join 直接返回，旧编译器 ~1% 退出期 SIGSEGV）
+    # 是统计判据，源码在 tests/tstart_teardown_test.py 里内联（不进 CASES：
+    # stage-0 没修，放差分档会把它的既有缺陷变成随机红）。
+    ("tstart_longrun", "tests/tstart_longrun.qma"),
     # v4.254：`file_size` 的 ELF 分叉。**这条夹具此前根本没进 CASES**
     # —— s51_fs 早在 v4.233 就存在，却一直没有被注册，于是它连同
     # `elf_diff.py` 的自动差分一起漏掉，两个缺陷（qlmc 无 ELF 分支 →

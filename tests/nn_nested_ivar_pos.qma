@@ -1,0 +1,67 @@
+// tests/nn_nested_ivar_pos.qma —— v5.66（task-21）：嵌套计数循环里
+// “多写但每处写都保非负”的归纳变量，语义必须与 stage-0 / C 一致。
+//
+// 形状来自 b23_lcs：外层 `while r <= n` 里 `let mut c = 1`，内层
+// `while c <= n { ... c = c + 1 }`，随后同一变量 `c = 0` 再开第二段
+// `while c <= n` —— 全函数 c 有 4 处写，且“入口定义”`c = 1` 在外层
+// 循环体内。v5.66 让这种多写归纳也能被证出非负（`_nn_ivar_defs_ok`），
+// 于是 `(c*11+5) % 4` 走无符号快路径（`and`）而不是有符号模链。
+//
+// 本夹具只钉**语义**（与 stage-0 逐字节差分）；“是否真走 and”由
+// docs/reports/NN-NESTED-IVAR-REPORT.md 的反汇编对拍证明。
+//
+// 第二段用 `mem_store64(dst,k,mem_load64(src,k)); k=k+1` 的 AVXM 形状：
+// 它会把 `c = c + 1` 改写成动态推进 `c = c + blocks`（两遍），
+// `_nn_step_nonneg` 必须能把“`blocks = cnt >>> 1` 恒非负”证出来。
+module nn_nested_pos
+
+fn main() {
+    let n = 9
+    let mut s = 0
+    let mut r = 0
+    while r <= 4 {
+        let mut c = 1
+        while c <= n {
+            s = s + (c * 11 + 5) % 4
+            s = s + (c * 7 + 3) % 5
+            s = s + (c + 7) / 3
+            c = c + 1
+        }
+        c = 0
+        while c <= n {
+            s = s + (c * 13 + 1) % 4
+            c = c + 1
+        }
+        r = r + 1
+    }
+    print(s)
+
+    // AVXM 回拷形状（`mem_store64(cp,c,mem_load64(pp,c)); c=c+1`）+
+    // 回拷后第二段用 `(c*11+5) % 7`（非 2 的幂模数也走无符号魔数快路径）。
+    let prev = vec[int].new(n + 2)
+    let cur = vec[int].new(n + 2)
+    let mut i = 0
+    while i <= n + 1 {
+        prev.push(i * 3)
+        cur.push(0)
+        i = i + 1
+    }
+    let pp = mem_load64(prev, 0)
+    let cp = mem_load64(cur, 0)
+    let mut rr = 1
+    let mut acc = 0
+    while rr <= 3 {
+        let mut c = 0
+        while c <= n + 1 {
+            mem_store64(cp, c, mem_load64(pp, c))
+            c = c + 1
+        }
+        c = 0
+        while c <= n + 1 {
+            acc = acc + mem_load64(cp, c) * ((c * 11 + 5) % 7)
+            c = c + 1
+        }
+        rr = rr + 1
+    }
+    print(acc)
+}
