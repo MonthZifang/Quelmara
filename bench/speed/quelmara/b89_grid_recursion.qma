@@ -1,0 +1,16 @@
+// b89_grid_recursion —— 递归：二维网格路径计数 paths(12,12)
+// 与 C 版逐行对应：paths(r,c) = paths(r-1,c) + paths(r,c-1)，基边返回 1。
+// 两次子调用 + 下标运算，约 270 万次调用；不是 fib 的 c==1 单参数形状，
+// 不在 binrec DP 化的匹配范围内（v5.65.3 的 c==1 形状要求单参数 + 相邻两项）。
+fn paths(r: int, c: int) -> int {
+    if r == 0 || c == 0 { return 1 }
+    return paths(r - 1, c) + paths(r, c - 1)
+}
+fn main() {
+    let t0 = now_ns()
+    let s = paths(12, 12)
+    let t1 = now_ns()
+    print(s)
+    print("T")
+    print(t1 - t0)
+}

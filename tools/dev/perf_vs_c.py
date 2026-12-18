@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""perf_vs_c.py —— Quelmara(qlmc) vs C 的全量性能基线（76 项，两趟 × min-of-5）。
+"""perf_vs_c.py —— Quelmara(qlmc) vs C 的全量性能基线（78 项，两趟 × min-of-5）。
+
+78 = 76 项原基准 + 2 项非 fib 递归补位（b88_tree_recwalk / b89_grid_recursion，
+v5.65.3 起；b3/b77 被 binrec DP 化后需要新的递归线基准）。
 
 为什么要有这个脚本
     "性能追平 C"的第一步不是猜优化，而是一张**可复跑的差距表**。这个脚本
@@ -15,6 +18,11 @@
       分子分母都用各自的最小值，避免把一台噪声机器的抖动算进比值。
     · **校验和门禁**：同一趟里 quelmara 与 C 的输出必须逐字节一致；两趟之间
       也必须一致。不一致 / 编译失败 / 缺失的项**不参与**比值统计，逐项写原因。
+    · **algorithmic 项不参与比值统计**：`bench/speed/run.py::ALGORITHMIC` 里登记的
+      项（v5.65.3 起 b3_recursion / b77_rec_fib：binrec 把 c==1 fib 形从 O(2^n)
+      降成 O(n) DP，Q/C 不再是跨语言代码生成比较）仍然编译、运行、做两侧校验和，
+      但**不进** 比值 / 中位 / 几何 / Top-15 / 回归判定。报告会单独列出并给理由；
+      `--only b3_recursion` 仍可单独跑（只做有效性 + 原始耗时展示）。
     · **C 侧固定 `gcc -O2`**（不加 `-march`，即编译器默认基线 ISA）；Quelmara
       侧用 `qlmc --target elf` 生成原生 ELF **直接 exec**，只有"用 qlmc 编译"
       这一步走 wine。进程创建成本不计入。
@@ -69,7 +77,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 RUN_PY = os.path.join(ROOT, "bench", "speed", "run.py")
 BENCH_DIR = os.path.join(ROOT, "bench", "speed")
 C_DIR = os.path.join(BENCH_DIR, "c")
-EXPECTED_BENCHES = 76
+# 76 项原有 + 2 项非 fib 递归补位（v5.65.3 task-32）。--only 时不做全量核对。
+EXPECTED_BENCHES = 78
 DEFAULT_OUT = os.path.join(ROOT, "build", "perf_vs_c")
 DEFAULT_REPORT = os.path.join(ROOT, "docs/reports/PERF-BASELINE.md")
 LANGS = ("quelmara", "c")
@@ -384,19 +393,21 @@ def load_pass(pass_info):
 
 
 # ---------------------------------------------------------------- 数据模型
-def load_run_benches():
-    """从 `bench/speed/run.py` 读 BENCHES（不在本脚本里复制 76 项清单）。
+def load_run_corpus():
+    """从 `bench/speed/run.py` 读 (BENCHES, ALGORITHMIC)（不在本脚本里复制清单）。
 
-    这样即使某一趟彻底崩掉、没有 JSON，报告也能按**完整清单**逐项写原因。
+    这样即使某一趟彻底崩掉、没有 JSON，报告也能按**完整清单**逐项写原因；
+    algorithmic 标记也只有一个来源（基准语料层），perf_vs_c 与 perf_gate 都读它。
     """
     try:
         spec = importlib.util.spec_from_file_location("_qlm_bench_run", RUN_PY)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return [(b, d) for b, d in mod.BENCHES]
+        algo = {str(k): str(v) for k, v in getattr(mod, "ALGORITHMIC", {}).items()}
+        return [(b, d) for b, d in mod.BENCHES], algo
     except Exception as exc:      # noqa: BLE001 - 只是兜底清单
         print(f"[warn] 读不到 run.py 的 BENCHES：{exc}")
-        return []
+        return [], {}
 
 
 def cell(row, lang):
@@ -416,8 +427,9 @@ def cell(row, lang):
     }
 
 
-def build_model(args, passes, benches):
+def build_model(args, passes, benches, algorithmic=None):
     """按基准聚合两趟结果，算比值 / 校验和 / 噪声，返回 (rows, pass_by_bench)。"""
+    algorithmic = algorithmic or {}
     indexed = []      # 每趟：{bench: row}
     for p in passes:
         data, err = load_pass(p)
@@ -527,9 +539,11 @@ def build_model(args, passes, benches):
         rec["valid"] = True
         rec["comparable"] = bench not in NOT_COMPARABLE
         rec["nc_reason"] = NOT_COMPARABLE.get(bench, "")
+        rec["algorithmic"] = bench in algorithmic
+        rec["algorithmic_reason"] = algorithmic.get(bench, "")
         rows.append(rec)
 
-    # 全量覆盖检查：run.py 的 BENCHES 是 76 项（--only 除外）
+    # 全量覆盖检查：run.py 的 BENCHES 是 78 项（--only 除外）
     if not args.only and len(order) != EXPECTED_BENCHES:
         missing = EXPECTED_BENCHES - len(order)
         print(f"[warn] 只拿到 {len(order)} 项，预期 {EXPECTED_BENCHES} 项"
@@ -538,14 +552,22 @@ def build_model(args, passes, benches):
 
 
 def summarize(rows):
-    valid = [r for r in rows if r["valid"] and r.get("comparable", True)]
+    # algorithmic 项只做有效性/校验和检查，不进入任何比值统计（见 run.py::ALGORITHMIC）
+    compared = [r for r in rows if r["valid"] and r.get("comparable", True)
+                and not r.get("algorithmic")]
+    valid = compared
     ratios = [r["ratio"] for r in valid]
     if not ratios:
-        return {"n": 0}
+        return {"n": 0,
+                "n_valid_all": sum(1 for r in rows if r["valid"]),
+                "n_algorithmic": sum(1 for r in rows
+                                     if r["valid"] and r.get("algorithmic"))}
     geomean = math.exp(sum(math.log(max(x, 1e-9)) for x in ratios) / len(ratios))
     return {
         "n": len(valid),
         "n_valid_all": sum(1 for r in rows if r["valid"]),
+        "n_algorithmic": sum(1 for r in rows
+                             if r["valid"] and r.get("algorithmic")),
         "n_not_comparable": sum(1 for r in rows
                                 if r["valid"] and not r.get("comparable", True)),
         "median": pct(ratios, 0.5),
@@ -582,7 +604,8 @@ def probe_vectorization(rows, args, cc_cmd, c_checksums):
     """
     if args.vec_probe <= 0:
         return {}
-    gaps = sorted((r for r in rows if r["valid"] and r.get("comparable", True)),
+    gaps = sorted((r for r in rows if r["valid"] and r.get("comparable", True)
+                   and not r.get("algorithmic")),
                   key=lambda r: r["ratio"], reverse=True)[:args.vec_probe]
     probe_dir = os.path.join(args.out, "probe")
     os.makedirs(probe_dir, exist_ok=True)
@@ -756,7 +779,10 @@ def render_report(args, env, passes, rows, summary, probe):
     lines = []
     add = lines.append
     n_pass = len(passes)
-    valid = [r for r in rows if r["valid"] and r.get("comparable", True)]
+    valid_all = [r for r in rows if r["valid"] and r.get("comparable", True)]
+    # algorithmic 项：只做校验和/编译/退出码，不进入任何比值统计
+    algorithmic = [r for r in valid_all if r.get("algorithmic")]
+    valid = [r for r in valid_all if not r.get("algorithmic")]
     invalid = [r for r in rows if not r["valid"]]
     total = len(rows)
     full = (not args.only and total == EXPECTED_BENCHES)
@@ -783,11 +809,18 @@ def render_report(args, env, passes, rows, summary, probe):
         add(f"- 一句话：**{summary['n']}/{total} 项有效且可比**"
             + (f"（另有 {summary.get('n_not_comparable', 0)} 项因源级工作量/协议"
                f"不同不计入排名）" if summary.get("n_not_comparable") else "")
+            + (f"（另有 {len(algorithmic)} 项 algorithmic 不参与比值："
+               f"{', '.join('`' + r['bench'] + '`' for r in algorithmic)}）"
+               if algorithmic else "")
             + "；"
             f"比值中位数 **{fmt_ratio(summary['median'])}**、"
             f"几何均值 **{fmt_ratio(summary['geomean'])}**；"
             f"≤1.10× {summary['le_110']} 项、>2× {summary['gt_200']} 项；"
             f"最大缺口 `{worst['bench']}` **{fmt_ratio(worst['ratio'])}**。")
+    elif algorithmic:
+        add(f"- 一句话：本次只有 {len(algorithmic)} 项 algorithmic 基准拿到有效结果"
+            f"（{', '.join('`' + r['bench'] + '`' for r in algorithmic)}）；"
+            "它们不参与比值统计，原始耗时见第五节。")
     else:
         add("- 一句话：**没有任何一项拿到两侧有效数字**，先看“失败与缺项”一节。")
     add("")
@@ -827,6 +860,13 @@ def render_report(args, env, passes, rows, summary, probe):
         "`Quelmara.toml` 读取，本脚本不覆盖 —— 量的是仓库默认配置。")
     add("5. 两趟不是重复劳动：它给出**批次间漂移**，用来判断多大的比值差"
         "才不是噪声（见“测量噪声”）。")
+    add(f"6. **algorithmic 项不参与比值**：`bench/speed/run.py::ALGORITHMIC` 登记的项"
+        "（当前 "
+        + (", ".join('`' + r['bench'] + '`' for r in algorithmic)
+           if algorithmic else "—")
+        + "）只做编译 / 运行 / 两侧校验和 / 退出码检查；不用 Q/C 比值、"
+        "不进中位/几何/Top-15/回归判定。原因是源级复杂度已被编译器改变"
+        "（binrec c==1 DP 化），比值度量的是算法差异而不是跨语言代码生成差距。")
     add("")
 
     # ---- 校验和
@@ -836,7 +876,8 @@ def render_report(args, env, passes, rows, summary, probe):
     add(f"| 基准项数 | {total} / {EXPECTED_BENCHES if full else total} |")
     n_ck = sum(1 for r in rows if r["valid"])
     add(f"| 两侧均成功且四路校验和全等 | {n_ck} / {total} |")
-    add(f"| 可比值（排除源级不可比） | {len(valid)} / {total} |")
+    add(f"| 可比值（排除 algorithmic 与源级不可比） | {len(valid)} / {total} |")
+    add(f"| algorithmic（不参与比值，仅校验和/编译/退出码） | {len(algorithmic)} |")
     add(f"| 有问题的项 | {len(invalid)} |")
     add("")
     if invalid:
@@ -850,6 +891,17 @@ def render_report(args, env, passes, rows, summary, probe):
     else:
         add(f"**全部 {total} 项校验和一致、两侧都有有效数字。** "
             f"逐项校验和见附录 A。\n")
+    if algorithmic:
+        add("### algorithmic 项（不参与比值统计）\n")
+        add("这些项的 qlmc 源码形状在编译器侧被降成另一种复杂度，Q/C 比值不再有"
+            "跨语言意义；**仍然**做编译、运行、两侧 stdout 校验和与退出码检查。"
+            "单独观察请用 `--only <id>`：\n")
+        add("| 基准 | Q (ms) | C (ms) | 参考比值（不参与统计） | 为什么 algorithmic |")
+        add("|---|---:|---:|---:|---|")
+        for r in algorithmic:
+            add(f"| `{r['bench']}` | {fmt_ms(r['q_ns'])} | {fmt_ms(r['c_ns'])} | "
+                f"{fmt_ratio(r['ratio'])} | {r['algorithmic_reason']} |")
+        add("")
     nc = [r for r in rows if r["valid"] and not r.get("comparable", True)]
     if nc:
         add("### 可比性审计（校验和一致 ≠ 工作量一致）\n")
@@ -910,6 +962,10 @@ def render_report(args, env, passes, rows, summary, probe):
             f"≤1.10× 的 {summary['le_110']} 项、≤1.50× 的 {summary['le_150']} 项、"
             f">2× 的 {summary['gt_200']} 项（最大 {fmt_ratio(summary['max'])}）。"
             "也就是说“大面积追平”已经成立，剩下的是**集中在少数几类**的差距。")
+    elif algorithmic:
+        add(f"1. **本次只有 {len(algorithmic)} 项 algorithmic 基准**"
+            f"（{', '.join('`' + r['bench'] + '`' for r in algorithmic)}）："
+            "它们只做校验和/编译/退出码检查，不参与比值。")
     else:
         # 全部项都失败（编译失败/缺项/校验和不一致）时 summary 只有 n=0：
         # 不能去索引 median/geomean（以前直接 KeyError，把逐项原因盖成 traceback；
@@ -1036,11 +1092,17 @@ def render_report(args, env, passes, rows, summary, probe):
         drift = fmt_pct(r["drift"]) if r["drift"] is not None else "—"
         pr = probe.get(r["bench"]) or {}
         delta = fmt_ratio(pr.get("delta")) if pr.get("delta") else "—"
-        status = "OK" if r.get("comparable", True) else "OK（不可比）"
+        if r.get("algorithmic"):
+            status = "algorithmic（不计比值）"
+        else:
+            status = "OK" if r.get("comparable", True) else "OK（不可比）"
         if r["bench"] in SOURCE_AUDIT:
             status += "†"
+        ratio_cell = fmt_ratio(r["ratio"])
+        if r.get("algorithmic"):
+            ratio_cell = f"（{ratio_cell}）"
         add(f"| `{r['bench']}` | {desc} | {fmt_ms(r['q_ns'])} | "
-            f"{fmt_ms(r['c_ns'])} | **{fmt_ratio(r['ratio'])}** | {p1} | {p2} | "
+            f"{fmt_ms(r['c_ns'])} | {ratio_cell} | {p1} | {p2} | "
             f"{drift} | {delta} | {status} |")
     if SOURCE_AUDIT:
         add("")
@@ -1050,8 +1112,13 @@ def render_report(args, env, passes, rows, summary, probe):
 
     # ---- top-15
     add("## 六、Top-15 缺口（按 quelmara/C 降序）\n")
+    excluded_notes = []
     if nc:
-        add("> 已排除“源级不可比”项（见第二节“可比性审计”）。\n")
+        excluded_notes.append("“源级不可比”项")
+    if algorithmic:
+        excluded_notes.append("algorithmic 项")
+    if excluded_notes:
+        add(f"> 已排除 {' 与 '.join(excluded_notes)}（见第二节）。\n")
     add("| # | 基准 | 说明 | Q (ms) | C (ms) | 比值 | 可信度 | 分类 | 投入 | 依据 |")
     add("|---|---|---|---:|---:|---:|---|---|---|---|")
     for i, r in enumerate(ranked, 1):
@@ -1107,10 +1174,12 @@ def render_report(args, env, passes, rows, summary, probe):
     add("- **标量代码生成（S/M）**：没有向量化证据的小差距；优先看循环"
         "开销、寄存器分配、常量折叠等局部 codegen。")
     add("")
-    add("**递归/线程项的位置**：`b3_recursion`/`b77_rec_fib` 已恢复朴素递归"
-        "（与 C 同形，计时协议也一致），比值直接反映调用约定差距；"
-        "`b8_threads4` 是线程创建/同步开销（本表未对它做向量化探测）。"
-        "这些项若进入 Top-15，属真实差距，不再是夹具口径问题。")
+    add("**递归/线程项的位置**：v5.65.3 起 `b3_recursion`/`b77_rec_fib` 是 "
+        "**algorithmic**（binrec c==1 DP 化，O(2^n)→O(n)，Q/C 不再有跨语言意义，"
+        "不参与本表比值/Top-15）。守护“递归代码生成”这条线的补位项是 "
+        "`b88_tree_recwalk`（2 次子调用 + 访存混合）与 `b89_grid_recursion`"
+        "（二维递归，270 万次调用）；它们若进入 Top-15，属真实调用约定/序言差距。"
+        "`b8_threads4` 是线程创建/同步开销（本表未对它做向量化探测）。")
     add("")
     add("**可优化差距的落点（按证据）**：")
     add("1. **if-conversion / 分支转 cmov**：`b62_pred_branch`（C 把 if 变 cmov）、"
@@ -1162,7 +1231,7 @@ def render_report(args, env, passes, rows, summary, probe):
 
     # ---- 附录 A：校验和
     add("## 附录 A：逐项校验和（同趟两语言 / 两趟之间）\n")
-    add("<details><summary>展开 76 项校验和</summary>\n")
+    add(f"<details><summary>展开 {total} 项校验和</summary>\n")
     add("| 基准 | 趟1 quelmara | 趟1 C | 趟2 quelmara | 趟2 C | 全等 |")
     add("|---|---|---|---|---|---|")
     def _ck_text(value):
@@ -1204,7 +1273,7 @@ def main():
     ap.add_argument("--reps", type=int, default=5,
                     help="每趟每项重复次数，取最小值（默认 5）")
     ap.add_argument("--only", nargs="*", default=None,
-                    help="只跑这些基准 id（默认全量 76 项）")
+                    help="只跑这些基准 id（默认全量 78 项；algorithmic 项也可单独跑）")
     ap.add_argument("--timeout", type=float, default=300.0,
                     help="单次基准运行超时秒（默认 300）")
     ap.add_argument("--pass-timeout", type=float, default=7200.0,
@@ -1255,7 +1324,7 @@ def main():
     print(f"[env] 两趟 × min-of-{args.reps}，共 {args.passes} 趟；"
           f"输出 {os.path.relpath(args.out, ROOT)}")
 
-    benches = load_run_benches()
+    benches, algorithmic = load_run_corpus()
     if benches and not args.only and len(benches) != EXPECTED_BENCHES:
         print(f"[warn] run.py 的 BENCHES 是 {len(benches)} 项，"
               f"而本脚本预期 {EXPECTED_BENCHES} 项")
@@ -1295,7 +1364,7 @@ def main():
         for n in range(1, args.passes + 1):
             passes.append(invoke_pass(n, args.passes, args, env))
 
-    rows, _ = build_model(args, passes, benches)
+    rows, _ = build_model(args, passes, benches, algorithmic)
     if not rows:
         print("[fatal] 没有任何基准结果可分析；看各趟 run.log")
         return 1
@@ -1328,6 +1397,8 @@ def main():
         "passes": [{k: p.get(k) for k in ("n", "rc", "elapsed", "json", "log")}
                    for p in passes],
         "summary": summary,
+        "algorithmic": algorithmic,
+        "expected_benches": EXPECTED_BENCHES,
         "probe": probe,
         "rows": rows,
     }
@@ -1337,13 +1408,16 @@ def main():
     print(f"[json] {os.path.relpath(summary_path, ROOT)}")
 
     if summary.get("n"):
-        print(f"\n有效 {summary['n']}/{len(rows)} 项 | 中位数 "
+        algo_note = (f"（另有 {summary.get('n_algorithmic', 0)} 项 algorithmic "
+                     f"不计比值）" if summary.get("n_algorithmic") else "")
+        print(f"\n有效 {summary['n']}/{len(rows)} 项{algo_note} | 中位数 "
               f"{fmt_ratio(summary['median'])} | 几何均值 "
               f"{fmt_ratio(summary['geomean'])} | ≤1.10× "
               f"{summary['le_110']} | >2× {summary['gt_200']}")
         print("\nTop 10 缺口：")
         for r in sorted((r for r in rows if r["valid"]
-                         and r.get("comparable", True)),
+                         and r.get("comparable", True)
+                         and not r.get("algorithmic")),
                         key=lambda r: r["ratio"], reverse=True)[:10]:
             pr = probe.get(r["bench"]) or {}
             delta = f" Δ={pr['delta']:.2f}×" if pr.get("delta") else ""
