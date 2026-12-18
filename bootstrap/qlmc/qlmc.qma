@@ -20094,6 +20094,28 @@ fn _lower_fn(fc: FnCtx, fi: int) {
         fc.retfall.push(_node_line_safe(fc, f.body))
     }
     _ret_diag(fc, fi)
+    // v5.66（task-34）：把 push 的扩容块统一发在函数尾部（热路径不经过它们）。
+    //
+    // 队列在 `fc.send` 里（lowering 期空闲的复用缓冲，见 `_lower_method`
+    // push 分支的说明），这里消费完就清空 —— `_alloc` 会把它当临时槽占用表
+    // 从空开始重填。
+    if len(fc.send) > 0 {
+        let lskip = _newlab(fc.labs)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, lskip)
+        let mut qi = 0
+        while qi + 3 < len(fc.send) {
+            let dgl = fc.send.get(qi)
+            let dlr = fc.send.get(qi + 1)
+            let dhv = fc.send.get(qi + 2)
+            let dst = fc.send.get(qi + 3)
+            _ir_emit(fc, OP_LAB, 0, 0, 0, dgl)
+            _vec_grow_body(fc, dhv, dst)
+            _ir_emit(fc, OP_JMP, 0, 0, 0, dlr)
+            qi = qi + 4
+        }
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
+        fc.send.clear()
+    }
     _ir_emit(fc, OP_LAB, 0, 0, 0, ep)
     _tail_self(fc, fi)
 }
@@ -37593,6 +37615,30 @@ fn _vec_field(fc: FnCtx, h: int, off: int) -> int {
         if w.dst == h && _opt_writes(w.op) == 1 {
             break
         }
+        // v5.66（task-34）：**写回同一个句柄字段**的 store 也要停。
+        //
+        // 以前只挡"直接写变量 h"，但 push / clear / pop 改头字段走的是
+        // `ADDRF h,off` + `STORE`（lowering 期的形状），扫描会把它当
+        // "写数据块、不影响头字段"放过去 —— 于是紧接着的 `_vec_field(h,off)`
+        // 会复用**改动前**的旧值。现在 push 直接用源码里的 vec 变量当句柄
+        // （不再每个调用点 `_pin` 一份，见 `_lower_method`），相邻两条 push
+        // 就可能命中这个陈旧缓存，所以把判据补全。只影响缓存命中率
+        // （少复用一次 load），不改任何语义。
+        if w.op == OP_STORE || w.op == OP_STORED {
+            let av = w.a
+            if av == h {
+                // 融合后的直接写：[h + imm]
+                if w.op == OP_STORED && w.imm == off {
+                    break
+                }
+            } else if av > 0 && kk - 1 >= 0 {
+                // lowering 期形状：ADDRF a,h,off 紧跟 STORE [a]
+                let ad = ir.get(kk - 1)
+                if ad.op == OP_ADDRF && ad.dst == av && ad.a == h && ad.imm == off {
+                    break
+                }
+            }
+        }
         kk = kk - 1
         steps = steps + 1
     }
@@ -37728,9 +37774,102 @@ fn _foreach_load_elem(fc: FnCtx, iv: int, elem: int, stride: int,
 /// 把 len/cap/data 提前钉进帧槽，push 的机器码从 26 条涨到 ~40 条）。把读+钉
 /// 全塞进冷路径后，常见路径只剩 `cmp+jl` 加一次重新读 len。
 ///
+/// v5.66（task-34）：**冷路径不再占 callee-saved 变量寄存器**。
+///
+/// 背景（MEMVEC2-REPORT §9）：变量池只有 5 个 callee-saved（RBX/R12-R15），
+/// `_alloc_vars` 按"使用次数 × 4^循环深度"抢位。扩容体虽然几乎不执行，但它
+/// 的变量在**静态**上落在调用点所在循环体内 → 深度权重与热变量同档，于是
+/// 每个 push 点 6 个变量（hp/len/cap/old/ncp/dp）把 `w`/`cand`/`a`/`b` 这类
+/// 真热变量挤到帧槽。b22 因此 11 条内层循环里 `v` 落槽、b68 每次 push 都要
+/// 从槽里取句柄与值。
+///
+/// 修法（**不增任何热路径指令**）：冷路径里只有 "ncp" 必须跨 `__alloc`/memcpy
+/// 调用存活，其余值在扩容真正写回头部之前都还是旧值，**调用后重读**即可 ——
+/// 冷路径多一条 load 无所谓，热路径一条指令都没变。跨调用的临时值由分配器
+/// 的 `cp[]` 兜住（落帧槽；只有空闲 callee-saved 才会被借走），不占变量池。
+///
 /// ncp = max(cap*2, 4)：new(0) 的容量是 0，翻倍还是 0，必须兜底成 4，
 /// 否则 push 会往 0 字节的块里写，踩下一块堆。
 fn _vec_grow_body(fc: FnCtx, h: int, stride: int) {
+    // v5.66（task-34）：冷路径私用一份句柄副本，**不把扩容体的读记到热变量头上**。
+    //
+    // `_alloc_vars` 的权重是"静态读次数 × 4^循环深度"，它不知道哪个块几乎
+    // 不执行：扩容体放在调用点所在循环体内，里面每读一次 `h`（cap/len/data/
+    // 两个字段地址）都按热代码计权，于是 push 点的句柄把 `w`/`cand`/`x`
+    // 这类真热变量挤出 callee-saved 寄存器池（MEMVEC2-REPORT §9 的 b22 教训）。
+    // 副本是**临时值**：区间跨调用 → 分配器按 `cp[]` 落帧槽，不占变量位；
+    // 冷路径多一条 MOV 无所谓，热路径一条指令都没变。
+    let hp = _vnew(fc)
+    fc.vty.set(hp, TY_INT)
+    _ir_emit(fc, OP_MOV, hp, h, 0, 0)
+    // cap 只用于算 ncp，读完即弃；len/old 留到 `__alloc` 之后重读（头块在
+    // 本函数写回之前不变）。全部用临时值：跨调用时分配器给帧槽，不抢变量池。
+    let cap = _vec_field(fc, hp, 16)
+    // ncp = cap*2，下限 4
+    let two = _vnew(fc)
+    fc.vty.set(two, TY_INT)
+    _ir_emit(fc, OP_CONST, two, 0, 0, 2)
+    let d2 = _vnew(fc)
+    fc.vty.set(d2, TY_INT)
+    _ir_emit(fc, OP_MUL, d2, cap, two, 0)
+    // ncp 必须跨 `__alloc` 存活（分配大小 + 写回 [h+16]），用临时值让分配器
+    // 按 `cp[]` 落帧槽，而不是占一个 callee-saved 变量位。
+    let ncp = _vnew(fc)
+    fc.vty.set(ncp, TY_INT)
+    _ir_emit(fc, OP_MOV, ncp, d2, 0, 0)
+    let four = _vnew(fc)
+    fc.vty.set(four, TY_INT)
+    _ir_emit(fc, OP_CONST, four, 0, 0, 4)
+    let lt = _vnew(fc)
+    fc.vty.set(lt, TY_INT)
+    _ir_emit(fc, OP_CMP, lt, ncp, four, 0x9C)      // setl（imm 是 setcc 码，不是 jcc 码）
+    let lge = _newlab(fc.labs)
+    _ir_emit(fc, OP_JZ, 0, lt, 0, lge)
+    _ir_emit(fc, OP_MOV, ncp, four, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lge)
+    // 分配 ncp*stride 字节
+    let eight = _vnew(fc)
+    fc.vty.set(eight, TY_INT)
+    _ir_emit(fc, OP_CONST, eight, 0, 0, stride)
+    let nb = _vnew(fc)
+    fc.vty.set(nb, TY_INT)
+    _ir_emit(fc, OP_MUL, nb, ncp, eight, 0)
+    _ir_emit(fc, OP_ARG, 0, nb, 0, 0)
+    let nd = _vnew(fc)
+    fc.vty.set(nd, TY_INT)
+    _ir_emit(fc, OP_CALLRT, nd, 0, 0, RT_ALLOC)
+    // 调用之后重读旧 len / 旧 data：扩容到这一步还没写回头部，读到的仍是
+    // 旧值（`_vec_field` 的缓存扫描遇到 CALLRT 会停，所以一定是新 load）。
+    let len = _vec_field(fc, hp, 8)
+    let old = _vec_field(fc, hp, 0)
+    // 搬 len*stride 字节（运行时长度 → OP_MEMCPYN）
+    let eight2 = _vnew(fc)
+    fc.vty.set(eight2, TY_INT)
+    _ir_emit(fc, OP_CONST, eight2, 0, 0, stride)
+    let cb = _vnew(fc)
+    fc.vty.set(cb, TY_INT)
+    _ir_emit(fc, OP_MUL, cb, len, eight2, 0)
+    _ir_emit(fc, OP_MEMCPYN, cb, nd, old, 0)
+    // 更新头
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, hp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, nd, 8)
+    let a2 = _vnew(fc)
+    fc.vty.set(a2, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a2, hp, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, a2, ncp, 8)
+}
+
+
+/// v5.66（task-34）：**v3.92 原样的扩容体**（旧 push 形状专用）。
+///
+/// 语义与 `_vec_grow_body`（新）逐条相同，区别只在"变量从哪来"：这里沿用
+/// v3.92 的 `_pin` 版本 —— 每个扩容体给 hp/len/cap/old/ncp/dp 各占一个变量位。
+/// 新形状（扩容块搬到函数尾部）才需要把扩容体改成临时值 + 调用后重读；
+/// 单层/无循环的 push 仍走旧形状，为了**产物与基线逐字节相同**，扩容体也
+/// 必须保持旧实现（否则变量池排序仍会被扰动，布局回归照旧）。
+fn _vec_grow_body_old(fc: FnCtx, h: int, stride: int) {
     let hp = _pin(fc, h)
     let len = _pin(fc, _vec_field(fc, hp, 8))
     let cap = _pin(fc, _vec_field(fc, hp, 16))
@@ -45469,25 +45608,93 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             x = tv
         }
         x = _pin(fc, x)
-        let hp = _pin(fc, h)
-        // v5.64.1（task-10，方案 B）：**push 快路径整段回退到 v3.92 原样**。
+        // v5.66（task-34）：**只在嵌套循环（深度 >= 2）里启用新快路径**。
         //
-        // 原因见 docs/reports/MEMVEC2-REPORT.md §9：tail duplication 会把
-        // b22_knapsack 的 `w`/`cand` 挤出寄存器（0.79 → 1.25 ms）；"公共尾
-        // + 快路径不重读"又会让 len/data 跨扩容调用落到帧槽（b68 反比基线
-        // 慢 12%）。两条路要么伤 A、要么伤 B，而 b68 的收益（1.43→1.28）
-        // 抵不过 b22 的 +58%，收益让位。
-        // 常见路径只要"比较一次"：满了才进冷路径（_vec_grow_body 自己重读头字段）
+        // ① 语义：两条路等价（同一套 grow 策略 / 越界 fail-fast / 聚合 OP_COPY），
+        //    只是镜像不同。
+        // ② 为什么按深度分档：新形状会把扩容块搬到函数尾部、并让扩容体不再占
+        //    变量池 —— 这改变的是**整个函数的布局与寄存器分配排序**，与 push
+        //    本身省几条指令无关。push 只在初始化循环里跑一次的基准（b23/b69/
+        //    b55）实测被纯布局效应拖慢：b23 +8.2%、b69 +20.6%、b55 +8.8%，
+        //    反汇编定位到热循环的 16B 对齐被 max-skip 降档到 8B，指令流逐条
+        //    相同。这些符号不该为 b68 的收益买单。
+        // ③ 判据：`fc.cells.get(C_LD)` 就是 lowering 期的循环嵌套深度
+        //    （`_loop_push`/`_loop_pop` 维护，`_alloc_vars` 的深度加权同源）。
+        //    深度 < 2 → 走 v3.92 形状，产物与基线**逐字节相同**。
+        if fc.cells.get(C_LD) < 2 {
+            let hp0 = _pin(fc, h)
+            let olen0 = _vec_field(fc, hp0, 8)
+            let ocap0 = _vec_field(fc, hp0, 16)
+            let lpusho = _newlab(fc.labs)
+            _ir_emit(fc, OP_JCMP, 0x8C, olen0, ocap0, lpusho)   // jl：还有空间
+            _vec_grow_body_old(fc, hp0, stride)
+            _ir_emit(fc, OP_LAB, 0, 0, 0, lpusho)
+            // 扩容会换数据块，所以 len/data 在汇合点之后重新读
+            let olen = _vec_field(fc, hp0, 8)
+            let odata = _vec_field(fc, hp0, 0)
+            let oaddr = _vec_elem_addr(fc, odata, olen, stride)
+            if eagg {
+                _ir_emit(fc, OP_COPY, 0, oaddr, x, stride)
+            } else {
+                _ir_emit(fc, OP_STORE, 0, oaddr, x, 8)
+            }
+            let oone = _vnew(fc)
+            fc.vty.set(oone, TY_INT)
+            _ir_emit(fc, OP_CONST, oone, 0, 0, 1)
+            let onl = _vnew(fc)
+            fc.vty.set(onl, TY_INT)
+            _ir_emit(fc, OP_ADD, onl, olen, oone, 0)
+            let oah = _vnew(fc)
+            fc.vty.set(oah, TY_INT)
+            _ir_emit(fc, OP_ADDRF, oah, hp0, 0, 8)
+            _ir_emit(fc, OP_STORE, 0, oah, onl, 8)
+            let od = _vnew(fc)
+            fc.vty.set(od, TY_INT)
+            _ir_emit(fc, OP_CONST, od, 0, 0, 0)
+            return od
+        }
+        // v5.66（task-34）：接收者**已经是变量**时直接用它，不再每个调用点
+        // `_pin` 一份。变量的家（callee-saved 或帧槽）本来就跨扩容调用成立，
+        // 复制一份只会：① 多一个变量位参与寄存器争夺；② 每次执行 push 都
+        // 多一条 `MOV hp, h`（热循环里就是每元素一条）。
+        // 接收者是临时值（`vec.new(n).push(x)` 之类）时才需要 pin 一份固定家。
+        let mut hp = h
+        if fc.vpin.get(h) != 1 {
+            hp = _pin(fc, h)
+        }
+        // v5.66（task-34）：**热路径不再"汇合后重读 len"**，也不把热循环拆开。
+        //
+        // 背景（docs/reports/MEMVEC2-REPORT.md §9）：v5.64.0 的 push 快路径
+        // 用 tail duplication —— 每个调用点发两份尾巴，`x` 的使用次数翻倍，
+        // b22_knapsack 的 `w`/`cand` 被挤出寄存器（0.79 → 1.25 ms，+56%）；
+        // v5.64.1 撤回，回到 v3.92 的"扩容体内联 + 汇合点重读 len"。
+        // "公共尾 + 快路径不重读"（MEMVEC2 §9.3 方案①）也试过：len/data 的
+        // 活跃区间跨扩容调用，线性扫描只能给它帧槽，b68 反而慢 12%。
+        //
+        // 旧形状 `JCMP jl -> Lpush; <grow>; LAB Lpush; len/... 重读` 的 `len`
+        // 必须重读，因为汇合点在扩容调用之后（线性扫描只能把跨调用区间落帧槽，
+        // MEMVEC2 §9.3 方案① 实测 b68 反而慢 12%）。新形状把**扩容块延后到
+        // 函数尾部**（`_lower_fn` 末尾统一发），调用点只留热路径：
+        //
+        //   Lretry: len0/cap0; JCMP jge -> Lgrow   ; 满了跳尾部冷块（热路径不跳）
+        //           data/addr/STORE/len0+1         ; 全程用 len0，没有重读
+        //           （顺序流继续下一条语句）
+        //   ... 函数尾: Lgrow: <grow>; JMP Lretry  ; 扩容后回到 Lretry 重试
+        //
+        // 扩容保证 cap > len（cap*2、下限 4），所以重试一次必然走热路径；
+        // `x` 是 pinned 变量，跨扩容调用仍在。**调用点只有一份 store 序列**，
+        // 不复制尾巴、不增加 x/句柄的静态使用次数（v5.64.0 的失败根因）。
+        // 用 `fc.send` 当队列：它是分配器阶段的复用缓冲，lowering 期空闲，
+        // `_lower_fn` 末尾清空（`_alloc` 之前），不新增 FnCtx 字段
+        // （FnCtx 是聚合形参，加字段会让 `_lower_builtin` 破 416 槽上限）。
+        let lretry = _newlab(fc.labs)
+        let lgrow = _newlab(fc.labs)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lretry)
         let len0 = _vec_field(fc, hp, 8)
         let cap0 = _vec_field(fc, hp, 16)
-        let lpush = _newlab(fc.labs)
-        _ir_emit(fc, OP_JCMP, 0x8C, len0, cap0, lpush)   // jl：还有空间
-        _vec_grow_body(fc, hp, stride)
-        _ir_emit(fc, OP_LAB, 0, 0, 0, lpush)
-        // 扩容会换数据块，所以 len/data 在汇合点之后重新读（顺带保证不跨调用）
-        let len = _vec_field(fc, hp, 8)
+        _ir_emit(fc, OP_JCMP, 0x8D, len0, cap0, lgrow)   // jge：满了 → 尾部冷块
         let data = _vec_field(fc, hp, 0)
-        let addr = _vec_elem_addr(fc, data, len, stride)
+        let addr = _vec_elem_addr(fc, data, len0, stride)
         if eagg {
             // 聚合元素：槽里存的是**值**，不是指针 → 整块拷进去
             _ir_emit(fc, OP_COPY, 0, addr, x, stride)
@@ -45499,11 +45706,15 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
         _ir_emit(fc, OP_CONST, one, 0, 0, 1)
         let nl = _vnew(fc)
         fc.vty.set(nl, TY_INT)
-        _ir_emit(fc, OP_ADD, nl, len, one, 0)
+        _ir_emit(fc, OP_ADD, nl, len0, one, 0)
         let ah = _vnew(fc)
         fc.vty.set(ah, TY_INT)
         _ir_emit(fc, OP_ADDRF, ah, hp, 0, 8)
         _ir_emit(fc, OP_STORE, 0, ah, nl, 8)
+        fc.send.push(lgrow)
+        fc.send.push(lretry)
+        fc.send.push(hp)
+        fc.send.push(stride)
         let d = _vnew(fc)
         fc.vty.set(d, TY_INT)
         _ir_emit(fc, OP_CONST, d, 0, 0, 0)
