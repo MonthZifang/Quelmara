@@ -70,10 +70,12 @@ p90 9.3%）：**真实回归 0**、改善 5、存疑 3、体积回归 0。
   SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF=0 / TIMEOUT=0 / EXEC_ERR=0）。
 - PE 线程 teardown：`tstart_teardown_test.py --runs 2000` → **{0: 2000}**
   （232.3 s），长活线程 0.12 s 自然退出；不用 `thread_start` 的 PE 产物逐字节不变。
-- `run_win_tests`：**v5.65.1 树未重跑，记 SKIP**（原因见
-  `V651-RELEASE-GATE.md` §5.4：v5.65.0 树 336/1/18 中的唯一 FAIL 是与发布
-  gate 并发争用导致的 [9b] 超时；runner 已在 task-23 加固）。PE 面由 gate 内
-  qlmc_test/elf_diff/gfx 与上述 teardown 压测兜底。
+- `run_win_tests`（winsuite 分支加固 runner，md5 `ddb8bf92`）：**340 PASS /
+  0 FAIL / 17 SKIP（357 条判定，2595.0 s，06:48–07:31 UTC，compiler
+  675e3bc0）**；[9b] stage-1 差分 qlmc_test 887/0、自举五级链 PASS、parser
+  503/0、并行 -j4×60 PASS；SKIP 全为平台性（非 Windows 的 PE 服务端/调试
+  API）。v5.65.0 的 [9b] 超时假红未复现。日志
+  `/tmp/v651gate/win/win_suite_v651.log`（sha256 `8a28932e…`）。
 
 
 ## 五、已知问题
