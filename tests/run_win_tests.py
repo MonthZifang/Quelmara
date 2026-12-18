@@ -33,11 +33,13 @@ IOCP reactor、DWARF/调试器链路、PE×ELF 交叉验证（需要 WSL）、gz
 
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools", "stage0"))
@@ -58,6 +60,7 @@ WINE = None if IS_WIN else shutil.which("wine")
 # 关掉调试通道是仓库既有口径。
 WINE_ENV = None if IS_WIN else dict(os.environ, WINEDEBUG="-all")
 _WINE_OSERROR_WARNED = False
+_T0 = time.time()
 
 # wine 服务端/调试通道会往被测进程的 stderr 混基础设施噪声（本机实测：
 # `could not find poll entry matching device 0x... fd`，地址每次不同；另有
@@ -68,7 +71,85 @@ _WINE_NOISE_KEYS = (
     b"err:winediag:", b"err:hid:", b"err:esync:", b"fixme:",
     b"XDG_RUNTIME_DIR", b"could not find poll entry matching device",
     b"wine: ", b"wineserver: ",
+    # v5.65.0 收口（THREEEND-V562-FULL §3 建议①）：没有 DISPLAY 时 wine 会往
+    # 被测进程 stderr 混 `NNNN:err:systray:...`，PID 前缀两侧不同 → assert 消息
+    # 长度用例逐字节判等随机假红。这是基础设施噪声，与 err:winediag 同族。
+    b"err:systray:",
 )
+
+
+# v5.65.x：subprocess.run 的加固版。动机（v5.65.0 发布树实测）：
+# `tests/run_win_tests.py` 在 Linux+wine 上跑 75.8 min 无任何用例进展、被 SIGTERM
+# 后才结束（V565-RELEASE-GATE §6.1）。两个结构性原因是：
+#   1) 有的调用**没有 timeout**（如 [9b] 的 `qlmc_test.py`），一旦内部卡住就永久挂；
+#   2) 有 timeout 的 `subprocess.run(timeout=)` 在超时后只 kill 直接子进程，随后
+#      第二次 `communicate()` 要等 stdout/stderr 管道 **EOF** —— wine 的 PE 进程
+#      可能派生/残留进程继承管道，EOF 永不到达 ⇒ 超时机制自己挂死（"wine 管道
+#      EOF 挂死坑"，task-19 / V565-RELEASE-GATE §6.1 记录的是同一类）。
+# 这里给每个子进程独立进程组（start_new_session=True），超时后 SIGKILL 整组，
+# 再限时收尾；仍拿不到 EOF 就关闭管道并按 rc=124 合成结果 —— 调用方一定能继续。
+_SP_TIMEOUT_RC = 124
+_SP_REAP_GRACE = 5.0
+
+
+def _sp_kill_group(proc):
+    """超时收尾：SIGKILL 整个进程组（`start_new_session` 保证 pgid == pid）。"""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _sp_run(cmd, *, timeout=None, **kwargs):
+    """`subprocess.run` 的加固版（返回值兼容 `CompletedProcess`）。
+
+    与标准库的差异只在超时路径：超时后杀**进程组**、限时收尾、拿不到管道 EOF
+    时放弃读取并返回 `returncode=124` / `stderr="timeout"`，不会永久阻塞。
+    非超时路径行为与 `subprocess.run` 一致（stdout/stderr/returncode）。
+    """
+    capture = kwargs.pop("capture_output", False)
+    stdout = kwargs.pop("stdout", subprocess.PIPE if capture else None)
+    stderr = kwargs.pop("stderr", subprocess.PIPE if capture else None)
+    text = bool(kwargs.get("text") or kwargs.get("universal_newlines")
+                or kwargs.get("encoding"))
+    empty = "" if text else b""
+    if kwargs.pop("check", False):
+        raise ValueError("_sp_run 不支持 check=，请显式判 returncode")
+    if "input" in kwargs:
+        raise ValueError("_sp_run 不支持 input=（本项目没有 stdin 用例）")
+    proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr,
+                            start_new_session=True, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        result.timed_out = False
+        return result
+    except subprocess.TimeoutExpired:
+        _sp_kill_group(proc)
+        out = err = empty
+        try:
+            more_out, more_err = proc.communicate(timeout=_SP_REAP_GRACE)
+            out = empty if more_out is None else more_out
+            err = ("timeout" if text else b"timeout") \
+                if more_err is None else more_err
+        except subprocess.TimeoutExpired:
+            # 孙进程仍持有管道：放弃读取并关闭，否则 select/read 永久阻塞。
+            for f in (proc.stdout, proc.stderr):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            err = "timeout" if text else b"timeout"
+        result = subprocess.CompletedProcess(cmd, _SP_TIMEOUT_RC, out, err)
+        result.timed_out = True
+        return result
 
 
 def stderr_body(raw):
@@ -92,13 +173,13 @@ def can_exec():
 def ok(msg):
     global PASS
     PASS += 1
-    print(f"  [PASS] {msg}")
+    print(f"  [PASS] {msg}", flush=True)
 
 
 def bad(msg):
     global FAIL
     FAIL += 1
-    print(f"  [FAIL] {msg}")
+    print(f"  [FAIL] {msg}", flush=True)
     try:
         os.makedirs(os.path.dirname(FAILLOG), exist_ok=True)
         with open(FAILLOG, "a", encoding="utf-8") as fh:
@@ -110,7 +191,7 @@ def bad(msg):
 def skip(msg):
     global SKIP
     SKIP += 1
-    print(f"  [SKIP] {msg}")
+    print(f"  [SKIP] {msg}", flush=True)
 
 
 def build(src, out):
@@ -158,15 +239,18 @@ def run(exe, timeout=120, args=None):
         return None
     cmd = [exe] if IS_WIN else [WINE, exe]
     try:
-        p = subprocess.run(cmd + list(args or []), capture_output=True,
-                           timeout=timeout, env=WINE_ENV)
+        p = _sp_run(cmd + list(args or []), capture_output=True,
+                    timeout=timeout, env=WINE_ENV)
     except OSError as exc:      # wine 起不来（沙箱拦截 / 前缀损坏）
         global _WINE_OSERROR_WARNED
         if not _WINE_OSERROR_WARNED:
             _WINE_OSERROR_WARNED = True
-            print(f"  [SKIP] wine 启动失败（环境问题，后续执行用例记 SKIP）：{exc}")
+            print(f"  [SKIP] wine 启动失败（环境问题，后续用例记 SKIP）：{exc}",
+                  flush=True)
         return None
-    except subprocess.TimeoutExpired:
+    if getattr(p, "timed_out", False):
+        # _sp_run 已把超时收敛成 rc=124 / stderr=b"timeout"（含管道 EOF 卡死），
+        # 这里保持旧调用约定，调用方照旧判红。
         return 124, b"", b"timeout"
     return p.returncode, p.stdout, p.stderr
 
@@ -305,7 +389,7 @@ def case_qlmc_coverage():
         skip("qlmc_coverage.py 不存在，跳过")
         return
     try:
-        r = subprocess.run([sys.executable, script], cwd=ROOT,
+        r = _sp_run([sys.executable, script], cwd=ROOT,
                            capture_output=True, text=True, errors="replace",
                            timeout=2400)
     except subprocess.TimeoutExpired:
@@ -355,7 +439,7 @@ def case_qlmc_aggeq():
     if runner is None:
         skip("聚合判等：非 Windows 且无 wine，跳过")
         return
-    r = subprocess.run(runner + ["build", src, "-o", out],
+    r = _sp_run(runner + ["build", src, "-o", out],
                        cwd=ROOT, capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         bad(f"聚合判等：qlmc 编译失败 {(r.stdout or '')[-300:]}")
@@ -398,7 +482,7 @@ def case_now_ns_heap():
         return
     src = os.path.join(ROOT, "tests", "selfhost", "s91_now_ns_heap.qma")
     out = os.path.join(ROOT, "build", "win_qlmc_now_ns_heap.exe")
-    r = subprocess.run(runner + ["build", src, "--heap-mb", "8", "-o", out],
+    r = _sp_run(runner + ["build", src, "--heap-mb", "8", "-o", out],
                        cwd=ROOT, capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         bad(f"now_ns 堆泄漏：qlmc 编译失败 {(r.stdout or '')[-300:]}")
@@ -412,7 +496,7 @@ def case_now_ns_heap():
         skip("now_ns 堆泄漏：非 Windows 且无 wine，跳过执行")
         return
     try:
-        r2 = subprocess.run(erun, cwd=ROOT, capture_output=True, timeout=60)
+        r2 = _sp_run(erun, cwd=ROOT, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
         bad("now_ns 堆泄漏：--heap-mb 8 下 100 万次调用超时（60 s）")
         return
@@ -458,7 +542,7 @@ def case_opt_check():
         out = os.path.join(ROOT, "build", "win_optcheck_" +
                            os.path.basename(rel).replace(".qma", ".exe"))
         try:
-            r = subprocess.run(runner + ["build", rel, "--check-opt", "-o", out],
+            r = _sp_run(runner + ["build", rel, "--check-opt", "-o", out],
                                cwd=ROOT, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             bad(f"opt 计数自检超时（{rel}）")
@@ -485,7 +569,7 @@ def case_net_e2e():
     if not IS_WIN:
         skip("网络内建 E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/net_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -509,7 +593,7 @@ def case_peer_e2e():
     if not IS_WIN:
         skip("对端地址 E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/peer_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -536,7 +620,7 @@ def case_udp_e2e():
     if not IS_WIN:
         skip("UDP 内建 E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/udp_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -567,7 +651,7 @@ def case_udp_send_e2e():
     if not IS_WIN:
         skip("UDP 发送 E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/udp_send_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -591,7 +675,7 @@ def case_udp6_send_e2e():
     if not IS_WIN:
         skip("UDP6 发送 E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/udp6_send_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -619,7 +703,7 @@ def case_args_e2e():
     if not IS_WIN:
         skip("args E2E：非 Windows 平台（GetCommandLineA 仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/args_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=600)
@@ -644,7 +728,7 @@ def case_tcp_connect_e2e():
     if not IS_WIN:
         skip("tcp_connect E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/tcp_connect_e2e_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -678,7 +762,7 @@ def case_modconst():
     if not IS_WIN:
         skip("跨模块 const：非 Windows 平台（qlmc 仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/modconst_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -701,7 +785,7 @@ def case_irdump():
     if not os.path.exists(script):
         skip("irdump_test.py 不存在，跳过")
         return
-    r = subprocess.run([sys.executable, script], cwd=ROOT,
+    r = _sp_run([sys.executable, script], cwd=ROOT,
                        capture_output=True, text=True, errors="replace",
                        timeout=300)
     if r.returncode == 2:
@@ -729,7 +813,7 @@ def case_frame_slots():
     if not os.path.exists(qlmc):
         skip("帧槽预算：build/qlmc.exe 不存在，跳过")
         return
-    r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+    r = _sp_run([sys.executable, script, "--qlmc", qlmc],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
     line = [s for s in r.stdout.splitlines() if s.startswith("frame_slots:")]
@@ -763,7 +847,7 @@ def case_unroll_licm_ab():
             skip(f"{name} 不存在，跳过")
             continue
         try:
-            r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+            r = _sp_run([sys.executable, script, "--qlmc", qlmc],
                                cwd=ROOT, capture_output=True, text=True,
                                errors="replace", timeout=900)
         except subprocess.TimeoutExpired:
@@ -799,7 +883,7 @@ def case_binrec_ab():
         skip("binrec_ab_test.py 不存在，跳过")
         return
     try:
-        r = subprocess.run([sys.executable, script, "--qlmc", qlmc],
+        r = _sp_run([sys.executable, script, "--qlmc", qlmc],
                            cwd=ROOT, capture_output=True, text=True,
                            errors="replace", timeout=900)
     except subprocess.TimeoutExpired:
@@ -824,7 +908,7 @@ def case_encoding_diag():
     if not os.path.exists(script):
         skip("encoding_diag_test.py 不存在，跳过")
         return
-    r = subprocess.run([sys.executable, script], cwd=ROOT,
+    r = _sp_run([sys.executable, script], cwd=ROOT,
                        capture_output=True, text=True, errors="replace",
                        timeout=600)
     if r.returncode == 0 and "ENCODING_DIAG: PASS=" in r.stdout:
@@ -906,7 +990,7 @@ def case_std_import():
     if not os.path.exists(script):
         skip("check_std_import.py 不存在，跳过")
         return
-    r = subprocess.run([sys.executable, script], cwd=ROOT,
+    r = _sp_run([sys.executable, script], cwd=ROOT,
                        capture_output=True, text=True, timeout=600)
     if r.returncode == 0:
         ok("std 模块全部可 import 且有 pub 导出")
@@ -952,7 +1036,7 @@ def case_static_word_registry():
     if not os.path.exists(script):
         skip("check_static_words.py 不存在，跳过")
         return
-    r = subprocess.run([sys.executable, script], cwd=ROOT,
+    r = _sp_run([sys.executable, script], cwd=ROOT,
                        capture_output=True, text=True, timeout=120)
     if r.returncode == 0:
         ok("static_word 槽位登记表与源码一致")
@@ -1002,7 +1086,7 @@ def test_http_e2e():
         return
     finally:
         probe.close()
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/http_router_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -1027,7 +1111,7 @@ def test_gzip_http_e2e():
     if not IS_WIN:
         skip("gzip HTTP E2E：非 Windows 平台（服务端运行时仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/gzip_http_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -1053,7 +1137,7 @@ def test_reactor_dualstack():
     if not IS_WIN:
         skip("reactor 双栈：非 Windows 平台（IOCP 仅 PE）")
         return
-    r = subprocess.run([sys.executable,
+    r = _sp_run([sys.executable,
                         os.path.join(ROOT, "tests/reactor_dualstack_test.py")],
                        cwd=ROOT, capture_output=True, text=True,
                        errors="replace", timeout=300)
@@ -1083,7 +1167,7 @@ def test_ws_e2e():
         return
     # 网络抖动防护（同 SSE）：10054 重试一次
     def _ws_once():
-        return subprocess.run([sys.executable,
+        return _sp_run([sys.executable,
                                os.path.join(ROOT, "tests/ws_e2e_test.py")],
                               cwd=ROOT, capture_output=True, text=True,
                               errors="replace", timeout=300)
@@ -1121,7 +1205,7 @@ def test_sse_e2e():
     # 两次纯文档提交假红实录（d17bb0b / 8f9db70）。网络类 E2E 重试
     # 一次，两次都挂才算真失败。
     def _sse_once():
-        return subprocess.run([sys.executable,
+        return _sp_run([sys.executable,
                                os.path.join(ROOT, "tests/sse_e2e_test.py")],
                               cwd=ROOT, capture_output=True, text=True,
                               errors="replace", timeout=300)
@@ -1285,7 +1369,7 @@ def case_parallel_j4_gate():
         return
     script = os.path.join(ROOT, "tests", "parallel_j4_gate.py")
     try:
-        r = subprocess.run([sys.executable, script, "--runs", "60"],
+        r = _sp_run([sys.executable, script, "--runs", "60"],
                            cwd=ROOT, capture_output=True, text=True,
                            timeout=1500)
     except subprocess.TimeoutExpired:
@@ -1313,8 +1397,15 @@ def test_qlmc():
     这一项在 `06-status.md` 里一直写着"五级全 PASS"，但**既不在 CI 也不在主回归** ——
     自举是这条轨道的核心指标，不能靠"有人记得手工跑"。整套约 1.5 s，代价可忽略。
     """
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "tests/qlmc_test.py")],
-                       capture_output=True, text=True, cwd=ROOT)
+    # v5.65.x：这条是套件里最长的子步骤（stage-0 自建 stage-1 + 799 用例，
+    # 实测 10~35 min）。它以前**没有 timeout**，内部一旦卡住整个套件就永久挂死
+    # （v5.65.0 发布树 75.8 min 无进展的直接嫌疑点之一）。给足 2700 s 上限，
+    # 超时由 _sp_run 收敛为 rc=124，套件继续。
+    r = _sp_run([sys.executable, os.path.join(ROOT, "tests/qlmc_test.py")],
+                capture_output=True, text=True, cwd=ROOT, timeout=2700)
+    if getattr(r, "timed_out", False):
+        bad("qlmc 差分：超时（2700 s 上限，已杀进程组；见 _sp_run 管道 EOF 守卫）")
+        return
     tail = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("PASS=")]
     if r.returncode == 0 and tail:
         ok(f"stage-1 编译器 qlmc 差分：{tail[-1]}")
@@ -1333,13 +1424,14 @@ def test_qlmc():
         bad(f"qlmc 差分失败：\n{detail}"
             + ((f"\n      stderr={r.stderr[-300:]!r}") if (r.stderr or "") else ""))
 
-    try:
-        rb = subprocess.run([sys.executable,
-                             os.path.join(ROOT, "tests/bootstrap_test.py"),
-                             "--strict"],
-                            cwd=ROOT, capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        bad("自举五级链：超时")
+    # v5.62 报告已知假红：共享机上 600 s 对自举五级链偏紧（当时两次复跑都超时，
+    # 单跑发布编译器只花 ~24 s）。放宽到 1800 s，并保留超时即 FAIL 的方向安全性。
+    rb = _sp_run([sys.executable,
+                  os.path.join(ROOT, "tests/bootstrap_test.py"),
+                  "--strict"],
+                 cwd=ROOT, capture_output=True, text=True, timeout=1800)
+    if getattr(rb, "timed_out", False):
+        bad("自举五级链：超时（1800 s 上限，已杀进程组）")
         return
     btail = (rb.stdout or "").strip().splitlines()[-1:] or [""]
     if rb.returncode == 0:
@@ -1356,13 +1448,11 @@ def test_qlmc():
     # 自举状态是核心指标，"对拍失败"必须让某个门禁红。
     #
     # 代价：约 6 s（编译 234 个源文件），可忽略。
-    try:
-        rp = subprocess.run([sys.executable,
-                             os.path.join(ROOT, "tests/parsediff.py")],
-                            cwd=ROOT, capture_output=True, text=True,
-                            timeout=600)
-    except subprocess.TimeoutExpired:
-        bad("stage-1 parser 对拍：超时")
+    rp = _sp_run([sys.executable,
+                  os.path.join(ROOT, "tests/parsediff.py")],
+                 cwd=ROOT, capture_output=True, text=True, timeout=600)
+    if getattr(rp, "timed_out", False):
+        bad("stage-1 parser 对拍：超时（600 s 上限，已杀进程组）")
         return
     ptail = [ln for ln in (rp.stdout or "").splitlines() if ln.startswith("PASS=")]
     if rp.returncode == 0 and ptail:
@@ -1414,8 +1504,8 @@ def test_cross_verify():
         skip("交叉验证：需要 Windows + WSL")
         return
     try:
-        probe = subprocess.run(["wsl.exe", "-d", "Ubuntu", "-u", "root", "--", "bash", "-lc",
-                                "python3 --version"], capture_output=True)
+        probe = _sp_run(["wsl.exe", "-d", "Ubuntu", "-u", "root", "--", "bash", "-lc",
+                         "python3 --version"], capture_output=True, timeout=120)
     except OSError as _e:                    # wsl.exe 被策略/环境禁止启动
         skip(f"交叉验证：WSL 不可用（{_e.__class__.__name__}）")
         return
@@ -1440,8 +1530,8 @@ def test_cross_verify():
         win = run(out, timeout=300)
         cmd = (f"cd {wsl_root!r} && "
                f"python3 tools/stage0/qlm_native.py run {src} 2>/dev/null | grep -v '^\\[qlm'")
-        nat = subprocess.run(["wsl.exe", "-d", "Ubuntu", "-u", "root", "--", "bash", "-lc", cmd],
-                             capture_output=True)
+        nat = _sp_run(["wsl.exe", "-d", "Ubuntu", "-u", "root", "--", "bash", "-lc", cmd],
+                      capture_output=True, timeout=300)
         if win is None or nat.returncode != 0:
             bad(f"{name} 交叉验证执行失败")
             continue
@@ -1705,7 +1795,7 @@ def test_debug_chain():
                          ("解释器差分", "tests/interp_test.py"),
                          ("doc comment 链路", "tests/doc_test.py")):
         try:
-            r = subprocess.run([sys.executable,
+            r = _sp_run([sys.executable,
                                 os.path.join(ROOT, script)],
                                cwd=ROOT, capture_output=True, text=True,
                                timeout=600)
@@ -1729,7 +1819,7 @@ def test_a64_iface():
 
     纯 Python 模拟器，整套约 70 s；`--quick` 可跳过最慢的低堆用例。
     """
-    r = subprocess.run([sys.executable, os.path.join(ROOT,
+    r = _sp_run([sys.executable, os.path.join(ROOT,
                                                     "tests/a64_iface_test.py")],
                        cwd=ROOT, capture_output=True, text=True, timeout=900)
     tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
@@ -1747,7 +1837,7 @@ def test_lsp():
     真 JSON-RPC 协议 + 性能阈值，本项只汇总一条结果。
     """
     try:
-        r = subprocess.run([sys.executable,
+        r = _sp_run([sys.executable,
                             os.path.join(ROOT, "tests", "lsp_test.py")],
                            cwd=ROOT, capture_output=True, text=True,
                            timeout=900)
@@ -1779,7 +1869,7 @@ def _build_with_qlmc(src, out):
     runner = exe_runner(qlmc)
     if runner is None:
         return False
-    r = subprocess.run(runner + ["build", src, "-o", out], cwd=ROOT,
+    r = _sp_run(runner + ["build", src, "-o", out], cwd=ROOT,
                        capture_output=True, timeout=120)
     return r.returncode == 0 and os.path.isfile(out)
 
@@ -1818,7 +1908,7 @@ def test_assert_msg_len():
         outs = []
         for exe in (s0, q):
             try:
-                p = subprocess.run(exe_runner(exe), capture_output=True, timeout=60)
+                p = _sp_run(exe_runner(exe), capture_output=True, timeout=60)
             except subprocess.TimeoutExpired:
                 bad(f"assert 消息长度 {n}：运行超时")
                 return
@@ -2283,8 +2373,9 @@ def main():
     if not IS_WIN:
         skip("gzip zlib 互操作：非 Windows 平台（样本来自 PE 执行）")
     else:
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "tests/gzip_interop.py")],
-                           cwd=ROOT, capture_output=True, text=True, errors="replace")
+        r = _sp_run([sys.executable, os.path.join(ROOT, "tests/gzip_interop.py")],
+                    cwd=ROOT, capture_output=True, text=True, errors="replace",
+                    timeout=300)
         if r.returncode == 0:
             ok("gzip：zlib 解压逐字节一致（%d 个样本）"
                % sum(1 for ln in r.stdout.splitlines() if "[PASS]" in ln))
@@ -2489,6 +2580,8 @@ def main():
     test_sse_e2e()
 
     print("-" * 52)
+    # v5.65.x：重定向到文件时也能看到"跑了多久"，便于区分"慢"与"挂死"。
+    print(f"耗时 {time.time() - _T0:.1f}s（{PASS + FAIL + SKIP} 条判定）")
     print(f"PASS={PASS} FAIL={FAIL} SKIP={SKIP}")
     return 0 if FAIL == 0 else 1
 
@@ -2499,6 +2592,13 @@ def cli(argv=None):
     默认在 Linux 上"有 wine 就执行"——这正是三端测试里 win 端的执行覆盖来源。
     没有 wine 时自动退回结构/构建检查，不会假红。
     """
+    # v5.65.x：stdout 被重定向到文件/管道时 Python 默认块缓冲 —— v5.65.0 的挂死
+    # 现场 241 B 日志里没有任何用例行，无法定位卡在哪一项。强制行缓冲后，
+    # `python3 tests/run_win_tests.py > log 2>&1` 也能实时看到进度（-u 双保险）。
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     argv = list(sys.argv[1:] if argv is None else argv)
     for a in argv:
         if a == "--no-wine":

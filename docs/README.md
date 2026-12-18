@@ -220,6 +220,7 @@
 | [`V651-RELEASE-GATE.md`](reports/V651-RELEASE-GATE.md) |
 | [`V652-RELEASE-GATE.md`](reports/V652-RELEASE-GATE.md) |
 | [`VEC-INLINE-REPORT.md`](reports/VEC-INLINE-REPORT.md) |
+| [`WIN-SUITE-V565.md`](reports/WIN-SUITE-V565.md) |
 | [`WIN-WINE-EXEC-REPORT.md`](reports/WIN-WINE-EXEC-REPORT.md) |
 | [`XMM-ALLOC-REPORT.md`](reports/XMM-ALLOC-REPORT.md) |
 | [`ZEROBAR-MERGE-VERIFY.md`](reports/ZEROBAR-MERGE-VERIFY.md) |
