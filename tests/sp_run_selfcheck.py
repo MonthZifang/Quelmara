@@ -16,6 +16,8 @@
   D. 残留检查：B 的同组孙进程必须已被整组 SIGKILL 收掉（pgrep 无命中）。
   E. 负向：与本次管道无关的独立进程、以及并发 sp_run 调用的子进程，在超时
      清理后必须仍存活（管道 inode 匹配不会误杀）。
+  F. 边界：逃逸且**不持本次管道**的孙进程不在清扫范围（不误杀；可复跑证明
+     这条边界是有意为之，而不是漏杀）。
 """
 import os
 import shutil
@@ -237,6 +239,33 @@ def part_d_timeout_marker_bytes():
     _cleanup(marker)
 
 
+def part_f_escaped_without_pipe():
+    """边界（可复跑）：逃逸且**不持本次管道**的孙进程不在清扫范围。
+
+    这类进程不会阻塞管道 EOF，不是挂死来源；程序自己 daemonize 的后台进程
+    语义上也不该被测试执行器顺手杀掉。本检查把「不误杀」钉成判据。
+    """
+    marker = "SPRUN_MARKER_NOPIPE_%d" % os.getpid()
+    _cleanup(marker)
+    code = (
+        "import subprocess,sys,time;"
+        "subprocess.Popen(['setsid','sh','-c','sleep 30 # " + marker + "'],"
+        "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,"
+        "stderr=subprocess.DEVNULL);"
+        "time.sleep(30)"
+    )
+    r = sp_run.run([sys.executable, "-c", code], capture_output=True,
+                   text=True, timeout=1.0)
+    time.sleep(0.3)
+    survived = _pgrep(marker)
+    try:
+        check("F1 逃逸且不持本次管道的孙进程不在清扫范围（边界，非挂死来源）",
+              r.returncode == 124 and survived is True,
+              "rc=%r survived=%r" % (r.returncode, survived))
+    finally:
+        _cleanup(marker)
+
+
 def main():
     if shutil.which("pgrep") is None or shutil.which("timeout") is None:
         print("SELFTEST: SKIP（缺 pgrep/timeout 工具）")
@@ -247,6 +276,7 @@ def main():
     part_c_escaped()
     part_d_timeout_marker_bytes()
     part_e_no_collateral_kill()
+    part_f_escaped_without_pipe()
     if failures:
         print("\nSELFTEST: FAIL（%d 项）" % len(failures))
         for f in failures:

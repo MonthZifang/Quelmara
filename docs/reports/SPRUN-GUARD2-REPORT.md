@@ -26,7 +26,7 @@
 | 默认超时不再无界 | 未显式给 `timeout=` 时用 `sp_run` 默认 **600 s**（`QLMC_SP_TIMEOUT` 可覆盖；旧本地实现默认 `None`） | `tests/sp_run.py:237-238` |
 | setsid 逃逸孙进程 | Linux 超时路径按**本次管道 inode** 清扫持有者：`/proc/<pid>/fd/* -> pipe:[<ino>]`，最多 3 轮有界重扫；不按 env/名字匹配 | §3、`tests/sp_run.py:148-227` |
 | 改前/改后（同一场景） | 旧：`rc=124`、**elapsed 6.01 s**、逃逸进程**残留**；新：`rc=124`、**elapsed 1.08 s**、逃逸进程**已杀**（`pgrep` 无命中） | §3.3、`/tmp/spguard2/evidence_escaped.txt` |
-| 自检 | **`SELFTEST: PASS`，20 项全过**（A 语义 6 + B 同组收尸 4 + C 逃逸 5 + D bytes 2 + E 负向 3） | §4、`/tmp/spguard2/selfcheck.log` |
+| 自检 | **`SELFTEST: PASS`，21 项全过**（A 语义 6 + B 同组收尸 4 + C 逃逸 5 + D bytes 2 + E 负向 3 + F 边界 1） | §4、`/tmp/spguard2/selfcheck2.log` |
 | 全量 win 套件 | **（实跑中，完成后回填）** | §5 |
 | 轻门禁 | `check_docs` PASS；`check_cases --strict --max-gap 108` PASS（108/108 棘轮）；三文件 `ast.parse` 通过 | §6 |
 | 未覆盖/边界 | 不持有本次管道的逃逸进程不杀（不影响 EOF，不是挂死来源）；非 Linux/无 `/proc` 跳过清扫；Windows 分支未改；真 Windows 机仍无 | §7 |
@@ -170,7 +170,7 @@ NEW sp_run.run: rc=124 timed_out=True elapsed=1.09s escaped_alive=False
 
 * **只杀「仍持有本次 stdout/stderr 管道」的进程**。逃逸后把 stdio 重定向到
   `/dev/null` 的进程不在此列——它不会阻塞我们等 EOF，不是挂死来源；本模块
-  不负责「清理用户程序的后台进程」这件事。
+  不负责「清理用户程序的后台进程」这件事（自检 F1 把这条边界钉成可复跑判据）。
 * **非 Linux / 无 `/proc`**：跳过清扫，退回 v5.65.2 的「killpg + 有界收尾」行为。
 * **Windows 分支未改**（`taskkill /F /T`）；仓库测试实际跑 Linux+wine。
 * 清扫用 `SIGKILL`，不尝试优雅终止；与 `killpg` 同一语义等级。
@@ -179,8 +179,8 @@ NEW sp_run.run: rc=124 timed_out=True elapsed=1.09s escaped_alive=False
 
 ## 4. 自检证据（`tests/sp_run_selfcheck.py`）
 
-命令：`python3 tests/sp_run_selfcheck.py` → **`SELFTEST: PASS`**（20 项全过；
-原始逐项输出 `/tmp/spguard2/selfcheck.log`）。
+命令：`python3 tests/sp_run_selfcheck.py` → **`SELFTEST: PASS`**（21 项全过；
+原始逐项输出 `/tmp/spguard2/selfcheck2.log`）。
 
 | 组 | 项 | 结果 |
 |---|---|---|
@@ -189,6 +189,7 @@ NEW sp_run.run: rc=124 timed_out=True elapsed=1.09s escaped_alive=False
 | C setsid 逃逸 | C1 有界 rc=124；C2 收敛 1.08 s ≤ timeout+drain+3 s；C3 标记入 stderr；C5 stdout 归一可切片；**C4 逃逸进程已被清扫（pgrep 无命中）** | 5/5 PASS |
 | D bytes 模式 | D1 标记是 bytes；D2 stdout 归一到空字节 | 2/2 PASS |
 | E 负向（本轮新增） | E1 超时调用仍 rc=124；**E2 无关独立进程存活**；**E3 并发 sp_run 调用子进程 rc=0 不被误杀** | 3/3 PASS |
+| F 边界（本轮新增） | F1 逃逸且**不持本次管道**的孙进程不在清扫范围（survived=True；不误杀伤实际 daemonize 语义） | 1/1 PASS |
 
 C4 的口径变化（本轮唯一「自检判据」变化，方向是**更严**）：
 
@@ -236,7 +237,7 @@ C4 的口径变化（本轮唯一「自检判据」变化，方向是**更严**�
 
 ```bash
 cd /root/Quelmara/wt-spguard2
-python3 tests/sp_run_selfcheck.py                 # SELFTEST: PASS（20 项）
+python3 tests/sp_run_selfcheck.py                 # SELFTEST: PASS（21 项）
 python3 -c "import ast;[ast.parse(open(p).read()) for p in
   ('tests/sp_run.py','tests/sp_run_selfcheck.py','tests/run_win_tests.py')]"
 python3 tools/dev/check_docs.py
