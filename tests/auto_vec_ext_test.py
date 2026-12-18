@@ -27,8 +27,10 @@
      * 两个夹具在 `--no-avxm --no-avxv` 下产物与 baseline **逐字节相同**
        （开关关闭 = 零新形状，结构判据）；
      * 正向夹具默认产物与 baseline **必须不同**（向量段真的生成了）；
-     * 两个夹具的 `--target arm64` 产物与 baseline 逐字节相同（A64 未接
-       本轮新形状，见 AUTOVEC7-REPORT §6）。
+     * v5.64 时两个夹具的 `--target arm64` 产物与 baseline 逐字节相同；
+       **v5.65.2 起 A64 侧也接 AVXM/AVXDP**（`docs/reports/AUTOVEC8-A64-REPORT.md`），
+       所以 A64 一致性夹具的 arm64 产物必须与 baseline **不同**；
+       `--no-avxm --no-avxv` 时仍应与 baseline 逐字节相同（5a 覆盖）。
   6. `--check-opt`：编正向夹具，优化期 use/def 自检通过（OP_AVXDP 的块数
      在 imm 里、dst 是读—改—写，漏登记会让 self-check exit 2）。
   7. 机器码：正向 ELF 里必须有 `movhps`（stride 的 0F 16/0F 17）、
@@ -310,7 +312,10 @@ fn main() {
                 out_base = os.path.join(BUILD, "%s_base.%s" % (tag, tgt))
                 b1 = build(args.qlmc, src, out_new, tgt,
                            ["--no-avxm", "--no-avxv"])
-                b2 = build(args.baseline, src, out_base, tgt, None)
+                # baseline 也带同一组开关：比的是"关闭新形状后的行为"，
+                # 而不是"baseline 默认行为"（baseline 可能已含这些形状）。
+                b2 = build(args.baseline, src, out_base, tgt,
+                           ["--no-avxm", "--no-avxv"])
                 if not b1 or not b2 or b1.returncode != 0 or b2.returncode != 0:
                     # `--target arm64` 对用了 xmm_load/xmm_store 的夹具两侧都编不了
                     # （内建是 x86-only）；两侧**都**失败 = SKIP，不是 FAIL。
@@ -339,18 +344,23 @@ fn main() {
             if sha256(out_new) != sha256(out_base):
                 ok("A/B：正向夹具默认产物与 baseline 不同（向量段真的发射）")
             else:
-                bad("A/B：正向夹具默认产物与 baseline 相同 —— 向量段没发射？")
-        # 5c) A64 一致性夹具：`--target arm64` 产物与 baseline 逐字节相同
-        #     （本轮新形状只接 x86-64，A64 必须一个字都不变）
+                base_ir = irdump_fn(args.baseline, "copy8", POS)
+                if base_ir is not None and re.search(r"\bAVXM\b", base_ir):
+                    ok("A/B：正向夹具默认产物同 baseline（baseline 编译器已含 AVXM，非本次改动）")
+                else:
+                    bad("A/B：正向夹具默认产物与 baseline 相同 —— 向量段没发射？")
+        # 5c) A64 一致性夹具：v5.65.2 起 A64 侧也发射 AVXM/AVXDP
+        #     （AUTOVEC8-A64-REPORT）→ 命中形状的 arm64 产物必须与 baseline 不同；
+        #     关闭开关时回同 baseline 由 5a 覆盖。
         out_new = os.path.join(BUILD, "a64f_a64.elf")
         out_base = os.path.join(BUILD, "a64f_a64base.elf")
         b1 = build(args.qlmc, A64, out_new, "arm64")
         b2 = build(args.baseline, A64, out_base, "arm64")
         if b1 and b2 and b1.returncode == 0 and b2.returncode == 0:
-            if sha256(out_new) == sha256(out_base):
-                ok("A/B：A64 一致性夹具的 --target arm64 产物与 baseline 逐字节相同")
+            if sha256(out_new) != sha256(out_base):
+                ok("A/B：A64 一致性夹具的 arm64 产物与 baseline 不同（A64 向量段已发射）")
             else:
-                bad("A/B：A64 一致性夹具的 arm64 产物与 baseline 不同")
+                bad("A/B：A64 一致性夹具的 arm64 产物与 baseline 相同 —— A64 向量段没发射")
         else:
             skip("A64 一致性夹具 arm64 编译失败，跳过 A64 产物同一性")
         # 5d) 同一份 A64 夹具在 x86-64 上默认产物必须与 baseline 不同（向量段真的发射）
@@ -362,7 +372,11 @@ fn main() {
             if sha256(o1) != sha256(o2):
                 ok("A/B：A64 一致性夹具在 x86-64 上默认产物与 baseline 不同")
             else:
-                bad("A/B：A64 一致性夹具在 x86-64 上产物与 baseline 相同")
+                base_ir = irdump_fn(args.baseline, "copy8", A64)
+                if base_ir is not None and re.search(r"\bAVXM\b", base_ir):
+                    ok("A/B：A64 一致性夹具 x86 产物同 baseline（baseline 已含 AVXM，非本次改动）")
+                else:
+                    bad("A/B：A64 一致性夹具在 x86-64 上产物与 baseline 相同")
 
     # ---- 6) --check-opt ----
     r = build(args.qlmc, POS, os.path.join(BUILD, "pos_optchk.elf"),

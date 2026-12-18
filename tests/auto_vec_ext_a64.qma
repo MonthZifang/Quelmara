@@ -8,9 +8,10 @@
 //   * `vec[int]` 点积 + 标量参照（运行期上界）；
 //   * 别名/自拷贝回退（结果必须与标量逐字节相同）。
 //
-// x86-64 ELF 上这三段都走 `OP_AVXM` / `OP_AVXDP`；A64 上**不向量化**
-// （新形状只接 x86-64，见 AUTOVEC7-REPORT §6），走标量。两侧的 stdout 与
-// rc 必须逐字节相同 —— 这是"向量化没有偷偷改语义"的跨架构证据。
+// x86-64 ELF 上这三段都走 `OP_AVXM` / `OP_AVXDP`；A64 侧自 v5.65.2
+// **也发射这两个 opcode**（`docs/reports/AUTOVEC8-A64-REPORT.md`），不再是
+// "只接 x86-64" 的边界。两侧的 stdout 与 rc 必须逐字节相同 —— 这是
+// "向量化没有偷偷改语义"的跨架构证据。
 //
 // 全过打印 `AUTOVEC_EXT_A64_OK`。
 module auto_vec_ext_a64
