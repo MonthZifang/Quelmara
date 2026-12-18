@@ -1712,8 +1712,19 @@ def bad(msg):
     print(f"  [FAIL] {msg}")
 
 
-def build_with(cli_args, out):
-    r = sp_run.run(cli_args, cwd=ROOT, capture_output=True, text=True)
+def build_with(cli_args, out, timeout=1800):
+    """跑一次外部构建命令并校验产物。
+
+    v5.66（task-42）：`sp_run.run` 的默认上限是 600 s，而**冷缓存**下 stage-0
+    编 `bootstrap/qlmc/qlmc.qma` 实测 **748.6 s**（缓存命中时 0.22 s，产物 md5
+    相同）—— [9b] 曾在冷编上被这个默认值判成假红。这里显式给 1800 s（约 2.4×
+    余量），超时由 sp_run 收敛为 rc=124 并在此显式报错，不再静默套用 600 s。
+    """
+    r = sp_run.run(cli_args, cwd=ROOT, capture_output=True, text=True,
+                   timeout=timeout)
+    if getattr(r, "timed_out", False):
+        raise RuntimeError((r.stdout or "")[-800:] + (r.stderr or "")[-800:]
+                           + f"\n构建超时（{timeout} s 上限，已杀进程组）")
     if r.returncode != 0 or not os.path.exists(out):
         raise RuntimeError((r.stdout or "")[-800:] + (r.stderr or "")[-800:])
 
