@@ -1,0 +1,26 @@
+// tstart_longrun —— `thread_start` 长活线程不得阻塞进程退出（v5.66）
+//
+// 与 tstart_exit 互补：那条钉"正在收尾的线程要等它终止"，这条钉**反方向**
+// ——还没从用户函数返回的长活线程（reactor / 后台轮询的典型形态）**不能等**，
+// 否则 `main` 返回后进程永远退不出去。
+//
+// 判据：编译出 PE 后用 `wine` 跑，必须自己退出（rc=0）并打印两行；门禁侧
+// 用超时（qlmc_test 的子进程超时）发现回归。线程函数是纯算术长循环，不会
+// 意外提前返回（上限 10^9 次，进程退出时必然还在跑）。
+import std.core
+
+fn spin(a: int) -> int {
+    let mut i = 0
+    while i < 1000000000 {
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() {
+    let h = thread_start(spin, 0)
+    if h != 0 {
+        print("tstart-longrun started")
+    }
+    print("tstart-longrun bye")
+}
