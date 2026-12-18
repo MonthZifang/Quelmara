@@ -591,3 +591,10 @@ lead 在 v5.64.1（`89aeb8d5`）发布并合入 AVXM / binrec 之后要求把 `r
    这是结构性论证，不是逐项实测。
 6. **`f64 -> int` 的 NaN/Inf 契约**沿用既有语义（`INT64_MIN`），本轮只**钉住**它；
    如果将来要改成 fail-fast，是 breaking change，需要独立版本。
+7. **没有改 `tools/dev/fault_probe.py` / `opt_diff_fuzz.py`**：前者是 Win32 调试 API
+   （`ctypes.WinDLL`）的崩溃现场抓取器，只能在 Windows Python 上跑，本轮 PE 页故障的
+   证据是用 `WINEDEBUG=+seh` + 反汇编拿到的（§2.4），工具本身仍可在 Windows 上复用，
+   无需改；后者是"随机合法程序 × 优化开关"的差分 fuzzer —— 本轮的输入是**故意非法**
+   的源码（解析前就该拒），不是"能编过的随机程序"，塞进 opt_diff_fuzz 会把
+   "该拒绝"与"该等价"两种判据混在一起。所以新增断言落在 `tests/qlmc_test.py` +
+   `tests/bad/`（`check_bad` 两侧扫描），复用现有两道门禁而不是另造一个。
