@@ -216,6 +216,12 @@ def main():
                                             os.path.join(OUT, base + "_base.elf"),
                                             BUILD_FLAGS, ["--no-binrec"])
                                if have_base else (None, ""))
+            # 兼容旧基线（v5.65 之前还没有 --no-binrec，默认就没有 binrec）：
+            # 带开关编不过时退回默认 flags 再试一次。
+            if have_base and not base_prod:
+                base_prod, err3 = compile_with(
+                    args.baseline, src,
+                    os.path.join(OUT, base + "_base.elf"), BUILD_FLAGS)
             if have_base:
                 off_ok = same_file(off, base_prod)
                 if not off_ok:
@@ -312,6 +318,10 @@ def main():
             bprod, e3 = compile_with(args.baseline, src,
                                      os.path.join(OUT, name + "_base.elf"),
                                      BUILD_FLAGS, ["--no-binrec"])
+            if not bprod:      # 旧基线没有 --no-binrec：默认产物即无 binrec
+                bprod, e3 = compile_with(args.baseline, src,
+                                         os.path.join(OUT, name + "_base.elf"),
+                                         BUILD_FLAGS)
             if not bprod or not same_file(off, bprod):
                 okb = False
                 row_note.append("--no-binrec 与基线产物不同")
