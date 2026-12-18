@@ -257,6 +257,9 @@ q1 == q2 == q3 = 37acadce71dbee817219f282cd5332ad
 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | **RATCHET PASS**（108 <= 108；新增两个夹具已登记） |
 | `python3 tests/qlmc_test.py --qlmc build/q2.exe`（全量） | **通过 885 项、失败 0 项**（exit 0；含 415 个 CASES 双格差分 + 全部附加块；日志见附录 A） |
 | `python3 tools/dev/opt_diff_fuzz.py --n 120 --jobs 3 --qlmc build/q2.exe` | **120 pass / 0 semantic** |
+| `python3 tests/auto_vec_test.py --qlmc build/q2.exe` | **通过 82 项、失败 0、跳过 5**（AVXM/AVXV/AVXW/AVXD/--check-opt） |
+| `python3 tests/auto_vec_dot_test.py --qlmc build/q2.exe` | **通过 14 项、失败 0、跳过 1** |
+| `python3 tools/dev/backlog_gen.py --check` / `backlog_status.py` | **PASS**（新增夹具后按生成器重生成，不手改） |
 | b23/夹具 `--check-opt` | 静默通过（use/def 计数一致） |
 
 ## 7. 未做 / 风险（诚实清单）
