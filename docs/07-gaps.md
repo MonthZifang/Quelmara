@@ -6157,3 +6157,38 @@ change）、fs double-close 返回确定值、`vec.new(负数)` 钳 0。
 
 - 完整报告：`docs/reports/DEFECT-R2-VULN.md`（含修前/修后命令、三端矩阵、台账清账表）。
 - 语言契约：`docs/02-language.md` §8.8（四条硬契约 + 为什么上限取 512/uint64）。
+
+### 7.88 ✅ 已修（v5.66，task-19）：PE/wine 退出期线程 teardown 竞态 —— `thread_start` 回收协议（§7.86 的真修）
+
+**背景**：§7.86（`DEFECT-LEDGER-V563.md` §2.3）把 `thread_start` 实测矩阵里唯一的
+真缺陷 ——「`s67_thread_elf` 去掉末尾 `sleep_ms(30)` 后 PE/wine 退出期偶发
+SIGSEGV」—— 判为「转 task」，当时只做夹具侧稳定化（收尾 sleep），运行库层
+没有 join/teardown 协议。
+
+**复现（修前）**：同一份去 sleep 的 s67 源码，旧编译器 PE 产物在本机 300 次
+出现 2 次 rc=139；改成显式 `exit(0)` 是 3/600，改成 `TerminateProcess` 仍
+1/600 —— 说明根因是「进程终止」与「线程 teardown（`ExitThread` 拆 TEB/栈）」
+并发，不是 `ExitProcess` 单独的问题。stdout 每次正确，崩在最后一行之后。
+
+**修法**（qlmc 运行库，PE 侧；只在程序用到内建 `thread_start` 时启用——
+不用它的程序产物逐字节不变）：
+1. 新运行库入口 `RT_TSTART_WRAP`：跑完用户函数后写块 `[+24]=1`（teardown 标志）；
+2. `_bi_thread_start` 在 `CreateThread` 成功后分配 24 B 记录 `[handle,block,next]`，
+   `mem_xchg` 原子头插进 bss 链表（bss 末尾 +8 B 表头）；
+3. 进程入口 `call main` 之后遍历链表：对 `[+24]==1`（已从用户代码返回、正在
+   收尾）的线程 `WaitForSingleObject(h, 2000ms)` 等它真正终止再退出；
+   `[+24]==0` 的长活线程（reactor）**不等**，保持「main 返回即杀线程」语义。
+   初版用 INFINITE 有 1/2000 概率被 wine 侧收尾卡死拖住，故改为有界等待。
+
+**证据**（详见报告）：
+- `tests/tstart_teardown_test.py`（内联缺陷形状）：修前 2000 次里 3 次 SIGSEGV；
+  修后 2000 次全 rc=0（s67 去 sleep 形状同判据，见报告 §6 结果块）；
+- `tests/tstart_longrun.qma`（长活线程 + main 返回）：0.09 s 自然退出；
+- `qlmc_test` 全量 883 通过 / 0 失败；不用 `thread_start` 的程序 PE/ELF 产物
+  逐字节同基线；自举 q1==q2==q3。
+
+**未做**：`join(thread_start(...))` 仍不支持（返回裸 CreateThread 句柄，与
+v5.65 相同）—— 属新能力、且要同时改 stage-0 才不分叉，单列后续项；stage-0
+的运行库未改（其产物仍有同一竞态）。
+
+- 完整报告：`docs/reports/TSTART-TEARDOWN-REPORT.md`。
