@@ -27,6 +27,25 @@
   §2–§5.5 的「修后」实测是在 rebase 前的同源分支上做的（md5 `bc03bc25…`，
   `stage2 == stage3`），rebase 后新编译器对同一批夹具的冒烟与全量门禁同样全绿。
 
+### 勘误（v5.65.0 发布门禁实测，2026-12-18）
+
+> 由 v5.65.0 发布树的三端补证（`docs/reports/V565-RELEASE-GATE.md` §4）发现两处
+> **未实测就写成 ✅ 的断言**，在此更正；对应夹具已按文档契约重写
+> （`tests/robust_mem_copy_overlap.qma`），产品代码未改。
+
+1. **§2.6.2「`mem_copy` 重叠 = memmove 语义」不成立**。`docs/02-language.md:947`
+   写的是「`mem_copy` 是**前向**的，重叠时会破坏源数据；`mem_move` 才是反向」。
+   实测反证（n=100、`dst=src+2`，跨 32 B 块）：x86 ELF 结果在 32 B 块边界被破坏
+   （`… 31 32 31 32 35 36 …`），A64 逐字节前向传播（`1 2 1 2 …`）——两种实现都
+   **不是** memmove。原夹具 n=8 的例子在 x86 上"看起来对"，只是因为 `n<16` 走
+   整块 8 B load+store，恰好等价于反向搬。**这不是缺陷**（文档早已声明重叠是
+   破坏性的）：重写后的夹具只钉文档承诺的两种确定用法（mem_copy 非重叠 +
+   `mem_move(dst>src)` 重叠）。
+2. **§4.1 表里 `robust_mem_copy_overlap.qma` 的 A64 单元格 ✅ 是假绿**：该报告的
+   三端矩阵（§7.2 自认）从未实跑 `a64_exec_sweep`；发布门禁实测 A64 与 ELF 的
+   stdout 不同（`1 2 1 2 1 2 …` vs `1 2 1 2 3 4 …`），即上一条的夹具断言问题，
+   不是 A64 实现回归。重写夹具后该格三端一致。
+
 ## 0. 方案（R2：先写方案，后改编译器核心）
 
 ### 0.1 施工分解（每子步一个 commit）
@@ -320,7 +339,7 @@ python3 tools/stage0/qlm_cli.py build examples/fib.qma --target win -o /proc/nop
 | # | 审计项 | 实测结论 | 证据 |
 |---|---|---|---|
 | 2.6.1 | `import` 路径注入（`import ../../etc/passwd` / `import /etc/hostname`） | **不可达**：`import` 后面只接受 NAME 记号（点分模块名），`..` 与 `/` 在**词法层**就被拒（两侧 rc≠0、无产物）。模块名不可能拼出遍历路径 | `tests/qlmc_test.py` 的 "import 路径注入" 段（生成式） |
-| 2.6.2 | `mem_copy` 重叠区（C `memcpy` 的 UB） | **已按 memmove 语义实现**：`dst>src` 反向搬、`dst<src` 正向搬，重叠结果确定。不是 UB，也不需要运行期守卫（守卫会给 b31/b87 的 memcpy 基准加分支） | `tests/robust_mem_copy_overlap.qma`（两方向结果钉死，两侧+三端一致） |
+| 2.6.2 | `mem_copy` 重叠区（C `memcpy` 的 UB） | **~~已按 memmove 语义实现~~ → 勘误：不成立**。文档契约是「mem_copy 前向、重叠会破坏源数据」；x86（8 B/32 B 块）与 A64（逐字节）的破坏形态不同，实测两侧（x86 / A64）都不是 memmove。**不构成缺陷**，夹具已按文档契约重写（见文首「勘误」） | `tests/robust_mem_copy_overlap.qma`（重写后：非重叠 mem_copy + `mem_move(dst>src)` 重叠，三端一致） |
 | 2.6.3 | `f64 -> int` 的 NaN/Inf/±2^63 | **已定档语义**：`cvttsd2si` 饱和值 `INT64_MIN`，三端一致；`tests/a64_f64.qma`/`tests/f64_elf.qma` 早已钉住同一值。改成 fail-fast 是 breaking change，收益为负 → **不做**（理由写进 `docs/02-language.md` §8.8） | `tests/robust_f64_toint_edge.qma`（PE/ELF/A64 同 stdout） |
 | 2.6.4 | fs 句柄 double-close / 关掉后再读 | **确定的错误值**：`fs_close` 成功 `0`、再关 `-1`、关掉后 `fs_read` 返回空串（0 字节）。无崩溃、无二次释放 | `tests/qlmc_test.py` 的 "fs 句柄误用" 段（PE 专有：`std.fs` 在 ELF 上是声明期拒绝） |
 | 2.6.5 | `vec[int].new(负数)` | **钳到 0**（`len=0`），两侧一致；不是越界写。语义与"容量上限"一致，无需改 | `wine $BASE build` 的 `r_vec_new_neg` 探针（stdout `0`，PE/ELF 相同） |
@@ -372,7 +391,7 @@ python3 tools/stage0/qlm_cli.py build examples/fib.qma --target win -o /proc/nop
 | `tests/robust_oom_vec_new.qma` | `vec[int].new(2e8)`（1.6 GB）走同一条 OOM 出口 | ✅ | ✅ | SKIP（A64 无 vec） |
 | `tests/robust_f64_toint_edge.qma` | NaN/±Inf/±2^63 → **INT64_MIN**（已定档契约） | ✅ | ✅ | ✅（qemu） |
 | `tests/robust_int_wrap_ok.qma` | **正向对照**：uint64 上界内的字面量仍按 int64 重解释 | ✅ | ✅ | ✅ |
-| `tests/robust_mem_copy_overlap.qma` | `mem_copy` 重叠 = memmove（两方向结果钉死） | ✅ | ✅ | ✅ |
+| `tests/robust_mem_copy_overlap.qma` | **（勘误后重写）** mem_copy 非重叠 + `mem_move(dst>src)` 重叠；不再声称 mem_copy 重叠 = memmove | ✅ | ✅ | ✅（v5.65.0 发布门禁实测；原断言下 A64 实为 DIFF，见文首「勘误」） |
 | `tests/robust_utf8_runtime.qma` | **正向对照**：`"\xNN"` 转义仍产出原始字节 | ✅ | ✅ | ✅ |
 | `tests/bad/robust_nest_expr.qma` | 600 层括号 → 两侧同一条诊断 | ✅（编译期） | ✅ | ✅（同一前端） |
 | `tests/bad/robust_nest_block.qma` | 600 层 `if` 块 → 同上 | ✅ | ✅ | ✅ |
