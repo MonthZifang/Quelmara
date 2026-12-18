@@ -1,13 +1,15 @@
 # docs/reports/BINREC-DP-REPORT.md —— v5.66（task-27）fib 形线性递推 DP 化（c == 1，双累加器）
 
 - 日期：2026-12-18（UTC）
-- 工作树：`/root/Quelmara/wt-binrec-dp`，分支 `binrec-dp`，基线 `master bdaa7687`
+- 工作树：`/root/Quelmara/wt-binrec-dp`，分支 `binrec-dp`，基线 `master
+  e1757b3c`（v5.65.2 发布提交；本分支从 `bdaa7687` 起、合并前已 rebase 到
+  `e1757b3c`，编译器源码无冲突）
 - 任务：共享板 `task-27`（目标锚 `goal-ce423fa6`；`RELEASE.md` 已知问题 3
   「binrec 未达 ≥20%」的 B 线收尾）
-- 基线编译器：`build/qlmc_base.exe` = master `bdaa7687` 的
-  `bootstrap/qlmc/qlmc.qma` 用 v5.65.2 编译器冷编，md5
-  `aad8e838360f3cb92eff33f6ecffbe8c`，1,963,008 B（= 当前 master
-  `build/qlmc.exe` 的同一份二进制）
+- 基线编译器：`build/qlmc_base.exe` = master `e1757b3c`（v5.65.2 发布提交）
+  的 `build/qlmc.exe`，md5 `aad8e838360f3cb92eff33f6ecffbe8c`，1,963,008 B
+  —— 编译器源码 `bootstrap/qlmc/qlmc.qma` 自 `bdaa7687` 起未变，所以与
+  任务书给出的 master 编译器是**同一份二进制**
 - 本版编译器：`build/qlmc.exe`，md5 `ddf3c9b0ec9a4b3b647e1354def68bcb`，
   1,965,568 B（本分支源码用**基线编译器**冷编；见 §6 自举）
 - 口径：x86-64 ELF 本机；计时用被测程序**进程内** `now_ns()`；C 侧
@@ -26,26 +28,33 @@
    表已经够大、从未触发；DP 路径在函数开头就发 BINI（vreg 表只有 4 项，
    `b=OP_SUB=4`），编译器一开始就报 `OP 57 的 b=4 超出 vreg 表`。已改为：
    **只对超界的 BINI** 跳过诊断与 vend 更新（b 在表内保持原行为），见 §2.2。
-3. **性能（b3/b77，两趟交替 min-of-11）**：
-   - `b3_recursion` 基线 **5,071,982 ns** → 本版 **99 ns**（**−99.998%**，
-     约 5.1 万倍）；同机 `gcc -O2` 2,584,907 ns（基线/C = **1.96×**，
-     本版/C ≈ 0.00004）。
-   - `b77_rec_fib` 基线 **460,149 ns** → 本版 **223 ns**（**−99.95%**，
-     约 2,064 倍）；C 240,447 ns（基线/C = **1.91×**）。
+3. **性能（b3/b77，两趟交替 min-of-11；rebase 后空载式复测两轮）**：
+   - `b3_recursion` 基线 **4.84–5.00 ms** → 本版 **210–213 ns**
+     （**−99.996%**，约 2.3 万倍）；同机 `gcc -O2` **2.45–2.52 ms**
+     （基线/C = **1.98–1.99×**，本版/C ≈ 0.00008）。
+   - `b77_rec_fib` 基线 **425–427 µs** → 本版 **187–192 ns**
+     （**−99.956%**，约 2,200 倍）；C **230 µs**（基线/C = **1.84–1.85×**）。
    - 两者 stdout 首行（返回值的唯一可观察结果）逐字节相同：
      `832040` / `75025`，rc=0。**这是算法级改写**（O(2^n) → O(n)），
      不是指令级微调 —— 见 §5.3 的解读边界，别把它当成"递归变快了"。
+     new 侧绝对时间已到 `now_ns()` 计时器/CPU 调频噪声量级（多次测量
+     99–228 ns），所以"倍数"按区间给，不拿最好看的单次写结论。
 4. **产物同一性**：76 项基准 × {默认, `--no-binrec`} × {ELF, PE} 共 **304**
    份产物：默认开时**只有 b3/b77 的 4 份变化**（ELF+PE），其余 **148/148
    逐字节相同**；`--no-binrec` **152/152 逐字节相同**（与基线同 flags）。
    c>=2 形状（c2/c3）的 irdump 与基线一字不差；16 个反例（`binrec_neg`）
-   默认产物与基线逐字节相同。
+   默认产物与基线逐字节相同。**全语料** 339 份 `tests/*.qma` 里
+   **270 份相同 / 7 份变化 / 62 份两侧都编不过（诊断/反例夹具）/ 0 份单侧
+   失败**；7 份变化的是 `binrec_pos` + 6 个本就含 fib 形函数的既有夹具
+   （`call_codegen2` / `call_overhead` / `rec_inline` / `s_temp_end_rebuild`
+   / `selftest` / `t13_spawn`），这 7 份的 stdout+rc 与基线**全部相同**。
 5. **三端**：`binrec_pos` / `binrec_neg` 的 ELF、PE(wine)、A64(qemu-aarch64)
    stdout+rc 全同；A64 产物与基线**逐字节相同**（本版只接 x86-64）。
 6. **自举**：`q1 == q2 == q3`，三方 md5 都是 `ddf3c9b0…`。
 7. **门禁**：`tests/binrec_dp_test.py` **31 PASS / 0 FAIL**；
    `tests/binrec_ab_test.py` **5/5 PASS**；`check_docs` PASS；
-   `check_cases --strict --max-gap 108` RATCHET PASS；`qlmc_test` 见 §9。
+   `check_cases --strict --max-gap 108` RATCHET PASS；`qlmc_test`
+   **887 项 PASS / 0 项 FAIL**（§9.1）。
 
 ## 1. 根因（v5.65 为什么只到 −10%）
 
@@ -163,9 +172,13 @@ v5.65 的 c>=2 路径发 BINI 时 vreg 表已经有几十项（`b=4 < len`），
 | `binrec_neg`（16 个反例）默认产物 | ELF 1 份 | 与基线**逐字节相同**（零发射） |
 | `--no-binrec`：pos/neg/b3/b77 | ELF 4 份 | 与基线**同 flags** 逐字节相同 |
 | `binrec_pos` / `binrec_neg` A64 产物 | 2 份 | 与基线**逐字节相同**（A64 不接） |
+| 全语料 `tests/*.qma`（339 份，默认 ELF） | 339 份 | **270 同 / 7 变 / 62 两侧编不过 / 0 单侧**；7 变份 stdout+rc 全同 |
 
 复跑：`python3 /tmp/binrec-dp/diff76.py`（逻辑=逐份编译 + 逐字节比较）；
 `python3 tests/binrec_dp_test.py`（下面的专项门禁）。
+
+证据日志（本次实跑）：`sweep2.log` sha256 `fbdf51fb…`、
+`diff76_post.log` sha256 `a1b70e0d…`。
 
 ## 5. 性能
 
@@ -177,10 +190,14 @@ v5.65 的 c>=2 路径发 BINI 时 vreg 表已经有几十项（`b=4 < len`），
 
 | 基准 | 基线 (ns) | 本版 (ns) | C `gcc -O2` (ns) | 基线/C | 本版/基线 | 本版/C |
 |---|---:|---:|---:|---:|---:|---:|
-| `b3_recursion` | 5,071,982 | **99** | 2,584,907 | 1.962 | **0.0000195** | 0.000038 |
-| `b77_rec_fib` | 460,149 | **223** | 240,447 | 1.914 | **0.000485** | 0.00093 |
+| `b3_recursion` | 4,843,836 – 4,999,757 | **210 – 213** | 2,445,487 – 2,517,894 | 1.98 – 1.99 | **≈ 0.000043** | ≈ 0.00008 |
+| `b77_rec_fib` | 425,570 – 426,954 | **187 – 192** | 230,480 – 230,915 | 1.84 – 1.85 | **≈ 0.00045** | ≈ 0.00083 |
 
-- 改善幅度：b3 **−99.998%**（约 5.1 万倍）、b77 **−99.95%**（约 2,064 倍），
+（上表为 rebase 到 `master e1757b3c` 后**两轮**两趟交替 min-of-11 的区间；
+每轮每份 22 次取最小。rebase 前另测到 new 侧 99 ns / 223 ns，属同一量级。
+机器 load 2.6–4.7，24 核。）
+
+- 改善幅度：b3 **−99.996%**（约 2.3 万倍）、b77 **−99.956%**（约 2,200 倍），
   远超验收线"≥80%"。
 - 同源码同 stdio 口径下返回值逐字节一致（`832040` / `75025`，rc=0）；
   stdout 第三行的耗时按设计不同（计时区只包负载）。
@@ -189,7 +206,7 @@ v5.65 的 c>=2 路径发 BINI 时 vreg 表已经有几十项（`b=4 < len`），
 ### 5.2 与 C 的关系：从 ~2× 到"快五个数量级"
 
 v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递推**
-从指数递归改成线性迭代，b3/b77 相对 C 变成 **0.00004× / 0.0009×**。
+从指数递归改成线性迭代，b3/b77 相对 C 变成 **≈0.00008× / ≈0.0008×**。
 这不是"同样的递归调用被编译得更快"，而是**编译器识别出了递推结构并换了
 算法**——与 C 编译器的差距不再由指令选择/内联决定。
 
@@ -197,7 +214,7 @@ v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递
 
 - b3_recursion / b77_rec_fib 这两个基准从此**不再度量"递归调用开销"**：
   它们度量的是"编译器能否把 fib 形递推折成 DP 循环"。跨语言性能表里若仍
-  把这两项算作"递归基准"，会得出"Quelmara 比 C 快 5 个数量级"的误导性
+  把这两项算作"递归基准"，会得出"Quelmara 比 C 快 3–4 个数量级"的误导性
   结论；建议 benchmark 报告把这两项标注为 **algorithmic（binrec-dp）**，
   或在冻结基线时另选一个不被 DP 化的递归基准（见 §11 未做）。
 - 本版只识别**严格形状**（`if n<K {return n}` + `f(n-1)+f(n-2)`，单 int
@@ -258,7 +275,7 @@ v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| 文档 | `python3 tools/dev/check_docs.py` | **PASS**（843 份 Markdown，无过期断言/索引完整） |
+| 文档 | `python3 tools/dev/check_docs.py` | **PASS**（846 份 Markdown，无过期断言/索引完整） |
 | 夹具注册 | `python3 tools/dev/check_cases.py --strict --max-gap 108` | **RATCHET PASS**（108 个已知缺口 ≤ 基线 108） |
 | 回归差分 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | **见 §9.1** |
 | binrec 专项 | `python3 tests/binrec_ab_test.py --qlmc build/qlmc.exe --baseline build/qlmc_base.exe` | **5/5 PASS** |
@@ -266,7 +283,15 @@ v5.65 时 b3/b77 相对 C 是 **2.085× / 2.021×**；本版把**这条特定递
 
 ### 9.1 `qlmc_test`（全量）
 
-见下方"实跑记录"（本报告提交时回填）。
+```
+python3 -u tests/qlmc_test.py --qlmc build/qlmc.exe
+  → 887 项 PASS / 0 项 FAIL，rc=0（1281 行日志，md5 c752b3817bac5aeb30704b6a89d5a7e3）
+```
+
+- 在 rebase 到 `master e1757b3c` 之后、空载窗口里跑（`nice -n 10`，机器
+  load 3–28 波动，约 13 分钟）；887/0 与 master 发布的 qlmc_test 计数一致。
+- 日志：`/tmp/binrec-dp/qlmc_test3.log`，sha256
+  `15442f86af0ee42ccac0c8948c96156d931dd9a1323826ff65a3c20faa04bcb2`。
 
 ## 10. 复跑命令
 
