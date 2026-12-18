@@ -153,6 +153,7 @@
 | [`MASTER-HEAD-VERIFY.md`](reports/MASTER-HEAD-VERIFY.md) |
 | [`MEMVEC-REPORT.md`](reports/MEMVEC-REPORT.md) |
 | [`MEMVEC2-REPORT.md`](reports/MEMVEC2-REPORT.md) |
+| [`NN-NESTED-IVAR-REPORT.md`](reports/NN-NESTED-IVAR-REPORT.md) |
 | [`OPT-DIFF-FUZZ-REPORT.md`](reports/OPT-DIFF-FUZZ-REPORT.md) |
 | [`OPT-DIFF-FUZZ-V2-REPORT.md`](reports/OPT-DIFF-FUZZ-V2-REPORT.md) |
 | [`P0-A64-ROOTCAUSE.md`](reports/P0-A64-ROOTCAUSE.md) |

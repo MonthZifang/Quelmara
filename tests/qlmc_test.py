@@ -119,6 +119,13 @@ CASES = [
     # 逐字节/形状/三端判据由 `tests/binrec_ab_test.py` 判（这里管语义差分）。
     ("binrec_pos", "tests/binrec_pos.qma"),
     ("binrec_neg", "tests/binrec_neg.qma"),
+    # v5.66（task-21）：嵌套循环多写归纳变量的非负性 / 有符号取模边界。
+    # pos = 外层循环体内的入口定义 + 4 处非负写（b23 形状）+ AVXM 回拷
+    # 循环（动态推进写 c=c+blocks 两遍，`_nn_step_nonneg` 的判据）；
+    # neg = 负写入 / 负初值 / 两写路径入口在回边内（必须保持有符号模，
+    # 修前若误走 `& 3` 会打 72 15 而不是 48 7）。两侧都按 stage-0 差分。
+    ("nn_nested_ivar_pos", "tests/nn_nested_ivar_pos.qma"),
+    ("nn_nested_ivar_neg", "tests/nn_nested_ivar_neg.qma"),
     ("loop_sum", "examples/loop_sum.qma"),
     ("s1_basics", "tests/selfhost/s1_basics.qma"),
     ("s2_str", "tests/selfhost/s2_str.qma"),

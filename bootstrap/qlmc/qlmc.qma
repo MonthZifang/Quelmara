@@ -19243,10 +19243,28 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     let buf = _st_units(fc, 8)
     _ir_emit(fc, OP_AVXM, dbase, sbase, blocks, buf)
     // ---- k = k + blocks*2（标量尾从这里继续）----
-    let nb = _vnew(fc)
-    fc.vty.set(nb, TY_INT)
-    _ir_emit(fc, OP_SHL, nb, blocks, one2, 0)
-    _ir_emit(fc, OP_ADD, kv, kv, nb, 0)
+    //
+    // v5.66：w=8 时发**两次 `k = k + blocks`**，不再发 `nb = blocks << 1;
+    // k = k + nb`。语义逐位相同（`blocks = cnt >>> 1`，2*blocks ≤ cnt），
+    // 指令数相同（3 条），但让 `_nn_ivar_defs_ok` 能证 k 恒非负：
+    // `blocks` 是逻辑右移（结果恒在 [0, 2^63-1]，作为有符号数非负），
+    // "k = k + 非负临时值" 被 `_nn_step_nonneg` 接受；旧形态的
+    // `blocks << 1` 可能越过 2^63 变负，证不出来。
+    //
+    // 为什么要证：b23_lcs 的整行回拷循环被 AVXM 改写后，循环变量 c 的
+    // 第 4 处写从 `c = c + 1` 变成这条动态推进；证不出它非负，c 的
+    // 多写归纳（`_nn_ivar_defs_ok`）就整条失败，内层 DP 的
+    // `(c*11+5) % 4` 退回有符号模链（7 条 + ~10 拍）。w=1 的 16*blocks
+    // 保持旧形态（b23 用不到；不扩大改动面）。
+    if w == 8 {
+        _ir_emit(fc, OP_ADD, kv, kv, blocks, 0)
+        _ir_emit(fc, OP_ADD, kv, kv, blocks, 0)
+    } else {
+        let nb = _vnew(fc)
+        fc.vty.set(nb, TY_INT)
+        _ir_emit(fc, OP_SHL, nb, blocks, one2, 0)
+        _ir_emit(fc, OP_ADD, kv, kv, nb, 0)
+    }
     _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
     return 1
 }
@@ -25513,6 +25531,44 @@ fn _nn_lcg_prefix(ir: vec[Ir], h: int, e: int, j: int, p1: int, p2: int) -> int 
     return 1
 }
 
+/// v5.66：`ivar = ivar + b` 的 `b` 是否**恒非负**且**在 at 处必已定义**。
+///
+/// 当前只认一种形状（AVXM 的循环推进，`_avxm_pre` w=8 发 `k = k + blocks`
+/// 两次）：`b` 单定义，定义是 `OP_BINI b, a, OP_SHR, k`（1<=k<=63 的
+/// **逻辑**右移 —— 结果恒在 [0, 2^(64-k)-1]，作为有符号数非负）。
+///
+/// "必已定义"：定义点 d 必须在 at 之前，且 (d, at] 里没有任何跳转落点
+/// （也不夹 LAB）—— 否则某条路径可以跳过 d，读到未定义寄存器。
+/// 只用于多写归纳的非负性证明（ivar 恒非负），不涉及上界。
+fn _nn_step_nonneg(fc: FnCtx, ndef: vec[int], v: int, at: int) -> int {
+    let ir = fc.ir
+    let n = len(ir)
+    if v <= 0 || v >= len(ndef) || ndef.get(v) != 1 { return 0 }
+    let mut d = -1
+    let mut i = 0
+    while i < at {
+        let w = ir.get(i)
+        if w.dst == v && _opt_writes(w.op) == 1 { d = i }
+        i = i + 1
+    }
+    if d < 0 { return 0 }
+    let dv = ir.get(d)
+    if dv.op != OP_BINI || dv.b != OP_SHR || dv.imm < 1 || dv.imm > 63 {
+        return 0
+    }
+    let mut k = 0
+    while k < n {
+        let w = ir.get(k)
+        if k > d && k < at && w.op == OP_LAB { return 0 }
+        if _nn_jump(w.op) == 1 {
+            let tp = _lab_index(ir, w.imm)
+            if tp > d && tp <= at { return 0 }
+        }
+        k = k + 1
+    }
+    return 1
+}
+
 /// v5.64（task-10）：归纳变量的**多写**放宽 —— 回答"每一处写都保非负"。
 ///
 /// 原来的 `_nn_loop_induct` 只认"全函数恰好两处写"（入口 CONST + 循环内一次
@@ -25552,9 +25608,12 @@ fn _nn_ivar_defs_ok(fc: FnCtx, ndef: vec[int], safe: vec[int],
                 if w.a != ivar || w.b <= 0 || w.b >= nv ||
                    ndef.get(w.b) != 1 { return 0 }
                 let sd = _nn_safe_def(ndef, safe, w.b)
-                if sd < 0 { return 0 }
-                let sc = ir.get(sd)
-                if sc.op != OP_CONST || sc.imm <= 0 { return 0 }
+                if sd >= 0 {
+                    let sc = ir.get(sd)
+                    if sc.op != OP_CONST || sc.imm <= 0 { return 0 }
+                } else if _nn_step_nonneg(fc, ndef, w.b, i) == 0 {
+                    return 0
+                }
             } else {
                 return 0
             }
@@ -25716,7 +25775,27 @@ fn _nn_loop_induct(fc: FnCtx, ndef: vec[int], nn: vec[int], ub: vec[int],
                                     }
                                 }
                                 // 入口定义不能落在任何回边区间里（防外层循环改写）。
-                                if ok == 1 {
+                                //
+                                // v5.66：**多写路径**（`ivar_two == 0`，即 ivar 没被
+                                // 标 nn/ub、靠 `_nn_ivar_defs_ok` 证明"每一处写都保
+                                // 非负"）不需要这条保守闸门。
+                                //
+                                // 为什么：`ivar_two == 1` 时本 pass 会把 nn/ub 标到
+                                // ivar **自身**（全函数事实），若入口 CONST 落在别的
+                                // 循环体里，外层循环每轮会重写它，全局非负/上界就可能
+                                // 被别的写入破坏，所以要拒绝。而多写路径只把 nn/ub
+                                // 标到**循环内单定义派生临时值**，ivar 自身恒非负由
+                                // `_nn_ivar_defs_ok` 对全函数**每一处**写的检查给出
+                                // （CONST>=0 或 ivar+正步长），与入口定义落在哪无关；
+                                // 上界则由循环守卫在体内保证（进体即 ivar<=maxv），
+                                // 入口值再大也只会让守卫失败、不进体。
+                                //
+                                // 实测（b23_lcs）：内层 `c` 的入口 `c=1` 在外层
+                                // `while r<=n` 里，旧闸门把整条内层归纳拒掉 →
+                                // `(c*11+5) % 4` 退回有符号模链（7 条 + ~10 拍）；
+                                // 放宽后只派生 `c*11+5` 的上界 → `and rax,3` 一条。
+                                // `ivar_two == 1` 的判据与产物逐字节不变。
+                                if ok == 1 && ivar_two == 1 {
                                     k = 0
                                     while k < n {
                                         let jw = ir.get(k)
