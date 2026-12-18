@@ -10956,15 +10956,24 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
                + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
         _die(2)
     }
+    // v5.66（task-27）：`OP_BINI` 的 b 槽是**子操作码**（OP_ADD/OP_SUB/…），
+    // 不是 vreg —— 不能按 vreg 校验，也不能拿它去盖 vend。以前 c>=2 的
+    // 累加器路径发 BINI 时 vreg 表已经够大、恰好没触发；c==1 的 DP 路径在
+    // 函数开头就发 BINI（此时 vreg 表可能只有 4 项，b=OP_SUB=4），于是
+    // 被这条诊断误杀（编译 `fib` 报 "OP 57 的 b=4 超出 vreg 表"）。
+    // 只对**超界**的 BINI 跳过诊断与 vend 更新：b 在表内时保持原行为
+    // （c>=2 路径的产物/分配不变），其它 opcode 的校验一字不改。
     if b > 0 && b >= len(fc.vend) {
-        eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 b=" + b.to_str()
-               + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
-        _die(2)
+        if op != OP_BINI {
+            eprint("qlmc: 内部错误：OP " + op.to_str() + " 的 b=" + b.to_str()
+                   + " 超出 vreg 表（len=" + len(fc.vend).to_str() + "）")
+            _die(2)
+        }
     }
     if a > 0 {
         fc.vend.set(a, i)
     }
-    if b > 0 {
+    if b > 0 && b < len(fc.vend) {
         fc.vend.set(b, i)
     }
     // OP_MEMCPYN 把字节数放在 dst 槽里——它是**被读**的，必须算一次使用，
@@ -19717,6 +19726,21 @@ fn _avxf_pre(fc: FnCtx, nd: Node) -> int {
 // 只接 x86-64（`_cur_arch() == ARCH_X64`）：A64 后端未验证，保持逐字节不变。
 // 关闭开关 `--no-binrec`（BINREC_BIT）时一行 IR / 一个 vreg / 一个帧槽都不发，
 // 走原 `_lower_block` → 产物与基线逐字节相同。
+//
+// v5.66（B 线收尾，task-27）：c == 1（fib 形）再进一步，按**线性递推自底向上
+// 迭代**发射（lag-2 双累加器）——调用数降为 0：
+//
+//   f(k) = f(k-1) + f(k-2)，基 f(j) = j（j < B；`n < K` ⇒ B=K，`n <= K` ⇒ B=K+1）
+//   cnt = n - (B-1); a = B-2; b = B-1;
+//   while cnt != 0 { t = a + b; a = b; b = t; cnt -= 1 }
+//   return b
+//
+// 正确性：归纳法。循环前 (a,b) = (f(B-2), f(B-1))（两者都在基上，恰等于自身）；
+// 每轮把窗口右移一格并令 b = f(k)（递推式本身），循环结束时 b = f(n)。
+// 加法在 int64 上取模 2^64，交换/结合律成立，所以与递归求值的模 2^64 结果
+// 逐位相同；形状闸已保证函数体只有这一条递推（无副作用、单 int 形参/int 返回），
+// 因此自底向上与递归展开的可观察行为完全一致（只差求值次数：O(n) vs O(2^n)）。
+// c >= 2 的 lag-(c+1) 递推仍走上面的累加器循环（保持 v5.65 行为与产物）。
 // ---------------------------------------------------------------------------
 
 /// `node` 恰是"对 fi 的 1 参数自调用、实参为 `n - c`（c>=1）"时返回 c；否则 0。
@@ -19813,6 +19837,49 @@ fn _binrec_try(fc: FnCtx, fi: int) -> int {
     let calln = out.get(2)
     let f = fc.fns.get(fi)
     let pv = _var_id(fc, _param_name(fc, f, 0))
+    // ---- v5.66（B 线）：c == 1 的 fib 形 → 线性递推双累加器（调用数降为 0）----
+    // B 由 base 条件决定：`n < K` ⇒ B=K；`n <= K` ⇒ B=K+1。令 e = B-1：
+    //   cnt = n - e；a = e - 1（= f(B-2) = B-2）；b = e（= f(B-1) = B-1）。
+    if c == 1 {
+        let cn = fc.nodes.get(cond)
+        let kk = fc.nodes.get(cn.c).a
+        let mut e = kk - 1
+        if cn.a == P_LE {
+            e = kk
+        }
+        let ltop = _newlab(fc.labs)
+        let lbody = _newlab(fc.labs)
+        let ldone = _newlab(fc.labs)
+        // base 成立（n < B）⇒ return n（base 分支恰是 return 形参，形状闸已证）。
+        _lower_cond(fc, cond, lbody, 1)
+        _ir_emit(fc, OP_RET, 0, pv, 0, 0)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, lbody)
+        // cnt = n - (B - 1)（≥ 1：这里 base 为假，即 n ≥ B）
+        let cnt = _new_var(fc, -1, TY_INT)
+        _ir_emit(fc, OP_BINI, cnt, pv, OP_SUB, e)
+        let a = _new_var(fc, -1, TY_INT)
+        let b = _new_var(fc, -1, TY_INT)
+        let c0 = _vnew(fc)
+        fc.vty.set(c0, TY_INT)
+        _ir_emit(fc, OP_CONST, c0, 0, 0, e - 1)
+        _ir_emit(fc, OP_MOV, a, c0, 0, 0)
+        let c1 = _vnew(fc)
+        fc.vty.set(c1, TY_INT)
+        _ir_emit(fc, OP_CONST, c1, 0, 0, e)
+        _ir_emit(fc, OP_MOV, b, c1, 0, 0)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+        _ir_emit(fc, OP_JZ, 0, cnt, 0, ldone)
+        let tv = _vnew(fc)
+        fc.vty.set(tv, TY_INT)
+        _ir_emit(fc, OP_ADD, tv, a, b, 0)
+        _ir_emit(fc, OP_MOV, a, b, 0, 0)
+        _ir_emit(fc, OP_MOV, b, tv, 0, 0)
+        _ir_emit(fc, OP_BINI, cnt, cnt, OP_SUB, 1)
+        _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+        _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+        _ir_emit(fc, OP_RET, 0, b, 0, 0)
+        return 1
+    }
     // acc = 0
     let acc = _new_var(fc, -1, TY_INT)
     let z = _vnew(fc)
