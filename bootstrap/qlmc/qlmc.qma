@@ -37825,6 +37825,69 @@ fn _vec_grow_body(fc: FnCtx, h: int, stride: int) {
     _ir_emit(fc, OP_STORE, 0, a2, ncp, 8)
 }
 
+
+/// v5.66（task-34）：**v3.92 原样的扩容体**（旧 push 形状专用）。
+///
+/// 语义与 `_vec_grow_body`（新）逐条相同，区别只在"变量从哪来"：这里沿用
+/// v3.92 的 `_pin` 版本 —— 每个扩容体给 hp/len/cap/old/ncp/dp 各占一个变量位。
+/// 新形状（扩容块搬到函数尾部）才需要把扩容体改成临时值 + 调用后重读；
+/// 单层/无循环的 push 仍走旧形状，为了**产物与基线逐字节相同**，扩容体也
+/// 必须保持旧实现（否则变量池排序仍会被扰动，布局回归照旧）。
+fn _vec_grow_body_old(fc: FnCtx, h: int, stride: int) {
+    let hp = _pin(fc, h)
+    let len = _pin(fc, _vec_field(fc, hp, 8))
+    let cap = _pin(fc, _vec_field(fc, hp, 16))
+    let old = _pin(fc, _vec_field(fc, hp, 0))
+    // ncp = cap*2，下限 4
+    let two = _vnew(fc)
+    fc.vty.set(two, TY_INT)
+    _ir_emit(fc, OP_CONST, two, 0, 0, 2)
+    let d2 = _vnew(fc)
+    fc.vty.set(d2, TY_INT)
+    _ir_emit(fc, OP_MUL, d2, cap, two, 0)
+    let ncp = _new_var(fc, -1, TY_INT)
+    _ir_emit(fc, OP_MOV, ncp, d2, 0, 0)
+    let four = _vnew(fc)
+    fc.vty.set(four, TY_INT)
+    _ir_emit(fc, OP_CONST, four, 0, 0, 4)
+    let lt = _vnew(fc)
+    fc.vty.set(lt, TY_INT)
+    _ir_emit(fc, OP_CMP, lt, d2, four, 0x9C)       // setl（imm 是 setcc 码，不是 jcc 码）
+    let lge = _newlab(fc.labs)
+    _ir_emit(fc, OP_JZ, 0, lt, 0, lge)
+    _ir_emit(fc, OP_MOV, ncp, four, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lge)
+    // 分配 ncp*stride 字节
+    let eight = _vnew(fc)
+    fc.vty.set(eight, TY_INT)
+    _ir_emit(fc, OP_CONST, eight, 0, 0, stride)
+    let nb = _vnew(fc)
+    fc.vty.set(nb, TY_INT)
+    _ir_emit(fc, OP_MUL, nb, ncp, eight, 0)
+    _ir_emit(fc, OP_ARG, 0, nb, 0, 0)
+    let nd = _vnew(fc)
+    fc.vty.set(nd, TY_INT)
+    _ir_emit(fc, OP_CALLRT, nd, 0, 0, RT_ALLOC)
+    let dp = _pin(fc, nd)
+    // 搬 len*stride 字节（运行时长度 → OP_MEMCPYN）
+    let eight2 = _vnew(fc)
+    fc.vty.set(eight2, TY_INT)
+    _ir_emit(fc, OP_CONST, eight2, 0, 0, stride)
+    let cb = _vnew(fc)
+    fc.vty.set(cb, TY_INT)
+    _ir_emit(fc, OP_MUL, cb, len, eight2, 0)
+    _ir_emit(fc, OP_MEMCPYN, cb, dp, old, 0)
+    // 更新头
+    let a0 = _vnew(fc)
+    fc.vty.set(a0, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a0, hp, 0, 0)
+    _ir_emit(fc, OP_STORE, 0, a0, dp, 8)
+    let a2 = _vnew(fc)
+    fc.vty.set(a2, TY_INT)
+    _ir_emit(fc, OP_ADDRF, a2, hp, 0, 16)
+    _ir_emit(fc, OP_STORE, 0, a2, ncp, 8)
+}
+
 /// vec[T].new(n)：头块 24 字节 [data][len][cap] + 独立数据块 n*8
 fn _lower_vecnew(fc: FnCtx, nd: Node) -> int {
     let n = _pin(fc, _lower_expr(fc, nd.b))
@@ -45509,6 +45572,51 @@ fn _lower_method(fc: FnCtx, nd: Node) -> int {
             x = tv
         }
         x = _pin(fc, x)
+        // v5.66（task-34）：**只在嵌套循环（深度 >= 2）里启用新快路径**。
+        //
+        // ① 语义：两条路等价（同一套 grow 策略 / 越界 fail-fast / 聚合 OP_COPY），
+        //    只是镜像不同。
+        // ② 为什么按深度分档：新形状会把扩容块搬到函数尾部、并让扩容体不再占
+        //    变量池 —— 这改变的是**整个函数的布局与寄存器分配排序**，与 push
+        //    本身省几条指令无关。push 只在初始化循环里跑一次的基准（b23/b69/
+        //    b55）实测被纯布局效应拖慢：b23 +8.2%、b69 +20.6%、b55 +8.8%，
+        //    反汇编定位到热循环的 16B 对齐被 max-skip 降档到 8B，指令流逐条
+        //    相同。这些符号不该为 b68 的收益买单。
+        // ③ 判据：`fc.cells.get(C_LD)` 就是 lowering 期的循环嵌套深度
+        //    （`_loop_push`/`_loop_pop` 维护，`_alloc_vars` 的深度加权同源）。
+        //    深度 < 2 → 走 v3.92 形状，产物与基线**逐字节相同**。
+        if fc.cells.get(C_LD) < 2 {
+            let hp0 = _pin(fc, h)
+            let olen0 = _vec_field(fc, hp0, 8)
+            let ocap0 = _vec_field(fc, hp0, 16)
+            let lpusho = _newlab(fc.labs)
+            _ir_emit(fc, OP_JCMP, 0x8C, olen0, ocap0, lpusho)   // jl：还有空间
+            _vec_grow_body_old(fc, hp0, stride)
+            _ir_emit(fc, OP_LAB, 0, 0, 0, lpusho)
+            // 扩容会换数据块，所以 len/data 在汇合点之后重新读
+            let olen = _vec_field(fc, hp0, 8)
+            let odata = _vec_field(fc, hp0, 0)
+            let oaddr = _vec_elem_addr(fc, odata, olen, stride)
+            if eagg {
+                _ir_emit(fc, OP_COPY, 0, oaddr, x, stride)
+            } else {
+                _ir_emit(fc, OP_STORE, 0, oaddr, x, 8)
+            }
+            let oone = _vnew(fc)
+            fc.vty.set(oone, TY_INT)
+            _ir_emit(fc, OP_CONST, oone, 0, 0, 1)
+            let onl = _vnew(fc)
+            fc.vty.set(onl, TY_INT)
+            _ir_emit(fc, OP_ADD, onl, olen, oone, 0)
+            let oah = _vnew(fc)
+            fc.vty.set(oah, TY_INT)
+            _ir_emit(fc, OP_ADDRF, oah, hp0, 0, 8)
+            _ir_emit(fc, OP_STORE, 0, oah, onl, 8)
+            let od = _vnew(fc)
+            fc.vty.set(od, TY_INT)
+            _ir_emit(fc, OP_CONST, od, 0, 0, 0)
+            return od
+        }
         // v5.66（task-34）：接收者**已经是变量**时直接用它，不再每个调用点
         // `_pin` 一份。变量的家（callee-saved 或帧槽）本来就跨扩容调用成立，
         // 复制一份只会：① 多一个变量位参与寄存器争夺；② 每次执行 push 都
