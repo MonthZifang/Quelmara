@@ -11,15 +11,20 @@
   B. 同组孙进程持有管道：改前（裸 `subprocess.run` 无 timeout）在 8 s 硬上限内
      挂死（外层 rc=124）；改后 sp_run 在 timeout 内返回 rc=124 且 `timed_out`。
   C. 逃逸孙进程（setsid，管道写端被带到新会话）：sp_run 在
-     `timeout + QLMC_SP_DRAIN` 有界窗口内返回 rc=124，不阻塞在 EOF。
-  D. 残留检查：B 的同组孙进程必须已被整组 SIGKILL 收掉（pgrep 无命中）；
-     C 的逃逸进程本模块不负责杀（文档边界），由本自检显式清理并记录。
+     `timeout + QLMC_SP_DRAIN` 有界窗口内返回 rc=124，不阻塞在 EOF；且
+     （v5.66 起）sp_run 按「本次管道 inode」清扫持有者 → 逃逸孙进程被杀、无残留。
+  D. 残留检查：B 的同组孙进程必须已被整组 SIGKILL 收掉（pgrep 无命中）。
+  E. 负向：与本次管道无关的独立进程、以及并发 sp_run 调用的子进程，在超时
+     清理后必须仍存活（管道 inode 匹配不会误杀）。
+  F. 边界：逃逸且**不持本次管道**的孙进程不在清扫范围（不误杀；可复跑证明
+     这条边界是有意为之，而不是漏杀）。
 """
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -173,11 +178,53 @@ def part_c_escaped():
           repr((r.stderr or "")[:80]))
     check("C5 放弃读管道时 stdout 归一到空串（调用方可安全切片/解码）",
           r.stdout is not None and isinstance(r.stdout, str), repr(r.stdout))
+    time.sleep(0.3)
     leaked = _pgrep(marker)
+    check("C4 逃逸孙进程已被 sp_run 清扫（按管道 inode SIGKILL，pgrep 无命中）",
+          leaked is False, "was_leaked_before=%r" % (leaked,))
+    _cleanup(marker)  # 若实现回退，自检不留下泄漏进程
+
+
+def part_e_no_collateral_kill():
+    """负向：超时清理只按本次管道 inode 匹配，不得误杀无关/并发进程。"""
+    unrelated = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, env=dict(os.environ))
+    marker = "SPRUN_MARKER_NEG_%d" % os.getpid()
     _cleanup(marker)
-    time.sleep(0.2)
-    check("C4 逃逸进程已清理（文档边界：sp_run 不负责杀 setsid 逃逸进程）",
-          _pgrep(marker) is False, "was_leaked=%r（已 pkill）" % leaked)
+    concurrent = {}
+
+    def _other_call():
+        concurrent["r"] = sp_run.run(
+            [sys.executable, "-c", "import time; time.sleep(2.0)"],
+            capture_output=True, text=True, timeout=10.0)
+
+    worker = threading.Thread(target=_other_call)
+    worker.start()
+    time.sleep(0.25)
+    r = sp_run.run(_spawn_cmd("escaped", marker), capture_output=True,
+                   text=True, timeout=1.0)
+    worker.join(8.0)
+    time.sleep(0.3)
+    try:
+        check("E1 超时调用本身仍按预期收敛（rc=124）",
+              r.returncode == 124 and r.timed_out is True,
+              "rc=%r timed_out=%r" % (r.returncode, r.timed_out))
+        check("E2 无关的独立进程未被误杀（仍存活）",
+              unrelated.poll() is None and unrelated.returncode is None,
+              "rc=%r" % (unrelated.poll(),))
+        other = concurrent.get("r")
+        check("E3 并发 sp_run 调用的子进程未被误杀（rc=0 完成）",
+              other is not None and other.returncode == 0,
+              "rc=%r" % (None if other is None else other.returncode,))
+    finally:
+        try:
+            unrelated.kill()
+            unrelated.wait(timeout=5)
+        except Exception:
+            pass
+        _cleanup(marker)
 
 
 def part_d_timeout_marker_bytes():
@@ -192,6 +239,33 @@ def part_d_timeout_marker_bytes():
     _cleanup(marker)
 
 
+def part_f_escaped_without_pipe():
+    """边界（可复跑）：逃逸且**不持本次管道**的孙进程不在清扫范围。
+
+    这类进程不会阻塞管道 EOF，不是挂死来源；程序自己 daemonize 的后台进程
+    语义上也不该被测试执行器顺手杀掉。本检查把「不误杀」钉成判据。
+    """
+    marker = "SPRUN_MARKER_NOPIPE_%d" % os.getpid()
+    _cleanup(marker)
+    code = (
+        "import subprocess,sys,time;"
+        "subprocess.Popen(['setsid','sh','-c','sleep 30 # " + marker + "'],"
+        "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,"
+        "stderr=subprocess.DEVNULL);"
+        "time.sleep(30)"
+    )
+    r = sp_run.run([sys.executable, "-c", code], capture_output=True,
+                   text=True, timeout=1.0)
+    time.sleep(0.3)
+    survived = _pgrep(marker)
+    try:
+        check("F1 逃逸且不持本次管道的孙进程不在清扫范围（边界，非挂死来源）",
+              r.returncode == 124 and survived is True,
+              "rc=%r survived=%r" % (r.returncode, survived))
+    finally:
+        _cleanup(marker)
+
+
 def main():
     if shutil.which("pgrep") is None or shutil.which("timeout") is None:
         print("SELFTEST: SKIP（缺 pgrep/timeout 工具）")
@@ -201,6 +275,8 @@ def main():
     part_b_ingroup()
     part_c_escaped()
     part_d_timeout_marker_bytes()
+    part_e_no_collateral_kill()
+    part_f_escaped_without_pipe()
     if failures:
         print("\nSELFTEST: FAIL（%d 项）" % len(failures))
         for f in failures:

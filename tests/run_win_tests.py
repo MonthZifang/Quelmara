@@ -33,7 +33,6 @@ IOCP reactor、DWARF/调试器链路、PE×ELF 交叉验证（需要 WSL）、gz
 
 import os
 import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -43,6 +42,12 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools", "stage0"))
+# v5.66：统一有界子进程执行器（tests/sp_run.py）—— 本文件的脚本目录在
+# sys.path 上（python3 tests/run_win_tests.py），显式插入以兼容 `-m`/import 场景。
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+import sp_run as _sp_run_shared  # noqa: E402
 
 import qlm_pe  # noqa: E402
 
@@ -78,7 +83,8 @@ _WINE_NOISE_KEYS = (
 )
 
 
-# v5.65.x：subprocess.run 的加固版。动机（v5.65.0 发布树实测）：
+# v5.65.x：subprocess.run 的加固版（初版在 winsuite 分支，v5.66 合入 master 并
+# 统一到共享 `tests/sp_run.py`）。动机（v5.65.0 发布树实测）：
 # `tests/run_win_tests.py` 在 Linux+wine 上跑 75.8 min 无任何用例进展、被 SIGTERM
 # 后才结束（V565-RELEASE-GATE §6.1）。两个结构性原因是：
 #   1) 有的调用**没有 timeout**（如 [9b] 的 `qlmc_test.py`），一旦内部卡住就永久挂；
@@ -86,70 +92,28 @@ _WINE_NOISE_KEYS = (
 #      第二次 `communicate()` 要等 stdout/stderr 管道 **EOF** —— wine 的 PE 进程
 #      可能派生/残留进程继承管道，EOF 永不到达 ⇒ 超时机制自己挂死（"wine 管道
 #      EOF 挂死坑"，task-19 / V565-RELEASE-GATE §6.1 记录的是同一类）。
-# 这里给每个子进程独立进程组（start_new_session=True），超时后 SIGKILL 整组，
-# 再限时收尾；仍拿不到 EOF 就关闭管道并按 rc=124 合成结果 —— 调用方一定能继续。
+# 统一实现见 `tests/sp_run.py`：独立进程组 + 超时 killpg + 按管道 inode 清扫
+# setsid 逃逸的管道持有者 + 二次限时收尾 + 仍拿不到 EOF 就关管道按 rc=124 合成。
+#
+# 本处只保留**薄包装** `_sp_run`（call site 一律不改）：
+#   * 超时返回 rc=124、`timed_out=True`；
+#   * 超时 stderr 归一为 `"timeout"` / `b"timeout"`（与旧本地实现逐字节同口径，
+#     调用方 `err.strip() == "timeout"` 一类判据不变）；
+#   * 显式 `timeout=` 原样传给 sp_run；未给时用 sp_run 默认（600 s，**不再是无限**）。
+# 旧本地实现曾拒收 `check=`/`input=`（本项目无这类调用）；薄包装透传给 sp_run
+# 也支持，不影响既有调用。
 _SP_TIMEOUT_RC = 124
-_SP_REAP_GRACE = 5.0
-
-
-def _sp_kill_group(proc):
-    """超时收尾：SIGKILL 整个进程组（`start_new_session` 保证 pgid == pid）。"""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
 
 
 def _sp_run(cmd, *, timeout=None, **kwargs):
-    """`subprocess.run` 的加固版（返回值兼容 `CompletedProcess`）。
-
-    与标准库的差异只在超时路径：超时后杀**进程组**、限时收尾、拿不到管道 EOF
-    时放弃读取并返回 `returncode=124` / `stderr="timeout"`，不会永久阻塞。
-    非超时路径行为与 `subprocess.run` 一致（stdout/stderr/returncode）。
-    """
-    capture = kwargs.pop("capture_output", False)
-    stdout = kwargs.pop("stdout", subprocess.PIPE if capture else None)
-    stderr = kwargs.pop("stderr", subprocess.PIPE if capture else None)
-    text = bool(kwargs.get("text") or kwargs.get("universal_newlines")
-                or kwargs.get("encoding"))
-    empty = "" if text else b""
-    if kwargs.pop("check", False):
-        raise ValueError("_sp_run 不支持 check=，请显式判 returncode")
-    if "input" in kwargs:
-        raise ValueError("_sp_run 不支持 input=（本项目没有 stdin 用例）")
-    proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr,
-                            start_new_session=True, **kwargs)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-        result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
-        result.timed_out = False
-        return result
-    except subprocess.TimeoutExpired:
-        _sp_kill_group(proc)
-        out = err = empty
-        try:
-            more_out, more_err = proc.communicate(timeout=_SP_REAP_GRACE)
-            out = empty if more_out is None else more_out
-            err = ("timeout" if text else b"timeout") \
-                if more_err is None else more_err
-        except subprocess.TimeoutExpired:
-            # 孙进程仍持有管道：放弃读取并关闭，否则 select/read 永久阻塞。
-            for f in (proc.stdout, proc.stderr):
-                try:
-                    f.close()
-                except OSError:
-                    pass
-            try:
-                proc.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
-            err = "timeout" if text else b"timeout"
-        result = subprocess.CompletedProcess(cmd, _SP_TIMEOUT_RC, out, err)
-        result.timed_out = True
-        return result
+    """`subprocess.run` 的有界版薄包装（实现统一在 `tests/sp_run.py`）。"""
+    result = _sp_run_shared.run(cmd, timeout=timeout, **kwargs)
+    if getattr(result, "timed_out", False):
+        text = bool(kwargs.get("text") or kwargs.get("encoding")
+                    or kwargs.get("errors") or kwargs.get("universal_newlines"))
+        result.stderr = "timeout" if text else b"timeout"
+        result.returncode = _SP_TIMEOUT_RC
+    return result
 
 
 def stderr_body(raw):
