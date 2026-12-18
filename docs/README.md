@@ -213,6 +213,7 @@
 | [`V562-PERF.md`](reports/V562-PERF.md) |
 | [`V565-RELEASE-GATE.md`](reports/V565-RELEASE-GATE.md) |
 | [`VEC-INLINE-REPORT.md`](reports/VEC-INLINE-REPORT.md) |
+| [`WIN-SUITE-V565.md`](reports/WIN-SUITE-V565.md) |
 | [`WIN-WINE-EXEC-REPORT.md`](reports/WIN-WINE-EXEC-REPORT.md) |
 | [`XMM-ALLOC-REPORT.md`](reports/XMM-ALLOC-REPORT.md) |
 | [`ZEROBAR-MERGE-VERIFY.md`](reports/ZEROBAR-MERGE-VERIFY.md) |
