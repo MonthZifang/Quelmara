@@ -38,9 +38,13 @@
 
 边界（诚实说明）
 ================
-* **不保证**杀掉 `setsid` 逃逸到新会话的孙进程（那已不在进程组里）；本模块
-  保证的是「不再被它的管道拖住」——这正是挂死的直接原因。逃逸进程由
-  `wineserver -k` / 系统清理，`tests/sp_run_selfcheck.py` 有残留检查项。
+* **`setsid` 逃逸到新会话的孙进程**：超时后除 `killpg` 外，本模块会在
+  Linux（有 `/proc`）上按「stdout/stderr 管道 inode」精确清扫仍持有**本次**
+  管道的逃逸进程（`/proc/<pid>/fd/* -> pipe:[<ino>]`，最多 3 轮有界重扫）。
+  每个调用自己 `Popen` 出的管道独占 inode，因此不会命中其它并发调用、
+  `wineserver` 或无关进程，也不依赖环境变量（清空 env 的逃逸进程同样能杀）。
+  **不持有本次管道的逃逸进程不杀**——它不会阻塞管道 EOF，不是挂死来源；
+  非 Linux/无 `/proc` 环境跳过该清扫，仅保证「不再被管道拖住」。
 * 超时是**受控 FAIL**（方向安全）：调用方拿到的 rc=124 会在差分/断言处变成
   测试失败，不会静默假绿。
 * 判据/断言/输出格式一律不改；只增加异常路径的有界收敛。
@@ -49,6 +53,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 __all__ = ["run", "TIMEOUT", "DRAIN", "TIMEOUT_RC"]
 
@@ -140,6 +145,88 @@ def _close_pipes(proc):
                 pass
 
 
+#: 逃逸管道持有者清扫的有界重扫轮数（防 fork 竞态；每轮后 sleep 0.05s）
+_ESCAPED_KILL_ROUNDS = 3
+
+
+def _pipe_inodes(proc):
+    """本次子进程 stdout/stderr 管道的 inode 集合。
+
+    读端 fd 的 `st_ino` 与 `/proc/<pid>/fd/*` 的 `pipe:[<ino>]` 是同一个 inode
+    （已实测；见 SPRUN-GUARD2-REPORT）。stdin 不进集合：读端被孙进程持有不会
+    阻塞我们等 EOF。
+    """
+    inodes = set()
+    for stream in (proc.stdout, proc.stderr):
+        if stream is None:
+            continue
+        try:
+            inodes.add(os.fstat(stream.fileno()).st_ino)
+        except (OSError, ValueError):
+            pass
+    return inodes
+
+
+def _pids_holding_pipes(inodes):
+    """扫 `/proc/<pid>/fd/*`，返回 fd 指向 `inodes` 的进程号（不含自身）。"""
+    if not inodes or not os.path.isdir("/proc"):
+        return []
+    me = os.getpid()
+    hits = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return hits
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == me:
+            continue
+        fddir = "/proc/%s/fd" % name
+        try:
+            fds = os.listdir(fddir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(fddir + "/" + fd)
+            except OSError:
+                continue
+            if target.startswith("pipe:[") and target.endswith("]"):
+                try:
+                    ino = int(target[6:-1])
+                except ValueError:
+                    continue
+                if ino in inodes:
+                    hits.append(pid)
+                    break
+    return hits
+
+
+def _kill_escaped_pipe_holders(inodes):
+    """SIGKILL 仍持有本次 stdout/stderr 管道的进程（含 setsid 逃逸孙进程）。
+
+    只按管道 inode 匹配：不按环境变量、不按名字，因此不会误杀无关进程。
+    返回被 kill 的 pid 列表（仅供自检/诊断）。非 Linux/无 /proc 时返回 []。
+    """
+    killed = []
+    if not inodes or not os.path.isdir("/proc"):
+        return killed
+    for _ in range(_ESCAPED_KILL_ROUNDS):
+        pids = _pids_holding_pipes(inodes)
+        if not pids:
+            break
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed.append(pid)
+            except OSError:
+                pass
+        time.sleep(0.05)
+    return killed
+
+
 def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
         **kwargs):
     """`subprocess.run` 的有界版本；语义等价，收尸路径有界。
@@ -177,6 +264,7 @@ def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
     # POSIX：独立进程组 + 整组 SIGKILL + 二次限时收尾
     kwargs.pop("start_new_session", None)
     proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    inodes = _pipe_inodes(proc)
     try:
         out, err = proc.communicate(input, timeout=timeout)
         return _checked(_finish(proc.args, proc.returncode, out, err, False,
@@ -186,11 +274,14 @@ def run(cmd, *, timeout=None, check=False, capture_output=False, input=None,
         first_out = getattr(exc, "output", None)
         first_err = getattr(exc, "stderr", None)
         _kill_group(proc)
+        # setsid 逃逸出进程组的孙进程：按「仍持有本次管道」精确清扫（v5.66）
+        _kill_escaped_pipe_holders(inodes)
         try:
             out, err = proc.communicate(timeout=DRAIN)
             rc = TIMEOUT_RC
         except subprocess.TimeoutExpired:
-            # 孙进程带着管道逃逸：放弃读取，等直接子进程收尸（有界）
+            # 孙进程带着管道逃逸：再扫一轮并按 inode 清扫，然后放弃读取、等直接子进程收尸（有界）
+            _kill_escaped_pipe_holders(inodes)
             _close_pipes(proc)
             try:
                 proc.wait(timeout=DRAIN)
