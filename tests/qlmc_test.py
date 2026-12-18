@@ -39,6 +39,7 @@ PY = sys.executable
 # v4.300：诊断归一化（路径/hex/十进制/wine 噪声）+ 比较。规则集中在
 # `tests/qlm_diag_norm.py`，门禁与审计脚本共用同一份实现。
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+import sp_run  # noqa: E402  —— 统一有界子进程执行器（超时 → 整组 SIGKILL；见 tests/sp_run.py）
 from qlm_diag_norm import compare_diag, normalize_diag, strip_noise_lines  # noqa: E402
 # v5.28（BACKLOG B009）：stdout 的**带日期 ISO 时间戳**归一化。只抹墙钟，
 # 不抹普通数字/路径（见 `tests/qlm_stdout_norm.py` 头的边界说明）。
@@ -1701,7 +1702,7 @@ def bad(msg):
 
 
 def build_with(cli_args, out):
-    r = subprocess.run(cli_args, cwd=ROOT, capture_output=True, text=True)
+    r = sp_run.run(cli_args, cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(out):
         raise RuntimeError((r.stdout or "")[-800:] + (r.stderr or "")[-800:])
 
@@ -1802,7 +1803,7 @@ def main():
     bad_src = os.path.join(BUILD, "err_syntax.qma")
     with open(bad_src, "w", encoding="utf-8") as f:
         f.write("fn main() {\n    let x = \n}\n")
-    r = subprocess.run(_exe_runner(QLMC) + ["dump", bad_src], capture_output=True)
+    r = sp_run.run(_exe_runner(QLMC) + ["dump", bad_src], capture_output=True)
     if r.returncode == 2 and b"\xe6\x9c\x9f\xe6\x9c\x9b\xe8\xa1\xa8\xe8\xbe\xbe\xe5\xbc\x8f" in r.stderr:
         ok("语法错：打印诊断且 rc=2（无崩溃）")
     else:
@@ -1820,10 +1821,10 @@ def main():
     with open(sw_ok, "w", encoding="utf-8") as f:
         f.write("fn main() {\n    let p = static_word(127)\n"
                 "    mem_store64(p, 0, 1)\n    print(mem_load64(p, 0))\n}\n")
-    r0 = subprocess.run([PY, CLI, "build", sw_bad, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", sw_bad, "--target", "win",
                          "-o", os.path.join(BUILD, "err_sw0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", sw_bad, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", sw_bad, "-o",
                          os.path.join(BUILD, "err_sw1.exe")],
                         capture_output=True, text=True)
     if r0.returncode != 0 and r1.returncode != 0:
@@ -1831,10 +1832,10 @@ def main():
     else:
         bad(f"static_word(128) 应该两边都拒绝：stage0 rc={r0.returncode} qlmc rc={r1.returncode}")
     # 边界值 127 必须两边都**接受**
-    r0 = subprocess.run([PY, CLI, "build", sw_ok, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", sw_ok, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_sw0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", sw_ok, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", sw_ok, "-o",
                          os.path.join(BUILD, "ok_sw1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
@@ -1857,10 +1858,10 @@ def main():
         p = os.path.join(BUILD, f"err_map_{cname}.qma")
         with open(p, "w", encoding="utf-8") as f:
             f.write(csrc)
-        r0 = subprocess.run([PY, CLI, "build", p, "--target", "win",
+        r0 = sp_run.run([PY, CLI, "build", p, "--target", "win",
                              "-o", os.path.join(BUILD, f"err_map_{cname}_s0.exe")],
                             capture_output=True, text=True)
-        r1 = subprocess.run(_exe_runner(QLMC) + ["build", p, "-o",
+        r1 = sp_run.run(_exe_runner(QLMC) + ["build", p, "-o",
                              os.path.join(BUILD, f"err_map_{cname}_q1.exe")],
                             capture_output=True, text=True)
         if r0.returncode != 0 and r1.returncode != 0:
@@ -1876,10 +1877,10 @@ def main():
                 "    let mut b = map[int]int.new(16)\n    b.set(1, 20)\n"
                 "    let mut c = map[int]int.new()\n    c.set(1, 30)\n"
                 "    print(a.get(1) + b.get(1) + c.get(1))\n}\n")
-    r0 = subprocess.run([PY, CLI, "build", cap_ok, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", cap_ok, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_map_cap_lit_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", cap_ok, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", cap_ok, "-o",
                          os.path.join(BUILD, "ok_map_cap_lit_q1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
@@ -1922,10 +1923,10 @@ def main():
     ]
     for fname, want in parfor_bad:
         fsrc = os.path.join(ROOT, "tests", "bad", fname)
-        r0 = subprocess.run([PY, CLI, "build", fsrc, "--target", "win",
+        r0 = sp_run.run([PY, CLI, "build", fsrc, "--target", "win",
                              "-o", os.path.join(BUILD, "err_" + fname[:-4] + "_s0.exe")],
                             capture_output=True, text=True)
-        r1 = subprocess.run(_exe_runner(QLMC) + ["build", fsrc, "-o",
+        r1 = sp_run.run(_exe_runner(QLMC) + ["build", fsrc, "-o",
                              os.path.join(BUILD, "err_" + fname[:-4] + "_q1.exe")],
                             capture_output=True, text=True)
         m0 = parfor_msg_body((r0.stdout or "") + (r0.stderr or ""))
@@ -1940,10 +1941,10 @@ def main():
     # （v4.317 修了 qlmc 收集器只递归 `nd.n` 的缺口；这形状以前在 qlmc 上
     # 退化成串行 for，现在应并行归约且输出逐字节一致）。
     ok_nested = os.path.join(ROOT, "tests/selfhost/s102_parfor_nested.qma")
-    r0 = subprocess.run([PY, CLI, "build", ok_nested, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", ok_nested, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_parfor_nested_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ok_nested, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", ok_nested, "-o",
                          os.path.join(BUILD, "ok_parfor_nested_q1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
@@ -1961,11 +1962,11 @@ def main():
     print("== let 不可变绑定（两侧都拒绝、消息体逐字相同，v5.6） ==")
     for name, rel, want0, want1, want_msg in NEGATIVE_BOTH_SIDES:
         src = os.path.join(ROOT, rel)
-        r0 = subprocess.run(
+        r0 = sp_run.run(
             [PY, CLI, "build", src, "--target", "win",
              "-o", os.path.join(BUILD, f"neg_{name}_stage0.exe")],
             capture_output=True, text=True)
-        r1 = subprocess.run(
+        r1 = sp_run.run(
             _exe_runner(QLMC) + ["build", src, "-o",
                                  os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
             capture_output=True, text=True)
@@ -1983,11 +1984,11 @@ def main():
     # v5.55（§4.16 第 1 条）：只锁“两侧都拒绝 + 都带行号”，不锁逐字相同。
     for name, rel, want0, want1, must in NEGATIVE_BOTH_REJECT:
         src = os.path.join(ROOT, rel)
-        r0 = subprocess.run(
+        r0 = sp_run.run(
             [PY, CLI, "build", src, "--target", "win",
              "-o", os.path.join(BUILD, f"neg_{name}_stage0.exe")],
             capture_output=True, text=True)
-        r1 = subprocess.run(
+        r1 = sp_run.run(
             _exe_runner(QLMC) + ["build", src, "-o",
                                  os.path.join(BUILD, f"neg_{name}_qlmc.exe")],
             capture_output=True, text=True)
@@ -2034,11 +2035,11 @@ def main():
                 "    print(f_if(1))\n"
                 "    print(f_loop())\n"
                 "}\n")
-    r0 = subprocess.run(
+    r0 = sp_run.run(
         [PY, CLI, "build", ok_ret, "--target", "win",
          "-o", os.path.join(BUILD, "ok_return_ty_stage0.exe")],
         capture_output=True, text=True)
-    r1 = subprocess.run(
+    r1 = sp_run.run(
         _exe_runner(QLMC) + ["build", ok_ret, "-o",
                              os.path.join(BUILD, "ok_return_ty_qlmc.exe")],
         capture_output=True, text=True)
@@ -2085,11 +2086,11 @@ def main():
                 "    }\n"
                 "    print(a + p.x + arr[0] + bump(1) + b + c() + m)\n"
                 "}\n")
-    r0 = subprocess.run(
+    r0 = sp_run.run(
         [PY, CLI, "build", ok_let, "--target", "win",
          "-o", os.path.join(BUILD, "ok_let_immutable_stage0.exe")],
         capture_output=True, text=True)
-    r1 = subprocess.run(
+    r1 = sp_run.run(
         _exe_runner(QLMC) + ["build", ok_let, "-o",
                              os.path.join(BUILD, "ok_let_immutable_qlmc.exe")],
         capture_output=True, text=True)
@@ -2109,10 +2110,10 @@ def main():
     # 负向夹具同时由 `tools/dev/check_bad.py` 扫到（不靠本段单独养）。
     print("== let 类型注解（两侧都拒绝、消息体逐字相同） ==")
     annot_src = os.path.join(ROOT, "tests", "bad", "type_annot_mismatch.qma")
-    r0 = subprocess.run([PY, CLI, "build", annot_src, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", annot_src, "--target", "win",
                          "-o", os.path.join(BUILD, "err_annot_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", annot_src, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", annot_src, "-o",
                          os.path.join(BUILD, "err_annot_q1.exe")],
                         capture_output=True, text=True)
     want_annot = ("error: line 4: 类型不匹配：注解为 int，实际为 str"
@@ -2131,10 +2132,10 @@ def main():
     # —— 否则就是检查误报。s59_f64coerce 已在 CASES 里跑产物比对，这里只钉
     # "能编过"。
     ok_annot = os.path.join(ROOT, "tests", "selfhost", "s59_f64coerce.qma")
-    r0 = subprocess.run([PY, CLI, "build", ok_annot, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", ok_annot, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_annot_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ok_annot, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", ok_annot, "-o",
                          os.path.join(BUILD, "ok_annot_q1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
@@ -2149,10 +2150,10 @@ def main():
     print("== 定长数组注解：元素类别必须一致（v5.9 收窄） ==")
     arr_bad = os.path.join(ROOT, "tests", "bad",
                            "type_annot_array_mismatch.qma")
-    r0 = subprocess.run([PY, CLI, "build", arr_bad, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", arr_bad, "--target", "win",
                          "-o", os.path.join(BUILD, "err_arr_annot_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", arr_bad, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", arr_bad, "-o",
                          os.path.join(BUILD, "err_arr_annot_q1.exe")],
                         capture_output=True, text=True)
     want_arr = ("error: line 4: 类型不匹配：注解为 [2]f64，实际为 array"
@@ -2170,10 +2171,10 @@ def main():
     # 必须继续接受。s115 已在 CASES 里跑产物比对，这里只钉"能编过"。
     for rel in ("tests/selfhost/s115_tyinfer_gaps.qma",):
         src = os.path.join(ROOT, rel)
-        r0 = subprocess.run([PY, CLI, "build", src, "--target", "win",
+        r0 = sp_run.run([PY, CLI, "build", src, "--target", "win",
                              "-o", os.path.join(BUILD, "ok_arr_annot_s0.exe")],
                             capture_output=True, text=True)
-        r1 = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o",
+        r1 = sp_run.run(_exe_runner(QLMC) + ["build", src, "-o",
                              os.path.join(BUILD, "ok_arr_annot_q1.exe")],
                             capture_output=True, text=True)
         if r0.returncode == 0 and r1.returncode == 0:
@@ -2204,14 +2205,14 @@ def main():
             "    print(i.get())\n"
             "}\n")
     iface_exe = os.path.join(BUILD, "ok_iface_box.exe")
-    r0 = subprocess.run([PY, CLI, "build", iface_src, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", iface_src, "--target", "win",
                          "-o", iface_exe], capture_output=True, text=True)
     if r0.returncode == 0:
         try:
             os.chmod(iface_exe, 0o755)
         except OSError:
             pass
-        b = subprocess.run(_exe_runner(iface_exe), capture_output=True,
+        b = sp_run.run(_exe_runner(iface_exe), capture_output=True,
                            env=_RUN_ENV)
         if b.returncode == 0 and b.stdout == b"42\n":
             ok("let i: Iface = make()：stage-0 接受、装箱后调用输出 42")
@@ -2253,10 +2254,10 @@ def main():
         p = os.path.join(BUILD, f"err_arity_{cname}.qma")
         with open(p, "w", encoding="utf-8") as f:
             f.write(csrc)
-        r0 = subprocess.run([PY, CLI, "build", p, "--target", "win",
+        r0 = sp_run.run([PY, CLI, "build", p, "--target", "win",
                              "-o", os.path.join(BUILD, f"err_arity_{cname}_s0.exe")],
                             capture_output=True, text=True)
-        r1 = subprocess.run(_exe_runner(QLMC) + ["build", p, "-o",
+        r1 = sp_run.run(_exe_runner(QLMC) + ["build", p, "-o",
                              os.path.join(BUILD, f"err_arity_{cname}_q1.exe")],
                             capture_output=True, text=True)
         bname = cname.split("_extra")[0]
@@ -2288,10 +2289,10 @@ def main():
                 "    print(now_ns() > 0)\n"
                 "    print(cores() > 0)\n"
                 "}\n")
-    r0 = subprocess.run([PY, CLI, "build", arity_ok, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", arity_ok, "--target", "win",
                          "-o", os.path.join(BUILD, "ok_builtin_arity_s0.exe")],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", arity_ok, "-o",
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", arity_ok, "-o",
                          os.path.join(BUILD, "ok_builtin_arity_q1.exe")],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
@@ -2331,7 +2332,7 @@ def main():
                 ("stage0", [PY, CLI, "build", csrc, "--target", "win"]),
                 ("qlmc", _exe_runner(QLMC) + ["build", csrc, "--target", "win"])):
             out = os.path.join(BUILD, f"sleep_huge_{cname}_{tag}.exe")
-            r = subprocess.run(argv + ["-o", out], cwd=ROOT,
+            r = sp_run.run(argv + ["-o", out], cwd=ROOT,
                                capture_output=True, text=True)
             if r.returncode != 0 or not os.path.exists(out):
                 bad(f"{cname}: {tag} 构建失败：{(r.stdout + r.stderr)[-200:]}")
@@ -2340,16 +2341,18 @@ def main():
         if len(outs) != 2:
             continue
         for tag, out in outs.items():
-            try:
-                r = subprocess.run(_exe_runner(out), capture_output=True, timeout=5)
+            # sp_run 迁移：超时不再抛 TimeoutExpired，而是返回 rc=124 +
+            # `timed_out=True`（进程组已 SIGKILL、管道已收尾）；判据不变：
+            # 「5 s 内没退出且没打 done」= 睡满，PASS。
+            r = sp_run.run(_exe_runner(out), capture_output=True, timeout=5)
+            if not getattr(r, "timed_out", False):
                 bad(f"{cname}: {tag} 没有睡满（rc={r.returncode}，期望超时）"
                     f" stdout={r.stdout[:60]!r}")
-            except subprocess.TimeoutExpired as ex:
-                if b"done" in (ex.stdout or b""):
-                    bad(f"{cname}: {tag} 超时前已打印 done"
-                        f"（stdout={(ex.stdout or b'')[:60]!r}）")
-                else:
-                    ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
+            elif b"done" in (r.stdout or b""):
+                bad(f"{cname}: {tag} 超时前已打印 done"
+                    f"（stdout={(r.stdout or b'')[:60]!r}）")
+            else:
+                ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
 
     # ---- v4.306：目标平台门禁（两个"静默成功"必须明确拒绝）----
     #
@@ -2367,7 +2370,7 @@ def main():
     macho_out = os.path.join(BUILD, "target_gate_macho.bin")
     if os.path.exists(macho_out):
         os.remove(macho_out)
-    r = subprocess.run(_exe_runner(QLMC) + ["build", macho_src,
+    r = sp_run.run(_exe_runner(QLMC) + ["build", macho_src,
                                             "--target", "macho", "-o", macho_out],
                        cwd=ROOT, capture_output=True, text=True)
     terr = r.stderr or ""
@@ -2404,7 +2407,7 @@ def main():
                 "    print('RC=', qlm_cli.main())\n"
                 "except SystemExit as e:\n"
                 "    print('RC=', e.code)\n")
-    r = subprocess.run([PY, sim], cwd=ROOT, capture_output=True, text=True)
+    r = sp_run.run([PY, sim], cwd=ROOT, capture_output=True, text=True)
     txt = (r.stdout or "") + (r.stderr or "")
     if "RC= 1" in txt and "--target native" in txt and "ELF" in txt and "macOS" in txt:
         ok("stage-0 Darwin --target native：明确拒绝（rc=1 且诊断点名 macOS/ELF）")
@@ -2438,10 +2441,10 @@ def main():
 
     def _try_build(side, src, out):
         if side == "s0":
-            r = subprocess.run([PY, CLI, "build", src, "--target", "win",
+            r = sp_run.run([PY, CLI, "build", src, "--target", "win",
                                 "-o", out], capture_output=True, text=True)
         else:
-            r = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o", out],
+            r = sp_run.run(_exe_runner(QLMC) + ["build", src, "-o", out],
                                capture_output=True, text=True)
         return r.returncode, r.stderr or "", os.path.exists(out)
 
@@ -2532,8 +2535,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        r0 = subprocess.run(_exe_runner(o0), capture_output=True)
-        r1 = subprocess.run(_exe_runner(o1), capture_output=True)
+        r0 = sp_run.run(_exe_runner(o0), capture_output=True)
+        r1 = sp_run.run(_exe_runner(o1), capture_output=True)
         same = (r0.returncode == 1 and r1.returncode == 1
                 and _EXPECT_DIV0 in r0.stderr and _EXPECT_DIV0 in r1.stderr
                 and compare_diag(r0.stderr, r1.stderr) != "diff")
@@ -2655,9 +2658,9 @@ def main():
     out_dir = os.path.join(BUILD, "robust_out_is_dir")
     os.makedirs(out_dir, exist_ok=True)
     src_ok = _write_snip("robust_out_probe", "fn main() {\n    print(1)\n}\n")
-    r0 = subprocess.run([PY, CLI, "build", src_ok, "--target", "win", "-o", out_dir],
+    r0 = sp_run.run([PY, CLI, "build", src_ok, "--target", "win", "-o", out_dir],
                         capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", src_ok, "-o", out_dir],
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", src_ok, "-o", out_dir],
                         capture_output=True, text=True, env=_RUN_ENV)
     tb = "Traceback (most recent call last)"
     e0 = r0.stdout + r0.stderr
@@ -2719,8 +2722,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        a = subprocess.run(_exe_runner(o0), capture_output=True, env=_RUN_ENV)
-        b = subprocess.run(_exe_runner(o1), capture_output=True, env=_RUN_ENV)
+        a = sp_run.run(_exe_runner(o0), capture_output=True, env=_RUN_ENV)
+        b = sp_run.run(_exe_runner(o1), capture_output=True, env=_RUN_ENV)
         if a.returncode == 0 and b.returncode == 0 and a.stdout == b.stdout == _FS_WANT:
             ok("fs double-close / 关闭后再读：两侧 rc=0 且输出确定"
                "（close 0 次成功、再关 -1、读回 0 字节）")
@@ -2737,7 +2740,7 @@ def main():
         out = os.path.join(BUILD, "udp_lib_" + os.path.basename(rel) + ".bin")
         if os.path.exists(out):
             os.remove(out)
-        r = subprocess.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
+        r = sp_run.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
                                                 "-lib", "--target", "elf",
                                                 "-o", out],
                            cwd=ROOT, capture_output=True, text=True)
@@ -2756,7 +2759,7 @@ def main():
                     f"artifact={have} —— 不允许'编过但运行期崩'")
     # IR 层证据：ELF 目标的 UDP 探针不得出现任何 CALLIAT（IAT），
     # 且必须真的发出 socket/sendto/recvfrom/bind 四个 syscall 号。
-    r = subprocess.run(_exe_runner(QLMC) + ["irdump",
+    r = sp_run.run(_exe_runner(QLMC) + ["irdump",
                                             os.path.join(ROOT, "tests/selfhost/s107_udp_loopback.qma"),
                                             "main", "--target", "elf"],
                        cwd=ROOT, capture_output=True, text=True)
@@ -2792,7 +2795,7 @@ def main():
         out = os.path.join(BUILD, "tcp_lib_" + os.path.basename(rel) + ".bin")
         if os.path.exists(out):
             os.remove(out)
-        r = subprocess.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
+        r = sp_run.run(_exe_runner(QLMC) + ["build", os.path.join(ROOT, rel),
                                                 "-lib", "--target", "elf",
                                                 "-o", out],
                            cwd=ROOT, capture_output=True, text=True)
@@ -2814,7 +2817,7 @@ def main():
         n = 0
         got = set()
         for fn in fns:
-            r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, fn,
+            r = sp_run.run(_exe_runner(QLMC) + ["irdump", src, fn,
                                                     "--target", "elf"],
                                cwd=ROOT, capture_output=True, text=True)
             ir = r.stdout or ""
@@ -2889,7 +2892,7 @@ def main():
         return out
 
     def _irdump_ir(tag, src, fn):
-        r = subprocess.run(_exe_runner(QLMC) + ["irdump", src, fn],
+        r = sp_run.run(_exe_runner(QLMC) + ["irdump", src, fn],
                            cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
         if r.returncode != 0:
             bad(f"irdump {tag}/{fn} 失败：rc={r.returncode} "
@@ -3129,7 +3132,7 @@ def main():
     out_rx = os.path.join(BUILD, "elf_reactor_linux.bin")
     if os.path.exists(out_rx):
         os.remove(out_rx)
-    r = subprocess.run(_exe_runner(QLMC) + [
+    r = sp_run.run(_exe_runner(QLMC) + [
         "build", os.path.join(ROOT, "std/net/reactor_linux.qma"),
         "-lib", "--target", "elf", "-o", out_rx],
         cwd=ROOT, capture_output=True, text=True)
@@ -3154,7 +3157,7 @@ def main():
     out_s110 = os.path.join(BUILD, "s110_epoll_echo.elf")
     if os.path.exists(out_s110):
         os.remove(out_s110)
-    r = subprocess.run(_exe_runner(QLMC) + [
+    r = sp_run.run(_exe_runner(QLMC) + [
         "build", s110, "--target", "elf", "-o", out_s110],
         cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0 or not _is_elf(out_s110):
@@ -3165,9 +3168,11 @@ def main():
     else:
         try:
             os.chmod(out_s110, 0o755)
-            rr = subprocess.run([out_s110], capture_output=True, timeout=60)
+            rr = sp_run.run([out_s110], capture_output=True, timeout=60)
             got = rr.stdout.decode("utf-8", "replace")
-            if rr.returncode == 0 and got == _S110_OUT:
+            if getattr(rr, "timed_out", False):
+                bad("s110 实跑超时（epoll_wait 挂死？）")
+            elif rr.returncode == 0 and got == _S110_OUT:
                 ok("s110 实跑：epoll echo 全流程 stdout 逐字节一致（40 行）")
             else:
                 bad(f"s110 实跑不符：rc={rr.returncode} "
@@ -3179,7 +3184,7 @@ def main():
     out_pe = os.path.join(BUILD, "s110_epoll_pe.exe")
     if os.path.exists(out_pe):
         os.remove(out_pe)
-    r = subprocess.run(_exe_runner(QLMC) + [
+    r = sp_run.run(_exe_runner(QLMC) + [
         "build", s110, "--target", "win", "-o", out_pe],
         cwd=ROOT, capture_output=True, text=True)
     msg = r.stdout + r.stderr
@@ -3192,7 +3197,7 @@ def main():
     out_s0 = os.path.join(BUILD, "s110_epoll_s0.exe")
     if os.path.exists(out_s0):
         os.remove(out_s0)
-    r = subprocess.run([PY, CLI, "build", s110, "--target", "native",
+    r = sp_run.run([PY, CLI, "build", s110, "--target", "native",
                         "-o", out_s0], cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0 and not os.path.exists(out_s0):
         ok("s110 --target native（stage-0）：拒绝（stage-0 无 epoll 内建 —— 平台缺口已登记）")
@@ -3236,7 +3241,7 @@ def main():
             "    exit(0)\n"
             "}\n"))
         out_rx2 = os.path.join(BUILD, "v53_reactor_echo.elf")
-        r = subprocess.run(_exe_runner(QLMC) + [
+        r = sp_run.run(_exe_runner(QLMC) + [
             "build", rx_src, "--target", "elf", "-o", out_rx2],
             cwd=ROOT, capture_output=True, text=True)
         want_rx = "4\nping\n5\npong2\n0\nreactor ok\n"
@@ -3246,9 +3251,11 @@ def main():
         else:
             try:
                 os.chmod(out_rx2, 0o755)
-                rr = subprocess.run([out_rx2], capture_output=True, timeout=60)
+                rr = sp_run.run([out_rx2], capture_output=True, timeout=60)
                 got = rr.stdout.decode("utf-8", "replace")
-                if rr.returncode == 0 and got == want_rx:
+                if getattr(rr, "timed_out", False):
+                    bad("reactor_linux 端到端超时（net_serve 挂死？）")
+                elif rr.returncode == 0 and got == want_rx:
                     ok("reactor_linux 端到端：线程 net_serve + 客户端 echo 往返一致")
                 else:
                     bad(f"reactor_linux 端到端不符：rc={rr.returncode} "
@@ -3336,9 +3343,12 @@ def main():
             build_with([PY, CLI, "build", src, "--target", "native",
                         "-o", sx0], sx0)
             os.chmod(sx0, 0o755)
-            g0 = subprocess.run([sx0], capture_output=True, timeout=60)
+            g0 = sp_run.run([sx0], capture_output=True, timeout=60)
         except (RuntimeError, subprocess.TimeoutExpired) as ex:
             bad(f"f64 跨循环（{tag}）：stage-0 native 构建/运行失败：{ex}")
+        if g0 is not None and getattr(g0, "timed_out", False):
+            bad(f"f64 跨循环（{tag}）：stage-0 native 运行超时（60 s）")
+            g0 = None
         if g0 is not None:
             if g0.returncode == 0 and g0.stdout == want:
                 ok(f"f64 跨循环（{tag}）：stage-0 native = {want!r}"
@@ -3352,7 +3362,7 @@ def main():
                                  ("嵌套", xmm_nested, "nested", want_nest)):
         for tgt, ext in (("elf", "elf"), ("win", "exe")):
             outx = os.path.join(BUILD, f"xmm_loop_{tgt}_{stem}.{ext}")
-            r = subprocess.run(_exe_runner(QLMC) + ["build", src,
+            r = sp_run.run(_exe_runner(QLMC) + ["build", src,
                                                     "--target", tgt,
                                                     "-o", outx],
                                cwd=ROOT, capture_output=True, text=True)
@@ -3364,10 +3374,14 @@ def main():
                 os.chmod(outx, 0o755)
                 # ELF 产物直接 execve；**不能走 `_exe_runner`**（那是给 PE 的：
                 # wine 跑 ELF 会把退出码吞成 1，stdout 却是对的）。
-                rr = subprocess.run([outx] if tgt == "elf" else _exe_runner(outx),
+                rr = sp_run.run([outx] if tgt == "elf" else _exe_runner(outx),
                                     capture_output=True,
                                     env=_RUN_ENV, timeout=60)
             except subprocess.TimeoutExpired:
+                bad(f"f64 跨循环（{tag}/{tgt}）：运行超时（死循环 —— "
+                    f"XMM 临时值又被循环体复用？）")
+                continue
+            if getattr(rr, "timed_out", False):
                 bad(f"f64 跨循环（{tag}/{tgt}）：运行超时（死循环 —— "
                     f"XMM 临时值又被循环体复用？）")
                 continue
@@ -3378,7 +3392,7 @@ def main():
                 bad(f"f64 跨循环（{tag}/{tgt}）：期望 {want!r}，实得 "
                     f"rc={rr.returncode} stdout={rr.stdout[:80]!r}")
     # IR 层：乘法 FBIN（imm=2）与循环体除法 FBIN（imm=3）必须不同址
-    r = subprocess.run(_exe_runner(QLMC) + ["irdump", xmm_local, "count_div",
+    r = sp_run.run(_exe_runner(QLMC) + ["irdump", xmm_local, "count_div",
                                             "--target", "elf"],
                        cwd=ROOT, capture_output=True, text=True)
     mul_loc = div_loc = None
@@ -3415,8 +3429,10 @@ def main():
         build_with([PY, CLI, "build", pit_xmm, "--target", "native",
                     "-o", pit_out0], pit_out0)
         os.chmod(pit_out0, 0o755)
-        g0 = subprocess.run([pit_out0], capture_output=True, timeout=60)
-        if g0.returncode == 0 and g0.stdout == want_pit:
+        g0 = sp_run.run([pit_out0], capture_output=True, timeout=60)
+        if getattr(g0, "timed_out", False):
+            bad("XMM 保存槽：stage-0 native 运行超时（60 s）")
+        elif g0.returncode == 0 and g0.stdout == want_pit:
             ok(f"XMM 保存槽：stage-0 native = {want_pit!r}（golden，当场编）")
         else:
             bad(f"XMM 保存槽：stage-0 native 应为 {want_pit!r}，实得 "
@@ -3425,7 +3441,7 @@ def main():
         bad(f"XMM 保存槽：stage-0 native 构建/运行失败：{ex}")
     for tgt, ext in (("elf", "elf"), ("win", "exe")):
         outx = os.path.join(BUILD, f"pit_xmm_save_{tgt}.{ext}")
-        r = subprocess.run(_exe_runner(QLMC) + ["build", pit_xmm,
+        r = sp_run.run(_exe_runner(QLMC) + ["build", pit_xmm,
                                                 "--target", tgt, "-o", outx],
                            cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0 or not os.path.exists(outx):
@@ -3433,7 +3449,7 @@ def main():
                 f"{(r.stdout + r.stderr)[-200:]!r}")
             continue
         os.chmod(outx, 0o755)
-        rr = subprocess.run([outx] if tgt == "elf" else _exe_runner(outx),
+        rr = sp_run.run([outx] if tgt == "elf" else _exe_runner(outx),
                             capture_output=True, env=_RUN_ENV, timeout=60)
         if rr.returncode == 0 and rr.stdout == want_pit:
             ok(f"XMM 保存槽（{tgt}）：stdout = {want_pit!r}，与 stage-0 相同")
@@ -3465,7 +3481,7 @@ def main():
     lpc_src = os.path.join(ROOT, "tests", "licm_print_clobber.qma")
     for lpc_tgt, lpc_ext in (("win", "exe"), ("elf", "elf")):
         lpc_out = os.path.join(BUILD, f"licm_print_clobber_{lpc_tgt}.{lpc_ext}")
-        r = subprocess.run(_exe_runner(QLMC) + ["build", lpc_src,
+        r = sp_run.run(_exe_runner(QLMC) + ["build", lpc_src,
                                                 "--target", lpc_tgt,
                                                 "-o", lpc_out],
                            cwd=ROOT, capture_output=True, text=True)
@@ -3475,10 +3491,13 @@ def main():
             continue
         os.chmod(lpc_out, 0o755)
         try:
-            rr = subprocess.run([lpc_out] if lpc_tgt == "elf"
+            rr = sp_run.run([lpc_out] if lpc_tgt == "elf"
                                 else _exe_runner(lpc_out),
                                 capture_output=True, env=_RUN_ENV, timeout=60)
         except subprocess.TimeoutExpired:
+            bad(f"licm_print_clobber（{lpc_tgt}）运行超时")
+            continue
+        if getattr(rr, "timed_out", False):
             bad(f"licm_print_clobber（{lpc_tgt}）运行超时")
             continue
         if rr.returncode == 0 and rr.stdout == LICM_PRINT_WANT:
@@ -3515,7 +3534,7 @@ def main():
     sf64_src = os.path.join(ROOT, "tests", "slice_f64_cmp.qma")
     for sf_tgt, sf_ext in (("win", "exe"), ("elf", "elf")):
         sf_out = os.path.join(BUILD, f"slice_f64_cmp_{sf_tgt}.{sf_ext}")
-        r = subprocess.run(_exe_runner(QLMC) + ["build", sf64_src,
+        r = sp_run.run(_exe_runner(QLMC) + ["build", sf64_src,
                                                 "--target", sf_tgt,
                                                 "-o", sf_out],
                            cwd=ROOT, capture_output=True, text=True)
@@ -3525,10 +3544,13 @@ def main():
             continue
         os.chmod(sf_out, 0o755)
         try:
-            rr = subprocess.run([sf_out] if sf_tgt == "elf"
+            rr = sp_run.run([sf_out] if sf_tgt == "elf"
                                 else _exe_runner(sf_out),
                                 capture_output=True, env=_RUN_ENV, timeout=60)
         except subprocess.TimeoutExpired:
+            bad(f"slice_f64_cmp（{sf_tgt}）运行超时")
+            continue
+        if getattr(rr, "timed_out", False):
             bad(f"slice_f64_cmp（{sf_tgt}）运行超时")
             continue
         if rr.returncode == 0 and rr.stdout == SF64_WANT:
@@ -3556,7 +3578,7 @@ def main():
     ep_src = os.path.join(ROOT, "tests", "eprint_types.qma")
     for ep_tgt, ep_ext in (("win", "exe"), ("elf", "elf")):
         ep_out = os.path.join(BUILD, f"eprint_types_{ep_tgt}.{ep_ext}")
-        r = subprocess.run(_exe_runner(QLMC) + ["build", ep_src,
+        r = sp_run.run(_exe_runner(QLMC) + ["build", ep_src,
                                                 "--target", ep_tgt,
                                                 "-o", ep_out],
                            cwd=ROOT, capture_output=True, text=True)
@@ -3566,10 +3588,13 @@ def main():
             continue
         os.chmod(ep_out, 0o755)
         try:
-            rr = subprocess.run([ep_out] if ep_tgt == "elf"
+            rr = sp_run.run([ep_out] if ep_tgt == "elf"
                                 else _exe_runner(ep_out),
                                 capture_output=True, env=_RUN_ENV, timeout=60)
         except subprocess.TimeoutExpired:
+            bad(f"eprint_types（{ep_tgt}）运行超时")
+            continue
+        if getattr(rr, "timed_out", False):
             bad(f"eprint_types（{ep_tgt}）运行超时")
             continue
         # wine 自身的诊断行不算程序输出（与差分判据同一份 strip 规则）
@@ -3596,7 +3621,7 @@ def main():
                 "    eprint(s)\n"
                 "}\n")
     ep_agg_out = os.path.join(BUILD, "eprint_agg_reject.elf")
-    r = subprocess.run(_exe_runner(QLMC) + ["build", ep_agg_src, "--target", "elf",
+    r = sp_run.run(_exe_runner(QLMC) + ["build", ep_agg_src, "--target", "elf",
                                            "-o", ep_agg_out],
                        cwd=ROOT, capture_output=True, text=True)
     ep_agg_msg = (r.stdout or "") + (r.stderr or "")
@@ -3643,8 +3668,8 @@ def main():
                 os.chmod(out1, 0o755)
             except OSError:
                 pass
-            b = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
-            b2 = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            b = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            b2 = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
             if (b.returncode == b2.returncode == 0
                     and b.stdout == b2.stdout == expect_only):
                 ok(f"{name}: qlmc-only 回调夹具（stage-0 仅编译；两次运行逐字节一致）"
@@ -3676,8 +3701,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        a = subprocess.run(_exe_runner(out0), capture_output=True, env=_RUN_ENV)
-        b = subprocess.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+        a = sp_run.run(_exe_runner(out0), capture_output=True, env=_RUN_ENV)
+        b = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
         # v4.123：不再有"手写期望值"的逃生口——两个编译器必须逐字节一致。
         # v4.300：**加入 stderr 诊断判据**（归一化后比较，规则见
         # `tests/qlm_diag_norm.py`）。平台差异不进这里；已知真分叉走
@@ -3721,7 +3746,7 @@ def main():
     # main 里必须是 `CALL`，不得出现任何 `CALLIAT`。
     print("== 空体函数：不得编译成 CALLIAT 假 IAT 槽（§7.69） ==")
     eb_src = os.path.join(ROOT, "tests/selfhost/s104_empty_body.qma")
-    r = subprocess.run(_exe_runner(QLMC) + ["irdump", eb_src, "main",
+    r = sp_run.run(_exe_runner(QLMC) + ["irdump", eb_src, "main",
                                             "--target", "win"],
                        capture_output=True, text=True)
     body = (r.stdout or "") + (r.stderr or "")
@@ -3753,14 +3778,14 @@ def main():
                 "}\n")
     a0 = os.path.join(BUILD, "args_gate_s0.exe")
     a1 = os.path.join(BUILD, "args_gate_q.exe")
-    r0 = subprocess.run([PY, CLI, "build", args_src, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", args_src, "--target", "win",
                          "-o", a0], capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", args_src, "-o", a1],
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", args_src, "-o", a1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = subprocess.run(_exe_runner(a0) + ["alpha", "beta"],
+        p0 = sp_run.run(_exe_runner(a0) + ["alpha", "beta"],
                             capture_output=True)
-        p1 = subprocess.run(_exe_runner(a1) + ["alpha", "beta"],
+        p1 = sp_run.run(_exe_runner(a1) + ["alpha", "beta"],
                             capture_output=True)
         want = b"2\nalpha\nbeta\n"
         if p0.stdout == want and p1.stdout == want and p0.returncode == 0 \
@@ -3791,13 +3816,13 @@ def main():
                 "}\n")
     t0 = os.path.join(BUILD, "to_int_edge_s0.exe")
     t1 = os.path.join(BUILD, "to_int_edge_q.exe")
-    r0 = subprocess.run([PY, CLI, "build", ti_src, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", ti_src, "--target", "win",
                          "-o", t0], capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", ti_src, "-o", t1],
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", ti_src, "-o", t1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = subprocess.run(_exe_runner(t0), capture_output=True)
-        p1 = subprocess.run(_exe_runner(t1), capture_output=True)
+        p0 = sp_run.run(_exe_runner(t0), capture_output=True)
+        p1 = sp_run.run(_exe_runner(t1), capture_output=True)
         want_out = b"-9223372036854775807\n"
         want_err = b"quelmara: str.to_int() invalid decimal input (fail-fast)\n"
         # v5.59（M29）：wine 会在 stderr 前加环境噪声行（同一批假红），
@@ -3847,14 +3872,14 @@ def main():
                 "}\n")
     sa0 = os.path.join(BUILD, "slice_arr_arg_s0.exe")
     sa1 = os.path.join(BUILD, "slice_arr_arg_q.exe")
-    r0 = subprocess.run([PY, CLI, "build", sa_src, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", sa_src, "--target", "win",
                          "-o", sa0], capture_output=True, text=True)
-    r1 = subprocess.run(_exe_runner(QLMC) + ["build", sa_src, "-o", sa1],
+    r1 = sp_run.run(_exe_runner(QLMC) + ["build", sa_src, "-o", sa1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = subprocess.run(_exe_runner(sa0), capture_output=True,
+        p0 = sp_run.run(_exe_runner(sa0), capture_output=True,
                             env=_RUN_ENV)
-        p1 = subprocess.run(_exe_runner(sa1), capture_output=True,
+        p1 = sp_run.run(_exe_runner(sa1), capture_output=True,
                             env=_RUN_ENV)
         want = b"slice-arg ok\n"
         if p0.stdout == want and p1.stdout == want \
@@ -3963,7 +3988,7 @@ def main():
 
     def _licm_hoists(src, out):
         """编译一次，返回 (rc, 外提总数, stderr 尾部)。"""
-        r = subprocess.run(_exe_runner(QLMC) + ["build", src, "-o", out,
+        r = sp_run.run(_exe_runner(QLMC) + ["build", src, "-o", out,
                                                "--trace"],
                            capture_output=True, text=True)
         total = 0
@@ -3975,7 +4000,7 @@ def main():
 
     lp0 = os.path.join(BUILD, "licm_pos_s0.exe")
     lp1 = os.path.join(BUILD, "licm_pos_q.exe")
-    r0 = subprocess.run([PY, CLI, "build", licm_pos, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", licm_pos, "--target", "win",
                          "-o", lp0], capture_output=True, text=True)
     rc1, nhoist, err1 = _licm_hoists(licm_pos, lp1)
     want_pos = b"41994\n79900\n1300\n"
@@ -3985,8 +4010,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        p0 = subprocess.run(_exe_runner(lp0), capture_output=True, env=_RUN_ENV)
-        p1 = subprocess.run(_exe_runner(lp1), capture_output=True, env=_RUN_ENV)
+        p0 = sp_run.run(_exe_runner(lp0), capture_output=True, env=_RUN_ENV)
+        p1 = sp_run.run(_exe_runner(lp1), capture_output=True, env=_RUN_ENV)
         if p0.stdout == want_pos and p1.stdout == want_pos \
                 and p0.returncode == 0 and p1.returncode == 0:
             ok(f"LICM 正控：两侧 stdout 逐字节相同且等于手算值 {want_pos!r}"
@@ -4007,7 +4032,7 @@ def main():
 
     ln0 = os.path.join(BUILD, "licm_neg_s0.exe")
     ln1 = os.path.join(BUILD, "licm_neg_q.exe")
-    r0 = subprocess.run([PY, CLI, "build", licm_neg, "--target", "win",
+    r0 = sp_run.run([PY, CLI, "build", licm_neg, "--target", "win",
                          "-o", ln0], capture_output=True, text=True)
     rcn, nhoist_n, errn = _licm_hoists(licm_neg, ln1)
     want_neg = b"6300\n14850\n"
@@ -4017,8 +4042,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        p0 = subprocess.run(_exe_runner(ln0), capture_output=True, env=_RUN_ENV)
-        p1 = subprocess.run(_exe_runner(ln1), capture_output=True, env=_RUN_ENV)
+        p0 = sp_run.run(_exe_runner(ln0), capture_output=True, env=_RUN_ENV)
+        p1 = sp_run.run(_exe_runner(ln1), capture_output=True, env=_RUN_ENV)
         if p0.stdout == want_neg and p1.stdout == want_neg \
                 and p0.returncode == 0 and p1.returncode == 0:
             ok(f"LICM 负控：调用族/变化操作数不外提，产物 stdout 逐字节相同"
@@ -4062,7 +4087,7 @@ def main():
             os.chmod(on, 0o755)
         except OSError:
             pass
-        rr = subprocess.run(_exe_runner(on), capture_output=True,
+        rr = sp_run.run(_exe_runner(on), capture_output=True,
                             env=_RUN_ENV, timeout=180)
         if rr.returncode == 0 and rr.stdout == want:
             ok(f"{label}：产物可执行且 stdout={want!r}（rc=0）")
@@ -4179,7 +4204,7 @@ def main():
             os.chmod(outs[1], 0o755)
         except OSError:
             pass
-        r = subprocess.run(_exe_runner(outs[1]), capture_output=True)
+        r = sp_run.run(_exe_runner(outs[1]), capture_output=True)
         if r.returncode == 0 and r.stdout == b"123013\n":
             ok("-j4 产物运行结果正确（200 个函数的累加）")
         else:

@@ -96,6 +96,8 @@ BUILD = os.path.join(ROOT, "build")
 # 不是产物字节 —— 产物 ELF/PE 的字节不在任何判据里。
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from qlm_stdout_norm import compare_stdout  # noqa: E402
+# 统一有界子进程执行器（超时 → 整组 SIGKILL + 有界收尾；见 tests/sp_run.py）。
+import sp_run  # noqa: E402
 
 # 已知红：用例名 → (原因, 登记章节)。**只放"已登记、有明确修复归属"的缺口**，
 # 不许把普通回归塞进来充数。
@@ -151,14 +153,14 @@ def cases():
 def build(argv, src, out, target):
     env = dict(os.environ)
     env["WINEDEBUG"] = "-all"
-    r = subprocess.run(argv + ["build", src, "--target", target, "-o", out],
-                       cwd=ROOT, capture_output=True, text=True, timeout=600, env=env)
+    r = sp_run.run(argv + ["build", src, "--target", target, "-o", out],
+                   cwd=ROOT, capture_output=True, text=True, timeout=600, env=env)
     return r.returncode, (r.stdout or "")[-400:] + (r.stderr or "")[-400:]
 
 
 def run_exe(path):
     os.chmod(path, 0o755)
-    r = subprocess.run([path], capture_output=True, timeout=120)
+    r = sp_run.run([path], capture_output=True, timeout=120)
     return r.returncode, r.stdout
 
 

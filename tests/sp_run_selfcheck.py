@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""sp_run_selfcheck.py —— `tests/sp_run.py` 的自检（判据：有界、语义等价、无残留）
+
+用法：
+  python3 tests/sp_run_selfcheck.py          # 全部检查，末行 SELFTEST: PASS/FAIL
+  python3 tests/sp_run_selfcheck.py -v       # 额外打印每条证据命令
+
+检查项（对应任务验收）：
+  A. 语义等价：text/bytes 两种模式、rc 透传、check=True 抛 CalledProcessError、
+     input=、stdout 不进管道。全部与 `subprocess.run` 结果逐字段比较。
+  B. 同组孙进程持有管道：改前（裸 `subprocess.run` 无 timeout）在 8 s 硬上限内
+     挂死（外层 rc=124）；改后 sp_run 在 timeout 内返回 rc=124 且 `timed_out`。
+  C. 逃逸孙进程（setsid，管道写端被带到新会话）：sp_run 在
+     `timeout + QLMC_SP_DRAIN` 有界窗口内返回 rc=124，不阻塞在 EOF。
+  D. 残留检查：B 的同组孙进程必须已被整组 SIGKILL 收掉（pgrep 无命中）；
+     C 的逃逸进程本模块不负责杀（文档边界），由本自检显式清理并记录。
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sp_run  # noqa: E402
+
+VERBOSE = "-v" in sys.argv[1:]
+failures = []
+
+
+def check(name, condition, detail=""):
+    if VERBOSE or not condition:
+        print("%-58s %s %s" % (name, "PASS" if condition else "FAIL", detail))
+    else:
+        print("%-58s PASS" % name)
+    if not condition:
+        failures.append("%s %s" % (name, detail))
+
+
+# 子进程脚本：派生一个持有 stdout/stderr 管道的孙进程后**立刻退出**。
+#   mode=ingroup —— 普通 Popen，孙进程留在同一进程组（应被 killpg 收掉）
+#   mode=escaped —— setsid 新会话，孙进程逃出进程组（管道写端跟着逃逸）
+_SPAWN = r"""
+import subprocess, sys
+mode, marker = sys.argv[1], sys.argv[2]
+cmd = ["sh", "-c", "sleep 30  # " + marker]
+if mode == "escaped":
+    subprocess.Popen(["setsid"] + cmd, stdin=subprocess.DEVNULL)
+else:
+    subprocess.Popen(cmd)
+print("spawned", flush=True)
+"""
+
+
+def _spawn_cmd(mode, marker):
+    return [sys.executable, "-c", _SPAWN, mode, marker]
+
+
+def _pgrep(marker):
+    try:
+        r = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True,
+                           timeout=10)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _cleanup(marker):
+    try:
+        subprocess.run(["pkill", "-f", marker], capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def part_a_semantics():
+    # text 模式
+    r = sp_run.run([sys.executable, "-c", "print('hi'); raise SystemExit(3)"],
+                   capture_output=True, text=True)
+    ref = subprocess.run([sys.executable, "-c", "print('hi'); raise SystemExit(3)"],
+                         capture_output=True, text=True)
+    check("A1 text 模式 stdout/rc/stderr 与 subprocess.run 全等",
+          (r.stdout, r.stderr, r.returncode) ==
+          (ref.stdout, ref.stderr, ref.returncode),
+          repr((r.stdout, r.stderr, r.returncode)))
+    check("A2 正常路径 timed_out=False", r.timed_out is False, repr(r.timed_out))
+
+    # bytes 模式
+    rb = sp_run.run([sys.executable, "-c", "print('hi')"], capture_output=True)
+    refb = subprocess.run([sys.executable, "-c", "print('hi')"],
+                          capture_output=True)
+    check("A3 bytes 模式 stdout 为 bytes 且全等",
+          rb.stdout == refb.stdout and isinstance(rb.stdout, bytes),
+          repr(rb.stdout))
+
+    # check=True
+    try:
+        sp_run.run([sys.executable, "-c", "raise SystemExit(7)"],
+                   capture_output=True, text=True, check=True)
+        check("A4 check=True 非零退出抛 CalledProcessError", False, "未抛出")
+    except subprocess.CalledProcessError as exc:
+        check("A4 check=True 非零退出抛 CalledProcessError",
+              exc.returncode == 7, repr(exc.returncode))
+
+    # input=
+    ri = sp_run.run([sys.executable, "-c",
+                     "import sys; sys.stdout.write(sys.stdin.read().upper())"],
+                    input="abc", capture_output=True, text=True)
+    check("A5 input= 转发 + 文本大写结果", ri.stdout == "ABC", repr(ri.stdout))
+
+    # 不捕获输出（stdout 继承/重定向到 DEVNULL）
+    rn = sp_run.run([sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL)
+    check("A6 不捕获时 stdout=None 且 rc=0",
+          rn.stdout is None and rn.returncode == 0, repr((rn.stdout, rn.returncode)))
+
+
+def part_b_ingroup():
+    marker = "SPRUN_MARKER_INGROUP_%d" % os.getpid()
+    _cleanup(marker)
+    # 改前：内层用裸 subprocess.run(..., capture_output=True) 无 timeout ——
+    # 直接子进程派生持有管道的孙进程后退出，communicate() 等 EOF 永久阻塞；
+    # 由外层 `timeout 8` 兜底，必须观察到挂死（rc=124）。
+    inner = r"""
+import subprocess, sys
+marker = sys.argv[1]
+code = ("import subprocess;"
+        "subprocess.Popen(['sh','-c','sleep 30  # " + marker + "']);"
+        "print('spawned', flush=True)")
+subprocess.run([sys.executable, "-c", code], capture_output=True)  # 无 timeout
+"""
+    fd, inner_path = tempfile.mkstemp(prefix="sprun_oldhang_", suffix=".py")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(inner)
+    t0 = time.time()
+    old = subprocess.run(["timeout", "8", sys.executable, inner_path, marker],
+                         capture_output=True, text=True)
+    old_elapsed = time.time() - t0
+    check("B1 改前：裸 subprocess.run 无 timeout 被 8 s 硬上限杀掉（即挂死）",
+          old.returncode == 124, "rc=%r elapsed=%.2fs" % (old.returncode, old_elapsed))
+    os.unlink(inner_path)
+    _cleanup(marker)
+
+    # 改后：sp_run 有界返回
+    t0 = time.time()
+    r = sp_run.run(_spawn_cmd("ingroup", marker), capture_output=True,
+                   text=True, timeout=2.0)
+    new_elapsed = time.time() - t0
+    check("B2 改后：sp_run 在 timeout 内返回 rc=124 且 timed_out=True",
+          r.returncode == 124 and r.timed_out is True,
+          "rc=%r timed_out=%r elapsed=%.2fs" % (r.returncode, r.timed_out,
+                                                new_elapsed))
+    check("B3 改后：收敛时间有界（≤ timeout + drain + 3 s）",
+          new_elapsed <= 2.0 + sp_run.DRAIN + 3.0, "elapsed=%.2fs" % new_elapsed)
+    time.sleep(0.3)
+    check("B4 同组孙进程已被整组 SIGKILL（无残留）", not _pgrep(marker))
+    _cleanup(marker)
+
+
+def part_c_escaped():
+    marker = "SPRUN_MARKER_ESCAPED_%d" % os.getpid()
+    _cleanup(marker)
+    t0 = time.time()
+    r = sp_run.run(_spawn_cmd("escaped", marker), capture_output=True,
+                   text=True, timeout=1.0)
+    elapsed = time.time() - t0
+    check("C1 逃逸孙进程持管道：sp_run 仍有界返回 rc=124",
+          r.returncode == 124 and r.timed_out is True,
+          "rc=%r elapsed=%.2fs" % (r.returncode, elapsed))
+    check("C2 收敛窗口 ≤ timeout + drain + 3 s（未卡 EOF）",
+          elapsed <= 1.0 + sp_run.DRAIN + 3.0, "elapsed=%.2fs" % elapsed)
+    check("C3 超时标记写入 stderr", "sp_run: TIMEOUT" in (r.stderr or ""),
+          repr((r.stderr or "")[:80]))
+    check("C5 放弃读管道时 stdout 归一到空串（调用方可安全切片/解码）",
+          r.stdout is not None and isinstance(r.stdout, str), repr(r.stdout))
+    leaked = _pgrep(marker)
+    _cleanup(marker)
+    time.sleep(0.2)
+    check("C4 逃逸进程已清理（文档边界：sp_run 不负责杀 setsid 逃逸进程）",
+          _pgrep(marker) is False, "was_leaked=%r（已 pkill）" % leaked)
+
+
+def part_d_timeout_marker_bytes():
+    marker = "SPRUN_MARKER_BYTES_%d" % os.getpid()
+    _cleanup(marker)
+    r = sp_run.run(_spawn_cmd("ingroup", marker), capture_output=True, timeout=1.0)
+    check("D1 bytes 模式下超时标记是 bytes",
+          r.timed_out is True and isinstance(r.stderr, bytes)
+          and b"sp_run: TIMEOUT" in r.stderr, repr((r.stderr or b"")[:60]))
+    check("D2 bytes 模式下 stdout 归一到空字节",
+          r.stdout is not None and isinstance(r.stdout, bytes), repr(r.stdout))
+    _cleanup(marker)
+
+
+def main():
+    if shutil.which("pgrep") is None or shutil.which("timeout") is None:
+        print("SELFTEST: SKIP（缺 pgrep/timeout 工具）")
+        return 0
+    print("sp_run selfcheck: TIMEOUT=%gs DRAIN=%gs" % (sp_run.TIMEOUT, sp_run.DRAIN))
+    part_a_semantics()
+    part_b_ingroup()
+    part_c_escaped()
+    part_d_timeout_marker_bytes()
+    if failures:
+        print("\nSELFTEST: FAIL（%d 项）" % len(failures))
+        for f in failures:
+            print("  - " + f)
+        return 1
+    print("\nSELFTEST: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
