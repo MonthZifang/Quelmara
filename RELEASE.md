@@ -39,7 +39,12 @@ binrec 的 `c==1` 形状从累加器循环再降为 **lag-2 双累加器 DP（�
   −100%**（O(2^n)→O(n)，Q/C 不适用）、b33 −75.8%、b23 −15.0%、b48 −13.1% 等；
   存疑 b42 +14.4%、b86 +15.6%（带内）。
 - A64 12 级 **12/12**；sweep **476 例无分叉**。
-- win 全量：发布后补证（v5.65.1 树同 runner 340/0/17）。
+- win 全量套件：**340 通过 / 1 测试链超时假红 / 17 平台性跳过**（358 条判定，69m16s，
+  `/tmp/v653gate/win/win_suite.log`）。唯一失败是 `[9b]` 的 stage-0 自建 stage-1 步骤
+  触发 `sp_run` 默认 600 s 上限；空载冷编实测 **748.6 s**（rc=0，产物与缓存版逐字节
+  相同）→ 超时阈值低于冷编耗时的测试链假红（缓存命中 0.22 s 掩盖），**非产品失败**；
+  同套件自举五级链/parser/并行门禁与 gate_all `qlmc_test` 887/0 均 PASS。修复登记
+  task-42；完整证据 `docs/reports/V653-RELEASE-GATE.md` §6。
 - 报告：`docs/reports/BINREC-DP-REPORT.md`、`SPRUN-GUARD2-REPORT.md`。
 
 

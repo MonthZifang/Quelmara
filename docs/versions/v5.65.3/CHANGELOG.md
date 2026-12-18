@@ -78,8 +78,11 @@ q1 = `ddf3c9b0`（v5.65.2 编译器 aad8e838 编本版源码）→ **q2 == q3 ==
   `/tmp/v653gate/a64.log`）。
 - A64 执行级 sweep：**476 例无分叉**（SAME 295 / ENV_DIFF 2 / A64_REJECT 93 /
   SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF/TIMEOUT/EXEC_ERR=0，131.9 s）。
-- `run_win_tests`（winsuite 加固 runner + spguard2 收口）：**发布后补证**
-  （本报告随后追加；v5.65.1 树同 runner 为 340/0/17，2595 s）。
+- `run_win_tests`（sp_run 加固 runner）：**340 通过 / 1 测试链超时假红 /
+  17 平台性跳过**（358 条判定，4156.1 s）；唯一失败为 `[9b]` stage-0 自建 stage-1
+  超过 sp_run 默认 600 s（空载冷编 748.6 s、缓存命中 0.22 s，产物同 md5）→ 测试链
+  超时阈值不足，非产品失败；同套件自举五级链/parser/并行门禁与 gate_all qlmc_test
+  887/0 均 PASS。修复登记 task-42；完整证据 `V653-RELEASE-GATE.md` §6.1/§6.2。
 
 
 ## 六、已知问题
