@@ -215,6 +215,7 @@
 | [`V562-PERF.md`](reports/V562-PERF.md) |
 | [`V565-RELEASE-GATE.md`](reports/V565-RELEASE-GATE.md) |
 | [`V651-INTEGRATION-VERIFY.md`](reports/V651-INTEGRATION-VERIFY.md) |
+| [`V651-RELEASE-GATE.md`](reports/V651-RELEASE-GATE.md) |
 | [`VEC-INLINE-REPORT.md`](reports/VEC-INLINE-REPORT.md) |
 | [`WIN-WINE-EXEC-REPORT.md`](reports/WIN-WINE-EXEC-REPORT.md) |
 | [`XMM-ALLOC-REPORT.md`](reports/XMM-ALLOC-REPORT.md) |
