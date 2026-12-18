@@ -207,9 +207,15 @@ def main():
                 note.append("反向夹具默认产物与 --no-binrec 不同（漏拒形状）")
 
             off_ok = None
+            # v5.66（task-27）：基线编译器（master v5.65.2）**默认也开 binrec**，
+            # 所以 "--no-binrec 零发射" 的对照必须让基线用**同一组 flags**
+            # （含 --no-binrec）编一份；拿它去比基线默认产物会把"基线自己的
+            # 累加器循环"当成新版差异（v5.65 时基线还没有 binrec，所以旧写法
+            # 当时恰好成立）。正/负向夹具都按这个口径比。
             base_prod, err3 = (compile_with(args.baseline, src,
                                             os.path.join(OUT, base + "_base.elf"),
-                                            BUILD_FLAGS) if have_base else (None, ""))
+                                            BUILD_FLAGS, ["--no-binrec"])
+                               if have_base else (None, ""))
             if have_base:
                 off_ok = same_file(off, base_prod)
                 if not off_ok:
@@ -302,9 +308,10 @@ def main():
             okb = False
         if have_base and off:
             # 同一源码、同一 flags，基线产物必须与 --no-binrec 逐字节相同
+            # 同上：基线默认开 binrec，必须同 flags（--no-binrec）对照。
             bprod, e3 = compile_with(args.baseline, src,
                                      os.path.join(OUT, name + "_base.elf"),
-                                     BUILD_FLAGS)
+                                     BUILD_FLAGS, ["--no-binrec"])
             if not bprod or not same_file(off, bprod):
                 okb = False
                 row_note.append("--no-binrec 与基线产物不同")
