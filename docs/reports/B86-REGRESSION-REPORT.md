@@ -48,7 +48,7 @@
 | 机器 | Intel Xeon D-1581（24 vCPU，1.8 GHz 标称，KVM 客户机 `hypervisor`，`kvm-clock`），kernel `7.0.0-44-generic` |
 | 编译器（冻结基线） | v5.64.1 发布编译器，md5 `45ceb22b`，1,891,328 B（`/tmp/mv2/s3.exe`；`bench/perf_vs_c_baseline.json` 的 `base_env.qlmc_md5` 同值） |
 | 编译器（本次发布） | v5.65.3，md5 `ddf3c9b0`，1,965,568 B（`/root/Quelmara/Quelmara/build/qlmc.exe`、`wt-v653gate/build/qlmc.exe` 同值） |
-| 二分用编译器 | v5.65.0 `61fc589b`、v5.65.1 `675e3bc0`、v5.65.2 `aad8e838`（≈ `aad8e838` 为 08:27 主跑所用） |
+| 二分用编译器 | v5.65.0 `61fc589b`、v5.65.1 `675e3bc0`、v5.65.2 `aad8e838`（08:27 主跑所用） |
 | 编译 flags | `--target elf/win --heap-mb 512 --loop-align 16 --hoist-per-head 1 --hoist-dcnt 5 --no-bounds-check`（与 `bench/speed/run.py` + `Quelmara.toml` 同口径；`Quelmara.toml` 在 v5.64.1..HEAD **零 diff**） |
 | 计时 | 程序进程内 `now_ns()`；A/B 每项 min-of-11 × 3 轮、同核（`taskset -c 22`/`-c 21`）、逐 rep 轮转顺序；门禁侧原样 `bench/speed/run.py --reps 5`（Q、C 两个**分离窗口**各取 min-of-5） |
 | 反汇编 | qlmc 产物是单 `PT_LOAD`、VA `0x400000`、无 section 表的 flat ELF；用 `objdump -D -b binary -m i386:x86-64 -M intel --adjust-vma=0x400000`（PE 用 `objdump -d`，节表齐全） |
@@ -120,9 +120,9 @@ wine/QPC 窗口噪声 —— 恰好量化了本协议在 10–15 µs 负载上�
 | `aad8e838` | v5.65.2（08:27 主跑） | 7,189 / `8f25e6` | 7,680 / `d7327b6` |
 | `ddf3c9b0` | v5.65.3（当前发布） | 7,189 / `8f25e6` | 7,680 / `d7327b6` |
 
-`45ceb22b → 61fc589b` 之间触碰 `bootstrap/qlmc/qlmc.qma` 的提交只有 8 个
-（r2vuln 输入健壮性、`4941ba9a` OOM 布局修、binrec、A64VEC、nn-nested-ivar、
-PE thread_start 修、spguard2 等）。其中 **`4941ba9a`（`fix(oom)`，v5.65.0）
+`45ceb22b → 61fc589b` 之间触碰 `bootstrap/qlmc/qlmc.qma` 的提交共 9 个
+（r2vuln 输入健壮性、`4941ba9a` OOM 布局修、binrec/`binrec-dp`、A64VEC、
+nn-nested-ivar、PE thread_start 修、join-fix 合并、两份报告提交）。其中 **`4941ba9a`（`fix(oom)`，v5.65.0）
 是唯一会改变 x86 产物的提交**：它把 `_gen_oom` 从"用户函数之前"移到
 "用户函数之后"，并将 `__alloc` 的 OOM 出口换成 `jmp RT_OOM` + 等长 nop。
 其余提交对本项无产物影响（binrec 只作用于 fib 形递归，A64VEC 只动 A64，
@@ -166,7 +166,7 @@ PE 有正常节表。逐字节与逐指令对比结果：
 | 区间 | 基线（`b0d23738`） | 当前（`8f25e6`） |
 |---|---|---|
 | `0x40043b..0x40044c`（17 B，`__alloc` 的 OOM 出口） | `b8 03 00 00 00 31 ff 48 89 c7 b8 e7 00 00 00 0f 05`（`mov eax,3; xor edi,edi; mov rdi,rax; mov eax,0xe7; syscall` = `exit_group(3)`） | `e9 20 0f 00 00` + 12×`90`（`jmp 0x401360` + nop 等长填充） |
-| `0x401360..0x4013c4`（100 B，新增冷块） | —（此处是字符串偏移表） | 冷 OOM 例程：`push rsi; push rdi; sub rsp,0x28; lea rsi,[rip+0x26]; mov edx,0x2e; mov edi,2; mov eax,1; syscall`（写 stderr 46 B）`; add rsp,0x28; pop rdi; pop rsi; mov eax,0xe7; mov edi,1; syscall`（`exit_group(1)`）+ 46 B 消息 `quelmara: heap_limit_mb exceeded (fail-fast)\n` + NUL |
+| `0x401360..0x4013c4`（100 B，新增冷块） | —（此处是字符串偏移表） | 冷 OOM 例程：`push rsi; push rdi; sub rsp,0x28; lea rsi,[rip+0x26]; mov edx,0x2e; mov edi,2; mov eax,1; syscall`（写 stderr 46 B）`; add rsp,0x28; pop rdi; pop rsi; mov eax,0xe7; mov edi,1; syscall`（`exit_group(1)`）+ 45 B 消息 `quelmara: heap_limit_mb exceeded (fail-fast)\n` + NUL（write 共 46 B） |
 
 其余差异全部是**地址平移**：`PT_LOAD` FileSiz `0x1bb1→0x1c15`、MemSiz `0x2000→0x205d`，
 插入点之后的字符串偏移表/全局变量整体 `+100`；插入点前的代码区只有 **41 个字节**变化（其中 26 个是 rip-disp 立即数、15 个是出口块替换；
@@ -217,7 +217,7 @@ C 侧（`gcc -O2`，`add (%rbx),%rbp` 融合访存，4 条 / 15 B，起点 `0x11
 
 | 项 | 基线（`5d7d3f3`） | 当前（`d7327b6`） |
 |---|---|---|
-| `.text` Size | `0x11b9` | `0x1231`（+120 B：12 B jmp+nop 出口 + 73 B 冷例程 + 47 B 消息） |
+| `.text` Size | `0x11b9` | `0x1231`（+120 B：出口 `jmp+nop` 与基线 11 B **等长**；增长 = 74 B 冷例程 + 46 B 消息） |
 | `.rdata` / `.bss` VMA | `0x140003000` / `0x140004000` | **不变**（.text 增长仍落在 `0x2000` 的节间空档内） |
 | 文件大小 | 7,168 | 7,680（+512，只是 `.rdata` 文件偏移按 FileAlignment 后移） |
 | 热循环 | `0x140001ea0` 起 7 条（`imul/add/mov/add rsi/add r12/cmp/jl`） | **同地址、逐字节相同** |
@@ -343,7 +343,7 @@ cd /tmp/b86fix/oomrev && wine /root/Quelmara/Quelmara/build/qlmc.exe build \
 | 路径 | 内容 |
 |---|---|
 | `art/b86_base.elf|.win`、`b86_cur.elf|.win`、`b86_c`、`*.dis` | 两代 b86 产物 + 反汇编 |
-| `prov/b86_s3.elf`、`prov/b86_ddf3.elf`、`prov/b86_oomrev.elf|.win` | 复现的产物身份（≈ 三份 md5） |
+| `prov/b86_s3.elf`、`prov/b86_ddf3.elf`、`prov/b86_oomrev.elf|.win` | 复现的产物身份（md5 见表 §2.1/§3.2） |
 | `official/aa_elf.json`、`official/ab_elf.json`、`official/ab_pe.json` | 正式 A/B（3 轮 × 11） |
 | `gateonly/frozen_*.json|log`、`gateonly/cur_*.json|log` | 冻结/当前编译器各 5 次门禁协议复跑 |
 | `b42/frozen_*.json`、`b42/cur_*.json` | b42 存疑项同法复核 |
