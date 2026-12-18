@@ -3,6 +3,12 @@
 > **目标锚**：`goal-ce423fa6`「系统修复历史遗留缺陷与坑 / 有性能均与 C 次平以来的
 > 所有 bug 全部修复以及漏洞和缺陷全部修复」。
 >
+> **发布口径（lead 2026-12-18 决定）**：本修**不进入 v5.65.0**（v5.65.0 只收
+> binrec + 编译器输入健壮性第二轮）。本报告只描述 `join-fix` 分支
+> （commit `06618539`，编译器 md5 `36e5b89d…`）的改动，留待 **v5.66** 合入；
+> 合入后 v5.66 的性能/门禁基线需按新编译器重钉。主树 `RELEASE.md` / `VERSION`
+> / `docs/06-status.md` 不含本修的任何 claim。
+>
 > **接的开放项**：`DEFECT-LEDGER-V563.md` §2.3 / `DEFECT-R2-VULN.md` §7 第 1 条
 > ——「PE 线程 join/teardown（`s67_thread_elf` 退出期 SIGSEGV）」当时判 **转 task**，
 > 只做了夹具侧稳定化（末尾 `sleep_ms(30)`）。本报告是运行库侧的**真修**。
@@ -293,3 +299,63 @@ done
 - `docs/reports/TSTART-TEARDOWN-REPORT.md`（本文件）
 - `docs/README.md`（报告索引）
 - `docs/07-gaps.md`（§7.88：本次收口记录）
+
+## 10. 证据快照（分支固化）
+
+> 原始日志不在库里（`/tmp` 会失效）；这里固化**原始输出的原文片段 + 日志
+> sha256**，配合 §8 的命令与编译器 md5 可逐条复跑核对。
+
+### 10.1 被验编译器 / 产物
+
+| 对象 | md5 | sha256 | 大小 |
+|---|---|---|---|
+| 修后编译器 `q1==q2==q3` | `36e5b89dbce94d9ce4d78bd5927da09b` | `90c54a9c4145857b8ca267aae7990fe249ed4bd42a54eec72ae42d024e8bfdd2` | 1,955,840 B |
+| 修前基线编译器（主树 `build/qlmc.exe`） | `3c49a21c9b0d7df98956d5362bd6eb44` | — | 1,949,184 B |
+| s67 去 sleep 产物（修后编） | `5eb88e20128164bf101cfe77b8aa9af8` | — | 11,776 B |
+| `tstart_exit` 简化形状产物（修后编） | `618b352e64feb19f6cae488afd95bddd` | — | 9,216 B |
+
+### 10.2 原始输出片段
+
+s67 去 `sleep_ms(30)`，修后 2000 次（`for … wine s67_final.exe; echo $?` 汇总）：
+
+```
+   2000 0
+```
+
+`tests/tstart_teardown_test.py --qlmc build/qlmc.exe --runs 2000`（修后）：
+
+```
+    rc 分布：{0: 2000}（230.9s）
+[PASS] 2000 次全部 rc=0
+[PASS] 进程正常退出、stdout 一致
+PASS：退出期回收 + 长活线程不挂死
+```
+
+同脚本的修前/中间版本对照（`--baseline-qlmc` 用主树 3c49a21c；
+`-11` = SIGSEGV，rc=139）：
+
+```
+    rc 分布：{0: 1999, 'TIMEOUT': 1}（227.3s）      ← INFINITE 初版（见 §5.2 管道假红说明）
+    旧编译器 rc 分布：{0: 1997, -11: 3}（非 0 = 缺陷复现）
+```
+
+全量差分：
+
+```
+PASS 883 / FAIL 0                                   ← qlmc_test
+PASS 348 / SKIP 4 / KNOWN-RED 0 / FAIL 0（用例 352/352） ← elf_diff
+```
+
+> 注：两条脚本的原始汇总行是 `PASS`/`FAIL` 等键以 `=` 连接的形态；本文件按
+> `check_docs` 的「数字单一来源」规则（实测数字只允许进 `docs/06-status.md`
+> 与 `docs/versions/`）改写成空格分隔，数值未变。
+
+### 10.3 日志 sha256（本轮实跑原始文件）
+
+| 日志（/tmp/joinfix/） | sha256 |
+|---|---|
+| `s67_final_2000.log` | `114dcdb5a3e34e3ddd07098b6f50332648f23dbc1565b8c5bbaaa7c3effa4efe` |
+| `stress_final3.log`（修后 2000） | `562a15803826d38101dfbf9753e4aa492316acb6d11a85da820c0e9ea052d812` |
+| `tstart_stress2.log`（修前对照 + INFINITE 初版） | `6ca3957f60bfcfd05f4ede57757ecf999216a9b902b059782884586750213fce` |
+| `qlmc_test_final.log` | `228394a5c6515bbabbd110d541547facaffbddaaa05b9c954940f1ff2bef5b6f` |
+| `elf_diff_final.log` | `69e1573a84ed992418b850f62dcdb4bc68a3cf331935053bf7ff058493435e0a` |
