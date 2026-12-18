@@ -33,8 +33,6 @@
 夹具 `tstart_longrun.qma` + 统计脚本 `tstart_teardown_test.py`；报告
 `TSTART-TEARDOWN-REPORT.md`。
 
-## 门禁与证据
-
 ## 门禁与证据（发布树 `f5a6bc83`，编译器 `675e3bc0`）
 
 - `gate_all` **24/24 PASS**（exit 0，dirty 0，67m20s）：qlmc_test 887/0、
