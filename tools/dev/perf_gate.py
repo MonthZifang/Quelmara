@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""perf_gate.py —— 76 项 vs C 性能回归门禁（冻结基线 + 逐项阈值判定 + 可选接入 gate_all）。
+"""perf_gate.py —— 78 项 vs C 性能回归门禁（冻结基线 + 逐项阈值判定 + 可选接入 gate_all）。
 
 为什么要有这个脚本
-    `tools/dev/perf_vs_c.py` 是"76 项 vs gcc -O2 的对拍报告"，退出码只覆盖
+    `tools/dev/perf_vs_c.py` 是"78 项 vs gcc -O2 的对拍报告"，退出码只覆盖
     「缺项 / 编译失败 / 校验和不一致」；`tools/dev/bench_gate.py` 判的是
     `bench/gate_bench` 那 6 个进程内形状（15% 阈值）。两者都不回答
-    「这次合入有没有让 76 项里的某一项变慢」——于是 task-4（PERF-R2-V562）
+    「这次合入有没有让 78 项里的某一项变慢」——于是 task-4（PERF-R2-V562）
     能靠人工复核发现 b33/b47/b85 三项真实回归，却没有任何自动门禁能拦住它们。
     本脚本把 task-4 的一次性判定口径固定成**常备门禁**：
 
@@ -51,13 +51,13 @@
     4. **gate_all 接入是独立一行**（`--perf` opt-in）：默认 24 项逐字节不变。
 
 用法
-    # 常态判定（两趟 76 项，约 15–20 分钟；对冻结基线逐项判）
+    # 常态判定（两趟 78 项，约 15–22 分钟；对冻结基线逐项判）
     python3 tools/dev/perf_gate.py
 
     # 重冻基线（改了基准 / 换了机器 / 有意接受一次性能回退之后；见 docs/reports/PERF-GATE.md）
     python3 tools/dev/perf_gate.py --update
 
-    # 只判子集（自检 / 定位；不要求 76 项齐全）
+    # 只判子集（自检 / 定位；不要求 78 项齐全）
     python3 tools/dev/perf_gate.py --only b47_bitcount b85_count_ones
 
     # 离线复判（不测量，读已有 summary.json）
@@ -100,7 +100,7 @@ DEFAULT_OUT = os.path.join(ROOT, "build", "perf_gate")
 
 SCHEMA = 1
 TOOL = "tools/dev/perf_gate.py"
-EXPECTED_BENCHES = 76
+EXPECTED_BENCHES = 78
 
 PASS, FAIL, FATAL, SKIP = 0, 1, 2, 3
 VERDICT_NAME = {PASS: "PASS", FAIL: "FAIL", FATAL: "FATAL", SKIP: "SKIP"}
@@ -113,7 +113,7 @@ DEFAULTS = {
     "micro_c_ns": 500000,    # 基线 C < 0.5 ms 的项：FAIL 门限抬到 micro_fail_over
     "micro_fail_over": 50.0,
     "size_threshold": 10.0,  # 单个 qlm 产物体积增长
-    "size_total_threshold": 10.0,  # 76 项产物合计体积增长
+    "size_total_threshold": 10.0,  # 78 项产物合计体积增长
     "max_load": 8.0,         # 起跑 1 分钟 loadavg 上限（0 = 关闭）
 }
 
@@ -239,6 +239,14 @@ def read_baseline(path):
         for key in ("ratio", "ratio_pass", "drift", "checksum", "q_pass", "c_pass"):
             if key not in rec:
                 return None, f"基线行 {bench} 缺字段 {key}"
+    alg = doc.get("algorithmic")
+    if alg is not None:
+        if not isinstance(alg, dict):
+            return None, "基线 algorithmic 字段不是对象"
+        unknown = [k for k in alg if k not in rows]
+        if unknown:
+            return None, ("基线 algorithmic 引用了不存在的基准："
+                          + ", ".join(sorted(unknown)[:5]))
     return doc, ""
 
 
@@ -294,7 +302,7 @@ def merge_runs(*rows):
     }
 
 
-def make_baseline_row(row, q_size=None, c_size=None):
+def make_baseline_row(row, q_size=None, c_size=None, algorithmic=False):
     """把一次 perf_vs_c 的 row 折成冻结基线的一行（两趟原始值全保留）。"""
     cells = pass_cells(row)
     q_pass, c_pass = {}, {}
@@ -316,6 +324,7 @@ def make_baseline_row(row, q_size=None, c_size=None):
         "rep_spread": row.get("rep_spread"),
         "q_artifact_bytes": q_size,
         "c_artifact_bytes": c_size,
+        "algorithmic": bool(algorithmic),
     }
 
 
@@ -360,13 +369,19 @@ def make_baseline(summary, baseline_path, args, summary_path):
     qlmc = env.get("qlmc_path") or ""
     env["qlmc_md5"] = md5_file(qlmc) if qlmc and os.path.isfile(qlmc) else None
     rows_in = {r["bench"]: r for r in (summary.get("rows") or [])}
+    # algorithmic 项（run.py::ALGORITHMIC）照样冻结原始值，但只用于校验和/
+    # 编译/退出码核对；比值不进中位/几何/噪声/回归判定（见 judge）。
+    algorithmic = {str(k): str(v)
+                   for k, v in (summary.get("algorithmic") or {}).items()}
     rows_out = {}
     for bench, row in rows_in.items():
         if not row.get("valid"):
             continue
         q_size, c_size = artifact_sizes(summary, bench)
-        rows_out[bench] = make_baseline_row(row, q_size, c_size)
-    noise = compute_noise([r for r in rows_in.values() if r.get("valid")])
+        rows_out[bench] = make_baseline_row(
+            row, q_size, c_size, algorithmic=bench in algorithmic)
+    noise = compute_noise([r for b, r in rows_in.items()
+                           if r.get("valid") and b not in algorithmic])
     q_total = sum(r["q_artifact_bytes"] or 0 for r in rows_out.values())
     c_total = sum(r["c_artifact_bytes"] or 0 for r in rows_out.values())
     doc = {
@@ -377,6 +392,7 @@ def make_baseline(summary, baseline_path, args, summary_path):
                     "禁止手改（integrity.sha256 覆盖除 integrity 外的全部字段）。"
                     "判定口径见 docs/reports/PERF-GATE.md。"),
         "env": env,
+        "algorithmic": algorithmic,
         "protocol": {
             "measurement": "tools/dev/perf_vs_c.py（bench/speed/run.py --langs quelmara c）",
             "passes": int(getattr(args, "passes", 2)),
@@ -560,6 +576,19 @@ def judge(baseline, summary, args, retest_fn=None):
     else:
         expected = list(base_rows)
 
+    # algorithmic 项：v5.65.3 起 b3/b77 的源码复杂度被 binrec DP 化改变
+    # （O(2^n)→O(n)），Q/C 比值不再度量跨语言代码生成差距。集合来源两处：
+    # 冻结基线的 `algorithmic`（权威）与本次 summary 的 `algorithmic`（向前兼容，
+    # 例如旧基线 + 新 perf_vs_c 时仍能正确排除）。这类项**只**校验和/编译/退出码。
+    algorithmic = {}
+    for mapping in (baseline.get("algorithmic") or {},
+                    summary.get("algorithmic") or {}):
+        if isinstance(mapping, dict):
+            for key, reason in mapping.items():
+                algorithmic.setdefault(str(key), str(reason))
+    compared_expected = [b for b in expected if b not in algorithmic]
+    alg_expected = [b for b in expected if b in algorithmic]
+
     hard = []
     # 1) 环境/口径不兼容 → 另一台机器的基线没有可比性（记 SKIP，不判回归）
     env_issues = env_compat(cur_env, base_env)
@@ -585,10 +614,10 @@ def judge(baseline, summary, args, retest_fn=None):
     if hard:
         return {"code": FATAL, "hard_errors": hard, "env_reasons": []}
     if env_issues:
-        cur_noise = compute_noise([cur_rows[b] for b in expected])
+        cur_noise = compute_noise([cur_rows[b] for b in compared_expected])
         zero = {"total": len(expected), "ok": 0, "improved": 0, "suspect": 0,
                 "fail": 0, "undecided": 0, "size_fail": 0, "retested": 0,
-                "env_noisy": 1}
+                "algorithmic": len(alg_expected), "env_noisy": 1}
         return {
             "code": SKIP, "hard_errors": [],
             "env_reasons": ["测量环境与冻结基线不兼容（换机器/换 gcc 口径须在参考机上"
@@ -601,8 +630,10 @@ def judge(baseline, summary, args, retest_fn=None):
             "cur_env": cur_env, "base_env": base_env,
         }
 
-    # 3) 噪声标尺（两趟漂移 p90）—— task-4 的阈值标定就来自它
-    cur_noise = compute_noise([cur_rows[b] for b in expected])
+    # 3) 噪声标尺（两趟漂移 p90）—— task-4 的阈值标定就来自它。
+    #    algorithmic 项不参与噪声统计：它们的 Q 侧是 ns 级、C 侧仍是递归，
+    #    两趟比值漂移必然巨大，混进来会把全表噪声闸直接顶穿。
+    cur_noise = compute_noise([cur_rows[b] for b in compared_expected])
     base_noise = baseline.get("noise") or {}
     env_reasons = []
     if only:
@@ -619,13 +650,28 @@ def judge(baseline, summary, args, retest_fn=None):
     cap = args.noise_cap / 100.0
     floor = args.noise_floor / 100.0
     over = args.fail_over / 100.0
-    items, candidates = [], []
+    items, candidates, alg_items = [], [], []
     for b in expected:
         br, cr = base_rows[b], cur_rows[b]
-        delta = cr["ratio"] / br["ratio"] - 1.0
         cur_drift = cr.get("drift") or 0.0
         base_drift = br.get("drift") or 0.0
         unstable = cur_drift > cap or base_drift > cap
+        q_size, _ = artifact_sizes(summary, b)
+        base_size = br.get("q_artifact_bytes")
+        if b in algorithmic:
+            item = {"bench": b, "base_ratio": br["ratio"],
+                    "cur_ratio": cr["ratio"], "delta": None,
+                    "cur_drift": cur_drift, "base_drift": base_drift,
+                    "unstable": False, "retest": None, "fail_over": None,
+                    "size_delta": None, "q_size": q_size,
+                    "base_size": base_size, "algorithmic": True,
+                    "verdict": "algorithmic",
+                    "note": (algorithmic.get(b)
+                             or "algorithmic：Q/C 比值无跨语言意义")
+                            + "；仅校验和/编译/退出码，不参与 Δratio/统计"}
+            alg_items.append(item)
+            items.append(item)
+            continue
         # 微秒级项（基线 C < 0.5 ms）与基线漂移 > noise-cap 的项：FAIL 门限抬到 50%。
         # task-4 已明确"微秒级项目不要读比值"；但 b33 那种 +348% 仍要能判红，
         # 所以抬门限而不是豁免（50% 远高于这类项的 ±20% 状态噪声，又低于真回归量级）。
@@ -633,8 +679,7 @@ def judge(baseline, summary, args, retest_fn=None):
         base_c_ns = br.get("c_min_ns") or 0
         if (base_c_ns and base_c_ns < args.micro_c_ns) or base_drift > cap:
             fail_over_eff = max(fail_over_eff, args.micro_fail_over)
-        q_size, _ = artifact_sizes(summary, b)
-        base_size = br.get("q_artifact_bytes")
+        delta = cr["ratio"] / br["ratio"] - 1.0
         size_delta = (q_size / base_size - 1.0) if (q_size and base_size) else None
         item = {"bench": b, "base_ratio": br["ratio"], "cur_ratio": cr["ratio"],
                 "delta": delta, "cur_drift": cur_drift, "base_drift": base_drift,
@@ -706,6 +751,11 @@ def judge(baseline, summary, args, retest_fn=None):
             base_total += base_size
         if q_size:
             cur_total += q_size
+        # algorithmic 项只做校验和/编译/退出码检查，产物体积不参与门禁判定
+        # （DP 化正是"代码变少"的一类；对它判体积增长没有意义）。
+        if item.get("algorithmic"):
+            item["size_fail"] = False
+            continue
         if q_size and base_size:
             n_size += 1
             if item["size_delta"] > args.size_threshold / 100.0:
@@ -727,6 +777,7 @@ def judge(baseline, summary, args, retest_fn=None):
     counts = {"total": len(items), "ok": len(oks), "improved": len(improved),
               "suspect": len(suspects), "fail": len(fails),
               "undecided": len(undecided), "size_fail": len(size_fails),
+              "algorithmic": len(alg_items),
               "retested": sum(1 for it in items if it.get("retest")),
               "env_noisy": 1 if env_reasons else 0}
 
@@ -744,6 +795,7 @@ def judge(baseline, summary, args, retest_fn=None):
         "env_note": env_reasons_note,
         "counts": counts,
         "items": items,
+        "algorithmic": alg_items,
         "fails": fails,
         "size_fails": size_fails,
         "size": {"cur_total": cur_total, "base_total": base_total,
@@ -790,7 +842,7 @@ def print_result(result, baseline, baseline_path, args):
     base_sha = base_env.get("qlmc_sha256") or "?"
     same_qlmc = cur_sha == base_sha
     print()
-    print("== Quelmara 性能回归门禁（76 项 vs C） ==")
+    print(f"== Quelmara 性能回归门禁（{len(baseline['rows'])} 项 vs C） ==")
     print(f"  基线：{rel(baseline_path)}（{len(baseline['rows'])} 项，"
           f"生成 {baseline.get('generated_at', '?')}）")
     print(f"        qlmc sha256 {base_sha[:16]}…  md5 {base_env.get('qlmc_md5') or '—'}")
@@ -811,6 +863,12 @@ def print_result(result, baseline, baseline_path, args):
         print("  逐项（非 OK 项 + 改善）：")
         for it in listed:
             print("    " + item_line(it, args))
+    alg = result.get("algorithmic") or []
+    if alg:
+        print("  排除（algorithmic，仅校验和/编译/退出码，不参与 Δratio/中位/几何）：")
+        for it in alg:
+            print(f"    {it['bench']:<20} 基线 {fmt_ratio(it['base_ratio'])} → "
+                  f"本次 {fmt_ratio(it['cur_ratio'])}（参考值）→ {it['note']}")
     size = result["size"]
     if size["n"]:
         grow = size["total_grow"]
@@ -820,7 +878,8 @@ def print_result(result, baseline, baseline_path, args):
     c = result["counts"]
     print(f"  判定：OK {c['ok']} 项、改善 {c['improved']} 项、存疑 {c['suspect']} 项、"
           f"真实回归 {c['fail']} 项、未决 {c['undecided']} 项、"
-          f"体积回归 {c['size_fail']} 项、复测 {c['retested']} 项")
+          f"体积回归 {c['size_fail']} 项、复测 {c['retested']} 项、"
+          f"algorithmic {c.get('algorithmic', 0)} 项")
     for msg in result.get("env_reasons") or []:
         print(f"  [噪声闸] {msg}")
     if size["total_fail"]:
@@ -841,6 +900,7 @@ def print_result(result, baseline, baseline_path, args):
     print(f"PERF_GATE_DETAIL: total={c['total']} ok={c['ok']} improved={c['improved']} "
           f"suspect={c['suspect']} fail={c['fail']} undecided={c['undecided']} "
           f"size_fail={c['size_fail']} retested={c['retested']} "
+          f"algorithmic={c.get('algorithmic', 0)} "
           f"env_noisy={c['env_noisy']}")
     print(f"[perf_gate] 退出码 {code}（{VERDICT_NAME[code]}）", flush=True)
 
@@ -877,6 +937,17 @@ def render_run_md(result, baseline, baseline_path, summary, args, summary_path):
                 f"{(f'{sd * 100:+.1f}%') if sd is not None else '—'} | "
                 f"{it['note']} |")
     add("")
+    alg = result.get("algorithmic") or []
+    if alg:
+        add("## 排除项（algorithmic：Q/C 比值无跨语言意义）\n")
+        add("这些项**只**做编译 / 运行 / 两侧 stdout 校验和 / 退出码检查；"
+            "不参与 Δratio、中位、几何、体积与回归判定。基线/本次 Q/C 仅作参考。\n")
+        add("| 基准 | 基线 Q/C | 本次 Q/C（参考） | 排除理由 |")
+        add("|---|---:|---:|---|")
+        for it in alg:
+            add(f"| `{it['bench']}` | {fmt_ratio(it['base_ratio'])} | "
+                f"{fmt_ratio(it['cur_ratio'])} | {it['note']} |")
+        add("")
     add("## 环境与噪声\n")
     ce, be = result["cur_env"], result["base_env"]
     add(f"- 机器：`{ce.get('system')} {ce.get('machine')}` / CPU `{ce.get('cpu')}` / "
@@ -896,8 +967,10 @@ def render_run_md(result, baseline, baseline_path, summary, args, summary_path):
     add("|---|---|---:|---:|---:|---:|---:|---:|---|")
     for it in result["items"]:
         sd = it.get("size_delta")
+        delta_cell = (fmt_pct(it["delta"], True)
+                      if it.get("delta") is not None else "—（algorithmic）")
         add(f"| `{it['bench']}` | {it['verdict']} | {fmt_ratio(it['base_ratio'])} | "
-            f"{fmt_ratio(it['cur_ratio'])} | {fmt_pct(it['delta'], True)} | "
+            f"{fmt_ratio(it['cur_ratio'])} | {delta_cell} | "
             f"{fmt_pct(it['cur_drift'])} | {fmt_pct(it['base_drift'])} | "
             f"{(f'{sd * 100:+.1f}%') if sd is not None else '—'} | {it['note']} |")
     add("")
@@ -913,7 +986,7 @@ def parse_args(argv=None):
     ap.add_argument("--baseline", default=DEFAULT_BASELINE,
                     help=f"冻结基线 JSON（默认 {rel(DEFAULT_BASELINE)}）")
     ap.add_argument("--update", action="store_true",
-                    help="把本次实跑写成新的冻结基线（必须是全量 76 项、低噪声窗口）")
+                    help="把本次实跑写成新的冻结基线（必须是全量 78 项、低噪声窗口）")
     ap.add_argument("--force", action="store_true",
                     help="--update 时忽略负载/漂移闸（不推荐；报告里要写明）")
     ap.add_argument("--out", default=DEFAULT_OUT,
@@ -925,7 +998,7 @@ def parse_args(argv=None):
     ap.add_argument("--reuse", action="store_true",
                     help="不重跑基准，复用 <out>/pass*/results.json 重判")
     ap.add_argument("--only", nargs="*", default=None,
-                    help="只判这些基准（子集；不要求 76 项齐全）")
+                    help="只判这些基准（子集；不要求 78 项齐全）")
     ap.add_argument("--passes", type=int, default=2, help="主测量趟数（默认 2）")
     ap.add_argument("--retest-passes", type=int, default=2,
                     help="存疑项单项复测的趟数（默认 2）")
@@ -1089,11 +1162,15 @@ def main(argv=None):
         "base_noise": result["noise_base"],
         "env": result["cur_env"], "base_env": result["base_env"],
         "size": result["size"],
+        "algorithmic": {it["bench"]: it["note"]
+                        for it in result.get("algorithmic") or []},
         "env_reasons": result["env_reasons"],
         "env_note": result.get("env_note", ""),
         "items": [{"bench": it["bench"], "verdict": it["verdict"],
                    "base_ratio": it["base_ratio"], "cur_ratio": it["cur_ratio"],
-                   "delta_pct": it["delta"] * 100.0,
+                   "algorithmic": bool(it.get("algorithmic")),
+                   "delta_pct": (it["delta"] * 100.0
+                                 if it.get("delta") is not None else None),
                    "cur_drift_pct": it["cur_drift"] * 100.0,
                    "base_drift_pct": it["base_drift"] * 100.0,
                    "retest": ({"merged_delta_pct": it["retest"]["delta"] * 100.0,
@@ -1126,7 +1203,7 @@ def main(argv=None):
 def update_baseline(args):
     """实跑 → 校验（全量/无失败/低噪声）→ 写冻结基线。"""
     if args.only:
-        print("[perf_gate] FAIL-FAST：--update 必须基于全量 76 项；--only 子集不能冻结基线")
+        print("[perf_gate] FAIL-FAST：--update 必须基于全量 78 项；--only 子集不能冻结基线")
         return FATAL
     if args.summary:
         summary_path = os.path.abspath(args.summary)
@@ -1166,7 +1243,9 @@ def update_baseline(args):
         for r in bad[:8]:
             print(f"  - {r['bench']}：{'；'.join(r.get('reasons') or [])[:160]}")
         return FATAL
-    noise = compute_noise([r for r in rows.values() if r.get("valid")])
+    algorithmic = (summary.get("algorithmic") or {})
+    noise = compute_noise([r for b, r in rows.items()
+                           if r.get("valid") and b not in algorithmic])
     start_load = ((summary.get("env") or {}).get("loadavg_start") or [0.0])[0]
     reasons = []
     if args.max_load and start_load > args.max_load:
@@ -1186,6 +1265,9 @@ def update_baseline(args):
     print(f"[perf_gate] 冻结基线已写入：{rel(args.baseline)}")
     print(f"  项数 {len(doc['rows'])}；qlmc sha256 {doc['env'].get('qlmc_sha256')} "
           f"(md5 {doc['env'].get('qlmc_md5')})")
+    print(f"  algorithmic（不计比值）{len(doc.get('algorithmic') or {})} 项："
+          + (", ".join(doc.get('algorithmic') or {}) or "—")
+          + "（只冻结原始值/校验和，不参与判定）")
     print(f"  两趟漂移 中位 {fmt_pct(noise.get('drift_median'))} / p90 "
           f"{fmt_pct(noise.get('drift_p90'))} / 最大 {fmt_pct(noise.get('drift_max'))}")
     print(f"  比值中位 {fmt_ratio(summary['summary'].get('median'))}、"
@@ -1240,11 +1322,13 @@ def _synth_row(bench, ratio, drift=0.0, checksum="1", c_ns=10_000_000,
     }
 
 
-def _synth_summary(rows, env=None, passes=2):
+def _synth_summary(rows, env=None, passes=2, algorithmic=None):
     rows = list(rows)
     return {
         "generated_at": now_iso(), "env": env or _synth_env(),
         "args": {"passes": passes, "reps": 5},
+        "algorithmic": dict(algorithmic or {}),
+        "expected_benches": EXPECTED_BENCHES,
         "passes": [{"n": i + 1, "rc": 0, "elapsed": 1.0,
                     "json": f"/tmp/nonexistent/pass{i + 1}/results.json",
                     "log": f"/tmp/nonexistent/pass{i + 1}/run.log"}
@@ -1255,19 +1339,23 @@ def _synth_summary(rows, env=None, passes=2):
     }
 
 
-def _synth_baseline(rows, env=None, noise_rows=None, size=None):
+def _synth_baseline(rows, env=None, noise_rows=None, size=None,
+                    algorithmic=None):
     """用与 --update 同一套 make_baseline_row 构造基线（含 integrity）。"""
     env = env or _synth_env()
     size = size or {}
+    algorithmic = dict(algorithmic or {})
     rows_out = {}
     for r in rows:
         b = r["bench"]
         q = size.get(b)
-        rows_out[b] = make_baseline_row(r, q, None)
-    noise = compute_noise(noise_rows if noise_rows is not None else rows)
+        rows_out[b] = make_baseline_row(r, q, None, algorithmic=b in algorithmic)
+    noise = compute_noise(noise_rows if noise_rows is not None else
+                          [r for r in rows if r["bench"] not in algorithmic])
     doc = {
         "schema": SCHEMA, "tool": TOOL, "generated_at": now_iso(),
         "comment": "synthetic", "env": env,
+        "algorithmic": algorithmic,
         "protocol": {"passes": 2, "reps": 5},
         "thresholds": dict(DEFAULTS), "noise": noise,
         "artifacts": {"q_total_bytes": sum(size.values()) if size else 0},
@@ -1489,6 +1577,56 @@ def self_test():
           r["code"] == FATAL and any("缺项：本次出现基线未冻结" in m
                                      for m in r["hard_errors"]),
           r.get("hard_errors"))
+
+    # 18) algorithmic 项（b3/b77 形状）：Q/C 巨幅变化不判改善、不进统计，
+    #     但仍做编译/校验和/退出码检查。
+    algo = {"b3_recursion": "binrec c==1 DP 化：O(2^n)→O(n)"}
+    base_rows = [_synth_row("b3_recursion", 2.0, 0.02, checksum="7"),
+                 _synth_row("a", 1.0, 0.01)]
+    cur_rows = [_synth_row("b3_recursion", 0.001, 0.02, checksum="7"),
+                _synth_row("a", 1.01, 0.01)]
+    base = _synth_baseline(base_rows, algorithmic=algo)
+    summ = _synth_summary(cur_rows, algorithmic=algo)
+    r = judge(base, summ, _synth_args())
+    alg_item = next(it for it in r["items"] if it["bench"] == "b3_recursion")
+    check("algorithmic −99.95% → 不判 improved、不参与统计、总项数仍计入",
+          r["code"] == PASS and r["counts"]["algorithmic"] == 1
+          and r["counts"]["improved"] == 0 and r["counts"]["total"] == 2
+          and alg_item["verdict"] == "algorithmic" and alg_item["delta"] is None,
+          (r["code"], r["counts"], alg_item["verdict"]))
+    check("基线记录 algorithmic 元数据（顶层 + 行标记）",
+          base.get("algorithmic", {}).get("b3_recursion")
+          and base["rows"]["b3_recursion"].get("algorithmic") is True,
+          base.get("algorithmic"))
+
+    # 18b) algorithmic 项校验和不一致仍必须 fail-fast（不是性能豁免）
+    cur_bad = [_synth_row("b3_recursion", 2.0, 0.02, checksum="8"),
+               _synth_row("a", 1.0, 0.01)]
+    r = judge(base, _synth_summary(cur_bad, algorithmic=algo), _synth_args())
+    check("algorithmic 校验和不一致 → FATAL（仍校验和）",
+          r["code"] == FATAL and any("b3_recursion 校验和" in m
+                                     for m in r["hard_errors"]),
+          r.get("hard_errors"))
+
+    # 18c) algorithmic 项的巨幅两趟漂移不进噪声闸（否则 p90 会被顶穿成 SKIP）
+    base_rows = [_synth_row("b3_recursion", 2.0, 5.0, checksum="7"),
+                 _synth_row("a", 1.0, 0.01)]
+    cur_rows = [_synth_row("b3_recursion", 0.001, 5.0, checksum="7"),
+                _synth_row("a", 1.0, 0.01)]
+    r = judge(_synth_baseline(base_rows, algorithmic=algo),
+              _synth_summary(cur_rows, algorithmic=algo), _synth_args())
+    check("algorithmic 漂移 500% 不进噪声闸 → 仍 PASS",
+          r["code"] == PASS and r["counts"]["env_noisy"] == 0, r["code"])
+
+    # 18d) --only b3_recursion 仍可单独跑（有效性通过即 PASS）
+    base_only = _synth_baseline([_synth_row("b3_recursion", 2.0, 0.02, checksum="7")],
+                                algorithmic=algo)
+    summ_only = _synth_summary([_synth_row("b3_recursion", 0.001, 0.02, checksum="7")],
+                               algorithmic=algo)
+    r = judge(base_only, summ_only, _synth_args(only=["b3_recursion"]))
+    check("--only b3_recursion（algorithmic）→ PASS 且 total=1",
+          r["code"] == PASS and r["counts"]["total"] == 1
+          and r["counts"]["algorithmic"] == 1, (r["code"], r["counts"]))
 
     print(f"=== 自测：PASS={ok} FAIL={bad} ===")
     return 0 if bad == 0 else 1
