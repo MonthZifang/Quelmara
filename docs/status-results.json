@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-17T23:02:43Z",
+  "updated_at": "2026-12-18T01:09:36Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "250567f2",
+  "commit": "36342ff7",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 11.16,
+      "elapsed_s": 11.07,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-17T23:02:43Z",
+      "collected_at": "2026-12-18T01:09:36Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "250567f2",
+      "commit": "36342ff7",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
         "e2e": "✅ 成立",
-        "core_lines": 57354,
-        "stage0_lines": 40489,
-        "qlmc_lines": 52533,
+        "core_lines": 57843,
+        "stage0_lines": 40573,
+        "qlmc_lines": 53022,
         "components": [
           {
             "name": "词法",
@@ -193,43 +193,43 @@
           {
             "name": "语法",
             "status": "✅ 自举",
-            "line": 3693,
+            "line": 3807,
             "desc": "记号 → AST（Node 表）"
           },
           {
             "name": "降级/IR",
             "status": "✅ 自举",
-            "line": 10757,
+            "line": 10900,
             "desc": "AST → 三地址 IR"
           },
           {
             "name": "优化",
             "status": "✅ 自举",
-            "line": 22877,
+            "line": 23172,
             "desc": "常量折叠/强度削减/融合/DCE/LICM"
           },
           {
             "name": "寄存器分配",
             "status": "✅ 自举",
-            "line": 23664,
+            "line": 23959,
             "desc": "线性扫描 + 循环深度加权"
           },
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 29469,
+            "line": 29764,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 49777,
+            "line": 50102,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 49848,
+            "line": 50173,
             "desc": "→ Windows 可执行文件"
           }
         ],
@@ -241,7 +241,7 @@
           },
           {
             "name": "C99 交叉验证后端",
-            "lines": 8758,
+            "lines": 8831,
             "desc": "仅用于对拍，按设计不移植"
           },
           {
