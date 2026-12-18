@@ -861,6 +861,46 @@ def case_binrec_ab():
             f"{tail[-1] if tail else r.stdout[-400:]}")
 
 
+def case_binrec_dp():
+    """v5.66（task-27）：c==1 fib 形线性递推 DP 化的专项门禁。
+
+    跑 `tests/binrec_dp_test.py --no-perf`（性能数字由报告单独测）：
+      * DP 语义 vs Python 参考模型（mod 2^64）+ stage-0 差分，
+        n=0/1/2/3/6/7/8/9/10/30/60，`<`/`<=` 基、K=0/2/7；
+      * 三端：ELF / PE(wine) / A64(qemu) stdout+rc 一致、A64 产物同基线；
+      * `--no-binrec` 与基线**同 flags** 逐字节相同；
+      * c>=2（c2/c3）irdump 与基线一字不差、16 个反例默认产物逐字节不变；
+      * b3/b77 默认产物变、首行值 832040/75025。
+
+    基线 `build/qlmc_base.exe` 不存在时逐字节项按 SKIP 计数。
+    """
+    qlmc = os.path.join(ROOT, "build", "qlmc.exe")
+    if not os.path.exists(qlmc):
+        skip("binrec DP 门禁：build/qlmc.exe 不存在，跳过")
+        return
+    script = os.path.join(ROOT, "tests", "binrec_dp_test.py")
+    if not os.path.exists(script):
+        skip("binrec_dp_test.py 不存在，跳过")
+        return
+    cmd = [sys.executable, script, "--qlmc", qlmc, "--no-perf"]
+    baseline = os.path.join(ROOT, "build", "qlmc_base.exe")
+    if os.path.exists(baseline):
+        cmd += ["--baseline", baseline]
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                           errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        bad("binrec_dp_test.py 超时")
+        return
+    tail = [s for s in (r.stdout or "").strip().splitlines()
+            if s.startswith("binrec_dp_test:")]
+    if r.returncode == 0:
+        ok(f"binrec DP：{tail[-1] if tail else 'PASS'}")
+    else:
+        bad(f"binrec DP 失败 rc={r.returncode} "
+            f"{tail[-1] if tail else r.stdout[-400:]}")
+
+
 def case_encoding_diag():
     """源文件编码错误诊断 + CLI 诊断出口（v3.32，收 §7.11）。
 
@@ -2437,6 +2477,8 @@ def main():
     case_unroll_licm_ab()
     # v5.65（task-16）：`--no-binrec` 的产物 A/B、形状信号与三端常备门禁。
     case_binrec_ab()
+    # v5.66（task-27）：c==1 fib 形线性递推 DP 化（调用数降为 0）的专项门禁。
+    case_binrec_dp()
     # v3.42：网络内建端到端。
     # **不能用 case_selfcheck_to**：t186 会阻塞在 tcp_accept 上等客户端，
     # 没人连它就一直挂着。这里交给 net_e2e_test.py —— 它自己拉起 exe、
