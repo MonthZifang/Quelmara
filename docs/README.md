@@ -211,6 +211,7 @@
 | [`V560-MERGE-VERIFY.md`](reports/V560-MERGE-VERIFY.md) |
 | [`V560-POST-MERGE-GATE.md`](reports/V560-POST-MERGE-GATE.md) |
 | [`V562-PERF.md`](reports/V562-PERF.md) |
+| [`V565-RELEASE-GATE.md`](reports/V565-RELEASE-GATE.md) |
 | [`VEC-INLINE-REPORT.md`](reports/VEC-INLINE-REPORT.md) |
 | [`WIN-WINE-EXEC-REPORT.md`](reports/WIN-WINE-EXEC-REPORT.md) |
 | [`XMM-ALLOC-REPORT.md`](reports/XMM-ALLOC-REPORT.md) |
