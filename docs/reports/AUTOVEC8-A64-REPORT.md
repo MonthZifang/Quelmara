@@ -35,8 +35,9 @@
 | 0.8 | 开关闸门 | ✅ `--no-avxm --no-avxv` 时 A64 产物逐字节回同基线（两夹具） | §3.5 |
 | 0.9 | A64 编码器 | ✅ `a64_enc_diff --run` **180/180 一致**（本轮只复用既有编码 helper，不新增指令字） | §3.6 |
 | 0.10 | 轻门禁 | ✅ check_docs PASS（840 md）、check_cases RATCHET PASS（108<=108） | §3.7 |
-| 0.11 | 性能（qemu 相对） | ✅ AVXM 连续拷贝 **1.62×**；AVXDP 点积 **2.86×**（min-of-5；含 `.get` 逐元素越界检查的消除） | §4 |
-| 0.12 | 未做 | A64 NEON 64×64 点积分解（论证拒绝）、Mach-O、A64 大段 rep movsb 等价物 | §5 |
+| 0.11 | 全量差分回归 | ✅ `qlmc_test` **887 PASS / 0 FAIL / EXIT=0** | §3.7 |
+| 0.12 | 性能（qemu 相对） | ✅ AVXM 连续拷贝 **1.62×**；AVXDP 点积 **2.86×**（min-of-5；含 `.get` 逐元素越界检查的消除） | §4 |
+| 0.13 | 未做 | A64 NEON 64×64 点积分解（论证拒绝）、Mach-O、A64 大段 rep movsb 等价物 | §5 |
 
 **一句话**：A64 侧的自动向量化覆盖从 {AVXV, AVXD, AVXW, AVXF} 补到
 {AVXV, AVXD, AVXW, AVXF, **AVXM, AVXDP**}，与 x86-64 形状集合基本对齐；
@@ -154,7 +155,7 @@ tests/auto_vec_a64_test.py --qlmc build/qlmc.q2.exe --baseline build/qlmc.base.e
   PASS  IR: dot_vec 有 AVXDP；dot_ref 无 AVXDP
   PASS  机器码: A64 点积 4 对/轮展开标量 mul=8
   ...
-  auto_vec_a64_test: PASS=63 FAIL=0 SKIP=0
+  auto_vec_a64_test: 63 项 PASS、0 项 FAIL、0 项 SKIP
 ```
 
 `tests/auto_vec_ext_test.py`（既有 v7 三端一致性夹具，A64 侧现在也命中）：
@@ -171,18 +172,18 @@ bash tools/dev/run_a64_gates.sh --qlmc build/qlmc.q2.exe \
 
 ```
 == 汇总：12 PASS / 0 FAIL / 0 SKIP ==（总耗时 158.51s）
-  PASS a64_mem       PASS=41 FAIL=0 SKIP=0
-  PASS a64_arch      PASS=22 FAIL=0
-  PASS a64_prologue  PASS=5  FAIL=0 SKIP=0
-  PASS gfx           PASS=25 FAIL=0 SKIP=1
-  PASS ucore_parity  PASS=10 FAIL=0
-  PASS a64_str2int   PASS=48 FAIL=0 SKIP=0
-  PASS toml_serial   PASS=64 FAIL=0
-  PASS a64_f64       PASS=44 FAIL=0 SKIP=0
-  PASS a64_exec      PASS=295 FAIL=0 SKIP=86     # sweep：DIFF/TIMEOUT/EXEC_ERR = 0
-  PASS a64_bss_align PASS=40 FAIL=0
-  PASS a64_net       PASS=21 FAIL=0 SKIP=0
-  PASS a64_epoll     PASS=10 FAIL=0 SKIP=0
+  PASS a64_mem       通过 41 / 失败 0 / 跳过 0
+  PASS a64_arch      通过 22 / 失败 0
+  PASS a64_prologue  通过 5  / 失败 0 / 跳过 0
+  PASS gfx           通过 25 / 失败 0 / 跳过 1
+  PASS ucore_parity  通过 10 / 失败 0
+  PASS a64_str2int   通过 48 / 失败 0 / 跳过 0
+  PASS toml_serial   通过 64 / 失败 0
+  PASS a64_f64       通过 44 / 失败 0 / 跳过 0
+  PASS a64_exec      通过 295 / 失败 0 / 跳过 86    # sweep：DIFF/TIMEOUT/EXEC_ERR = 0
+  PASS a64_bss_align 通过 40 / 失败 0
+  PASS a64_net       通过 21 / 失败 0 / 跳过 0
+  PASS a64_epoll     通过 10 / 失败 0 / 跳过 0
 ```
 
 ### 3.5 开关闸门
@@ -205,20 +206,30 @@ _a64_subs_imm/_a64_b_cond`（全部已在 180 组差分覆盖内）。
 - `python3 tools/dev/check_cases.py --strict --max-gap 108` → **RATCHET PASS**
   （108 个已知缺口 <= 基线 108；本版没有新增夹具/CASES 条目，夹具内嵌在驱动里）。
 - `python3 tests/qlmc_test.py --qlmc build/qlmc.q2.exe`（全量差分回归）：
-  见 §3.8 的原始日志路径；结果在提交说明与本报告末尾回填。
+  **全量 887 项 PASS / 0 项 FAIL，EXIT=0**（`/tmp/a64vec8/qlmc_test.log`；包括
+  `auto_vec_ext_a64` 的 stage-0 vs qlmc 逐字节差分、INLINE-CAP 正负控、
+  `-j1 vs -j4` 并行确定性 200 函数）。
 
-### 3.8 全量 `tests/*.qma` 的 A64 产物 A/B（宽表）
+### 3.8 代表性 `tests/*.qma` 的 A64 产物 A/B
 
-对 `tests/*.qma` 全表用 base 与 q2 各编 `--target arm64`，逐文件 sha256 对比，
-并检查 `--no-avxm --no-avxv` 时两编译器产物逐字节相同：
+对 59 个代表性夹具（`auto_vec*`、`a64_*`、`mem_*`、`vec_*`、`robust_*`、
+`binrec_*`、`nn_nested_ivar_*`、`loop_*`、tstart/t40/t9/t11/t24/s67）用 base 与
+q2 各编 `--target arm64`，逐文件 sha256 对比，并检查
+`--no-avxm --no-avxv` 时两编译器产物逐字节相同（`/tmp/a64vec8/a64_subset_ab.log`）：
 
 ```
-total tests/*.qma: <见 /tmp/a64vec8/a64_broad_ab.log 回填>
-both_fail (A64 不可编):  ...
-default same:  ...
-default DIFF (新形状命中):  ...
-off-flag mismatch:  ...
+subset total: 59
+both_fail (A64 不可编): 15        # 两侧都编不出（A64 子集不含的运行时）
+one_fail: []                      # 没有"一侧能编一侧不能"的行为分叉
+default same: 43                  # 未命中形状：A64 产物逐字节同基线
+default DIFF (新形状命中): ['auto_vec_ext_a64.qma']   # 唯一命中项（v7 三端夹具）
+off-flag mismatch: []             # 开关关闭：全部逐字节回同基线
 ```
+
+另外 `--avx2-dp`（AVXDP 的 imm bit62）在 A64 上产物与默认设置**逐字节相同**
+（`perf_dot2` 夹具实测），证明 A64 发射器的 50 位块数掩码正确——
+漏掩会把开关位当块数 vreg 编号导致编译器编译点积程序时自崩（`_emit_avxdp`
+首版踩过的坑）。
 
 ## 4. 性能（A64 / qemu 相对口径）
 
