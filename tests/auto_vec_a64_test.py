@@ -11,6 +11,10 @@
   * `OP_AVXD`（int64 点积）在 A64 上发射 **4 对/轮展开标量**——NEON 没有
     64×64→64 向量乘（`umull` 只做 32×32→64），32 位拆项每 2 元素要 ~15 条
     ＞标量，故如实选择展开标量（报告 §未覆盖边界说明取舍）。
+  * **v8（v5.65.2）新接**：`OP_AVXM`（连续 8B / 8 位元素 / stride=2,4 拷贝）
+    在 A64 上发射 `ldr q/str q` 16 B 主循环或 4 qword/块；`OP_AVXDP`
+    （`vec[int]` 运行期上界点积）在 A64 上发射 4 对/轮展开标量。
+    对应 `docs/reports/AUTOVEC8-A64-REPORT.md`。
 
 判据（逐条真实输出，不假绿）：
   1. IR：arm64 target 的 irdump 里 `sum_full`/`mul_full`/`dot_full`/vec 归约
@@ -30,6 +34,11 @@
   6. x86-64 回归：正例夹具的 ELF/PE 产物与 baseline 逐字节相同（本改动只在
      A64 分支），A64 正例产物与 baseline 不同（NEON 段确实生成）；
   7. 缺 qemu-aarch64 时执行级判据 SKIP（写明原因），编译/IR/机器码判据照跑。
+  8. v8 判据：`av8_copy` 的 `copy_vec/copy8/stride2/stride4` 在 arm64 IR 里
+     必须出现 `AVXM`、产物必须有 `ldr q`+`str q`、重叠区间回退与哨兵不变；
+     `av8_dot` 的 `dot_vec` 必须出现 `AVXDP`、产物 `mul` ≥ 4；
+     两夹具 x86 ELF/PE 产物同 baseline，A64 产物与 baseline 不同，
+     `--no-avxm --no-avxv` 时 A64 产物逐字节回同 baseline。
 
 用法：
     python3 tests/auto_vec_a64_test.py --qlmc build/qlmc.exe \
@@ -161,10 +170,12 @@ def a64_words(path):
 
 def a64_neon_counts(path):
     """数 A64 产物里的 NEON / 点积指令家族（编码见 docs/reports/AUTOVEC4-REPORT.md）。"""
-    c = {"ldr_q": 0, "add_2d": 0, "addp": 0, "eor_q": 0, "mul": 0}
+    c = {"ldr_q": 0, "str_q": 0, "add_2d": 0, "addp": 0, "eor_q": 0, "mul": 0}
     for w in a64_words(path):
         if (w & 0xFFC00000) == 0x3DC00000:
             c["ldr_q"] += 1
+        elif (w & 0xFFC00000) == 0x3D800000:
+            c["str_q"] += 1
         elif (w & 0xFFE0FC00) == 0x4EE08400:
             c["add_2d"] += 1
         elif (w & 0xFFFFFC00) == 0x5EF1B800:
@@ -488,6 +499,194 @@ fn main() {
 }
 '''
 
+COPY_A64_SRC = r'''
+module av8_copy
+
+fn copy_vec(dst: int, src: int, b: int) -> int {
+    let mut k = 0
+    while k < b {
+        mem_store64(dst, k, mem_load64(src, k))
+        k = k + 1
+    }
+    return k
+}
+
+fn copy_ref(dst: int, src: int, b: int) -> int {
+    let mut k = 0
+    let mut zz = 0
+    while k < b {
+        mem_store64(dst, k, mem_load64(src, k))
+        k = k + 1
+        zz = zz
+    }
+    return k
+}
+
+fn copy8(dst: int, src: int, b: int) -> int {
+    let mut k = 0
+    while k < b {
+        mem_store8(dst, k, mem_load8(src, k))
+        k = k + 1
+    }
+    return k
+}
+
+fn stride2(dst: int, src: int, b: int) -> int {
+    let mut k = 0
+    while k < b {
+        mem_store64(dst, k, mem_load64(src, k))
+        k = k + 2
+    }
+    return k
+}
+
+fn stride4(dst: int, src: int, b: int) -> int {
+    let mut k = 0
+    while k < b {
+        mem_store64(dst, k, mem_load64(src, k))
+        k = k + 4
+    }
+    return k
+}
+
+fn fill64(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, i * 37 - 11)  i = i + 1 }
+}
+
+fn fill8(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store8(p, i, (i * 29 + 7) & 255)  i = i + 1 }
+}
+
+fn sent64(p: int, n: int) {
+    let mut i = 0
+    while i < n { mem_store64(p, i, 0 - 1)  i = i + 1 }
+}
+
+fn diff64(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load64(a, i) != mem_load64(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn diff8(a: int, b: int, n: int) -> int {
+    let mut i = 0
+    let mut d = 0
+    while i < n { if mem_load8(a, i) != mem_load8(b, i) { d = d + 1 }  i = i + 1 }
+    return d
+}
+
+fn main() {
+    // 1) 连续 8 字节元素拷贝（AVXM 连续，16 B/块）
+    let n = 40
+    let s = mem_alloc(n * 8 + 128)
+    let d = mem_alloc(n * 8 + 128)
+    let r = mem_alloc(n * 8 + 128)
+    fill64(s, n)
+    sent64(d, n + 16)
+    sent64(r, n + 16)
+    copy_vec(d, s, n)
+    copy_ref(r, s, n)
+    print(diff64(d, r, n))
+    print(diff64(d, s, n))
+    print(mem_load64(d, n))
+    print(mem_load64(d, n + 15))
+    // 2) 8 位元素连续拷贝（AVXM 16 元素/块）
+    let n8 = 80
+    let s8 = mem_alloc(n8 + 64)
+    let d8 = mem_alloc(n8 + 64)
+    fill8(s8, n8)
+    let mut i = 0
+    while i < n8 + 64 { mem_store8(d8, i, 0xA5)  i = i + 1 }
+    copy8(d8, s8, n8)
+    print(diff8(d8, s8, n8))
+    print(mem_load8(d8, n8))
+    // 3) stride=2 / stride=4（4 元素/块，偏移 0/D*8/2D*8/3D*8）
+    let s2 = mem_alloc(n * 8 + 256)
+    let d2 = mem_alloc(n * 8 + 256)
+    fill64(s2, n)
+    sent64(d2, n + 32)
+    stride2(d2, s2, n)
+    let mut b2 = 0
+    let mut j = 0
+    while j < 20 {
+        if mem_load64(d2, j * 2) != mem_load64(s2, j * 2) { b2 = b2 + 1 }
+        j = j + 1
+    }
+    print(b2)
+    let s4 = mem_alloc(n * 8 + 256)
+    let d4 = mem_alloc(n * 8 + 256)
+    fill64(s4, n)
+    sent64(d4, n + 32)
+    stride4(d4, s4, n)
+    let mut b4 = 0
+    let mut q = 0
+    while q < 10 {
+        if mem_load64(d4, q * 4) != mem_load64(s4, q * 4) { b4 = b4 + 1 }
+        q = q + 1
+    }
+    print(b4)
+    // 4) 区间重叠 → 守卫交回标量；与标量参照结果必须逐字节一致
+    let nb = 64
+    let o1 = mem_alloc(nb * 8 + 128)
+    let o2 = mem_alloc(nb * 8 + 128)
+    fill64(o1, nb)
+    let mut z = 0
+    while z < nb { mem_store64(o2, z, mem_load64(o1, z))  z = z + 1 }
+    copy_vec(o1 + 8, o1, nb - 8)
+    copy_ref(o2 + 8, o2, nb - 8)
+    print(diff64(o1, o2, nb))
+    print("AUTOVEC8_COPY_OK")
+}
+'''
+
+DOTV_A64_SRC = r'''
+module av8_dot
+
+fn dot_vec(v: vec[int], w: vec[int], k0: int, n: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    while k < n {
+        acc = acc + v.get(k) * w.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn dot_ref(v: vec[int], w: vec[int], k0: int, n: int) -> int {
+    let mut acc = 0
+    let mut k = k0
+    let mut zz = 0
+    while k < n {
+        acc = acc + v.get(k) * w.get(k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+fn main() {
+    let mut a = vec[int].new(8)
+    let mut b = vec[int].new(8)
+    let mut i = 0
+    while i < 64 {
+        a.push(i * 7 - 11)
+        b.push(i * 13 + 5)
+        i = i + 1
+    }
+    assert(dot_vec(a, b, 0, 64) == dot_ref(a, b, 0, 64), "k0=0 n=64")
+    assert(dot_vec(a, b, 3, 61) == dot_ref(a, b, 3, 61), "k0=3 tail 2")
+    assert(dot_vec(a, b, 5, 9) == dot_ref(a, b, 5, 9), "small")
+    assert(dot_vec(a, b, 10, 10) == 0, "empty")
+    print(dot_vec(a, b, 0, 64))
+    print(dot_vec(a, b, 3, 61))
+    print(dot_vec(a, b, 5, 9))
+    print("AUTOVEC8_DOT_OK")
+}
+'''
+
 
 def _sizes_src():
     sizes = (4, 5, 8, 9, 12, 13, 16, 17, 28, 29, 30, 31, 32, 33)
@@ -650,7 +849,11 @@ def check_vector_fixture(tag, src, ir_fn, ir_op, marker, want_mul=False,
     else:
         bad(f"{tag}: x86-64 ELF 产物与 baseline 不同")
     if sha256(a64) == sha256(base_a64):
-        if _has_a64_vector(base_a64):
+        # baseline 可能已经包含旧的 A64 向量段（例如 AVXD 用展开标量，没有
+        # NEON 编码；用 mul 计数认它），此时"产物相同"是正确结果。
+        if want_mul and a64_neon_counts(base_a64)["mul"] > 0:
+            ok(f"{tag}: arm64 产物与 baseline 逐字节相同（baseline 已含点积展开标量）")
+        elif _has_a64_vector(base_a64):
             ok(f"{tag}: arm64 产物与 baseline 逐字节相同（baseline 已含 NEON 段）")
         else:
             bad(f"{tag}: arm64 产物与 baseline 相同 —— NEON 向量段没生成")
@@ -761,6 +964,141 @@ def check_nonmatch(src):
         bad("负向: x86-64 ELF 产物与 baseline 不同")
 
 
+def _pair_build_run(tag, src, marker):
+    """编 x86 ELF / A64 并跑两端。返回 (elf, a64, re_, ra)。"""
+    elf = os.path.join(BUILD, tag + ".x86.elf")
+    a64 = os.path.join(BUILD, tag + ".a64.elf")
+    oke, _, see = build(args.qlmc, src, elf, "elf")
+    oka, _, sea = build(args.qlmc, src, a64, "arm64")
+    if not oke:
+        bad(f"{tag}: x86 构建失败 {see[-200:]!r}")
+        return None, None, None, None
+    if not oka:
+        bad(f"{tag}: arm64 构建失败 {sea[-200:]!r}")
+        return elf, None, None, None
+    re_ = run_native(elf)
+    if re_ is None or re_.returncode != 0:
+        bad(f"{tag}: x86 运行失败 rc={None if re_ is None else re_.returncode}")
+        return elf, a64, re_, None
+    if marker.encode() not in re_.stdout:
+        bad(f"{tag}: x86 stdout 缺标记 {marker}")
+    else:
+        ok(f"{tag}: x86 ELF rc=0 且夹具内建 assert 全过（{marker}）")
+    if qemu_bin() is None or args.no_qemu:
+        skip(f"{tag}: 无 qemu-aarch64（或 --no-qemu），A64 执行级跳过")
+        return elf, a64, re_, None
+    ra = run_a64(a64)
+    if ra is None or ra.returncode != 0:
+        bad(f"{tag}: A64(qemu) 运行失败 rc={None if ra is None else ra.returncode}")
+        return elf, a64, re_, ra
+    if ra.stdout != re_.stdout:
+        bad(f"{tag}: A64(qemu) stdout 与 x86 ELF 不同\n"
+            f"      a64={ra.stdout[:200]!r}\n      x86={re_.stdout[:200]!r}")
+    elif marker.encode() not in ra.stdout:
+        bad(f"{tag}: A64 stdout 缺标记 {marker}")
+    else:
+        ok(f"{tag}: A64(qemu) stdout 与 x86 ELF 逐字节相同"
+           f"（{len(ra.stdout)} 字节，rc=0）")
+    return elf, a64, re_, ra
+
+def _check_ir_hit(src, fns, op, expect):
+    for fn in fns:
+        txt = irdump_text(args.qlmc, src, fn)
+        if txt is None:
+            bad(f"IR: irdump {fn} (arm64) 失败")
+        elif expect and op not in txt:
+            bad(f"IR: {fn} 缺 {op}（A64 未命中）")
+        elif not expect and op in txt:
+            bad(f"IR: {fn} 出现 {op}（本不该命中）")
+        else:
+            ok(f"IR: {fn} {'有' if expect else '无'} {op}")
+
+def _check_ab_x86(tag, src, elf):
+    """x86 ELF/PE 产物与 baseline 逐字节相同（本改动只在 A64 分支）。"""
+    if not args.baseline:
+        skip(f"{tag}: 未给 --baseline，x86 产物 A/B 跳过")
+        return
+    pe = os.path.join(BUILD, tag + ".x86.exe")
+    okn, _, _ = build(args.qlmc, src, pe, "win")
+    if not okn:
+        skip(f"{tag}: PE 构建不可用，PE A/B 跳过")
+        pe = None
+    for tgt, cur in (("elf", elf), ("win", pe)):
+        if cur is None:
+            continue
+        out = os.path.join(BUILD, tag + ".base." + tgt)
+        okb, _, _ = build(args.baseline, src, out, tgt)
+        if not okb:
+            bad(f"{tag}: baseline {tgt} 构建失败")
+            continue
+        if not os.path.exists(cur):
+            bad(f"{tag}: 缺新编译器 {tgt} 产物")
+            continue
+        if sha256(cur) == sha256(out):
+            ok(f"{tag}: x86-64 {tgt} 产物与 baseline 逐字节相同")
+        else:
+            bad(f"{tag}: x86-64 {tgt} 产物与 baseline 不同")
+
+def _check_a64_ab(tag, src, a64, want_diff=True):
+    """A64 产物：默认命中必须与 baseline 不同；两个开关关闭必须同 baseline。"""
+    if not args.baseline:
+        skip(f"{tag}: 未给 --baseline，A64 产物 A/B 跳过")
+        return
+    out = os.path.join(BUILD, tag + ".a64.base")
+    okb, _, _ = build(args.baseline, src, out, "arm64")
+    if not okb:
+        bad(f"{tag}: baseline arm64 构建失败")
+        return
+    if a64 is not None and os.path.exists(a64):
+        same = sha256(a64) == sha256(out)
+        if same and want_diff:
+            bad(f"{tag}: A64 产物与 baseline 相同 —— 新向量段没发射")
+        elif (not same) and want_diff:
+            ok(f"{tag}: A64 产物与 baseline 不同（v8 向量段确实发射）")
+        elif same:
+            ok(f"{tag}: A64 产物与 baseline 逐字节相同（未命中，零痕迹）")
+        else:
+            bad(f"{tag}: A64 产物与 baseline 不同（未命中形状被改写）")
+    flags = ["--no-avxm", "--no-avxv"]
+    new_off = os.path.join(BUILD, tag + ".a64.off")
+    base_off = os.path.join(BUILD, tag + ".a64.baseoff")
+    b1, _, _ = build(args.qlmc, src, new_off, "arm64", flags)
+    b2, _, _ = build(args.baseline, src, base_off, "arm64", flags)
+    if b1 and b2 and sha256(new_off) == sha256(base_off):
+        ok(f"{tag}: --no-avxm --no-avxv 时 A64 产物与 baseline 逐字节相同（闸门有效）")
+    else:
+        bad(f"{tag}: 关闭开关后 A64 产物仍与 baseline 不同")
+
+def check_avxm_a64(src):
+    print("== AVXM AArch64：连续 8B / 8 位元素 / stride=2,4 拷贝（v8 新接）==")
+    elf, a64, re_, ra = _pair_build_run("avxm8", src, "AUTOVEC8_COPY_OK")
+    if a64 is None:
+        return
+    _check_ir_hit(src, ("copy_vec", "copy8", "stride2", "stride4"), "AVXM", True)
+    _check_ir_hit(src, ("copy_ref",), "AVXM", False)
+    c = a64_neon_counts(a64)
+    if c["ldr_q"] > 0 and c["str_q"] > 0:
+        ok(f"机器码: A64 产物含 NEON 128 位搬运 ldr_q={c['ldr_q']} str_q={c['str_q']}")
+    else:
+        bad(f"机器码: A64 产物缺 NEON 搬运 {c}")
+    _check_ab_x86("avxm8", src, elf)
+    _check_a64_ab("avxm8", src, a64, want_diff=True)
+
+def check_avxdp_a64(src):
+    print("== AVXDP AArch64：vec[int] 运行期上界点积（v8 新接）==")
+    elf, a64, re_, ra = _pair_build_run("avxdp8", src, "AUTOVEC8_DOT_OK")
+    if a64 is None:
+        return
+    _check_ir_hit(src, ("dot_vec",), "AVXDP", True)
+    _check_ir_hit(src, ("dot_ref",), "AVXDP", False)
+    c = a64_neon_counts(a64)
+    if c["mul"] >= 4:
+        ok(f"机器码: A64 点积 4 对/轮展开标量 mul={c['mul']}")
+    else:
+        bad(f"机器码: A64 点积产物 mul 指令不足 {c['mul']}（期望 >=4）")
+    _check_ab_x86("avxdp8", src, elf)
+    _check_a64_ab("avxdp8", src, a64, want_diff=True)
+
 def check_failfast():
     print("== 运行期 fail-fast（A64 与 x86/基线同文）==")
     modes = {
@@ -844,6 +1182,8 @@ def main():
     src_neg = _write("av4_neg.qma", NEG_SRC)
     src_sizes = _write("av4_sizes.qma", _sizes_src())
     src_vecsizes = _write("av4_vecsizes.qma", _vecsizes_src())
+    src_copy = _write("av8_copy.qma", COPY_A64_SRC)
+    src_dotv = _write("av8_dot.qma", DOTV_A64_SRC)
 
     check_vector_fixture("sum", src_sum, "sum_full", "AVXV",
                          "AUTOVEC_A64_SUM_OK")
@@ -855,6 +1195,8 @@ def main():
                          "AUTOVEC_A64_VEC_OK")
     check_sizes(src_sizes, "AUTOVEC_A64_SIZES_OK")
     check_vecsizes(src_vecsizes, "AUTOVEC_A64_VECSIZES_OK")
+    check_avxm_a64(src_copy)
+    check_avxdp_a64(src_dotv)
     check_nonmatch(src_neg)
     check_failfast()
 

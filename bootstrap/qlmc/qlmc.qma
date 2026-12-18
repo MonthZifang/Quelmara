@@ -18757,7 +18757,9 @@ fn _avxdp_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 /// 作为标量尾），不命中返回 0 且零痕迹。
 fn _avxdp_pre(fc: FnCtx, nd: Node) -> int {
     if _no_avxv() == 1 { return 0 }
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.65.2（自动向量化 v8）：AArch64 也接 —— 守卫 IR 与块数编码共用，
+    // A64 发射器 `_emit_ir_a64_avxdp` 用 4 对/轮展开标量（同 AVXD 的取舍）。
+    if _cur_arch() != ARCH_X64 && _cur_arch() != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：16 槽缓冲（XMM0..5 保存 + 两个横向求和）+ 若干临时值可能落槽。
     // **点积的 AVX2 主循环默认关**（本机 256 位整数拆 2×128，p0 已打满，
@@ -19150,7 +19152,9 @@ fn _avxm_stride_emit(fc: FnCtx, nd: Node, out: vec[int]) -> int {
 fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
     // v5.64（task-9）：`--no-avxm` 关整族 AVXM（零 IR/零 vreg/零帧槽）。
     if _no_avxm() == 1 { return 0 }
-    if _cur_arch() != ARCH_X64 { return 0 }
+    // v5.65.2（自动向量化 v8）：AArch64 也接 —— 守卫（别名/重叠/大数闸）
+    // 原样复用，A64 发射器 `_emit_ir_a64_avxm` 只消费同一份字节语义。
+    if _cur_arch() != ARCH_X64 && _cur_arch() != ARCH_A64 { return 0 }
     if fc.target != 0 && fc.target != 1 { return 0 }
     // 帧余量：8 槽缓冲（XMM4..XMM7 保存）+ 若干临时值可能落槽。
     if fc.cells.get(C_ST) + 16 > _slot_limit() { return 0 }
@@ -32563,6 +32567,102 @@ fn _emit_ir_a64_avxd(fc: FnCtx, ins: Ir) {
     _a64_from_reg(fc, fc.vloc.get(ins.dst), 1)
 }
 
+/// `OP_AVXM` 的 A64 发射器（v5.65.2，自动向量化 v8）。
+///
+/// 语义与 x86 `_emit_avxm` 逐字节一致：`dst[0 .. blocks*16) = src[0 .. blocks*16)`，
+/// 以及 stride 模式（imm bit62 + bit61..60 = D 编码，每块 4 个 qword）：
+/// `dst[k*D] = src[k*D]`（k = 0 .. blocks*4-1，D ∈ {2,4}）。
+///
+/// 寄存器约定（x0-x3/x16/x17 不在 `_a64_reg_of` 的 vloc 池里，无需保存）：
+///   x16 = 目的指针、x17 = 源指针、x0 = 运行期块数（守卫保证 >= 1），
+///   x1 = 单元素搬运暂存、q16 = 16 B 搬运暂存（AAPCS64 调用者保存；
+///   qlmc 的 f64 只用 D0–D15，v16+ 恒空闲）。
+///
+/// 与 x86 的两条差异：
+///   * A64 不需要保存/恢复 XMM4..XMM7（那是 x86 用户可能用 `xmm_load` 持有的
+///     物理寄存器；A64 的 v16+ 不进用户可见的寄存器池），所以 `imm` 低 16 位
+///     的 buf 在 A64 侧**不读**；
+///   * 大段（>= 1024 B）x86 走 `rep movsb`；A64 没有等价物，统一走
+///     `ldr q/str q` 16 B 主循环（NEON 128 位搬运，带宽已足够，见报告 §性能）。
+fn _emit_ir_a64_avxm(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let stride = (ins.imm >> 62) & 1
+    _a64_to_reg(fc, 16, ins.dst)                // x16 = 目的首字节
+    _a64_to_reg(fc, 17, ins.a)                  // x17 = 源首字节
+    _a64_to_reg(fc, 0, ins.b)                   // x0 = 运行期块数
+    if stride == 1 {
+        // stride 模式：每块 4 个 qword，偏移 0 / D*8 / 2D*8 / 3D*8；
+        // 与 x86 的 `movq + movhps` 拼装同址同序（元素独立 copy，无重排）。
+        let sc = (ins.imm >> 60) & 3
+        let mut step = 2
+        if sc == 2 { step = 4 }
+        let d8 = step * 8
+        let head = len(code)
+        _a64_put(code, _a64_ldr(1, 17, 0))
+        _a64_put(code, _a64_str(1, 16, 0))
+        _a64_put(code, _a64_ldr(1, 17, d8))
+        _a64_put(code, _a64_str(1, 16, d8))
+        _a64_put(code, _a64_ldr(1, 17, d8 * 2))
+        _a64_put(code, _a64_str(1, 16, d8 * 2))
+        _a64_put(code, _a64_ldr(1, 17, d8 * 3))
+        _a64_put(code, _a64_str(1, 16, d8 * 3))
+        _a64_put(code, _a64_add_imm(16, 16, d8 * 4, 0))
+        _a64_put(code, _a64_add_imm(17, 17, d8 * 4, 0))
+        _a64_put(code, _a64_subs_imm(0, 0, 1))
+        let pc = len(code)
+        _a64_put(code, _a64_b_cond(pc, head, 1))
+        return
+    }
+    // 连续模式：16 B/块（8 元素元素宽度的 2 个 `int64`，或 8 位元素的 16 个）。
+    // w=8 与 w=1 的字节语义相同，所以同一条循环覆盖两种宽度。
+    let head = len(code)
+    _a64_put(code, _a64_ldr_q(16, 17, 0))
+    _a64_put(code, _a64_str_q(16, 16, 0))
+    _a64_put(code, _a64_add_imm(16, 16, 16, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 16, 0))
+    _a64_put(code, _a64_subs_imm(0, 0, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+}
+
+/// `OP_AVXDP` 的 A64 发射器（v5.65.2，自动向量化 v8）。
+///
+/// 语义：`dst += Σ a[k]*b[k]`（k = 0 .. blocks*4-1，mod 2^64）；`dst` 是
+/// 读—改—写累加变量，`a`/`b` 是两路首元素地址，`imm = (blocks << 12) | buf`
+/// （bit62 = AVX2 开关，A64 侧不读；块数用 50 位掩码取，与 `_emit_avxdp`
+/// 同一坑的防护）。
+///
+/// **为什么用展开标量而不是 NEON**：与 `_emit_ir_a64_avxd` 同一论证 ——
+/// NEON 没有 64×64→64 的向量乘（`umull` 只做 32×32→64），用 32 位拆项
+/// 求低 64 位要 3×umull + 2 次移位 + 2 次加，每 2 元素 ~15 条，反而慢于
+/// 每元素 4 条的展开标量（`ldr/ldr/mul/add`）。`mul` 的低 64 位与 x86
+/// `imul` 逐位相同；加法 mod 2^64 结合交换，分块求和与逐元素累加等价。
+///
+/// 寄存器：x16 = a 指针、x17 = b 指针、x0 = 块数、x1 = acc、x2/x3 = 乘数暂存。
+fn _emit_ir_a64_avxdp(fc: FnCtx, ins: Ir) {
+    let code = fc.code
+    let blocks = (ins.imm >> 12) & 1125899906842623
+    _a64_to_reg(fc, 16, ins.a)                  // x16 = &a[k]
+    _a64_to_reg(fc, 17, ins.b)                  // x17 = &b[k]
+    _a64_to_reg(fc, 1, ins.dst)                 // x1 = acc
+    _a64_to_reg(fc, 0, blocks)                  // x0 = 块数（守卫保证 >= 1）
+    let head = len(code)
+    let mut k = 0
+    while k < 4 {
+        _a64_put(code, _a64_ldr(2, 16, k * 8))
+        _a64_put(code, _a64_ldr(3, 17, k * 8))
+        _a64_put(code, _a64_mul(2, 2, 3))
+        _a64_put(code, _a64_add_reg(1, 1, 2, 0))
+        k = k + 1
+    }
+    _a64_put(code, _a64_add_imm(16, 16, 32, 0))
+    _a64_put(code, _a64_add_imm(17, 17, 32, 0))
+    _a64_put(code, _a64_subs_imm(0, 0, 1))
+    let pc = len(code)
+    _a64_put(code, _a64_b_cond(pc, head, 1))
+    _a64_from_reg(fc, fc.vloc.get(ins.dst), 1)
+}
+
 /// `OP_AVXF` 的 A64/NEON 单块（2 个 int64 / 16 B；9 条指令）。
 ///
 /// x16 = row1 指针、x17 = row2 指针、v18 = `[ba, ba]`、v20 = 每通道符号位
@@ -32944,6 +33044,13 @@ fn _emit_ir_a64(fc: FnCtx, i: int) {
     }
     if op == OP_AVXF {
         return _emit_ir_a64_avxf(fc, ins)
+    }
+    // ---- v5.65.2（自动向量化 v8）：AVXM / AVXDP 的 AArch64 发射器 ----
+    if op == OP_AVXM {
+        return _emit_ir_a64_avxm(fc, ins)
+    }
+    if op == OP_AVXDP {
+        return _emit_ir_a64_avxdp(fc, ins)
     }
     _a64_unsupported(op)
 }
