@@ -1455,6 +1455,17 @@ CASES = [
     # ⑦ **正向对照**：源文件必须是合法 UTF-8，但字符串字面量里的 `\xNN`
     #    仍要能产出任意原始字节（`str` 是字节串）。
     ("robust_utf8_runtime", "tests/robust_utf8_runtime.qma"),
+    # ---- v5.66（task-38）：**类型关键字补口**（07-gaps §7.74） ----
+    #
+    # 修前 qlmc 三处报"未知类型 …"（rc=2）而 stage-0 正常：
+    #   * `i64`  —— stage-0 的 CTYPE 里就是 int64_t，与 `int` 同码；
+    #   * `byte` —— 参考实现走 `CTYPE.get(name, "int64_t")` 兜底，**不是 u8**
+    #               （`let b: byte = 300` → 300、`255+1` → 256，无截断）；
+    #   * `-> void` —— 与"无返回标注"等价（TY_VOID 早已存在，只是没解析）。
+    # 夹具覆盖局部/形参/返回/struct 字段/vec 元素/闭包返回位，并把上面两条
+    # 语义（i64==int、byte 无截断）钉住；`u64`/`f32` 是真语义缺口，不进 CASES
+    # （qlmc 明确拒绝，见 docs/reports/TYPE-ALIAS-REPORT.md §5）。
+    ("pit3_type_alias", "tests/pit3_type_alias.qma"),
 ]
 
 

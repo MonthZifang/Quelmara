@@ -5511,7 +5511,7 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 - x86 侧不受影响：同一批夹具用旧/新编译器各编一次，**双方都编过的 305 个
   ELF 产物逐字节相同**（逐项明细见 `docs/reports/DEFECTS2-REPORT.md` §6.5）。
 
-### 7.74 🟡 qlmc 能力缺口（v5.45 汇总；v5.59 收口 3 行，其余 11 行仍开）
+### 7.74 🟡 qlmc 能力缺口（v5.45 汇总；v5.59 收口 3 行，v5.66 收口 3 行 + 补 2 行真缺口，其余 13 行仍开）
 
 **这些不是"夹具没注册"，是 qlmc 前端/后端不支持、stage-0 支持的能力分叉**
 （v5.31 / v5.37 / v5.42 逐条实测）。优先级与路线见 §1/§6，这里只做单一清单。
@@ -5525,6 +5525,11 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 | `interface` 动态分发 | ❌（parse 期拒） | ✅ | t101 / t116 |
 | 闭包 / `closure` 类型 | ❌（"未知类型 closure"） | ✅ | t126 / t157 |
 | `float` 别名（= f64） | ✅ **v5.59 已修**（`_type()` 的标量分支认 `float` → `TY_F64`；只认 `float`，不认 `f32`） | ✅ | `tests/pit2_float_alias.qma` / t23 / t148 |
+| `i64` 类型（= `int`） | ✅ **v5.66 已修**（`_type()` 认 `i64` → `TY_INT`；stage-0 的 CTYPE 里就是 int64_t） | ✅ | `tests/pit3_type_alias.qma` |
+| `byte` 类型（参考实现 = int64，**不是 u8**） | ✅ **v5.66 已修**（`_type()` 认 `byte` → `TY_INT`；实测 stage-0 300/256 无截断） | ✅ | `tests/pit3_type_alias.qma` |
+| 返回位 `-> void` | ✅ **v5.66 已修**（`_ret_type()` 只为返回位放开 `void` → `TY_VOID`；`let x: void` 仍拒绝） | ✅ | `tests/pit3_type_alias.qma` |
+| `u64` 类型 | ❌（v5.66 起"暂不支持 64 位无符号类型 u64"诊断；需要无符号 64 位比较 / div / mod / 右移，**别名成 int 会静默错值**） | ✅（真 uint64_t） | — |
+| `f32` 类型 | ❌（"暂不支持 32 位浮点类型 f32"；别名成 f64 会静默改精度） | ✅（真 float） | — |
 | `?` 传播算子 | ❌（"非法字符 '?'"） | ✅ | t17 / t20 |
 | `option[T]` | ❌ | ✅ | t19 |
 | `len([N]T)` | ✅ **v5.59 已修**（`len` lowering 补 `aty >= TY_ARRAY` → 编译期常量 `_ty_arr_len`；只收纯 place 实参） | ✅ | `tests/pit2_len_array.qma` / t16 / t36 |
@@ -5549,6 +5554,16 @@ ELF 都稳定崩；修复后与 qlmc 逐字节相同（`-1/0/1/true/false`）。
 | `len([N]T)` | qlmc `len() 只支持 str 与 vec`（rc=2）/ stage-0 打 7 | ✅ **已修**：`tests/pit2_len_array.qma` 进 `CASES`（局部/形参/条件判据/算术四处，stdout 逐字节相同）；`len(g())` 这类"带调用的数组表达式"仍拒绝（stage-0 同口径，不许把调用副作用折掉） |
 | `map` 字段访问 | qlmc rc=0，`42 / true / 7` 与 stage-0 相同 | ✅ **过时条目**（v5.45 之后某版已落），本轮只更正文档 |
 | 其余 11 行 | 仍 rc=2，诊断与上表逐字相同（聚合字段 / `[]T` / `[N]T` / `chan[T]` 字段、接口动态分发、闭包、`?`、`option[T]`、多载荷 enum、`arena`、`@derive`+`macro`+`const fn`+泛型 struct） | ❌ **保持开放**，需按行拆成单项任务；其中 `[N]T` 字段在 stage-0 侧仍是"假支持"（前端挡住、不可观测），不单方面修 qlmc |
+
+**v5.66 复核（task-38）**：类型关键字补了三条 —— `i64`（= `int` 的别名）、
+`byte`（参考实现里是 **int64** 兜底、无截断，不是 u8）、返回位 `-> void`
+（= 无返回标注，内部 `TY_VOID` 早已存在、只是没解析）。三条修前都报
+`未知类型 …`（rc=2）而 stage-0 正常；现在由 `tests/pit3_type_alias.qma`
+在 CASES 差分档里钉住（局部 / 形参 / 返回 / struct 字段 / vec 元素 / 闭包
+返回位；stage-0 vs qlmc 的 stdout/rc 逐字节相同，qlmc 三端也相同）。
+同轮把 `u64`/`f32` 这两条**真语义缺口**从"未知类型"改成明确诊断并补进上表
+（不能靠别名收口）。探针矩阵、改法与三端证据见
+[`reports/TYPE-ALIAS-REPORT.md`](reports/TYPE-ALIAS-REPORT.md)。
 
 **已收口的两个能力缺口**（不在上表）：顶层 `test "名字" {}` 块与 `slice_of`
 零拷贝内建都由 v5.29 落地。

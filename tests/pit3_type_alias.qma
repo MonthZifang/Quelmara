@@ -1,0 +1,83 @@
+// pit3_type_alias —— docs/07-gaps.md §7.74 的类型关键字补口（v5.66 / task-38）
+//
+// 背景（修前实测，qlmc 基线 `ddf3c9b0`）：
+//   * `let x: i64 = 7`        → `qlmc: line 2: 未知类型 i64`（rc=2）；
+//   * `let b: byte = 300`     → `未知类型 byte`（rc=2）；
+//   * `fn g() -> void { … }`  → `未知类型 void`（rc=2）。
+// 三者 stage-0 都接受：`i64` 在 `qlm.py:5741` 的 CTYPE 里就是 int64_t；`byte`
+// 走 `CTYPE.get(name, "int64_t")` 的兜底（**不是 u8**，无截断）；`-> void`
+// 与"无返回标注"等价。qlmc 在 v3.91 补窄整数时只接了 u8/u16/u32/i8/i16/i32，
+// 漏了等宽的 i64/byte；返回位的 void 也一直没接（内部 TY_VOID 早就存在）。
+//
+// 判据（CASES 差分 + 三端）：stage-0 与 qlmc 各编一次，stdout/rc 逐字节相同；
+// qlmc 的 x86 ELF / PE(wine) / A64(qemu) 三端相同。本夹具覆盖别名能出现的
+// 全部位置，并钉住两条容易写错的语义：
+//   1) `i64` 与 `int` 是**同一个类型码**，混写不需要转换；
+//   2) `byte` 按参考实现是 **int64 语义**（300→300、255+1→256，不截断）。
+// 第 2 条如果哪天决定把 `byte` 收紧成 u8，必须 stage-0 与 qlmc 同时改
+// （否则本夹具会红）—— 见 docs/reports/TYPE-ALIAS-REPORT.md §2。
+//
+// `u64`/`f32` 不在本夹具里：它们需要真无符号 64 位 / 真 32 位浮点语义，
+// 别名会静默错值，qlmc 给"暂不支持"诊断并登记为缺口（同上报告 §5）。
+
+struct Box {
+    a: i64,
+    b: byte,
+    c: int,
+}
+
+fn take_i64(x: i64) -> int { return x + 1 }
+fn give_i64(x: int) -> i64 { return x * 2 }
+fn take_byte(x: byte) -> int { return x }
+fn give_byte(x: int) -> byte { return x }
+fn touch() -> void { print("void ok") }
+
+fn main() {
+    // 1) i64 局部变量 / 算术 / 赋值
+    let a: i64 = 7
+    let mut b: i64 = a * 3
+    b = b + 1
+    print(a)                  // 7
+    print(b)                  // 22
+
+    // 2) i64 形参 / 返回值
+    print(take_i64(41))       // 42
+    print(give_i64(21))       // 42
+
+    // 3) byte 局部变量 —— 参考实现是 int64 兜底，**没有 u8 截断**
+    let mut c: byte = 300
+    print(c)                  // 300
+    c = c + 100
+    print(c)                  // 400
+    let d: byte = 255
+    print(d + 1)              // 256
+
+    // 4) byte 形参 / 返回值：入口 / 出口都不截断
+    print(take_byte(300))     // 300
+    print(give_byte(300))     // 300
+
+    // 5) struct 字段（i64 / byte / int 混写）
+    let s = Box { a: a, b: d, c: 5 }
+    print(s.a + s.c)          // 12
+    print(s.b + s.c)          // 260
+
+    // 6) vec[i64] / vec[byte]
+    let vi = vec[i64].new(4)
+    vi.push(7)
+    vi.push(0 - 3)
+    print(vi.get(0) + vi.get(1))   // 4
+    let vb = vec[byte].new(4)
+    vb.push(300)
+    vb.push(5)
+    print(vb.get(0) + vb.get(1))   // 305
+
+    // 7) `-> void` 函数（= 无返回标注）与闭包
+    touch()                        // void ok
+    let f = fn(x: int) -> void { print(x + 1) }
+    f(41)                          // 42
+
+    // 8) 与 int 本体混写：别名与本体同类型，无需转换
+    let e: int = a
+    print(e + give_i64(1))         // 9
+    print("type alias ok")
+}
