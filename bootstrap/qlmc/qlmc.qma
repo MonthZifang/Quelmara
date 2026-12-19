@@ -27057,16 +27057,50 @@ fn _emit_divc(fc: FnCtx, code: vec[int], ins: Ir, i: int) {
     if pw2 == d && d >= 2 {
         // v4.122 无符号快路径：被除数经 _opt_divc_unsigned 证明 >= 0。
         // MOD → 单条 and rax,d-1；DIV → 单条 shr rax,kk。省去全部符号修正。
+        // v5.66（scalar3）：**无符号快路径直接在心里算（dst 寄存器就地写）**。
+        //
+        // 旧形态固定走 `mov rax, a; and rax, m; mov dst, rax`：dst 已经是
+        // 一个可分配的寄存器时白付两条搬移（b65 的 `seed % 2^31`、`d = seed%4`
+        // 每轮各一条；b23 的 `bv = (c*11+5)%4` 每格一条 **加** 一次帧槽往返）。
+        // 新形态 `mov dst, a; and dst, m`（dst 与 a 同寄存器时连 mov 都没有）。
+        //
+        // 掩码口径：`and r64, imm8`（0x83 /4）会**符号扩展** imm8，所以
+        // `d-1 >= 128` 必须走 0x81 /4 + imm32。d = 2^k <= 2^31 ⇒ d-1 恒为正，
+        // imm32 的符号扩展等于零扩展，语义与原来的 0x25 形态逐位相同。
+        let adloc = fc.vloc.get(ins.dst)
         if ins.b == SUB_MODU {
+            if adloc > 0 {
+                let dd = adloc - 1
+                _to_reg(fc, dd, ins.a)
+                if d - 1 <= 127 {
+                    // v5.66（scalar3）：**REX 必须跟着寄存器走**。旧版的 0x48 是
+                    // "REX.W + B=0"，只在目标小于 R8 时成立；就地形态第一次
+                    // 允许目标落 R8-R11，硬写 0x48 会把 `and r9, 3` 编成
+                    // `and rcx, 3`（REX.B 丢位）→ 静默错值（b23 内层 DP 实测
+                    // 1498 变 136）。`_rex2(w=1, reg=0, rm=dd)` 按 dd>=8 置 B。
+                    _rex2(code, 1, 0, dd)
+                    _b(code, 0x83) _modrm(code, 3, 4, dd) _b(code, d - 1)
+                } else {
+                    _rex2(code, 1, 0, dd)
+                    _b(code, 0x81) _modrm(code, 3, 4, dd) _w32(code, d - 1)
+                }
+                return
+            }
             _to_reg(fc, RAX, ins.a)
             _b(code, 0x48) _b(code, 0x25) _w32(code, d - 1)   // and rax, d-1
-            _store_rax(fc, fc.vloc.get(ins.dst))
+            _store_rax(fc, adloc)
             return
         }
         if ins.b == SUB_DIVU {
+            if adloc > 0 {
+                let dd2 = adloc - 1
+                _to_reg(fc, dd2, ins.a)
+                _shift_imm(code, 5, dd2, kk)        // shr dd2, kk
+                return
+            }
             _to_reg(fc, RAX, ins.a)
             _b(code, 0x48) _b(code, 0xC1) _b(code, 0xE8) _b(code, kk)   // shr rax, kk
-            _store_rax(fc, fc.vloc.get(ins.dst))
+            _store_rax(fc, adloc)
             return
         }
         if ins.b == OP_MOD {
