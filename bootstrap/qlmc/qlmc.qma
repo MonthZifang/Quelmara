@@ -10222,20 +10222,21 @@ fn _imul_rm(code: vec[int], dst: int, base: int, disp: int) {
 
 /// `add/sub/and/or/xor [base + index*scale], src`（内存目的形态）。
 /// `op`：01=add / 29=sub / 21=and / 09=or / 31=xor。
-fn _alu_memx(code: vec[int], op: int, src: int, base: int, idx: int, scale: int) {
+fn _alu_memx(code: vec[int], op: int, src: int, base: int, idx: int, scale: int,
+             disp: int) {
     _rex_full(code, 1, src, idx, base)
     _b(code, op)
     _modrm_sibidx(code, 2, src, base, idx, scale)
-    _w32(code, 0)
+    _w32(code, disp)
 }
 
-/// `imul d, [base + index*scale]`（0F AF /r）。
-fn _imul_rmx(code: vec[int], dst: int, base: int, idx: int, scale: int) {
+/// `imul d, [base + index*scale + disp32]`（0F AF /r）。
+fn _imul_rmx(code: vec[int], dst: int, base: int, idx: int, scale: int, disp: int) {
     _rex_full(code, 1, dst, idx, base)
     _b(code, 0x0F)
     _b(code, 0xAF)
     _modrm_sibidx(code, 2, dst, base, idx, scale)
-    _w32(code, 0)
+    _w32(code, disp)
 }
 
 /// `imul d, [base + disp32]`（base 可能是 RSP/R12）。
@@ -29950,12 +29951,12 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _rex_full(code, 0, RCX, idx, base)
             _b(code, 0x88)
             _modrm_sibidx(code, 2, RCX, base, idx, 3)
-            _w32(code, 0)
+            _w32(code, ins.imm)
         } else {
             _rex_full(code, 1, vsrc, idx, base)
             _b(code, 0x89)
             _modrm_sibidx(code, 2, vsrc, base, idx, 3)
-            _w32(code, 0)
+            _w32(code, ins.imm)
         }
     }
     return
@@ -30179,7 +30180,7 @@ fn _emit_af_mul(fc: FnCtx, i: int, li: int) {
     }
     _to_reg(fc, d, other)
     if ld.op == OP_LOADX {
-        _imul_rmx(code, d, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+        _imul_rmx(code, d, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3, ld.imm)
     } else {
         _imul_rmd(code, d, fc.vloc.get(ld.a) - 1, ld.imm)
     }
@@ -30197,7 +30198,8 @@ fn _emit_af_memadd(fc: FnCtx, li: int) {
     }
     let xr = fc.vloc.get(x) - 1
     if ld.op == OP_LOADX {
-        _alu_memx(code, 0x01, xr, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+        _alu_memx(code, 0x01, xr, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3,
+                  ld.imm)
     } else {
         _alu_memd(code, 0x01, xr, fc.vloc.get(ld.a) - 1, ld.imm)
     }
@@ -30293,7 +30295,7 @@ fn _emit_ir_case_loadd(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _b(code, 0x8B)
         }
         _modrm_sibidx(code, 2, d, base, idx, 3)
-        _w32(code, 0)
+        _w32(code, ins.imm)
     }
     if dloc <= 0 {
         _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
@@ -31027,7 +31029,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _b(code, 0x0F)
         _b(code, 0xB6)
         _modrm_sibidx(code, 2, d, base, idx, 0)
-        _w32(code, 0)
+        _w32(code, ins.imm)
         if dloc <= 0 {
             _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
         }
@@ -31047,7 +31049,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _rex_full(code, 0, RCX, idx, base)
         _b(code, 0x88)
         _modrm_sibidx(code, 2, RCX, base, idx, 0)
-        _w32(code, 0)
+        _w32(code, ins.imm)
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
