@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-19T19:44:48Z",
+  "updated_at": "2026-12-19T20:03:05Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "a3406b8b",
+  "commit": "701183ba",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 15.57,
+      "elapsed_s": 11.05,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-19T19:44:48Z",
+      "collected_at": "2026-12-19T20:03:05Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "a3406b8b",
+      "commit": "701183ba",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
         "e2e": "✅ 成立",
-        "core_lines": 58613,
+        "core_lines": 58647,
         "stage0_lines": 40573,
-        "qlmc_lines": 53792,
+        "qlmc_lines": 53826,
         "components": [
           {
             "name": "词法",
@@ -217,19 +217,19 @@
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 30021,
+            "line": 30055,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 50830,
+            "line": 50864,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 50901,
+            "line": 50935,
             "desc": "→ Windows 可执行文件"
           }
         ],
