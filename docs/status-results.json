@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-18T15:45:03Z",
+  "updated_at": "2026-12-19T19:44:48Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "0683fb00",
+  "commit": "a3406b8b",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 17.86,
+      "elapsed_s": 15.57,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-18T15:45:03Z",
+      "collected_at": "2026-12-19T19:44:48Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "0683fb00",
+      "commit": "a3406b8b",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
         "e2e": "✅ 成立",
-        "core_lines": 58402,
+        "core_lines": 58613,
         "stage0_lines": 40573,
-        "qlmc_lines": 53581,
+        "qlmc_lines": 53792,
         "components": [
           {
             "name": "词法",
@@ -205,31 +205,31 @@
           {
             "name": "优化",
             "status": "✅ 自举",
-            "line": 23346,
+            "line": 23368,
             "desc": "常量折叠/强度削减/融合/DCE/LICM"
           },
           {
             "name": "寄存器分配",
             "status": "✅ 自举",
-            "line": 24133,
+            "line": 24155,
             "desc": "线性扫描 + 循环深度加权"
           },
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 29999,
+            "line": 30021,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 50619,
+            "line": 50830,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 50690,
+            "line": 50901,
             "desc": "→ Windows 可执行文件"
           }
         ],
