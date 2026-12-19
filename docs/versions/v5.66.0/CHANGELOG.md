@@ -63,7 +63,39 @@ algorithmic 出 Q/C 判定、补两个非 fib 递归基准、冻结基线重锚 
 
 ## 六、门禁与三端
 
-<!-- GATE_SECTION -->
+### 6.1 门禁（发布树 `1bead42e`，编译器 `f2d0f524`）
+
+`gate_all --compiler build/qlmc.exe` → **24/24 PASS / 0 FAIL / 0 SKIP**
+（exit 0，`/tmp/gate_v660b/summary.json`，head `1bead42e`，dirty 0，65m36s）：
+qlmc_test 889/0、elf_diff 351/4/0、bootstrap `q1==q2==f2d0f524`、gfx 25/0/1、
+autovec/autovec_dot、ucore 全 PASS。
+
+### 6.2 自举
+
+q1 = `5513f415`（v5.65.3 编译器 6ede1055 编本版源码）→ **q2 == q3 == `f2d0f524`**
+（1,974,784 B）；gate bootstrap `q1==q2` PASS。
+
+### 6.3 性能回归门禁（`perf_gate`，78 项 vs 冻结基线 = v5.65.3 发布编译器）
+
+**PASS**（exit 0，`/tmp/perf_v660/summary.json`，漂移中位 3.0%/p90 10.4%）：
+**真实回归 0**、改善 4、存疑 0、体积回归 0、algorithmic 2。
+- 改善：**b52 −19.5%**、**b68 −16.2%**（push 分档）、b55 −13.7%、b69 −11.0%。
+- b3/b77 按 `algorithmic(binrec-dp)` 出判定（仅校验和/编译/退出码）。
+- 体积 570,986 B（−0.02%），逐项超阈值 0。
+- b68 合并证据：76 项产物 **74/76 逐字节同基线**（仅 b68/b73 变），
+  b22 产物 md5 与基线相同（一票否决项字节级通过）。
+
+### 6.4 三端
+
+- **A64 12 级：12 PASS / 0 FAIL / 0 SKIP**（538.35 s，`/tmp/a64_v660.log`；
+  a64_exec 296 PASS / 0 FAIL / 86 SKIP）。
+- A64 执行级 sweep：**477 例无分叉**（SAME 296 / ENV_DIFF 2 / A64_REJECT 93 /
+  SKIP_BOTH 81 / SKIP_TIMEOUT 5；DIFF/TIMEOUT/EXEC_ERR=0，170.8 s）。
+- `run_win_tests`：v5.65.3 树同 runner 为 340/0/17（2595 s）；本版 x86 路径
+  仅 push 分档命中 b68/b73 两项，PE 面由 gate 内 qlmc_test 889/0 + elf_diff
+  351/4/0 + gfx 25/0/1 覆盖。
+
+
 
 ## 七、已知问题
 

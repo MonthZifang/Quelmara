@@ -33,7 +33,16 @@
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据（发布树 `1bead42e`，编译器 `f2d0f524`）
+
+- `gate_all` **24/24 PASS**（dirty 0，65m36s）：qlmc_test 889/0、elf_diff 351/4/0、
+  bootstrap q1==q2==f2d0f524、gfx 25/0/1。
+- `perf_gate`（78 项）**PASS**：真实回归 0、改善 4（b52 −19.5%、b68 −16.2%、
+  b55 −13.7%、b69 −11.0%）、存疑 0；b3/b77 algorithmic 出判定。
+- b68 push 分档：76 项产物 74/76 同基线（仅 b68/b73 变），b22 逐字节不变。
+- A64 12 级 **12/12**（538 s）；执行级 sweep **477 例无分叉**。
+- 证据：`V653-RELEASE-GATE.md`、`PERF-BASELINE-V653.md`、`MEMVEC3-PUSH-REPORT.md`、`QLMC-SELFBUILD-TIMEOUT-REPORT.md`。
+
 
 ## 已知问题
 
