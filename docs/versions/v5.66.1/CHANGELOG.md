@@ -32,7 +32,23 @@ v5.66.1 是**门禁可信度**补丁：新增 `tools/dev/perf_selfcontrol.py`，
 
 ## 四、门禁与三端
 
-<!-- GATE_SECTION -->
+### 4.1 门禁（本版为工具/文档补丁）
+
+- 编译器与运行时**零改动**：`build/qlmc.exe` 仍为 `f2d0f524`（v5.66.0 发布
+  编译器），76 项产物与 v5.66.0 逐字节相同（本版只新增
+  `tools/dev/perf_selfcontrol.py` 与文档）。
+- 复用 v5.66.0 的 24 项门禁证书：`gate_all` **24/24 PASS**
+  （`/tmp/gate_v660b/summary.json`，head `1bead42e`，dirty 0，65m36s；
+  qlmc_test 889/0、elf_diff 351/4/0、bootstrap `q1==q2==f2d0f524`）。
+- 本树轻门禁：`check_docs` PASS、`check_cases --strict --max-gap 108`
+  RATCHET PASS、`backlog_gen --check` PASS。
+- 新工具自测：`perf_selfcontrol.py --runs 3 --only ...` 实跑输出见 §三，
+  退出码 0（advisory，不改门禁判定）。
+
+### 4.2 三端
+
+无编译器改动 ⇒ A64 12/12 与 sweep 结论沿用 v5.66.0（12/12、477 例无分叉）。
+
 
 ## 五、已知问题
 

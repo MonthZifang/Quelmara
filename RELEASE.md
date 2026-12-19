@@ -18,7 +18,13 @@ SUSPECT/FAIL 是回归还是协议噪声"变成可复现测量（同一编译器
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+## 门禁与证据
+
+- 编译器/运行时零改动（仍 `f2d0f524`），复用 v5.66.0 的 gate **24/24**
+  证书（`/tmp/gate_v660b`，head 1bead42e，dirty 0）。
+- 本树轻门禁 check_docs / check_cases / backlog_gen 全 PASS。
+- 新工具实测见 `docs/reports/PERF-SELFCONTROL.md`。
+
 
 ## 已知问题
 
