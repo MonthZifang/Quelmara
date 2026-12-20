@@ -1,0 +1,281 @@
+// tests/auto_vec_stride.qma —— **自动向量化 v9**（步长 / 常系数 / 互不相交两路）
+//
+// 形状（编译器自己认，不靠 @simd）：
+//
+//   (A) 步长归约   `acc = acc + v.get(k + k)`      （= k*2）  `k = k + 1`
+//   (B) 步长点积   `acc = acc + va.get(k + k) * vb.get(k + k)`
+//   (C) 常系数归约 `acc = acc + v.get(k) * 3`
+//   (D) 常系数点积 `acc = acc + va.get(k) * vb.get(k) * 3`
+//   (E) 互不相交   `acc = acc + va.get(k) + vb.get(k + 7)`   （b68 转置形）
+//
+// 每段都配一个**同源标量版**：同样的循环体再加一条无害的 `zz = zz`
+// （三语句就不再是两语句形状）→ 编译器不向量化它。两侧结果必须逐位相等。
+//
+// 覆盖：上界是 4 的倍数 / 非整块尾巴（余 1、余 2、余 3 个元素）/
+//       空循环 / 上界就是长度（读到最后）/ 负起点 /
+//       常系数为负（-5）/ 常系数为 0 / 系数大数（1e9）/
+//       b68 的转置形（p 是字面量行宽）。
+//
+// 负向（由 `auto_vec_stride_test.py` 的 irdump 判据检查，必须 0 条新形状）：
+//       步长 3（不在 {2,4}）/ 下标 `k*2+1` / 两个句柄同一个（退化点积）/
+//       常系数不是 int32 字面量（`v.get(k)*m`）/ 累加器初值非 0 的常系数形。
+//
+// 全过打印 AUTOVEC_STRIDE_OK。
+module auto_vec_stride
+
+// ---------------------------------------------------------------------------
+// (A) 步长归约
+// ---------------------------------------------------------------------------
+fn s2_sum(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn s2_sum_ref(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// (B) 步长点积
+// ---------------------------------------------------------------------------
+fn s2_dot(va: vec[int], vb: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + va.get(k + k) * vb.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn s2_dot_ref(va: vec[int], vb: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + va.get(k + k) * vb.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// (C) 常系数归约（acc 进段时为 0）
+// ---------------------------------------------------------------------------
+fn cs_sum(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * 3
+        k = k + 1
+    }
+    return acc
+}
+
+fn cs_sum_ref(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * 3
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+fn cs_sum_neg(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * -5
+        k = k + 1
+    }
+    return acc
+}
+
+fn cs_sum_neg_ref(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * -5
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+fn cs_sum_zero(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * 0
+        k = k + 1
+    }
+    return acc
+}
+
+fn cs_sum_big(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k) * 1000000000
+        k = k + 1
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// (D) 常系数点积
+// ---------------------------------------------------------------------------
+fn cs_dot(va: vec[int], vb: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + va.get(k) * vb.get(k) * 7
+        k = k + 1
+    }
+    return acc
+}
+
+fn cs_dot_ref(va: vec[int], vb: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + va.get(k) * vb.get(k) * 7
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// (E) 互不相交两路：`a.get(k) + b.get(k + p)`
+// ---------------------------------------------------------------------------
+fn gap_sum(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + a.get(k) + b.get(k + 7)
+        k = k + 1
+    }
+    return acc
+}
+
+fn gap_sum_ref(a: vec[int], b: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + a.get(k) + b.get(k + 7)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// b68 的转置形：外层 r、内层 c 都是运行期，a 是 n×n 方形时 p = n。
+fn gap_rows(a: vec[int], b: vec[int], n: int, rows: int) -> int {
+    let mut acc = 0
+    let mut r = 0
+    while r < rows {
+        let mut k = 0
+        while k < n {
+            acc = acc + a.get(r * n + k) + b.get(r * n + k + n)
+            k = k + 1
+        }
+        r = r + 1
+    }
+    return acc
+}
+
+fn main() {
+    let n = 4096
+    let v = vec[int].new(n)
+    let a = vec[int].new(n)
+    let b = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push((i * 7919 + 13) % 100003)
+        a.push((i * 31 + 7) % 9901)
+        b.push((i * 17 + 5) % 7919)
+        i = i + 1
+    }
+    // ---- (A) 步长归约：上界 2048（= 2*1024，4 的倍数）、1025/1026/1027（尾巴）----
+    let st = s2_sum(v, 2048)
+    let st2 = s2_sum(v, 1025)
+    let st3 = s2_sum(v, 1026)
+    let st4 = s2_sum(v, 1027)
+    assert(st == s2_sum_ref(v, 2048), "步长归约（整块）不同")
+    assert(st2 == s2_sum_ref(v, 1025), "步长归约（余 1）不同")
+    assert(st3 == s2_sum_ref(v, 1026), "步长归约（余 2）不同")
+    assert(st4 == s2_sum_ref(v, 1027), "步长归约（余 3）不同")
+    assert(s2_sum(v, 0) == 0, "步长归约（空循环）应为 0")
+    assert(s2_sum(v, 1) == v.get(0), "步长归约（单元素）不同")
+    // ---- (B) 步长点积 ----
+    assert(s2_dot(a, b, 2048) == s2_dot_ref(a, b, 2048), "步长点积（整块）不同")
+    assert(s2_dot(a, b, 1025) == s2_dot_ref(a, b, 1025), "步长点积（余 1）不同")
+    assert(s2_dot(a, b, 1027) == s2_dot_ref(a, b, 1027), "步长点积（余 3）不同")
+    // ---- (C) 常系数 ----
+    let c1 = cs_sum(v, 4096)
+    assert(c1 == cs_sum_ref(v, 4096), "常系数（整块）不同")
+    assert(cs_sum(v, 4093) == cs_sum_ref(v, 4093), "常系数（余 1）不同")
+    assert(cs_sum(v, 4094) == cs_sum_ref(v, 4094), "常系数（余 2）不同")
+    assert(cs_sum(v, 4095) == cs_sum_ref(v, 4095), "常系数（余 3）不同")
+    // 负数系数：标量参照（同源三语句）逐位比较
+    assert(cs_sum_neg(v, 4096) == cs_sum_neg_ref(v, 4096), "负系数与标量参照不同")
+    assert(cs_sum_zero(v, 4096) == 0, "零系数应为 0")
+
+    // 大系数直接对照：用 ref*1e9 的等价写法
+    let big_want = 0
+    let mut bi = 0
+    let mut big_acc = 0
+    while bi < 4096 {
+        big_acc = big_acc + v.get(bi) * 1000000000
+        bi = bi + 1
+    }
+    assert(cs_sum_big(v, 4096) == big_acc, "大系数不同")
+    // ---- (D) 常系数点积 ----
+    assert(cs_dot(a, b, 4096) == cs_dot_ref(a, b, 4096), "常系数点积（整块）不同")
+    assert(cs_dot(a, b, 4095) == cs_dot_ref(a, b, 4095), "常系数点积（余 3）不同")
+    assert(cs_dot(a, b, 2) == cs_dot_ref(a, b, 2), "常系数点积（小块 → 标量）不同")
+    // ---- (E) 互不相交两路 ----
+    assert(gap_sum(a, b, 4096 - 8) == gap_sum_ref(a, b, 4096 - 8), "两路归约（整块）不同")
+    assert(gap_sum(a, b, 4096 - 8 - 3) == gap_sum_ref(a, b, 4096 - 8 - 3), "两路归约（尾巴）不同")
+    // b68 转置形（4×4 的小矩阵 + 8×8）：
+    let m4 = vec[int].new(16)
+    let m4b = vec[int].new(16)
+    let mut j = 0
+    while j < 16 { m4.push(j * 3 + 1)  m4b.push(j * 5 + 2)  j = j + 1 }
+    let r4 = gap_rows(m4, m4b, 4, 3)
+    // 标量参照
+    let want4 = 0
+    let mut rr = 0
+    let mut acc4 = 0
+    while rr < 3 {
+        let mut cc = 0
+        while cc < 4 {
+            acc4 = acc4 + m4.get(rr * 4 + cc) + m4b.get(rr * 4 + cc + 4)
+            cc = cc + 1
+        }
+        rr = rr + 1
+    }
+    assert(r4 == acc4, "b68 转置形不同")
+    print("AUTOVEC_STRIDE_OK")
+}

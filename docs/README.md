@@ -107,6 +107,7 @@
 | [`AUTOVEC6-REPORT.md`](reports/AUTOVEC6-REPORT.md) |
 | [`AUTOVEC7-REPORT.md`](reports/AUTOVEC7-REPORT.md) |
 | [`AUTOVEC8-A64-REPORT.md`](reports/AUTOVEC8-A64-REPORT.md) |
+| [`AUTOVEC9-REPORT.md`](reports/AUTOVEC9-REPORT.md) |
 | [`B13-DIV-REPORT.md`](reports/B13-DIV-REPORT.md) |
 | [`B33-INLINE-REPORT.md`](reports/B33-INLINE-REPORT.md) |
 | [`B66-MERGE-GATE.md`](reports/B66-MERGE-GATE.md) |
