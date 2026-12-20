@@ -834,10 +834,26 @@ fn _int_lit_lim(base: int) -> int {
     return 9223372036854775807
 }
 
+/// v5.66（defects4-D4）：**左散括号必须拒绝**（"符号栈没清空"）。
+///
+/// 新夹具 `tests/bad/robust_unbalanced_open.qma` 打出来的是
+/// `line 3: 期望表达式` —— 报在 `print(` 那一行，而真正的错误在**上一行**
+/// `let a = (1 + 2`：缺一个右括号，后面全部错位，诊断点位与错误点位无关。
+/// 这不是演进式语法（Quelmara 的花括号是**必须**的，没有 Python 那种
+/// 无括号块），所以"扫完还剩没闭合的括号"必然是语法错，不存在误伤。
+///
+/// 两侧同文：stage-0 的 `nest_guard` 里有同一段（同一句话、同一个行号 =
+/// 被剩下的**最早**那个左括号的行）。
+fn _nest_unclosed_fail(line: int) {
+    _err_line(line, "括号没有闭合（缺少与之配对的右括号）")
+}
+
 fn _nest_guard(toks: vec[Tok]) {
     let n = len(toks)
     let mut depth = 0
     let mut run = 0
+    // 左括号所在行的小栈（最多 MAX_NEST_DEPTH 深，正常源码 3 层）。
+    let mut lstack = vec[int].new(8)
     let mut i = 0
     while i < n {
         let t = toks[i]
@@ -849,9 +865,11 @@ fn _nest_guard(toks: vec[Tok]) {
                 if depth + run > MAX_NEST_DEPTH {
                     _nest_depth_fail(t.line)
                 }
+                lstack.push(t.line)
             } else if p == P_RPAREN || p == P_RBRACK || p == P_RBRACE {
                 if depth > 0 {
                     depth = depth - 1
+                    lstack.pop()
                 }
             } else if p == P_MINUS || p == P_NOT || p == P_TILDE {
                 nrun = run + 1
@@ -862,6 +880,10 @@ fn _nest_guard(toks: vec[Tok]) {
         }
         run = nrun
         i = i + 1
+    }
+    // 剩下的第一个左括号就是"最外层没闭合的那个" —— 报它的行。
+    if len(lstack) > 0 {
+        _nest_unclosed_fail(lstack[0])
     }
 }
 
@@ -21604,6 +21626,8 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
     // 表：每 4 格一条 (op, a, b, imm) → 结果 vreg
     let mut keys = vec[int].new(16)
     let mut vals = vec[int].new(4)
+    // v5.66（defects4-D1）：逻辑删除计数（物理压实见下面的写屏障）。
+    let mut dead = 0
     // v4.108：**值编号表**（value numbering）。
     //
     // 为什么要它：CSE 原来直接用 vreg 编号做键的一部分，于是"同一个表达式
@@ -21653,6 +21677,7 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
            ins.op == OP_PRINT || ins.op == OP_SYSCALL {
             keys.clear()
             vals.clear()
+            dead = 0
         } else {
             // v4.108：`MOV d, a` 让 d 与 a 同值 → d 的值编号跟随 a。
             // 这是值编号的核心一步：之后的表达式用值编号做键，穿过多层
@@ -21670,36 +21695,62 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
             if ins.dst > 0 && _opt_writes(ins.op) == 1 && fc.vpin.get(ins.dst) != 0 {
                 keys.clear()
                 vals.clear()
+                dead = 0
             }
-            // 这条指令写了某个 vreg → 所有用到它的表项失效
+            // 这条指令写了某个 vreg → 所有用到它的表项失效。
+            //
+            // v5.66（defects4-D1）：原来是"整表线性压缩"（O(表长) 每条写指令），
+            // 即 **O(n^2)**。自举源码够小看不出，但 `1+1+…+1`（50 000 项）的
+            // 左结合链里 ADD 的每个 `dst` 都是唯一 vreg，于是"写 dst 清相关项"
+            // 这一条永远不会命中，却每条指令都扫一遍整表 → 实测 4 000 项
+            // `1+1+…+1` 跑 **>120 s 编不完**（stage-0 同输入 5 s 编过），
+            // 10 万层空块 / 3 000 层嵌套块同理（7.5 s → 41 s → 3 578 s，
+            // 即 O(n^2)）。这是**输入健壮性**问题：一份合法的、只是长得普通的
+            // 生成代码就能让编译器挂死。
+            //
+            // 改成**带回滚的日志式失效**：表项只追加（仍然 O(键长) 查表，键长
+            // 有界），被写指令作废的槽位记进 `dead`，查表时跳过多余项；
+            // `dead` 攒够就整表压实一次（摊销 O(1)）。清表（基本块边界 /
+            // vpin!=0 写）仍是 O(1) 的 `clear`。
+            //
+            // 正确性口径与原实现**逐条相同**：原来"立即物理删除"，现在
+            // "标记删除 + 查表跳过"，被作废的键在任何时刻都查不到（唯一的
+            // 区别是 `clear()` 之后它们随整表一起消失，而那时本来就全清）。
             if ins.dst > 0 && _opt_writes(ins.op) == 1 {
                 let mut k = 0
-                let mut w = 0
                 while k * 4 + 3 < len(keys) {
-                    let ka = keys.get(k * 4 + 1)
-                    let kb = keys.get(k * 4 + 2)
-                    if ka == ins.dst || kb == ins.dst || ins.dst == 0 {
-                        // 丢弃这一项
-                    } else {
-                        keys.set(w * 4, keys.get(k * 4))
-                        keys.set(w * 4 + 1, ka)
-                        keys.set(w * 4 + 2, kb)
-                        keys.set(w * 4 + 3, keys.get(k * 4 + 3))
-                        vals.set(w, vals.get(k))
-                        w = w + 1
+                    if keys.get(k * 4 + 1) == ins.dst || keys.get(k * 4 + 2) == ins.dst {
+                        keys.set(k * 4, -1)
+                        dead = dead + 1
                     }
                     k = k + 1
                 }
-                // 压缩到 w 项。**必须按 4 倍关系砍 keys 与 vals** ——
-                // keys 每项 4 格、vals 每项 1 格。早期版本只 pop 了
-                // `len(vals)-w` 组，但循环条件是 `len(vals) > w`，
-                // 而 keys 比 vals 长 4 倍，两者会失去同步（实测
-                // `b49_floyd` checksum 变成 0）。
-                while len(vals) > w {
-                    vals.pop()
-                }
-                while len(keys) > w * 4 {
-                    keys.pop()
+                // 压实：`dead` 超过一半就到不动点（摊销两次摊还）。
+                if dead * 2 > len(vals) {
+                    let mut q = 0
+                    let mut w2 = 0
+                    while q < len(vals) {
+                        if keys.get(q * 4) >= 0 {
+                            keys.set(w2 * 4, keys.get(q * 4))
+                            keys.set(w2 * 4 + 1, keys.get(q * 4 + 1))
+                            keys.set(w2 * 4 + 2, keys.get(q * 4 + 2))
+                            keys.set(w2 * 4 + 3, keys.get(q * 4 + 3))
+                            vals.set(w2, vals.get(q))
+                            w2 = w2 + 1
+                        }
+                        q = q + 1
+                    }
+                    // **必须按 4 倍关系砍 keys 与 vals**：keys 每项 4 格、
+                    // vals 每项 1 格。早期版本只 pop 了 `len(vals)-w` 组，
+                    // 但循环条件是 `len(vals) > w`，而 keys 比 vals 长 4 倍，
+                    // 两者会失去同步（实测 `b49_floyd` checksum 变成 0）。
+                    while len(vals) > w2 {
+                        vals.pop()
+                    }
+                    while len(keys) > w2 * 4 {
+                        keys.pop()
+                    }
+                    dead = 0
                 }
             }
             // **`b` 槽不是 vreg 的操作码必须排除**（BINI 的 b 是立即数、
@@ -21721,7 +21772,10 @@ fn _opt_cse(fc: FnCtx, use: vec[int], ndef: vec[int]) {
                 let mut hit = -1
                 let mut k = 0
                 while k * 4 + 3 < len(keys) {
-                    if keys.get(k * 4) == ins.op && keys.get(k * 4 + 1) == va &&
+                    // v5.66（defects4-D1）：`op == -1` 是逻辑删除的槽位（见上面
+                    // 的写屏障）。跳过它就是"物理删除"的等价物。
+                    if keys.get(k * 4) == ins.op && keys.get(k * 4) >= 0 &&
+                       keys.get(k * 4 + 1) == va &&
                        keys.get(k * 4 + 2) == vb && keys.get(k * 4 + 3) == ins.imm {
                         hit = vals.get(k)
                         k = len(vals)
@@ -51641,11 +51695,51 @@ fn build_pe(code: vec[int], rdata: vec[int], blob: vec[int], bss_size: int) -> i
 /// 若要逐字节保持旧契约，得另加 `_qlm_read_file` 内建（方案 A'，未做）。
 fn _read_text(path: str) -> str {
     let t = read_text(path)
+    // v5.66（task-27/defects4-D3）：**开头 UTF-8 BOM 剥掉**，与 stage-0
+    // `qlm_src.read_source` 的 `if text.startswith("\ufeff")` 同口径。
+    // 不剥的话两侧对同一份文件一个拒一个收：qlmc 报
+    // `非法字符 '\u{feff}'`（rc=2），stage-0 正常编过（rc=0）。VS Code
+    // "UTF-8 with BOM"、记事本、若干 Windows 编辑器默认就带 BOM。
+    // **只剥开头**：字符串字面量里的 U+FEFF 是数据（连裸的 `\xef\xbb\xbf`
+    // 也算数据），不能动；`_utf8_guard` 在剥之后跑，所以 BOM 本身不参与
+    // 行列计算（与 stage-0 的 `open(encoding="utf-8")` 行为一致）。
+    let j = _bom_len(t)
+    let mut s = t
+    if j > 0 {
+        s = _substr_from(t, j)
+    }
     // v5.65（task-14）：源文件必须是合法 UTF-8（见 `_utf8_guard`）。
     // 放在这里而不是 lex 里：import 的每个模块、Quelmara.toml、`dump`/`irdump`
     // 都经这一个入口，一个点覆盖全部读文件路径。
-    _utf8_guard(path, t)
-    return t
+    _utf8_guard(path, s)
+    return s
+}
+
+/// 开头 UTF-8 BOM（EF BB BF）的字节数；没有返回 0。
+///
+/// 单独成函数（而不是塞进 `_read_text`）：`_read_text` 的帧里已经有
+/// `t`/`s`/`j` 三个局部，BOM 判定要三次字节读 + 两次比较，独立出来
+/// 既省帧又让"只认恰好三个字节"这套判据只有一个写者。
+fn _bom_len(t: str) -> int {
+    if len(t) < 3 {
+        return 0
+    }
+    if t[0] == 0xEF && t[1] == 0xBB && t[2] == 0xBF {
+        return 3
+    }
+    return 0
+}
+
+/// 从第 `i` 个字节起取后缀（`str.slice` 的下标语义，越界钳到空串）。
+fn _substr_from(s: str, i: int) -> str {
+    let n = len(s)
+    if i <= 0 {
+        return s
+    }
+    if i >= n {
+        return ""
+    }
+    return s[i..n]
 }
 
 // ---------------------------------------------------------------------------

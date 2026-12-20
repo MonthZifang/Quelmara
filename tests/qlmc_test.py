@@ -1676,6 +1676,16 @@ NEGATIVE_BOTH_SIDES = [
      "line 5: 嵌套层次过深（括号/前缀运算符，上限 512 层）"),
     ("robust_nest_block", "tests/bad/robust_nest_block.qma", 1, 2,
      "line 516: 嵌套层次过深（括号/前缀运算符，上限 512 层）"),
+    # ---- v5.66（defects4-D4）：**左散括号**必须在嵌套守卫里拒绝 ----
+    #
+    # 修前基线编译器打的是 `qlmc: line 13: 期望标点 #2`（`(`）/`qlmc: 未定义
+    # 变量 s`（`{`）—— 诊断点位与真正的错误点（第 12 行的 `let a = (1 + 2`）
+    # 无关，`{` 那一路甚至报出一个根本不存在**语义**错误。判据：两者都报
+    # 被剩下的最早那个左括号的行（`{` 没闭合时报 `fn main() {` 那行）。
+    ("robust_unbalanced_open", "tests/bad/robust_unbalanced_open.qma", 1, 2,
+     "line 11: 括号没有闭合（缺少与之配对的右括号）"),
+    ("robust_unbalanced_brace", "tests/bad/robust_unbalanced_brace.qma", 1, 2,
+     "line 9: 括号没有闭合（缺少与之配对的右括号）"),
 ]
 
 # v5.55（§4.16 第 1 条 / P0）：**只锁“两侧都拒绝”，不要求逐字相同**。
