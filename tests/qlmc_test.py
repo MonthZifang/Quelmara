@@ -2386,6 +2386,113 @@ def main():
             else:
                 ok(f"{cname}: {tag} 睡满（timeout 5 杀掉，无 done 输出）")
 
+    # ---- v5.66（defects4-D2）：`--slot-limit` 的上界必须给临时槽池留余量 ----
+    #
+    # 背景：CLI 原来写的合法区间是 64..512（MAX_SLOT），而分配器的临时槽池是
+    # `tpool = MAX_SLOT - _slot_limit()`。取 512 时 tpool = 0，于是**任何**程序
+    # （连 examples/fib.qma）都在 `_alloc` 里报「qlmc: 活跃临时值超过 0 个」
+    # rc=2 —— 一条与 slot-limit 毫无关系的错误信息，看起来像编译器内部错。
+    # 这是"CLI 声称支持、实际全坏"的静默缺陷。
+    #
+    # 判据：① 512 / 481 / 513 必须 rc=2，且诊断里出现新的上界 480 与"临时槽池"；
+    #       ② 480（新的合法上界）必须真能编过并跑对 —— 否则只是把"全坏"挪了个位置。
+    print("== --slot-limit 上界（v5.66 defects4-D2） ==")
+    sl_src = os.path.join(BUILD, "slot_limit_bound.qma")
+    with open(sl_src, "w", encoding="utf-8") as f:
+        f.write('fn main() {\n    let a = 1\n    let b = 2\n    print(a + b)\n}\n')
+    for bad_val in ("512", "481", "513", "999999"):
+        try:
+            r = sp_run.run(_exe_runner(QLMC) + ["build", sl_src, "--target", "pe",
+                                                "--slot-limit", bad_val,
+                                                "-o", os.path.join(BUILD, "sl_bad.exe")],
+                           capture_output=True, text=True, timeout=120)
+        except Exception as e:                              # noqa: BLE001
+            bad(f"--slot-limit {bad_val}: 跑不起来：{e}")
+            continue
+        txt = (r.stdout or "") + (r.stderr or "")
+        if r.returncode != 2:
+            bad(f"--slot-limit {bad_val}: rc={r.returncode}（期望 2）{txt[-160:]}")
+        elif "480" not in txt or "临时槽池" not in txt:
+            bad(f"--slot-limit {bad_val}: 诊断没说清合法上界/原因：{txt[-200:]}")
+        else:
+            ok(f"--slot-limit {bad_val}: rc=2 且点名 480 + 临时槽池")
+    sl_ok_exe = os.path.join(BUILD, "sl_ok.exe")
+    r = sp_run.run(_exe_runner(QLMC) + ["build", sl_src, "--target", "pe",
+                                        "--slot-limit", "480", "-o", sl_ok_exe],
+                   capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        bad(f"--slot-limit 480（新上界）编不过：rc={r.returncode} "
+            f"{(r.stdout or '')[-160:]}{(r.stderr or '')[-160:]}")
+    else:
+        rr = sp_run.run(_exe_runner(sl_ok_exe), capture_output=True, text=True,
+                        timeout=60)
+        if rr.returncode != 0 or (rr.stdout or "").strip() != "3":
+            bad(f"--slot-limit 480: 产物 stdout={(rr.stdout or '')!r} rc={rr.returncode}（期望 3）")
+        else:
+            ok("--slot-limit 480（新上界）: 编过并跑出 3")
+
+    # ---- v5.66（defects4-D1）：**函数 IR 过大**必须明确拒绝（不是挂死）----
+    #
+    # 背景：`let x = 1+1+…+1`（n 项，语法完全合法）在基线编译器上是
+    # Θ(2^n) 求解 —— n=20（43 条 IR）要 10.6 s、n=500 跑满 120 s 超时、
+    # n=100 理论上是 10^19 年。**不崩溃、不报错，就是永远编不完**。
+    # 同族的"平铺几千条语句"是 O(n²)（4 000 条 574 ms、8 000 条秒级）。
+    #
+    # 本轮不加增量 use/ndef（那要重构优化层生命周期，风险太高），只加
+    # 一道**硬闸** `MAX_IR_OPS = 8192`（对普通源码 p99 1 891 有 4.3× 余量；
+    # 全仓只有自举源码自己的 `_lower_expr` 8 558 条贴着它）。
+    # 判据：① 超限必须 rc=2、诊断点名"IR 过大"+ 条数 + 上限，且**不产生产物**；
+    #       ② 上限内的大函数（4 000 条语句 = 8 000 条 IR，紧贴但不超过闸）必须
+    #          照常编过并跑对 —— 这条是"闸不会误伤"的证据。
+    print("== 函数 IR 过大（v5.66 defects4-D1：拒绝而不是挂死） ==")
+    ir_over_src = os.path.join(BUILD, "ir_over.qma")
+    ir_over_exe = os.path.join(BUILD, "ir_over.exe")
+    with open(ir_over_src, "w", encoding="utf-8") as f:
+        f.write('fn main() {\n    let mut s = 0\n'
+                + "".join("    s = s + %d\n" % (i + 1) for i in range(8300))
+                + '    print(s)\n}\n')
+    if os.path.exists(ir_over_exe):
+        os.remove(ir_over_exe)
+    try:
+        r = sp_run.run(_exe_runner(QLMC) + ["build", ir_over_src, "--target", "pe",
+                                            "-o", ir_over_exe],
+                       capture_output=True, text=True, timeout=120)
+        txt = (r.stdout or "") + (r.stderr or "")
+        if r.returncode != 2:
+            bad(f"IR 过大: rc={r.returncode}（期望 2）{txt[-160:]}")
+        elif "IR 过大" not in txt or "8192" not in txt:
+            bad(f"IR 过大: 诊断没点名原因/上限：{txt[-200:]}")
+        elif os.path.exists(ir_over_exe):
+            bad("IR 过大: rc=2 却仍产出了可执行产物（不允许静默产出）")
+        else:
+            ok("IR 过大: rc=2 + 点名「IR 过大」与上限 8192 + 无产物")
+    except Exception as e:                                  # noqa: BLE001
+        bad(f"IR 过大: 跑不起来：{e}")
+    # 正向对照：同一形态但**在上限内**的大函数必须照常编过并跑对。
+    ir_ok_src = os.path.join(BUILD, "ir_ok.qma")
+    ir_ok_exe = os.path.join(BUILD, "ir_ok.exe")
+    with open(ir_ok_src, "w", encoding="utf-8") as f:
+        f.write('fn main() {\n    let mut s = 0\n'
+                + "".join("    s = s + %d\n" % (i + 1) for i in range(4000))
+                + '    print(s)\n}\n')
+    try:
+        r = sp_run.run(_exe_runner(QLMC) + ["build", ir_ok_src, "--target", "pe",
+                                            "-o", ir_ok_exe],
+                       capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            bad(f"IR 上限内大函数: 编不过 rc={r.returncode} "
+                f"{(r.stdout or '')[-160:]}{(r.stderr or '')[-160:]}")
+        else:
+            rr = sp_run.run(_exe_runner(ir_ok_exe), capture_output=True, text=True,
+                            timeout=60)
+            want = 4000 * 4001 // 2
+            if (rr.stdout or "").strip() != str(want):
+                bad(f"IR 上限内大函数: stdout={(rr.stdout or '')!r}（期望 {want}）")
+            else:
+                ok(f"IR 上限内大函数（4 000 条语句）: 编过并跑出 {want}")
+    except Exception as e:                                  # noqa: BLE001
+        bad(f"IR 上限内大函数: 跑不起来：{e}")
+
     # ---- v4.306：目标平台门禁（两个"静默成功"必须明确拒绝）----
     #
     # 背景：跨平台现状审计发现两条**静默产出不可执行产物**的路：

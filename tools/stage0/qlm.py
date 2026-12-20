@@ -40,7 +40,7 @@ DEFAULT_CONFIG = {
     "build": {"opt": "speed", "lto": True, "target": "native",
               # v4.155：qlmc 帧槽上限（64..512）。0 = 用 qlmc 的编译期默认 416。
               # 由 qlm_cli 的 build 子命令透传给 qlmc 的 --slot-limit。
-              "bounds_check": True, "slot_limit": 0},
+              "bounds_check": True, "slot_limit": 0},  # 有效区间 64..480（v5.66）
 }
 
 # 文件命名契约（唯一权威，见 docs/EXTENSIONS.md）

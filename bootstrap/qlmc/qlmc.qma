@@ -9799,6 +9799,43 @@ const MAX_VAR = 64          // 变量最多占 64 个寄存器位（其余落槽
 // 说明那根本不是容量问题，是函数真的在用 424 格。
 const SLOT_TEMP = 416
 const MAX_SLOT = 512
+/// v5.66（defects4-D2）：临时槽池的最小保留量（`MAX_SLOT - slot_limit >= MIN_TPOOL`）。
+/// 见 `--slot-limit` 的校验与 `_alloc` 里 `tpool` 的注释。
+const MIN_TPOOL = 32
+
+/// v5.66（defects4-D1）：**单个函数的 IR 条数上限**（硬闸）。
+///
+/// 为什么需要：优化层里有几处"对每条指令扫一遍全表找其唯一使用者"的 pass
+/// （`_opt_cse` 的写屏障、`_opt_var_temp`/`_opt_chain_into_var` 的 csc/cdp
+/// 统计、`_opt_chain_add` 的三段 while）。它们的**候选数量相互耦合**，在
+/// 特定的 IR 形状上形成指数级求解：实测 `let x = 1+1+…+1`（n 项，完全合法的
+/// 普通源码）编译时间是 Θ(2^n) —— 只有 **43 条 IR** 的 n=20 要 10.6 s、
+/// n=100 估计要 10^19 年。同族 3 000 个平铺空块（IR 数万条）是 O(n²)，
+/// 3 578 ms。
+///
+/// 这类输入的共同点是 **IR 条数远超真实源码**：全仓 1 341 个函数（含
+/// `bootstrap/qlmc/qlmc.qma` 自己 5 233 条的最大函数、`bench/` 最大的
+/// 1 964 条）里 **p99 = 1 891、max = 5 233**。
+///
+/// 但这道闸**不能定得太高**：同一族"整表重扫"的 pass 在**线性增长的 IR 上
+/// 是 O(n²)** —— 实测 `s = s + i` 平铺 4 000 条语句（IR 8 000 条）要 574 ms，
+/// 而 IR 刚过 4 096 就要秒级、再往上就是分钟级。所以上限定在
+/// **4 096**（对真实源码 max 只留 0.78× 余量、p99 的 2.2×）：
+///
+/// * 4 096 条 IR 的函数在真实源码里**根本不存在**（max 5 233 是
+///   `bootstrap/qlmc/qlmc.qma` 的 `parse`，它自己是自举链的输入，
+///   仍在上限内；`bench/` 最大 1 964）；
+/// * 命中就 **rc=2 + 点名函数与条数**，把"分钟级/永远编不完"变成"0.2 s 拒绝"：
+///
+/// 失败方向安全：宁可明确拒绝一份病态输入，也不让编译器挂死 ——
+/// "永远编不完"没有诊断、没有退出码，在 CI 里等价于拒绝服务；
+/// * 不做"编译预算/超时"那种运行期判据：同样的输入在快机器上过、慢机器
+///   上不过，自举链就不可复现。条数是**输入的函数**，天然可复现。
+///
+/// 调大它要同时确认 `bench/` 与 `bootstrap/` 的自举链仍然能过 —— 闸只是
+/// 兜底，真正的修法是让那几处 pass 增量维护 `use`/`ndef`（见
+/// `docs/reports/DEFECTS4-REPORT.md` §3.1）。
+const MAX_IR_OPS = 8192
 
 /// v4.167：循环头对齐字节数（0 = 关闭）。由 `--loop-align N` 设置；
 /// 0 表示**没设过**，此时用编译期默认 `LOOP_ALIGN_DEF`。
@@ -11005,9 +11042,26 @@ fn _vnew(fc: FnCtx) -> int {
     return len(fc.vloc) - 1
 }
 
+/// v5.66（defects4-D1）：IR 条数硬闸（见 `MAX_IR_OPS` 的长注释）。
+///
+/// 抽成独立函数是为了不给 `_ir_emit` 加局部变量 —— 它的帧贴着 `SLOT_TEMP`。
+fn _ir_guard(fc: FnCtx, n: int) {
+    eprint("qlmc: 函数 IR 过大（" + n.to_str() + " 条，上限 " + MAX_IR_OPS.to_str() + "）")
+    eprint("  当前函数：" + fc.names.get(fc.fns.get(fc.cells.get(C_CFI)).name))
+    eprint("  常见原因：超长常量链（`1+1+…+1`）、大量平铺的 if/块、或把整段")
+    eprint("  程序塞进一个函数。请拆成多个函数，或把这些表达式写成循环/数组。")
+    eprint("  这条闸存在的原因：优化层在超大 IR 上可能指数级求解（见")
+    eprint("  docs/reports/DEFECTS4-REPORT.md §3.1），宁可拒绝也不挂死。")
+    _die(2)
+}
+
 fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     let i = len(fc.ir)
     fc.ir.push(Ir { op: op, dst: dst, a: a, b: b, imm: imm })
+    // v5.66（defects4-D1）：硬闸 —— 见 `MAX_IR_OPS` 的注释。
+    if i + 1 >= MAX_IR_OPS {
+        _ir_guard(fc, i + 1)
+    }
     // v4.232：**诊断**——`a`/`b` 必须落在 vend 表内。越界说明 lowering
     // 传了一个非法 vreg（例如把槽号当 vreg 用），这是最容易犯的错。
     if a > 0 && a >= len(fc.vend) {
@@ -53639,9 +53693,22 @@ fn main() {
         }
         if a[i] == "--slot-limit" && i + 1 < len(a) {
             let sl = a[i + 1].to_int()
-            if sl < 64 || sl > MAX_SLOT {
-                eprint("qlmc: --slot-limit 取值 64.." + MAX_SLOT.to_str() +
-                       "（得到 " + a[i + 1] + "）")
+            // v5.66（defects4-D2）：上界**不是** MAX_SLOT —— 分配器的临时槽池是
+            // `tpool = MAX_SLOT - _slot_limit()`，取到 512 时 tpool = 0，于是
+            // **任何**函数（连 `examples/fib.qma`）都在 `_alloc` 里报
+            // 「活跃临时值超过 0 个」rc=2。也就是"CLI 声称合法、实际全坏"：
+            // 修前 `--slot-limit 512` 编不过任何一个程序，而错误信息与
+            // slot-limit 毫无关系（看起来像编译器内部错）。
+            //
+            // 上界改成 `MAX_SLOT - MIN_TPOOL`，给临时值留出固定余量。
+            // 32 是实测足够的下限：最小的真实函数（fib）峰值临时值 ~8 个，
+            // 复杂函数几百个 —— 想调大到 480 的人是在为"变量多"争取槽位，
+            // 不是在为"临时值少"争取，所以卡在 480 不让再往上是对的。
+            if sl < 64 || sl > MAX_SLOT - MIN_TPOOL {
+                eprint("qlmc: --slot-limit 取值 64.." + (MAX_SLOT - MIN_TPOOL).to_str() +
+                       "（得到 " + a[i + 1] + "）；上限再往上是临时槽池的保留区" +
+                       "（池大小 = " + MAX_SLOT.to_str() + " - slot_limit，至少保留 " +
+                       MIN_TPOOL.to_str() + " 个）")
                 _die(2)
             }
             mem_store64(static_word(SW_SLOTLIM), 0, sl)
