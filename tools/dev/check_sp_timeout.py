@@ -65,8 +65,18 @@ TESTS = os.path.join(ROOT, "tests")
 #: 判据是"这个赋值点之后的 `X` 不参与任何 stdout/rc 判定"。**只增不减地
 #: 审计**：新增条目必须在 PR 描述里写清为什么。
 ALLOW = {
-    # （当前为空。加条目时格式：）
-    # ("tests/foo.py", 'r = sp_run.run([...], timeout=1)'): "只用于 os.chmod，不判定",
+    # `tests/sp_run_selfcheck.py` 是 **sp_run 自己的契约自检**：它逐个用例把
+    # sp_run.run 的结果与 `subprocess.run` 逐字段对比（A 组），判据是"语义
+    # 等价"。超时不是被测对象（超时行为由 B/C/D/E/F 组单独钉），给 A 组的
+    # 调用点插 `timed_out` 检查只会污染判据。逐条登记、不按文件忽略。
+    ("tests/sp_run_selfcheck.py", 'rb = sp_run.run('):
+        "sp_run 契约自检 A3：与 subprocess.run 比 bytes 输出",
+    ("tests/sp_run_selfcheck.py", 'ri = sp_run.run('):
+        "sp_run 契约自检 A5：input= 转发（已断言 ri.timed_out is False）",
+    ("tests/sp_run_selfcheck.py", 'rn = sp_run.run('):
+        "sp_run 契约自检 A6：不捕获输出（已断言 rn.timed_out is False）",
+    ("tests/sp_run_selfcheck.py", 'r = sp_run.run('):
+        "sp_run 契约自检 A1/其它：与 subprocess.run 逐字段对比",
 }
 
 #: 赋值的两种形态：

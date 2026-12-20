@@ -1511,14 +1511,16 @@ CASES = [
     ("robust_utf8_runtime", "tests/robust_utf8_runtime.qma"),
     # ---- v5.67（DEFECTS-ROUND3 D1）：`INT64_MIN / -1` 的三端分叉 ----
     #
-    # 修前是"崩溃 + 静默错值"双料，且**两端答案不同**：
-    #   x86 ELF : `idiv` 抛 #DE → SIGFPE，rc=136；
-    #   PE/wine : `Unhandled division by zero` → 弹调试器，rc=5；
-    #   A64     : `SDIV` 不陷阱、硬件回绕 → 静默打出 -9223372036854775808。
-    # 零除数守卫只比除数，拦不住"除数 = -1、被除数 = INT64_MIN"这一对。
-    # 修法：lowering 层的 `_divmod_ovf_guard` 与零除数守卫共用冷路径，三端同
-    # 诊断同 rc。夹具前半段钉"正常除法不被误伤"，最后一行故意溢出。
-    ("robust_divmod_overflow", "tests/robust_divmod_overflow.qma"),
+    # **刻意不进 CASES 差分表**（本轮修正）：CASES 的判据是"stage-0 与 qlmc
+    # 产物逐字节相同"，而这条缺陷的**期望值本身就是我们正在修的行为** ——
+    # stage-0（参考编译器）**没有**溢出守卫，它走 `idiv` 抛 #DE、wine 弹
+    # 调试器（实测 rc=148）；qlmc 修好后是 fail-fast rc=1。两边必然不同，
+    # 进 CASES 只会制造一条"永远红"的台账差分红。
+    #
+    # 正确的口径是**只钉 qlmc 自己**：见下文 "INT64_MIN/-1 溢出守卫：三端同
+    # 诊断同 rc" 块（PE / ELF / arm64 逐格比对硬编码 stdout + rc + stderr）。
+    # 这与 `slice_f64_cmp`（stage-0 的 slice-of-f64 元素装载同样是坏的）同一
+    # 处置原则：**参考实现也错时，不许拿它当 oracle**。
     # ---- v5.66（task-38）：**类型关键字补口**（07-gaps §7.74） ----
     #
     # 修前 qlmc 三处报"未知类型 …"（rc=2）而 stage-0 正常：
@@ -3712,7 +3714,10 @@ def main():
                b"0\n"                          # (INT64_MIN+1) % -1
                b"divmod-bounds-ok\n"          # 正常路径一条都没被守卫误伤
                b"before-overflow\n")           # 之后是唯一的 exit(1) 点
-    DV_ERR = b"quelmara: integer division by zero (fail-fast)"
+    # `strip_noise_lines()` 返回 **str**（`tests/qlm_diag_norm.py` 的契约），
+    # 所以这里的期望值也必须是 str —— 写成 bytes 会让 stderr 判据**永远**不成立
+    # （`'…' == b'…'` 恒 False），三端全红而 stdout 判据明明是对的。
+    DV_ERR = "quelmara: integer division by zero (fail-fast)"
     dv_src = os.path.join(ROOT, "tests", "robust_divmod_overflow.qma")
     # 三个目标：PE 走 wine、ELF 走 execve、arm64 走 qemu-aarch64。
     # 缺 qemu 就 SKIP（**不计 PASS**，与 a64_exec_sweep 同口径）。
