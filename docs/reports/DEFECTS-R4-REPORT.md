@@ -291,7 +291,7 @@ stage-0 侧**不新增参数**。对照表见 `docs/05-toolchain.md` §2.1.1。
 
 | 门禁 | 结果 |
 |---|---|
-| 自举 `s2 == s3` | **PASS**（`c4d2cda9`；串行链 3 段精确收敛） |
+| 自举 `s2 == s3` | **PASS**（`127c1330`；串行链 3 段精确收敛） |
 | `tests/qlmc_test.py --qlmc build/s2.exe` | **全绿**（修 `--trace` 回归后单跑，见 §4.1） |
 | `check_docs.py` | **PASS**（870 个 Markdown） |
 | `check_cases.py --strict --max-gap 108` | **PASS**（RATCHET：108 ≤ 108，**基线未动**） |
