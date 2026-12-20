@@ -30,6 +30,16 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
  18. std_elf_lib   python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13
                                                                    （需编译器/wine）
  19. sp_timeout    python3 tools/dev/check_sp_timeout.py            sp_run 超时判据（秒级）
+ 20. diag_prefix   python3 tools/dev/check_parse_diag_prefix.py --strict
+                                                                   诊断出口分类/棘轮（秒级，纯静态）
+
+项数口径（v5.72 起）：**主门禁 8 项不变**；aux 层 11 → **12 项**
+（新增 `diag_prefix` = `check_parse_diag_prefix.py --strict`，见
+`docs/reports/DIAG-NORMALIZE-R7.md` §4）；feat 层 6 项不变。
+所以默认总项数 24 → **25**，`--no-feat` 回退 20 项（8 main + 12 aux），
+`--no-aux --no-feat` 仍是旧口径 8 项。历次报告里的"25 项"指的是
+"24 项 + opt-in 的 perf"，与现在的"25 项默认"是**两个不同的 25** ——
+写报告时请带上下文（"默认 25 项（aux 12）"）。
 
 特性专项门禁（feat 层，默认同跑；--no-feat 关闭）：
  19. irdump        python3 tests/irdump_test.py                    （wine；IR 抓取工具）
@@ -40,7 +50,7 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
  23. autovec       python3 tests/auto_vec_test.py --qlmc <编译器>    （wine）
  24. ucore         python3 tests/unified_core_test.py --qlmc <编译器>（wine/strace）
 
-性能回归门禁（perf 层，**opt-in**：只有显式 `--perf` 才加进来；默认仍 24 项）：
+性能回归门禁（perf 层，**opt-in**：只有显式 `--perf` 才加进来；**默认 25 项**）：
  25. perf          python3 tools/dev/perf_gate.py --qlmc <编译器>
     76 项 vs gcc -O2 冻结基线逐项阈值判定（两趟 × min-of-5；约 15–20 分钟）。
     为什么 opt-in：它量的是 76 个基准的两趟全表，CI 时间会从 ~6 分钟涨到
@@ -63,8 +73,8 @@ aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不�
 v1/v2/v3、尾递归改写、统一核心单核/多核）与门禁自测的**唯一**可观察判据，
 却一直只由各自任务手工跑；18 项全绿、特性已坏，正是本轮两条 P0 的类型
 （docs/reports/V560-FEATURE-GATES-VERIFY.md §5）。feat 层把它们并进同一条命令，空载
-实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 19 项
-（8 main + 11 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
+实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 20 项
+（8 main + 12 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
 超时按数量级留足，不因慢机器误判。
 
 特性专项口径：
@@ -101,12 +111,12 @@ stderr），--json-out 另存一份。
     python3 tools/dev/gate_all.py --compiler /root/Quelmara/wt-mx/build/qlmc.exe
     python3 tools/dev/gate_all.py --compiler build/qlmc.exe --json
     python3 tools/dev/gate_all.py --only docs,cases,static_words
-    python3 tools/dev/gate_all.py --only aux            # 只跑 11 项辅助一致性门禁
+    python3 tools/dev/gate_all.py --only aux            # 只跑 12 项辅助一致性门禁
     python3 tools/dev/gate_all.py --only feat           # 只跑 6 项特性专项门禁
     python3 tools/dev/gate_all.py --only docs,feat      # 层级/单项可自由组合
     python3 tools/dev/gate_all.py --perf                # 19 项 + 76 项 vs C 性能回归门禁（25 项）
     python3 tools/dev/gate_all.py --only perf --perf    # 只跑性能回归门禁（opt-in）
-    python3 tools/dev/gate_all.py --no-feat             # 回退 19 项（main + aux）
+    python3 tools/dev/gate_all.py --no-feat             # 回退 20 项（main + aux）
     python3 tools/dev/gate_all.py --no-aux --no-feat    # 旧口径：只跑 8 项主门禁
     python3 tools/dev/gate_all.py --list
 """
@@ -149,7 +159,7 @@ COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test",
 # feat 层（见 FEAT_IDS）。
 AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
            "builtin_arity", "op_names", "status_doc", "std_import",
-           "std_elf_lib", "sp_timeout")
+           "std_elf_lib", "sp_timeout", "diag_prefix")
 
 # feat 层：优化特性专项判据（默认同跑；--no-feat 回退 18 项）。
 # 为什么单列一层：它们是 autovec v1/v2/v3、尾递归改写、统一核心提升这些
@@ -159,7 +169,7 @@ AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
 FEAT_IDS = ("irdump", "bench_gate", "qlmc_tail", "autovec_dot", "autovec",
             "ucore")
 
-# perf 层：性能回归门禁（**opt-in**，`--perf` 才进清单；默认 24 项逐字节不变）。
+# perf 层：性能回归门禁（**opt-in**，`--perf` 才进清单；默认项数不受它影响）。
 # 它画的是 76 项 vs C 的全表（约 15–20 分钟），比 feat 层慢一个量级，所以不
 # 混进默认清单；发版/合并前用 `--perf` 或 `gate_all.py --only perf --perf`。
 PERF_IDS = ("perf",)
@@ -198,6 +208,7 @@ TIMEOUTS = {
     "std_import": 600,
     "std_elf_lib": 900,
     "sp_timeout": 120,
+    "diag_prefix": 120,
     # feat 层（空载实测合计约 50s；共享机高负载时 autovec 可到分钟级，
     # 另见 docs/reports/GATE-FEAT-REPORT.md §4 的 9m53s 负载实测）
     "irdump": 600,
@@ -498,6 +509,13 @@ def gate_specs(compiler: str, with_perf: bool = False, workdir: str = DEFAULT_WO
         # timed_out 检查"的调用点 + 死代码 except；白名单逐条带理由。
         ("sp_timeout", "sp_run 超时判据（check_sp_timeout）", "cmd",
          [PY, "tools/dev/check_sp_timeout.py"], TIMEOUTS["sp_timeout"], ()),
+        # v5.72（R7-b / DIAG-NORMALIZE-R7）：**编译期诊断出口**的分类与棘轮。
+        # 判据是三条不变量（生产出口只减不增 / 分类表覆盖全清单 / 已对齐出口
+        # 形态不变），**不是**"清单为空" —— 那 74 条结构性不可对齐的出口
+        # 见文件头。纯静态扫描（不跑编译器、无 wine），秒级。
+        ("diag_prefix", "诊断出口分类与棘轮（check_parse_diag_prefix --strict）",
+         "cmd", [PY, "tools/dev/check_parse_diag_prefix.py", "--strict"],
+         TIMEOUTS["diag_prefix"], ()),
         # ---- feat 层：优化特性专项（默认同跑；--no-feat 关闭） ----
         ("irdump", "IR 抓取工具回归（autovec/尾递归判据的共同依赖）", "cmd",
          [PY, "tests/irdump_test.py"], TIMEOUTS["irdump"], ("wine",)),
@@ -576,7 +594,7 @@ def main():
     ap.add_argument("--no-feat", action="store_true",
                     help="回退 18 项（main + aux；跳过 feat 特性专项层）")
     ap.add_argument("--perf", action="store_true",
-                    help="额外加跑 76 项 vs C 性能回归门禁（opt-in；默认 24 项不变；"
+                    help="额外加跑 76 项 vs C 性能回归门禁（opt-in；默认项数不变；"
                          "约 15–20 分钟，空载/负载不满足时记 SKIP）")
     ap.add_argument("--list", action="store_true",
                     help="按当前 --no-aux/--no-feat/--only 过滤后列出清单并退出")

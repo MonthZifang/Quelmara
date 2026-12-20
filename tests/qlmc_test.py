@@ -1827,6 +1827,39 @@ NEGATIVE_BOTH_SIDES = [
      "line 11: 括号没有闭合（缺少与之配对的右括号）"),
     ("robust_unbalanced_brace", "tests/bad/robust_unbalanced_brace.qma", 1, 2,
      "line 9: 括号没有闭合（缺少与之配对的右括号）"),
+    # ---- v5.72（R7-b / DIAG-NORMALIZE-R7 §2）：**带列号**的词法与编译期诊断 ----
+    #
+    # 这一批的共同形状：两侧的正文其实**早就逐字相同**，差的只是出口形态 ——
+    #   * qlmc 侧走 `eprint("qlmc: line N, col C: …")`（门禁的 `qlmc_line` 类），
+    #     去掉 `error: ` 之外的那层 `qlmc: ` 之后才可比；门禁 v5.71 之前把
+    #     这一类一律记成"不可登记"，于是**从来没有夹具钉住它**；
+    #   * 本轮先实测（4 个形状 × 行号 + 列号 + 含 tab 缩进的列号），再登记。
+    # 棘轮：这四条只增不减；某一条失效说明有人改了措辞/丢了列号/改成 `_fail`。
+    ("substr_utf8_cut", "tests/bad/substr_utf8_cut.qma", 1, 2,
+     "line 7: substr 切在多字节 UTF-8 字符中间（字节 0..1），字符级切片请用 std/utf8"),
+    ("lex_unclosed_str", "tests/bad/lex_unclosed_str.qma", 1, 2,
+     "line 12, col 11: 字符串未闭合"),
+    ("lex_bad_char", "tests/bad/lex_bad_char.qma", 1, 2,
+     "line 9, col 5: 非法字符 '$'"),
+    ("lex_hex_nodigit", "tests/bad/lex_hex_nodigit.qma", 1, 2,
+     "line 8, col 11: 0x 后面缺少数字"),
+    # ---- v5.72（R7-b）：`norm()` 剥到稳定之后**才被看见**的 5 条 ----
+    #
+    # 这 5 条修改**之前**就已经两侧逐字相同，却因为门禁只剥一层前缀而
+    # 被判成"不同文/单侧"（`type_annot_*` 是 stage-0 在 `[qlm] 编译错误：`
+    # 之内又带一层 `error: `；`scope_leak_*` 是 qlmc 只带一层 `qlmc: `，
+    # 而 `norm()` 只认 `error: `）。它们没被登记，`NEGATIVE_BOTH_SIDES` 的
+    # 棘轮也就从来没钉住过这两类检查 —— 现在补上。
+    ("scope_leak_forvar", "tests/bad/scope_leak_forvar.qma", 1, 2,
+     "未定义变量 i"),
+    ("scope_leak_if", "tests/bad/scope_leak_if.qma", 1, 2,
+     "未定义变量 x"),
+    ("scope_leak_while", "tests/bad/scope_leak_while.qma", 1, 2,
+     "未定义变量 y"),
+    ("type_annot_mismatch", "tests/bad/type_annot_mismatch.qma", 1, 2,
+     "line 4: 类型不匹配：注解为 int，实际为 str（`let x: int = ...`）"),
+    ("type_annot_array_mismatch", "tests/bad/type_annot_array_mismatch.qma", 1, 2,
+     "line 4: 类型不匹配：注解为 [2]f64，实际为 array（`let a: [2]f64 = ...`）"),
 ]
 
 # v5.55（§4.16 第 1 条 / P0）：**只锁“两侧都拒绝”，不要求逐字相同**。
@@ -1929,19 +1962,40 @@ def type_annot_msg_body(text):
 
 
 def neg_msg_body(text):
-    """v5.9：通用负向诊断正文（去掉两侧各自的 CLI 前缀）。
+    """v5.9 起：通用负向诊断正文（去掉两侧各自的 CLI 前缀）。
 
-    stage-0 前缀 `[qlm] 编译错误：`、qlmc 前缀 `error: `；取最后一条真正的
-    诊断行（跳过 `[qlm] config`）。与 tools/dev/check_bad.py 的 `norm()` 同款。
+    **与 `tools/dev/check_bad.py` 的 `norm()` 同一份白名单**（那边不能 import
+    本文件、本文件也不该 import 门禁脚本，所以是**有意**的复制品 —— 改一处
+    必须改两处；两个脚本的自测/判据会在口径漂移时红）。
+
+    v5.72（R7-b）**口径变更**：原来只剥**一层** —— stage-0 的
+    `[qlm] 编译错误：`、qlmc 的 `error: `。但 qlmc 走 `_fail` /
+    `eprint("qlmc: line …")` 出口时，`error: ` 之内还有一层 `qlmc: `：
+
+        stage-0  [qlm] 编译错误：line 3, col 5: 非法字符 '$'   ← 1 层
+        qlmc     error: qlmc: line 3, col 5: 非法字符 '$'       ← 2 层
+
+    剥一层后两侧变成 `line 3, col 5: …` vs `qlmc: line 3, col 5: …`，
+    **真实同文的诊断被判成不同文**（`substr_utf8_cut` 因此从来没进过
+    NEGATIVE_BOTH_SIDES）。现在按显式白名单循环剥到稳定；白名单**不用**
+    宽松正则（`\\w+: ` 会吞掉正文里的冒号）。判据没有放宽：剥完仍要求逐字相同。
+
+    详细口径与三条约束见 `tools/dev/check_bad.py` 的 `norm()`。
     """
     lines = [ln for ln in (text or "").strip().splitlines()
              if not ln.startswith("[qlm] config")]
     if not lines:
         return ""
     last = lines[-1].strip()
-    for pre in ("[qlm] 编译错误：", "error: "):
-        if last.startswith(pre):
-            return last[len(pre):].strip()
+    prefixes = ("[qlm] 编译错误：", "[qlm] 编译错误:", "[qlm] ",
+                "error: ", "qlmc: ")
+    for _ in range(len(prefixes) + 1):
+        for pre in prefixes:
+            if last.startswith(pre):
+                last = last[len(pre):].strip()
+                break
+        else:
+            break
     return last
 
 

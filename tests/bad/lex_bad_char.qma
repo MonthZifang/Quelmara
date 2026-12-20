@@ -1,0 +1,10 @@
+// 非法字符 —— 词法期诊断，两侧必须给同一段正文 + 同一个行号与**列号**。
+//
+// `$` 不是本语言的记号起始（`02-language.md` §2 的符号表里没有它）。
+// qlmc 侧走 `eprint("qlmc: line N, col C: 非法字符 'x'")`，stage-0 走
+// `raise SyntaxError(f"line N, col C: 非法字符 {c!r}")` —— 连引号形态
+// 都由同一个 `repr` 口径决定，去掉 CLI 前缀后逐字相同（列号 5）。
+fn main() {
+    print(1)
+    $
+}
