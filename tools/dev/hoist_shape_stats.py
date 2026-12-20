@@ -48,6 +48,24 @@
 - stdout：一段 markdown 表（文件数 / 命中该标签的文件数 / 总条数 / Top 文件）
 - `--json`：逐文件原始行，供后续分析（本报告 §1.4 的直方图就是从这里算的）
 
+## `--trace-count`：`_loadhoist_*` 的**入口覆盖率**口径（LICM-R7 §1 立）
+
+`--pattern 'HOIST base'` 这类打点只数**成功外提**。它数不出"这条 pass 根本
+没被调用到"—— R7 发现 `_loadhoist_base_ok` 在 424 文件里**只被调用 197 次**，
+而 `HOIST base` 全语料 **0**。只看后者会误判成"判据太严"，其实**入口就已经没了**。
+
+所以加一列**入口计数**，直接从 `--trace` 的既有打点取，不需要插桩：
+
+    python3 tools/dev/hoist_shape_stats.py --trace-count --pattern 'HOIST base'
+
+口径（全部是基线编译器既有的 `[trace]` 行，**零插桩**）：
+
+| 指标 | 来源 |
+|---|---|
+| `licm_hoisted` | `opt: licm ir=N` 之前的 `licm: hoisted=K` 里的 K 累加 |
+| `hoist_ran`    | `opt: loadhoist ir=N` 出现的次数（= `_opt_load_hoist` 被调用次数） |
+| `HOIST base`   | `HOIST base=<v>` 行数（= 真正插进去的外提条数） |
+
 ## 退出码
 
 - 0：跑完（**不论命中数为 0**）。命中 0 是**合法且最常见**的结论，不是错误。
@@ -73,7 +91,12 @@ def corpus(only=None):
     fs = ["tests/" + f for f in sorted(os.listdir(TESTS)) if f.endswith(".qma")]
     fs += ["bench/speed/quelmara/" + f for f in sorted(os.listdir(BENCH)) if f.endswith(".qma")]
     if only:
-        fs = [f for f in fs if any(o in f for o in only)]
+        # 匹配用**去掉扩展名的基名**也试一遍：`--only b37` 想跑的是
+        # `bench/speed/quelmara/b37_swap.qma`，按整路径子串找会落空。
+        def hit(f):
+            stem = os.path.basename(f)[:-4]
+            return any(o in f or stem == o or stem.startswith(o) for o in only)
+        fs = [f for f in fs if hit(f)]
     return fs
 
 
@@ -93,6 +116,36 @@ def compile_one(qlmc, rel, extra, tmpdir, pats):
     return rel, "ok", keep
 
 
+# `--trace-count` 的三条既有打点（基线编译器零插桩就能出）。
+#
+# **注意 `loadhoist` 那条是 `ir==N`（两个等号）**：`_tri("opt: loadhoist ir=", len(ir))`
+# 的 tag 自带一个 `=`，拼接后成 `ir==255`。按 `ir=(\d+)` 匹配会**一条都匹配不上**
+# 而静默返回 0 —— 正是本项目反复踩的"诊断被静默吞掉"同类。
+_TC_HOISTED = re.compile(r"licm: hoisted=(\d+)")
+_TC_RAN = re.compile(r"opt: loadhoist ir==?\d+")
+_TC_PAT = ("licm: hoisted=", "opt: loadhoist ir=")
+
+
+def compile_one_tc(qlmc, rel, extra, tmpdir, pats):
+    """`--trace-count` 专用：多取两类既有 trace 行，并保留用户给的 pattern。
+
+    与 `compile_one` 分开而不是加参数：这条口径要的是**入口次数**，
+    把它塞进通用的"按 pattern 筛行"里会让两种语义混在一个返回值上。
+    """
+    out = os.path.join(tmpdir, "hss_tc_%d.exe" % (abs(hash(rel)) % 100000))
+    cmd = ["timeout", "300", "wine", qlmc, "build", rel, "--target", "win",
+           "--trace", "-o", out] + list(extra)
+    try:
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=320)
+    except subprocess.TimeoutExpired:
+        return rel, "TIMEOUT", []
+    if r.returncode != 0:
+        return rel, "rc=%d" % r.returncode, []
+    want = tuple(pats) + _TC_PAT
+    keep = [l for l in (r.stdout + "\n" + r.stderr).splitlines() if any(p in l for p in want)]
+    return rel, "ok", keep
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="统计优化期形状在全语料的出现次数")
     ap.add_argument("--qlmc", default=os.path.join(ROOT, "build", "qlmc.exe"),
@@ -108,6 +161,9 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--json", default=None, help="把逐文件原始行写到这个路径")
     ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--trace-count", action="store_true",
+                    help="额外输出入口覆盖率三列（licm_hoisted / hoist_ran / 各 pattern）；"
+                         "全部来自基线编译器既有 --trace 打点，零插桩")
     args = ap.parse_args(argv)
 
     if not os.path.exists(args.qlmc):
@@ -120,9 +176,10 @@ def main(argv=None):
 
     tmpdir = "/tmp"
     res = {}
+    fn = compile_one_tc if args.trace_count else compile_one
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
         for rel, st, lines in ex.map(
-                lambda f: compile_one(args.qlmc, f, args.extra_arg, tmpdir, args.pattern), fs):
+                lambda f: fn(args.qlmc, f, args.extra_arg, tmpdir, args.pattern), fs):
             res[rel] = {"status": st, "lines": lines}
 
     if args.json:
@@ -176,6 +233,44 @@ def main(argv=None):
     if sum(cnt.values()) == 0:
         print("\n> **命中 = 0**。按 `07-gaps.md` §5 纪律：这是**合法结论**（证伪立项假设），")
         print("> 应当停手、把假设写成负结果入库，不要写 pass。")
+
+    if args.trace_count:
+        # 入口覆盖率：**只看 pattern 会漏掉"pass 根本没跑到"这一层**。
+        hoisted = 0
+        ran = 0
+        ran_files = 0
+        pat_files = {p: 0 for p in args.pattern}
+        pat_hits = {p: 0 for p in args.pattern}
+        for rel, v in res.items():
+            n_ran = 0
+            for l in v["lines"]:
+                m = _TC_HOISTED.search(l)
+                if m:
+                    hoisted += int(m.group(1))
+                if _TC_RAN.search(l):
+                    ran += 1
+                    n_ran += 1
+                for p in args.pattern:
+                    if p in l:
+                        pat_hits[p] += 1
+            if n_ran:
+                ran_files += 1
+            for p in args.pattern:
+                if any(p in l for l in v["lines"]):
+                    pat_files[p] += 1
+        print("\n**入口覆盖率**（`--trace-count`；零插桩，全部是基线既有打点）\n")
+        print("| 指标 | 数值 | 含义 |")
+        print("|---|---|---|")
+        print("| `licm_hoisted` | %d | `_opt_licm` 实际外提条数（纯算术 LICM） |" % hoisted)
+        print("| `hoist_ran` | %d | `_opt_load_hoist` 被调用次数（%d 文件） |" % (ran, ran_files))
+        for p in args.pattern:
+            print("| `%s` | %d | %d 文件 |" % (p, pat_hits[p], pat_files[p]))
+        check = any("HOIST base" == p for p in args.pattern)
+        if check and ran > 0 and pat_hits.get("HOIST base", 0) == 0:
+            print("\n> **`loadhoist` 跑了 %d 次、`HOIST base` 一条都没有** ⇒ 瓶颈在**判据**"
+                  "（base_ok / memsafe / 预算），不在「没跑到」。反过来若 `hoist_ran` "
+                  "本身就小，则瓶颈在**入口覆盖率**（callish 前置否决），"
+                  "两种的处置完全不同。" % ran)
     return 0
 
 
