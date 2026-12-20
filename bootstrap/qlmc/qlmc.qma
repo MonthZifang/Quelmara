@@ -10222,20 +10222,21 @@ fn _imul_rm(code: vec[int], dst: int, base: int, disp: int) {
 
 /// `add/sub/and/or/xor [base + index*scale], src`（内存目的形态）。
 /// `op`：01=add / 29=sub / 21=and / 09=or / 31=xor。
-fn _alu_memx(code: vec[int], op: int, src: int, base: int, idx: int, scale: int) {
+fn _alu_memx(code: vec[int], op: int, src: int, base: int, idx: int, scale: int,
+             disp: int) {
     _rex_full(code, 1, src, idx, base)
     _b(code, op)
     _modrm_sibidx(code, 2, src, base, idx, scale)
-    _w32(code, 0)
+    _w32(code, disp)
 }
 
-/// `imul d, [base + index*scale]`（0F AF /r）。
-fn _imul_rmx(code: vec[int], dst: int, base: int, idx: int, scale: int) {
+/// `imul d, [base + index*scale + disp32]`（0F AF /r）。
+fn _imul_rmx(code: vec[int], dst: int, base: int, idx: int, scale: int, disp: int) {
     _rex_full(code, 1, dst, idx, base)
     _b(code, 0x0F)
     _b(code, 0xAF)
     _modrm_sibidx(code, 2, dst, base, idx, scale)
-    _w32(code, 0)
+    _w32(code, disp)
 }
 
 /// `imul d, [base + disp32]`（base 可能是 RSP/R12）。
@@ -23647,6 +23648,14 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // 放在 `_opt_rotate` 之后：它**只追加**指令（追加不动任何既有下标），
     // 被替换掉的原体用 0 字节伪指令（OP_ALIGN imm=0）占位。
     _opt_break_outofline(fc)
+    // v5.66（scalar3）：**变量→临时值提升 / 索引位移折叠 / 链原地化**。
+    // 三条都放在最后（只改既有指令的操作数、不动 IR 长度，前面依赖下标的
+    // pass 不受影响）。暂存数组**复用 `_opt` 的 cok/cval/use** —— 编译器没有
+    // GC，按函数新开数组会在"qlmc 编自己"时把 512MB 堆顶爆（实测
+    // fail-fast）；这三个数组在 `_opt` 里按函数重填，跨函数复用容量。
+    _opt_var_temp(fc, cok, cval, use)
+    _opt_idx_disp(fc, cok)
+    _opt_chain_into_var(fc, cok, cval)
 }
 
 /// v5.64（task-10）：**循环内 `if { … break }` 的体外移到循环出口之后**。
@@ -23796,6 +23805,486 @@ fn _opt_break_outofline(fc: FnCtx) {
         }
         e = e + 1
     }
+}
+
+/// `dst` 槽是"被读"的操作码（与 `_opt_mark` / `_rebuild_temp_ends` 同一张表）。
+///
+/// v5.66（scalar3）：`_opt_var_temp` 算读写次数时用。集中成一个判据是纪律 ——
+/// 以前 `_opt_mark` / `_opt_dce` 两边不一致造成过静默错值（v4.283），
+/// 新的读侧统计必须复用同一张表。
+fn _opt_dst_read(op: int) -> int {
+    if op == OP_MEMCPYN || op == OP_MEMMOVEN ||
+       op == OP_STORED || op == OP_STOREX ||
+       op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
+       op == OP_CMOVC || op == OP_AVXM || op == OP_AVXV ||
+       op == OP_AVXD || op == OP_AVXW || op == OP_AVXF ||
+       op == OP_AVXDP { return 1 }
+    return 0
+}
+
+/// `op` 是否把 `a`/`b` 当**内存地址**用（基址/索引）。多读提升靠它排除
+/// "长寿命基址指针"：那种值该住变量池（RBX/R12-R15），搬进 R8-R11 临时池
+/// 会把循环自己的临时值挤去溢出（b23 的 pp/cp 实测 +5%）。
+fn _opt_addr_role_op(op: int) -> int {
+    if op == OP_LOAD || op == OP_LOAD8 || op == OP_STORE || op == OP_STORE8 { return 1 }
+    if op == OP_ADDRV || op == OP_ADDRF || op == OP_ADDRX || op == OP_ADDRXN { return 1 }
+    if op == OP_LOADD || op == OP_LOADX || op == OP_LOAD8D ||
+       op == OP_LOAD8X || op == OP_LOAD8I { return 1 }
+    if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D ||
+       op == OP_STORE8X || op == OP_STORE8I { return 1 }
+    if op == OP_MEMCPYN || op == OP_MEMMOVEN || op == OP_COPY ||
+       op == OP_ZERO || op == OP_ZERON { return 1 }
+    if op == OP_AVXM || op == OP_AVXV || op == OP_AVXD ||
+       op == OP_AVXW || op == OP_AVXF || op == OP_AVXDP { return 1 }
+    return 0
+}
+
+/// v5.66（scalar3）：**单定义单读变量的临时值提升**。
+///
+/// ## 问题（b23_lcs 内层 DP 每格 3 条白指令）
+///
+/// `let bv = (c * 11 + 5) % 4` 里的 `bv` 是一个**变量**：分配器按"谁最热"
+/// 把 5 个变量寄存器分给 c / pp / cp 等，`bv`（和循环外的 `av`）住帧槽。
+/// 于是内层每格变成：
+///
+///     imul r8, r13, 11
+///     add  r8, 5
+///     mov  rax, r8          ; ← 变量落槽：先搬进 RAX 才能 and
+///     and  rax, 3
+///     mov  [rbp-0xc0], rax  ; ← 每格一次 store
+///     mov  rax, [rbp-0xb0]  ; ← 比较左操作数也从槽里读
+///     cmp  rax, [rbp-0xc0]  ; ← 再 load 刚存的值（store→load 转发延迟）
+///
+/// 但 `bv` 在函数里**只写一次、只读一次**，读点还紧跟写点 —— 它其实是一个
+/// "临时值"，只是 lowering 按 `let` 建成了变量。变量必须住在帧槽/固定寄存器
+/// 里；临时值才能进 R8-R11 临时池，并被发射器的就地形态（`and r8, 3`）
+/// 与"比较直接用寄存器"消化。收益是每格少 3 条指令 + 去掉一次 store→load。
+///
+/// ## 判据（全部形状级，不猜）
+///
+/// ① 变量（`vpin == 1`）、标量（非聚合、非 f64）、住帧槽（`vloc < 0`）；
+/// ② 整个函数里**只定义 1 次、只读 1 次**，读点在定义点之后；
+/// ③ 没有被取址逃逸（`_nn_escaped`：`ADDRV` 烧过它的槽）；
+/// ④ **没有从定义点之前跳进 `(def, use]` 的跳转** —— 否则存在"跳过定义
+///    直接执行读"的路径（if 的 else 合流、while 的入口跳转都是这个形状，
+///    合流标签必然落在 `(def, use]` 内）；
+/// ⑤ 读点不是 `imm` 里打包的 vreg（`AVXF`/`AVXDP`）——那两种槽的形状与
+///    普通操作数不同，本版不动；
+/// ⑥ 定义点不是 `PARAM`/`PARAMSTK`（形参绑定有专门的入口口径）。
+///
+/// 满足就把定义点的 dst 换成新临时值、读点的操作数换成它；变量本身变成
+/// 零引用（槽照旧占着，帧大小不变）。**失败方向安全**：任一判据不满足就
+/// 一格不动，产物逐字节不变。
+///
+/// ## 跨回边（活区间必须盖住循环）
+///
+/// 若读点落在某个循环 `(h, e]` 里、而定义点在循环头之前（`def < h`），
+/// 临时值在**回边之后**还要活着（下一轮还会读它），区间必须延长到回边 `e`；
+/// 否则分配器会把它占的临时寄存器在循环体里复用给别的临时值 → 静默错值
+/// （与 v5.58 修的 XMM 回边缺陷同一类）。定义点在循环内的不用延长 ——
+/// 每轮都会先重新定义再读。
+fn _opt_var_temp(fc: FnCtx, csc: vec[int], cdp: vec[int], crl: vec[int]) {
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(csc)
+    if nv < 2 { return }
+    let mut nh = 0
+    // **复用 `_opt` 的暂存数组**（csc=读数、cdp=定义位置、crl=读点表）：
+    // 编译器没有 GC，每个函数新开数组会按函数数累加；qlmc 编自己时有 700
+    // 个函数，5 个 nv 长度的数组 ×700 直接顶爆 512MB 堆（实测 fail-fast）。
+    // 这三个数组在 `_opt` 里按函数 clear/重填，跨函数复用容量。
+    let mut v = 0
+    while v < nv {
+        csc.set(v, 0)
+        cdp.set(v, -1)
+        v = v + 1
+    }
+    // 定义位置编码进 cdp：-1 = 无定义、-2 = 多个定义、>=0 = 唯一位置
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        let op = ins.op
+        if ins.a > 0 && ins.a < nv { csc.set(ins.a, csc.get(ins.a) + 1) }
+        if _opt_b_vreg(op) == 1 && ins.b > 0 && ins.b < nv {
+            csc.set(ins.b, csc.get(ins.b) + 1)
+        }
+        if _opt_dst_read(op) == 1 && ins.dst > 0 && ins.dst < nv {
+            csc.set(ins.dst, csc.get(ins.dst) + 1)
+        }
+        let iv = _op_imm_vreg(op, ins.imm)
+        if iv > 0 && iv < nv { csc.set(iv, csc.get(iv) + 1) }
+        if ins.dst > 0 && ins.dst < nv && _opt_writes(op) == 1 {
+            if cdp.get(ins.dst) == -1 { cdp.set(ins.dst, i) } else { cdp.set(ins.dst, -2) }
+        }
+        i = i + 1
+    }
+    v = 1
+    while v < nv {
+        let di = cdp.get(v)
+        let k = csc.get(v)
+        let mut go = 0
+        if fc.vpin.get(v) == 1 && k >= 1 && k <= 8 && di >= 0 &&
+           fc.vloc.get(v) < 0 && fc.vty.get(v) != TY_F64 &&
+           _ty_is_agg(fc.vty.get(v)) == 0 && _nn_escaped(fc, v) == 0 {
+            go = 1
+        }
+        if go == 1 {
+            let w = ir.get(di)
+            if w.op == OP_PARAM || w.op == OP_PARAMSTK { go = 0 }
+            if w.op == OP_LOAD || w.op == OP_LOAD8 || w.op == OP_LOADD ||
+               w.op == OP_LOADX || w.op == OP_LOAD8D || w.op == OP_LOAD8X ||
+               w.op == OP_LOAD8I { go = 0 }
+            // 定义指令自己不许读 v（读—改—写形态）
+            if w.a == v { go = 0 }
+            if _opt_b_vreg(w.op) == 1 && w.b == v { go = 0 }
+            if _opt_dst_read(w.op) == 1 && w.dst == v { go = 0 }
+            if _op_imm_vreg(w.op, w.imm) == v { go = 0 }
+            // 校验读点：位置都在定义之后、没有 imm 打包读、没有地址角色（多读）
+            crl.clear()
+            let mut rmax = -1
+            let mut i2 = 0
+            while i2 < n && go == 1 {
+                let r = ir.get(i2)
+                let mut isrd = 0
+                if r.a == v { isrd = 1 }
+                if _opt_b_vreg(r.op) == 1 && r.b == v { isrd = 1 }
+                if _opt_dst_read(r.op) == 1 && r.dst == v { isrd = 1 }
+                if _op_imm_vreg(r.op, r.imm) == v { go = 0 }
+                if isrd == 1 {
+                    if i2 <= di { go = 0 }
+                    if k > 1 && _opt_addr_role_op(r.op) == 1 &&
+                       (r.a == v || (_opt_b_vreg(r.op) == 1 && r.b == v)) {
+                        go = 0
+                    }
+                    crl.push(i2)
+                    if i2 > rmax { rmax = i2 }
+                }
+                i2 = i2 + 1
+            }
+            if len(crl) != k { go = 0 }
+            // **保守闸（task-43 复核后保留）**：crl 之外任何 `a`/`dst` == v
+            // 都放弃提升。
+            //
+            // 读点表（_opt_dst_read/_opt_b_vreg/_op_imm_vreg）只要漏一个 op，
+            // 就会留下一个"读 v 但不改写"的点（v 提升后永不再写 → 垃圾值）。
+            //
+            // task-43 试过只查 `dst`（a 槽的每次出现都已经计进 csc/crl，
+            // 理论上可以放行）：结果 t63_inflate 静默错值（vc OOB）、
+            // qlmc 自举在 main 的 LOADX→LOAD8I 形状上随机崩。两次都是
+            // **a 槽读的 lift**，外部分支配检查证明 rename 本身
+            // dominator-safe —— 说明问题在分配/发射层，未定位。
+            // 在根因拿到之前保持这道保守闸：宁可少提升，不可静默错值。
+            if go == 1 {
+                let mut gi = 0
+                while gi < n && go == 1 {
+                    if gi != di {
+                        let gr = ir.get(gi)
+                        if gr.a == v || gr.dst == v { go = 0 }
+                    }
+                    gi = gi + 1
+                }
+            }
+            // v5.67.1（修复）：**区间里只要有一次调用，就禁止提升**。
+            // 提升目标是临时池 R8-R11（`_tmp_reg`），而 R8-R11 是 caller-saved：
+            // 被调方可以随意覆盖。crypto/hash 夹具（t80_md5/t71_rsa/… 共 26 条）
+            // 正是"变量在循环里被提升、循环体里有调用"→ 调用返回后值被踩，
+            // 表现为 assert failed / rc 0 vs 1。
+            if go == 1 {
+                let mut ci = di + 1
+                while ci <= rmax && go == 1 {
+                    let cr = ir.get(ci)
+                    if cr.op == OP_CALL || cr.op == OP_CALLRT || cr.op == OP_CALLIAT ||
+                       cr.op == OP_CALLR || cr.op == OP_CALLV { go = 0 }
+                    ci = ci + 1
+                }
+            }
+            // 多读的两条闸：区间 <= 64 条 IR（长区间该住变量池）
+            if go == 1 && k > 1 && rmax - di > 64 { go = 0 }
+            // 不允许从定义点之前跳进 (di, rmax]
+            if go == 1 {
+                let mut q = 0
+                while q < n && go == 1 {
+                    let jw = ir.get(q)
+                    if _nn_jump(jw.op) == 1 {
+                        let hh = _lab_index(ir, jw.imm)
+                        if hh > di && hh <= rmax && q < di { go = 0 }
+                    }
+                    q = q + 1
+                }
+            }
+            if go == 1 {
+                nh = nh + 1
+                let t = _vnew(fc)
+                fc.vty.set(t, fc.vty.get(v))
+                fc.vdecl.set(t, fc.vdecl.get(v))
+                ir.set(di, Ir { op: w.op, dst: t, a: w.a, b: w.b, imm: w.imm })
+                let mut p2 = 0
+                while p2 < len(crl) {
+                    let ri = crl.get(p2)
+                    let r = ir.get(ri)
+                    let mut ra = r.a
+                    let mut rb = r.b
+                    let mut rd = r.dst
+                    let mut hit = 0
+                    if r.a == v { ra = t  hit = 1 }
+                    if _opt_b_vreg(r.op) == 1 && r.b == v { rb = t  hit = 1 }
+                    if _opt_dst_read(r.op) == 1 && r.dst == v { rd = t  hit = 1 }
+                    if hit == 0 {
+                        eprint("qlmc: 内部错误：_opt_var_temp 读点角色识别失败")
+                        _die(2)
+                    }
+                    ir.set(ri, Ir { op: r.op, dst: rd, a: ra, b: rb, imm: r.imm })
+                    p2 = p2 + 1
+                }
+                fc.vstart.set(t, di)
+                let mut en = rmax
+                let mut li = 0
+                while li < n {
+                    let jw2 = ir.get(li)
+                    if _nn_jump(jw2.op) == 1 {
+                        let hh2 = _lab_index(ir, jw2.imm)
+                        if hh2 >= 0 && hh2 < li {
+                            let mut p3 = 0
+                            while p3 < len(crl) {
+                                let rj = crl.get(p3)
+                                if hh2 <= rj && rj <= li && di < hh2 {
+                                    if en < li { en = li }
+                                }
+                                p3 = p3 + 1
+                            }
+                        }
+                    }
+                    li = li + 1
+                }
+                fc.vend.set(t, en)
+            }
+        }
+        v = v + 1
+    }
+    _tri("    opt: vartemp", nh)
+}
+
+/// v5.66（scalar3）：**把"临时值链"原地算进目标变量**（变量＝累加器）。
+///
+/// ## 问题（b65_random_walk 每轮一条白 `mov`）
+///
+/// `seed = (seed * C + D) % 2^31` 的 lowering 是三段式：
+///
+///     BINI t1, seed, MUL, C      ; imul r8, r14, C
+///     BINI t2, t1,   ADD, D      ; add  r8, D
+///     DIVC seed, t2,  MODU, M    ; mov r14, r8 ; and r14, M
+///
+/// 最后那条 `mov r14, r8` 是**纯搬移**：`seed` 的旧值在第一条 BINI 读完之后
+/// 就死了（t1/t2 都只被下一条读一次、中间没有别的读者），所以整条链可以
+/// 直接算进 `seed` 自己的寄存器：
+///
+///     imul r14, r14, C ; add r14, D ; and r14, M      ; 3 条
+///
+/// 每轮省 1 条（b65 内层 21 → 20 条）。
+///
+/// ## 判据（形状级）
+///
+/// ① 目标变量 `v`：pin、标量 int、**住寄存器**（帧槽下原地算会变成三次
+///    存读，得不偿失）；定义指令 `d` 是纯写形态（DIVC/BINI/算术），
+///    且 `d.a` 是链尾临时值；
+/// ② `t2 = d.a`、`t1 = j2.a` 各**单定义单使用**；`j1`/`j2`/`d` 之间只隔
+///    `OP_NOP`（同一段直线代码，没有跳转进入的缝）；
+/// ③ `j1` 的 `a` 就是 `v`，并且 `(j1, d)` 之间**没有对 `v` 的其它读** ——
+///    于是把 `j1` 的 dst 改成 `v` 不会改变任何观察点；
+/// ④ `d` 的 `b` 槽不是 `v`（不是"读旧值参与计算"的形态）。
+///
+/// 失败方向安全：任一判据不满足就一格不动，产物逐字节不变。
+fn _opt_chain_into_var(fc: FnCtx, csc: vec[int], cdp: vec[int]) {
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(csc)
+    if n < 3 || nv < 2 { return }
+    let mut nh = 0
+    // 复用 `_opt` 的暂存数组（理由见 _opt_var_temp 头注释）
+    let mut v = 0
+    while v < nv {
+        csc.set(v, 0)
+        cdp.set(v, -1)
+        v = v + 1
+    }
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        let op = ins.op
+        if ins.a > 0 && ins.a < nv { csc.set(ins.a, csc.get(ins.a) + 1) }
+        if _opt_b_vreg(op) == 1 && ins.b > 0 && ins.b < nv {
+            csc.set(ins.b, csc.get(ins.b) + 1)
+        }
+        if _opt_dst_read(op) == 1 && ins.dst > 0 && ins.dst < nv {
+            csc.set(ins.dst, csc.get(ins.dst) + 1)
+        }
+        let iv = _op_imm_vreg(op, ins.imm)
+        if iv > 0 && iv < nv { csc.set(iv, csc.get(iv) + 1) }
+        if ins.dst > 0 && ins.dst < nv && _opt_writes(op) == 1 {
+            if cdp.get(ins.dst) == -1 { cdp.set(ins.dst, i) } else { cdp.set(ins.dst, -2) }
+        }
+        i = i + 1
+    }
+    i = 1
+    while i < n {
+        let d = ir.get(i)
+        let op = d.op
+        let mut go = 0
+        if d.dst > 0 && d.dst < nv && _opt_writes(op) == 1 &&
+           fc.vpin.get(d.dst) == 1 && fc.vloc.get(d.dst) > 0 &&
+           fc.vty.get(d.dst) == TY_INT && d.a > 0 && d.a < nv &&
+           d.a != d.dst && d.b != d.dst && _opt_pure(op) == 1 {
+            go = 1
+        }
+        if go == 1 {
+            let tv = d.dst
+            let t2 = d.a
+            if t2 >= nv || cdp.get(t2) < 0 || cdp.get(t2) == -2 ||
+               csc.get(t2) != 1 || fc.vpin.get(t2) != 0 ||
+               fc.vty.get(t2) != TY_INT {
+                go = 0
+            }
+            let mut j2 = -1
+            if go == 1 {
+                j2 = cdp.get(t2)
+                if j2 < 0 || j2 >= i { go = 0 }
+            }
+            let mut t1 = -1
+            let mut j1 = -1
+            if go == 1 {
+                let b2 = ir.get(j2)
+                if b2.op != OP_BINI || b2.a <= 0 || b2.a >= nv ||
+                   fc.vpin.get(b2.a) != 0 || csc.get(b2.a) != 1 ||
+                   cdp.get(b2.a) < 0 || cdp.get(b2.a) == -2 ||
+                   fc.vty.get(b2.a) != TY_INT {
+                    go = 0
+                } else {
+                    t1 = b2.a
+                    j1 = cdp.get(t1)
+                    if j1 < 0 || j1 >= j2 { go = 0 }
+                }
+            }
+            if go == 1 {
+                let b1 = ir.get(j1)
+                if b1.op != OP_BINI || b1.a != tv { go = 0 }
+            }
+            let mut k = j1
+            while k < i && go == 1 {
+                if k != j1 && k != j2 && ir.get(k).op != OP_NOP { go = 0 }
+                k = k + 1
+            }
+            if go == 1 {
+                let mut q = j1 + 1
+                while q < i && go == 1 {
+                    let r = ir.get(q)
+                    let mut isrd = 0
+                    if r.a == tv { isrd = 1 }
+                    if _opt_b_vreg(r.op) == 1 && r.b == tv { isrd = 1 }
+                    if _opt_dst_read(r.op) == 1 && r.dst == tv { isrd = 1 }
+                    if _op_imm_vreg(r.op, r.imm) == tv { isrd = 1 }
+                    if isrd == 1 { go = 0 }
+                    q = q + 1
+                }
+            }
+            if go == 1 {
+                nh = nh + 1
+                let b1 = ir.get(j1)
+                let b2 = ir.get(j2)
+                ir.set(j1, Ir { op: b1.op, dst: tv, a: tv, b: b1.b, imm: b1.imm })
+                ir.set(j2, Ir { op: b2.op, dst: tv, a: tv, b: b2.b, imm: b2.imm })
+                ir.set(i, Ir { op: op, dst: tv, a: tv, b: d.b, imm: d.imm })
+            }
+        }
+        i = i + 1
+    }
+    _tri("    opt: chainvar", nh)
+}
+
+/// v5.66（scalar3）：**索引 `±K` 折进访存位移**。
+///
+/// ## 问题（b23_lcs 内层每格白付一条 lea）
+///
+/// DP 的内层两臂都要读 `prev[c-1]` / `cur[c-1]`，lowering 先发
+/// `t = c - 1` 再 `LOADX t`：
+///
+///     lea  r9, [r13 - 1]            ; 7 字节（qmlc 的 LEA 还用 disp32）
+///     mov  r9, [rbx + r9*8]         ; 8 字节
+///
+/// 但 x86 的 SIB 寻址本来就带 disp：`mov r9, [rbx + r13*8 - 8]` 是 **5 字节**。
+/// 每格少 1 条指令 + 10 字节，并且消掉一条地址依赖链。
+///
+/// ## 判据（形状级）
+///
+/// ① `idx = x ± K` 是 `OP_BINI`，`K != 0`、`|K| <= 262144`，紧挨在访存之前
+///    （只允许中间隔 `OP_NOP` —— 有 LAB/跳转就存在"从别处进入"的可能）；
+/// ② `idx` 只被这一条访存读（`reads == 1`），于是把 BINI 换成 NOP 不会
+///    影响别的使用者；
+/// ③ 位移 = `±K * stride` 必须落在 disp32 内（stride：`*X` 族 8、`*I` 族 1）。
+///
+/// 失败方向安全：任一判据不满足就一格不动。只对 x86-64 生效（A64 的
+/// 发射器口径不变，三端 `--target arm64` 产物逐字节不变）。
+fn _opt_idx_disp(fc: FnCtx, csc: vec[int]) {
+    if _cur_arch() != ARCH_X64 { return }
+    let ir = fc.ir
+    let n = len(ir)
+    let nv = len(csc)
+    if n < 2 || nv < 2 { return }
+    let mut nh = 0
+    // 复用 `_opt` 的暂存数组（理由见 _opt_var_temp 头注释：编译器没有 GC）
+    let mut v = 0
+    while v < nv { csc.set(v, 0)  v = v + 1 }
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        let op = ins.op
+        if ins.a > 0 && ins.a < nv { csc.set(ins.a, csc.get(ins.a) + 1) }
+        if _opt_b_vreg(op) == 1 && ins.b > 0 && ins.b < nv {
+            csc.set(ins.b, csc.get(ins.b) + 1)
+        }
+        if _opt_dst_read(op) == 1 && ins.dst > 0 && ins.dst < nv {
+            csc.set(ins.dst, csc.get(ins.dst) + 1)
+        }
+        let iv = _op_imm_vreg(op, ins.imm)
+        if iv > 0 && iv < nv { csc.set(iv, csc.get(iv) + 1) }
+        i = i + 1
+    }
+    i = 1
+    while i < n {
+        let ins = ir.get(i)
+        let op = ins.op
+        let mut stride = 0
+        if op == OP_LOADX || op == OP_STOREX ||
+           op == OP_LOAD8X || op == OP_STORE8X { stride = 8 }
+        if op == OP_LOAD8I || op == OP_STORE8I { stride = 1 }
+        if stride > 0 && ins.b > 0 && ins.b < nv && ins.imm == 0 &&
+           csc.get(ins.b) == 1 {
+            let mut j = i - 1
+            while j >= 0 && ir.get(j).op == OP_NOP { j = j - 1 }
+            if j < 0 { i = i + 1  continue }
+            let w = ir.get(j)
+            let mut isadd = 0
+            let mut issub = 0
+            if w.b == OP_ADD { isadd = 1 }
+            if w.b == OP_SUB { issub = 1 }
+            if w.op == OP_BINI && w.dst == ins.b && w.a > 0 && w.a < nv &&
+               w.imm != 0 && w.imm >= -262144 && w.imm <= 262144 &&
+               isadd + issub == 1 {
+                let mut d2 = 0
+                if isadd == 1 {
+                    d2 = w.imm * stride
+                } else {
+                    d2 = 0 - w.imm * stride
+                }
+                if d2 >= -2147483648 && d2 <= 2147483647 {
+                    nh = nh + 1
+                    ir.set(i, Ir { op: op, dst: ins.dst, a: ins.a, b: w.a, imm: d2 })
+                    ir.set(j, Ir { op: OP_NOP, dst: 0, a: 0, b: 0, imm: 0 })
+                }
+            }
+        }
+        i = i + 1
+    }
+    _tri("    opt: idxdisp", nh)
 }
 
 /// v4.165：**循环旋转** —— 把"头部守卫 + 尾部回跳"的计数循环改成
@@ -24726,8 +25215,77 @@ fn _build_loop_mask(ir: vec[Ir], lpm: vec[int]) {
     }
 }
 
+/// **分配器基础设施**：给 `_opt` 之后才被 pin 的 vreg 补一个合法位置。
+///
+/// 背景（task-43）：优化 pass 跑在 `_alloc` 之前，如果某个 pass 用
+/// `fc.vpin.set(v, 1)` 把一条已有临时值"提升成变量"（语义上要求它住变量池、
+/// 由函数序言保存），它**不会**像 `_new_var_pre` 那样顺手分配位置 ——
+/// `vloc` 还是 0。以前的失败模式是发射期才报「值 N 未分配位置」，
+/// 而且报点离真正的原因（某个 pass pin 了它）很远。
+///
+/// 修法：在分配器入口给所有 `vpin == 1 && vloc == 0` 的 vreg 分配落点，
+/// 规则与 `_new_var_pre` 完全一致：
+///   * 聚合 / vec / map 句柄 → 按 `_ty_size` 开连续帧槽；
+///   * f64 → XMM6..XMM15 变量池，用满落帧槽（序言由 `C_XSAV*` 保存）；
+///   * 其它标量 → 空着的变量寄存器（RBX/R12-R15，ELF 只 5 个），
+///     全占满就落帧槽。
+/// 变量寄存器是 callee-saved，`_emit_fn` 从 `vloc` 推保存列表，所以
+/// "被正确保存"自动成立；落到帧槽的值本来就不需要保存。
+///
+/// **对既有程序零影响**：`_new_var_pre` 建的变量一定有位置，所以这条
+/// 路径只在"pass 后期新 pin"时才会命中（正常编译一次都不进）。
+fn _alloc_late_pins(fc: FnCtx) {
+    let n = len(fc.vloc)
+    let mut v = 1
+    while v < n {
+        if fc.vpin.get(v) == 1 && fc.vloc.get(v) == 0 {
+            let ty = fc.vty.get(v)
+            if _ty_is_agg(ty) == 1 {
+                let units = _ty_size(fc, ty) / 8
+                let u = _st_units(fc, units)
+                fc.vloc.set(v, 0 - (u + units))
+            } else if ty == TY_F64 {
+                let nx = _nxf_get(fc)
+                if nx < N_XMMVAR {
+                    fc.vloc.set(v, XLOC + XMM_VAR0 + nx)
+                    _cell_set(fc, C_NXF, nx + 1)
+                } else {
+                    fc.vloc.set(v, 0 - (_st_slot(fc)) - 1)
+                }
+            } else {
+                let mut klim = N_VARREG
+                if fc.target == 1 { klim = 5 }
+                let mut k = 0
+                let mut placed = 0
+                while k < klim && placed == 0 {
+                    let want = _cs_reg(k) + 1
+                    let mut used = 0
+                    let mut w = 1
+                    while w < n {
+                        if w != v && fc.vpin.get(w) == 1 &&
+                           fc.vloc.get(w) == want {
+                            used = 1
+                        }
+                        w = w + 1
+                    }
+                    if used == 0 {
+                        fc.vloc.set(v, want)
+                        placed = 1
+                    }
+                    k = k + 1
+                }
+                if placed == 0 {
+                    fc.vloc.set(v, 0 - (_st_slot(fc)) - 1)
+                }
+            }
+        }
+        v = v + 1
+    }
+}
+
 fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[int]) {
     _rebuild_temp_ends(fc)
+    _alloc_late_pins(fc)
     _alloc_vars(fc, ucnt, baked)
     let n = len(fc.ir)
     // cp[i] = 下标 < i 的调用指令条数（用来判断区间是否跨调用）
@@ -29481,12 +30039,12 @@ fn _emit_ir_case_stored(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _rex_full(code, 0, RCX, idx, base)
             _b(code, 0x88)
             _modrm_sibidx(code, 2, RCX, base, idx, 3)
-            _w32(code, 0)
+            _w32(code, ins.imm)
         } else {
             _rex_full(code, 1, vsrc, idx, base)
             _b(code, 0x89)
             _modrm_sibidx(code, 2, vsrc, base, idx, 3)
-            _w32(code, 0)
+            _w32(code, ins.imm)
         }
     }
     return
@@ -29674,7 +30232,9 @@ fn _af_load_kind(fc: FnCtx, li: int) -> int {
         if st.op != OP_STOREX {
             return 0
         }
-        if st.a != ld.a || st.b != ld.b || st.imm != 0 {
+        // v5.67.2：位移也要相同 —— `_opt_idx_disp` 之后 load/store 的
+        // `imm` 都可能是同一位移（以前两者恒为 0，所以只比 vreg）。
+        if st.a != ld.a || st.b != ld.b || st.imm != ld.imm {
             return 0
         }
     } else {
@@ -29710,7 +30270,7 @@ fn _emit_af_mul(fc: FnCtx, i: int, li: int) {
     }
     _to_reg(fc, d, other)
     if ld.op == OP_LOADX {
-        _imul_rmx(code, d, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+        _imul_rmx(code, d, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3, ld.imm)
     } else {
         _imul_rmd(code, d, fc.vloc.get(ld.a) - 1, ld.imm)
     }
@@ -29728,7 +30288,8 @@ fn _emit_af_memadd(fc: FnCtx, li: int) {
     }
     let xr = fc.vloc.get(x) - 1
     if ld.op == OP_LOADX {
-        _alu_memx(code, 0x01, xr, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3)
+        _alu_memx(code, 0x01, xr, fc.vloc.get(ld.a) - 1, fc.vloc.get(ld.b) - 1, 3,
+                  ld.imm)
     } else {
         _alu_memd(code, 0x01, xr, fc.vloc.get(ld.a) - 1, ld.imm)
     }
@@ -29824,7 +30385,7 @@ fn _emit_ir_case_loadd(fc: FnCtx, ins: Ir, code: vec[int], op: int) {
             _b(code, 0x8B)
         }
         _modrm_sibidx(code, 2, d, base, idx, 3)
-        _w32(code, 0)
+        _w32(code, ins.imm)
     }
     if dloc <= 0 {
         _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
@@ -30558,7 +31119,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _b(code, 0x0F)
         _b(code, 0xB6)
         _modrm_sibidx(code, 2, d, base, idx, 0)
-        _w32(code, 0)
+        _w32(code, ins.imm)
         if dloc <= 0 {
             _mov_store(code, RBP, _slot_disp(-dloc - 1), d)
         }
@@ -30578,7 +31139,7 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _rex_full(code, 0, RCX, idx, base)
         _b(code, 0x88)
         _modrm_sibidx(code, 2, RCX, base, idx, 0)
-        _w32(code, 0)
+        _w32(code, ins.imm)
         return
     }
     if op == OP_STORED || op == OP_STOREX || op == OP_STORE8D || op == OP_STORE8X {
