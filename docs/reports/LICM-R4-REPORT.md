@@ -411,6 +411,33 @@ b37_swap 的开销**不是** LICM 能救的。同一份源码、同一个基线�
   可以按「该 `CALLRT` 所在区间内其后唯一的后继是 `EXIT`」来识别。
 * **这是靶子 A 的前置**：两条必须一起做，单独做 A 也可能被 `callish` 挡住。
 
+**最小形状 trace（`_load_hoist_one` 每个 `continue` 上的实测输出）**：
+
+```quelmara
+fn s(a: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n { acc = acc + a.get(k)  k = k + 1 }
+    return acc
+}
+```
+
+```
+（默认构建，bounds_check = true）
+DBG LOOP h=26 e=43
+DBG REJ callish h=26                       <- 冷路径的 ARG/CALLRT 被算进循环体
+
+（加 --no-bounds-check）
+DBG LOOP h=26 e=35
+DBG LOADD k=29 dst=19 base=1 baseok=1 memsafe=1 h=26 e=35   <- 命中
+```
+
+**因果链（B ⇒ A）**：只要 `callish` 还把这四条冷路径指令算成「体内有调用」，
+`_load_hoist_one` 就在**候选扫描之前**整圈 `continue`，于是
+`_loadhoist_base_ok` / `_loadhoist_mem_safe` 的**任何**放宽（包括 §3 那条复活
+`OP_PARAM` 死代码的改动）都永远看不到候选 —— 这就是 LICM-R4 第 2 步在全语料
+420 个文件上**命中数恰好为 0** 的直接原因。所以 **B 必须先做，A 才有意义**。
+
 ### 靶子 C：`_load_hoist_one` 的每头 1 条预算
 
 `done_heads` 按循环头去重，`_hoist_per_head()` 默认 1 ⇒ 同一个头最多提 1 条，
@@ -440,37 +467,96 @@ master 上**本来就红**的门禁 —— 避免下一轮误以为是自己的�
 |---|---|---|
 | `python3 tools/dev/check_docs.py` | **PASS** | 871 篇 Markdown，索引完整、无过期断言、数字单一来源 |
 | `python3 tools/dev/check_bad.py` | **PASS** | 114 个负向用例两侧都按预期编不过（其中 45 个两侧正文逐字相同） |
-| `python3 tools/dev/check_cases.py --strict --max-gap 108` | ❌ **红，但 master 上本来就红** | 见下 |
+| `python3 tools/dev/check_cases.py --strict --max-gap 108` | ✅ **RATCHET PASS（108 <= 108）** | 见下（初版曾红到 110，已按「108 不许动」修好） |
 | `build/qlmc.exe` md5 | `9152b61c` | 与主工作树 `/root/Quelmara/Quelmara/build/qlmc.exe` 一致（撤回后复验） |
 | `tests/s_load_hoist_break.qma` | 10/10 全绿 | 基线编译器 |
 | `tests/s_licm_handle.qma` | 14/14 全绿，末行 `LICM_HANDLE_OK` | 基线编译器 |
 | `--no-licm` vs 默认编译上述夹具 | **逐字节相同**（`cmp` 通过） | §2.2 的铁证 |
 
-### `check_cases --strict --max-gap 108` 的真实状态
+### `check_cases --strict --max-gap 108` 的真实状态（**已修正，108 保住**）
 
 这个门禁是**棘轮**（`check_cases.py:633` 的 `exit_code`：`strict and max_gap is not
-None and n <= max_gap → 0`）。在 master `98f66a14` 的**干净树上**实测：
+None and n <= max_gap → 0`）。三组实测：
 
+| 树 | 合计缺口 | 零引用项 | 结果 |
+|---|---|---|---|
+| master `98f66a14`（`/root/Quelmara/Quelmara`） | **108** | 3 | **RATCHET PASS（108 <= 108）** |
+| 本轮初版（两个夹具未登记） | 110 | 5 | ❌ 红 |
+| **本轮最终**（两个夹具登记进 `CASES`） | **108** | 3 | **RATCHET PASS（108 <= 108）** |
+
+**更正记录（重要）**：本轮初版报告曾写过「干净 master 上本来就红（110 > 108）」，
+**那是错的**。实测干净 master 是 **108 <= 108 PASS**；那 2 项多出来的缺口正是
+本轮新增的两个夹具（`s_load_hoist_break.qma` + `s_licm_handle.qma` 都落进
+「零引用」组，3 → 5）。这不是基线问题，是本轮自己造成的，已按「108 不许动」
+修掉 —— 修法是把两个夹具**登记进 `tests/qlmc_test.py` 的 `CASES`** 做真差分
+（(a) 方案），因为 stage-0 对两者的所有形状都能编过且运行结果正确。
+
+### 登记进 CASES 之后暴露的两个真问题
+
+登记后立刻跑了**真差分**（stage-0 `--target win` vs qlmc，比 stdout + rc + 归一化
+stderr），抓到两件事 —— 这正是棘轮要求的「真差分」的价值：
+
+1. **`s_load_hoist_break.qma`：两侧能力一致** —— 修前的手工测量用了
+   `wine x.exe` 直接跑，而 `qlm_cli.py` 必须带 `--target win`；漏了那个参数时
+   stage-0 走的是别的容器路径，读出来的 rc 不可比。按门禁口径（`build_with`
+   + `--target win`）重跑：**stage-0 与 qlmc 的 stdout / rc / stderr 全部一致**，
+   10/10 ok。
+2. **`s_licm_handle.qma`：发现一处求值次序分叉（真缺陷，见 §8）** —— 夹具原本
+   写成 `s = s + a.get(k) + bump(a)`，k=0 时 stage-0 与 qlmc 一个读自增前的
+   `a[0]=1`、一个读自增后的 `a[0]=2`，于是同一个 n4 一条给 272、一条给 273。
+   本夹具的判据是「循环体内有调用 ⇒ 句柄外提必须被拒」，**不该由求值次序
+   来当裁判**，所以把那条语句拆成 `s = s + a.get(k)` / `s = s + bump(a)`
+   两条（顺序由语句序定死），两侧随后完全一致，14/14 ok。
+   分叉本身登记为 §8 的独立缺陷，不吞进 LICM。
+
+**本轮处置**：选了「登记进 `CASES` 做真差分」那条（(a) 方案），棘轮回到 **108 <= 108 RATCHET PASS**，零引用组回到 master 的 3 项。
+
+---
+
+## §8 顺带发现（真缺陷）：二元表达式里「读」与「有副作用的调用」的求值次序两侧不一致
+
+登记 CASES 之后的真差分抓到的，与 LICM 无关，但它**是同一条源码在两个参考实现
+上给出两个不同答案**，属于该立项的语义分叉。
+
+**最小复现**（`tests/s_licm_handle.qma` 里 n4 的原始写法）：
+
+```quelmara
+fn bump(v: vec[int]) -> int {
+    v.set(0, v.get(0) + 1)
+    return 1
+}
+
+fn call_in_body(a: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        s = s + a.get(k) + bump(a)   // 两个操作数：一个读 a，一个有副作用
+        k = k + 1
+    }
+    return s
+}
+// a = [1,3,5,...,31], n = 16
 ```
-$ python3 tools/dev/check_cases.py --strict --max-gap 108   # 干净 master，未加任何夹具
-  [两侧都引用但未对拍（不在 CASES）] 12 项
-  [仅 stage-0（run_win_tests 自检）] 55 项
-  [仅 stage-0（shell 门禁）] 6 项
-  [仅 stage-0（自检 + shell 两处）] 21 项
-  [仅 qlmc（无 stage-0 基线）] 9 项
-  [仅其它脚本引用] 2 项
-  [零引用（完全不可见）] 5 项
-FAIL：--strict 下，只有 CASES 里的逐字节差分才算覆盖      (rc=1)
-```
 
-合计 **110 > 108**，**干净 master 上就已经是红的**。本轮新增的两个夹具落在
-`[零引用]` 组里，而该组在 master 上也是 5 项（`t13` / `t140_net6` /
-`t200_ucore` 等）—— 本轮**没有改变**这个数字，也没有改变任何分组的计数
-（加夹具前后逐行 diff：`[零引用]` 组都是 5 项）。按纪律「108 不许动」，本轮
-**不调整棘轮、也不谎报绿**。
+| 编译器 | n4 的值 | k=0 那一轮实际发生的事 |
+|---|---|---|
+| qlmc | **273** | 先读 `a.get(0)=1`，再调 `bump`（`a[0]` 变 2） |
+| stage-0 | **272** | 先调 `bump`（`a[0]` 变 2），再读 `a.get(0)=2` |
 
-**给下一轮的建议**：要把它变绿有两条路，都需要单独授权 ——
-① 把 `tests/s_licm_handle.qma` / `tests/s_load_hoist_break.qma` 登记进
-`tests/qlmc_test.py` 的 `CASES`（两侧都正确，符合登记条件），这样它们进
-「真差分」而不进「零引用」；② 单独清理 master 上既有的 110 → 108 积压
-（本轮不动，因为那是别人的面）。
+两边的 `s` 差 1，`ck` 一条 ok 一条 FAIL，**同一条源码结论相反**。
+
+**性质**：这是 `a + f(a)` 这类「二元表达式的一个操作数读内存、另一个操作数
+有副作用」的求值次序没有统一规定造成的。它不崩、不报警，只在**恰好覆盖
+同一位置**时才显形 —— 本轮的差分夹具是第一个踩到它的。
+
+**影响面**：凡是「二元表达式里一侧读 vec/str 元素、另一侧调用会改同一块的
+函数」都可能分叉。`s_load_hoist.qma` 等既有夹具没踩到，是因为它们的调用
+不修改被读的那块。
+
+**建议**：单独立项，先定「自左向右」为规范（qlmc 已经是这个行为，且与
+C 未定义但多数实现一致），再让 stage-0 对齐；或者反过来在语言文档里明确
+「二元表达式操作数求值次序未定义，用户程序不得依赖」—— 但那需要
+`tests/qlmc_test.py` 的差分判据对这种形状豁免，**代价是丢掉一条真差分**。
+前者更值。已登记进 `docs/07-gaps.md` §5。
+
+本轮**不修**（不扩范围），夹具已改写成语句序确定的形状，不再被它干扰。
