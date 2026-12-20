@@ -2654,6 +2654,13 @@ fn _fail(p: P, pos: vec[int], msg: str) {
     _die(2)
 }
 
+/// 裸 `{}` 语句块的诊断正文（v5.71，DEFECTS-R6 §2）。
+///
+/// **两侧必须逐字相同**：stage-0 的对应常量是 `tools/stage0/qlm.py` 的
+/// `BARE_BLOCK_MSG`。改一处就必须同步另一处，`tests/bad/bare_block.qma`
+/// 的 `NEGATIVE_BOTH_SIDES` 条目会当场变红。
+const _BARE_BLOCK_MSG = "本语言没有独立的 {} 语句块：{ 只跟在 fn/if/else/while/for/match/arena 之后"
+
 /// v5.70（DEFECTS-R4 D5b）：**命令行数值参数的严格解析**。
 ///
 /// 修前所有数值参数（`--heap-mb` / `--slot-limit` / `--hoist-per-head` /
@@ -5120,6 +5127,26 @@ fn _stmt(p: P, pos: vec[int]) -> int {
 
 fn _stmt_body(p: P, pos: vec[int]) -> int {
     let t = _cur(p, pos)
+    // v5.71（DEFECTS-R6 §2）：**裸 `{}` 语句块是明确的诊断，不是"期望表达式"**。
+    //
+    // 本语言**没有**块作用域语句（`02-language.md` §5 的语句表里没有它，
+    // 块只出现在 `fn` / `if` / `while` / `for` / `match` 臂 / `arena` 之后）。
+    // 修前 `{ let x = 1 }` 落到 `_primary` 末尾的通用 `_fail("期望表达式")`，
+    // 报错点在一个**表达式**上 —— 与真正的原因（"这条语句形式不存在"）
+    // 差得很远；stage-0 给的是另一条完全不同的正文（`意外的记号`），
+    // 两侧既不同文也不指向同一个原因。
+    //
+    // 现在两侧给**同一段正文 + 同一个行号**（行号取 `{` 那一行由 `_stmt` 写入
+    // `SW_STMTLINE`，`_fail` 读它）。判据见 `tests/bad/bare_block.qma`
+    // （`NEGATIVE_BOTH_SIDES`，逐字相同）。
+    //
+    // **必须走 `_err_line` 而不是 `_fail`**：`_fail` 拼的是 `qlmc: line N: msg`，
+    // 而门禁去掉的 CLI 前缀是 `error: ` —— 只有 `error: line N:` 这种把行号
+    // **包在前缀里面**的形状，去掉前缀后才与 stage-0 的 `line N: msg`
+    // 逐字相同（v5.9 定档、v5.13 的 `dup_fn` 就是这么改的；07-gaps §7.63）。
+    if t.k == T_PUNCT && t.n == P_LBRACE {
+        _err_line(t.line, _BARE_BLOCK_MSG)
+    }
     if t.k == T_KW && t.n == K_LET {
         _adv(pos)
         let mut m = 0

@@ -1618,6 +1618,12 @@ KNOWN_DIAG_DIFF = {}
 #   * 去掉 CLI 前缀后的消息体**逐字节相同**（含 `line N:`）
 # 最后一项是 (相对仓库根的源码, stage0_rc, qlmc_rc, 期望正文)。
 NEGATIVE_BOTH_SIDES = [
+    # v5.71（DEFECTS-R6 §2）：裸 `{}` 语句块。修前两侧都拒绝，但正文完全不同
+    # （stage-0 `意外的记号 '{'` / qlmc `期望表达式`）且都不指向真正的原因；
+    # 现在两侧给同一段正文 + 同一个行号（`{` 那一行）。
+    ("bare_block", "tests/bad/bare_block.qma", 1, 2,
+     "line 9: 本语言没有独立的 {} 语句块："
+     "{ 只跟在 fn/if/else/while/for/match/arena 之后"),
     ("let_rebind", "tests/bad/let_rebind.qma", 1, 2,
      "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
     ("let_rebind_compound", "tests/bad/let_rebind_compound.qma", 1, 2,
