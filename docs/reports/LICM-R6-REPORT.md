@@ -346,11 +346,15 @@ $ md5sum build/s1.exe build/s2.exe build/s3.exe build/qlmc.exe
 **提交记录**（`git log --oneline`，分支 `r6-a`，起点 master `61431930`）：
 
 ```
+6108fa60 docs(licm): LICM-R6 报告记录三个提交号与"已提交树上重跑自举"
 d1e6200b docs(licm): LICM-R6 报告补 qlmc_test 实测结论并加口径诚实声明
 95410553 docs(licm): R5 报告两处归因加 v5.71 更正批注（避免下一轮按错归因立项）
 89aff2d7 perf(licm): b37 LOADD 候选可见性统计——立项假设证伪，重定为三道闸门（LICM-R6）
 61431930 release(v5.70.0): …（master 基线）
 ```
+
+四个提交的**职责**：`89aff2d7` = 统计 + 报告 + README + gaps + 统计脚本；
+`95410553` = R5 更正批注（独立，便于单独审阅/回滚）；`d1e6200b` / `6108fa60` = 报告补充。
 
 `git status --short` 提交后为空；无 push、无 merge master、无 tag。
 
