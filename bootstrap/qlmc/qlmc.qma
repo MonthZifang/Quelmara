@@ -23962,20 +23962,24 @@ fn _opt_var_temp(fc: FnCtx, csc: vec[int], cdp: vec[int], crl: vec[int]) {
                 i2 = i2 + 1
             }
             if len(crl) != k { go = 0 }
-            // v5.67.2（修正）：**只有"表外 dst 读"能作为兜底判据**。
+            // **保守闸（task-43 复核后保留）**：crl 之外任何 `a`/`dst` == v
+            // 都放弃提升。
             //
-            // v5.67.1 写的是"crl 之外任何 a/dst == v 都放弃"，但 `a` 槽的
-            // 每一次出现都已经被上面的扫描计进 `csc` 并收进 `crl` ——
-            // 于是这条判据把**所有在 a 槽被读的候选**都拒掉了（b23 的
-            // `(i*7+3)%4` 就因此没被提升，收益凭空少一半）。`dst` 才是
-            // 真正的兜底：写在 `_opt_dst_read` 表外的"读—改—写"操作码
-            // 会让 `gr.dst == v` 且不在 crl 里，那种点必须拒绝。
+            // 读点表（_opt_dst_read/_opt_b_vreg/_op_imm_vreg）只要漏一个 op，
+            // 就会留下一个"读 v 但不改写"的点（v 提升后永不再写 → 垃圾值）。
+            //
+            // task-43 试过只查 `dst`（a 槽的每次出现都已经计进 csc/crl，
+            // 理论上可以放行）：结果 t63_inflate 静默错值（vc OOB）、
+            // qlmc 自举在 main 的 LOADX→LOAD8I 形状上随机崩。两次都是
+            // **a 槽读的 lift**，外部分支配检查证明 rename 本身
+            // dominator-safe —— 说明问题在分配/发射层，未定位。
+            // 在根因拿到之前保持这道保守闸：宁可少提升，不可静默错值。
             if go == 1 {
                 let mut gi = 0
                 while gi < n && go == 1 {
                     if gi != di {
                         let gr = ir.get(gi)
-                        if gr.dst == v { go = 0 }
+                        if gr.a == v || gr.dst == v { go = 0 }
                     }
                     gi = gi + 1
                 }

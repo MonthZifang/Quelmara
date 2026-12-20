@@ -21,22 +21,24 @@
    按 `_new_var_pre` 同一套规则补位置（标量→空变量寄存器/帧槽、f64→
    XMM6-15/帧槽、聚合→连续帧槽）；变量寄存器是 callee-saved，`_emit_fn`
    从 `vloc` 推保存列表，所以「被正确保存」自动成立。
-   实测：在 `_opt_var_temp` 里加 `fc.vpin.set(t,1)`（原失败实验 2）后，
+   实测：在 `_opt_var_temp` 里加 `fc.vpin.set(t,1)`（WIP 失败实验 2）后，
    t80_md5 现在**能编、能跑、产物 41,984 B 与 master 一致**。
-3. **var→temp 的闸门审计发现两道闸本身有 bug**：
-   - 「表外 `a`/`dst` == v 就放弃」把**所有在 `a` 槽被读的候选**都拒了
-     （`a` 的每次出现都已经计进 `csc` 并进 `crl`），改为只查 `dst` 后
-     b23 的 `(i*7+3)%4` 才第一次被提升；
-   - 放开 `a` 槽读之后自举暴露**第二类真缺陷**：提升**访存类定义**
-     （`LOAD/LOADD/LOADX/LOAD8*`）的结果会错编（最小触发：qlmc `main` 的
-     v2499，`LOADX` 定义 → 提升后自举产物随机崩在 vec 增长路径；阈值二分
-     定位到单个 lift；外部分支配检查证明改名本身是 dominator-safe 的，
-     问题在分配/发射交互）。**本分支因此对访存类定义保持禁用**，其余定义
-     （CONST/MOV/BINI/CMPI/DIVC/算术…）正常提升。根因尚未定位，见 §6。
-4. b23_lcs **没有达到 ≤1.25× 的目标**：var→temp 族 + idx_disp 相对 master
-   在本机为 **持平~2%**（布局噪声量级），对 C 约 **1.35×**（master 约
-   1.4×）。scalar3 宣称的 −28.6% 不能复现，与 HANDOFF 的判断一致：
-   disp8/混合 WIP 的收益不可归因到 var→temp 族。
+3. **var→temp 的读点闸门尝试放开失败，保留保守闸**。`v5.67.1` 的判据是
+   「`crl` 之外任何 `a`/`dst` == v 都放弃」，它把**所有在 `a` 槽被读的候选**
+   都拒掉了（`a` 的每次出现本来就已经计进 `csc`/`crl`），理论上可以放行
+   —— 但放开后拿到**两处独立反证**：
+   - `t63_inflate` 静默错值：`vec index out of bounds`（stage-0 `ok`）；
+   - `qlmc` 自举产物随机崩（阈值二分定位到 `main` 的 v2499，`LOADX` 定义 →
+     `LOAD8I` 用；外部分支配检查证明 34 个 lift 全部 dominator-safe）。
+
+   两处都指向「`a` 槽读的 lift 在分配/发射层有未定位的交互」，不是 rename
+   本身错。**因此保留保守闸**，并额外**禁止提升访存类定义**
+   （`LOAD/LOAD8/LOADD/LOADX/LOAD8D/LOAD8X/LOAD8I`）——该类有可复现的
+   最小触发（v2499），根因未定位，先关掉。
+4. b23_lcs **没有达到 ≤1.25× 的目标**：本分支相对 master 为 **0.913**
+   （−8.7%），对 C **1.431×**（master 同轮约 1.57×）。scalar3 宣称的 −28.6%
+   不能复现，与 HANDOFF 的判断一致：disp8/混合 WIP 的收益不可归因到
+   var→temp 族。
 
 ## 1. 缺陷 1：`_opt_idx_disp` 的位移被发射器丢弃（26 条夹具的真因）
 
@@ -125,9 +127,9 @@ MD5 全错。
 | 修前（WIP 实验 2） | `qlmc: 内部错误：值 138 未分配位置` |
 | 修后（`/tmp/af/pin.qma`，master 编） | t80_md5 编译 rc=0、运行 `ok t80_md5`、产物 **41,984 B**（与 master 一致） |
 
-## 3. var→temp 闸门审计与第二类缺陷
+## 3. var→temp 闸门审计：两次尝试与处置
 
-### 3.1 `v5.67.1` 的「表外 a/dst」闸写错了
+### 3.1 `v5.67.1` 的「表外 a/dst」闸
 
 ```qma
 if gr.a == v || gr.dst == v { go = 0 }
@@ -135,30 +137,51 @@ if gr.a == v || gr.dst == v { go = 0 }
 
 `a` 槽的每一次出现都已经被读点扫描计进 `csc` 并收进 `crl`，所以这条判据
 等价于「凡是 `a` 槽被读的候选一律拒绝」。b23_lcs 的 `(i*7+3)%4`（v138，唯一
-读点是 `JCMP a=138`）因此从来没被提升，var→temp 在 b23 上只命中 1 处
-（另一个 b 槽读点的 `bv`）。改成只查 `dst` 后 b23 命中 5 处。
+读点是 `JCMP a=138`）因此从来没被提升；var→temp 在 b23 上只命中 b 槽读点的
+`bv`。
 
-### 3.2 放开 a 槽读后自举暴露的访存类 lift 缺陷
+### 3.2 放开 a 槽后的两处独立反证
 
-放开后 `qlmc.qma` 的 lift 数从个位数涨到 **6,849**，自举产物（h2s1）在
-编译 t80 时随机崩溃。定位过程：
+把闸门改成只查 `dst` 后，`qlmc.qma` 的 lift 数从个位数涨到 **6,849**，
+拿到两处失败：
 
-1. 崩溃签名：生成的 t80 程序跑到 `.text` 末尾（`rip=0x140001fff`、
-   `movq %rax,(%rax)`、`rax=0xbd9afb8a`），说明输出被编坏，不是编译器
-   自身崩溃；
-2. `FNCODE` 逐函数映射 + 串行 trace：崩在 `main` 的 vec 增长路径；
-3. 对 `main` 的 34 个 lift 做**原 vreg 阈值二分**（`v > T` 跳过）：
+**反证 1：`t63_inflate` 静默错值。**
+`tests/qlmc_test.py` 全量跑出「888 项通过 / 1 项失败」：t63 的 qlmc 产物运行时
+`quelmara: vec index out of bounds`（stage-0 `ok t63_inflate`）。
+控制实验：
+
+| 编译器 | 配置 | t63 |
+|---|---|---|
+| master `218ebf73` | 无 var_temp | ok |
+| `c2`（idx_disp 修好、保守闸） | a 槽禁止 | ok |
+| `e1`（a 槽放行、访存类允许） | a 槽放行 | **OOB** |
+| 本轮最终（a 槽放行、访存类禁止） | a 槽放行 | **OOB** |
+
+⇒ 与访存类定义无关，就是 **a 槽读的 lift** 这一类。
+
+**反证 2：自举随机崩。**
+放开 a 槽后 qlmc 自举产物（h2s1）在编译 t80 时随机崩溃，签名是生成的 t80
+跑到 `.text` 末尾（`rip=0x140001fff`、`movq %rax,(%rax)`）。定位：
+
+1. `FNCODE` 逐函数映射 + 串行 trace：崩在 `main` 的 vec 增长路径；
+2. 对 `main` 的 34 个 lift 做**原 vreg 阈值二分**（`v > T` 跳过）：
    `T=2400` 正常、`T=2500` 复现 → 单个 lift **v2499**；
-4. v2499 是 `LOADX dst=2499, a=2276, b=2500, imm=0`（经 idx_disp 折成
-   `b=2495, imm=48`），唯一读点 `LOAD8I a=2499`。用外部分支配检查
-   （从 entry 出发、不经过 def 的可达性）验证：**34 个 lift 全部
-   dominator-safe**，改名本身没有语义问题；
-5. 关掉 `_opt_idx_disp` 仍复现 → 与位移折叠无关，是「把 load 的结果提升成
-   临时值」这一类本身在分配/发射层有未定位的交互。
+3. v2499 是 `LOADX dst=2499, a=2276, b=2500, imm=0`（经 idx_disp 折成
+   `b=2495, imm=48`），唯一读点 `LOAD8I a=2499`；
+4. 用外部分支配检查（从 entry 出发、不经过 def 的可达性）验证：34 个 lift
+   **全部 dominator-safe**；关掉 `_opt_idx_disp` 仍复现（n1 实验）。
 
-**处置**：`_opt_var_temp` 对访存类定义（`LOAD/LOAD8/LOADD/LOADX/LOAD8D/
-LOAD8X/LOAD8I`）直接拒绝提升；其余定义正常提升。这是**基于证据的保守化**，
-不是猜：该类有可复现的最小触发，根因未定位，先关掉。
+⇒ rename 本身没有语义问题，问题在「把 `a` 槽读的值提升成临时值」后的
+**分配/发射交互**，根因未定位。
+
+### 3.3 处置
+
+1. **保守闸保留**：`a`/`dst` 表外出现即拒绝（`v5.67.1` 原判据）。
+2. **额外禁止访存类定义**：`LOAD/LOAD8/LOADD/LOADX/LOAD8D/LOAD8X/LOAD8I`
+   的结果不提升 —— 该类有可复现的最小触发（v2499），而且是唯一被证据
+   点名的一类。其余定义（CONST/MOV/BINI/CMPI/DIVC/算术…）照旧提升。
+3. 最终配置是 `c2` 能力的**严格子集**（少一类 lift），所以不会引入新的
+   变换；`c2` 已通过 26 夹具与 t63。
 
 ## 4. 自举与产物
 
@@ -172,14 +195,23 @@ wine build/s2.exe     build bootstrap/qlmc/qlmc.qma --target win -o build/s3.exe
 
 | 产物 | 大小 | sha256 |
 |---|---:|---|
-| `build/qlmc.exe` | 1,986,560 | `309a31ba2f67850e…` |
-| `build/s1.exe` | 1,986,560 | `309a31ba2f67850e…` |
-| `build/s2.exe` | 1,986,560 | `309a31ba2f67850e…` |
-| `build/s3.exe` | 1,986,560 | `309a31ba2f67850e…` |
+| `build/qlmc.exe` | 1,996,800 | `a88971a91ceb7fee…` |
+| `build/s1.exe` | 1,996,800 | `a88971a91ceb7fee…` |
+| `build/s2.exe` | 1,996,800 | `a88971a91ceb7fee…` |
+| `build/s3.exe` | 1,996,800 | `a88971a91ceb7fee…` |
 
 `s1 == s2 == s3 == qlmc`（**自举不动点**）。
 
-## 5. 性能（ab_bench，reps=9，min-of-9）
+## 5. 全量回归
+
+| 判据 | 命令 | 结果 |
+|---|---|---|
+| PE/差分 889 项 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | **889 通过 / 0 失败** |
+| ELF 差分 | `python3 tests/elf_diff.py` | **351 通过 / 4 SKIP / 0 KNOWN-RED / 0 失败（355/355）** |
+| 26 条失败夹具 | `/tmp/af/run26.py build/qlmc.exe both` | **PE 26/26 + ELF 26/26** |
+| t80/t71 | 手工 + ELF | stdout 与 master 逐字节一致 |
+
+## 6. 性能（ab_bench，reps=9，min-of-9）
 
 命令：
 
@@ -192,21 +224,48 @@ python3 tools/dev/ab_bench.py \
   --reps 9
 ```
 
-（数字见 §5.1 执行记录；跑计时时机器空载，未与 `qlmc_test` 并发。）
+实测（reps=9，min-of-9，机器空载、未与 `qlmc_test` 并发）：
 
-## 6. 未完成 / 剩余问题
+| bench | master (ms) | 本分支 (ms) | B/A |
+|---|---:|---:|---:|
+| b9_json | 13.39 | 13.48 | 1.007 |
+| b22_knapsack | 0.75 | 0.74 | 0.987 |
+| **b23_lcs** | 5.34 | 4.88 | **0.913** |
+| b48_sum_matrix | 0.09 | 0.09 | 0.994 |
+| b52_io_scan | 0.39 | 0.39 | 1.001 |
+| b55_hash_chain | 0.70 | 0.72 | 1.028 |
+| b61_cache_scan | 3.24 | 3.21 | 0.990 |
+| b65_random_walk | 5.81 | 5.73 | 0.987 |
+| **b68_bit_matrix** | 0.54 | 0.51 | **0.939** |
+| b69_hash_fib | 3.28 | 3.31 | 1.011 |
+
+- 几何平均 **B/A = 0.9851**（−1.5%）；
+- 回退 >5%：**0 个**；改进 >5%：b23（−8.7%）、b68（−6.1%）；其余 ±5% 内；
+- b23 对 C：本分支 **1.431×**，master 同轮 **≈1.57×**（`--c`，reps=11）。
+
+## 7. 未完成 / 剩余问题
 
 1. **b23_lcs 未达 ≤1.25×**。var→temp 族 + idx_disp 相对 master 在本机为
    持平~2%，对 C 约 1.35×。b23 对**代码布局**极敏感（历史上 disp8-only 曾
-   +10%、e1 的 a 槽全开曾 −10%，IR 关键变化相同），单个 lift 的收益无法
-   与布局效应分离。要真正到 1.25× 需要内层指令选择（`and` 就地、divc
-   复用、CMOV 形态）而不是这一族 pass。
-2. **访存类 lift 的根因未定位**。已证明：rename 是 dominator-safe 的，
-   关闭 idx_disp 仍复现；最小触发是 `main` v2499（`LOADX` 定义 →
-   `LOAD8I` 用）。怀疑与 `_alloc` 的 `_reuse_left_endpoint` / AF 折叠 /
-   临时槽池在该形状下的交互有关，但没有拿到直接证据。当前**禁用该类**。
-3. 26 条夹具之外的全量回归见 §5.1/§7（`qlmc_test` + `elf_diff`）。
+   +10%、a 槽全开曾 −10%，IR 关键变化相同），单个 lift 的收益无法与布局
+   效应分离。要真正到 1.25× 需要内层指令选择（`and` 就地、divc 复用、
+   CMOV 形态），不是这一族 pass。
+2. **a 槽读 lift 的根因未定位**。已证明：rename 是 dominator-safe 的，
+   关闭 idx_disp 仍复现；两个独立现象（t63 OOB、main v2499）都指向分配/
+   发射层。当前**保守闸 + 禁用访存类定义**。下一步建议：对 `t63_inflate`
+   做函数级 lift 二分（同 main 的阈值法），拿到最小 IR 后对照
+   `_reuse_left_endpoint` / 临时槽池 / AF 折叠三条路径。
+3. 全量 `qlmc_test` 与 `elf_diff` 已在**最终配置**上跑完：889/0 与
+   355/355（见 §5）。先前那次 888/1 是 a 槽放行配置，t63 复现后已回退，
+   不是本配置的遗留红。
 
-## 7. 执行记录（原始命令与结果）
+## 8. 验证记录（原始命令与结果）
 
-见本报告末尾的「验证记录」小节（跑完后补入原始 PASS/FAIL 计数）。
+| 时间 | 命令 | 结果 |
+|---|---|---|
+| 2026-12-20 | `python3 tests/qlmc_test.py --qlmc build/qlmc.exe` | 889 通过 / 0 失败 |
+| 2026-12-20 | `python3 tests/elf_diff.py` | 351 通过 / 4 SKIP / 0 KNOWN-RED / 0 失败（355/355） |
+| 2026-12-20 | `python3 /tmp/af/run26.py build/qlmc.exe both` | PE 26/26 + ELF 26/26 |
+| 2026-12-20 | 自举 qlmc→s1→s2→s3 | `a88971a9…` × 4（1,996,800 B） |
+| 2026-12-20 | `ab_bench`（10 项，reps=9） | 几何 0.9851，b23 0.913，无 >5% 回退 |
+| 2026-12-20 | `check_docs` / `check_cases --strict --max-gap 108` / `backlog_gen --check` | 全 PASS |
