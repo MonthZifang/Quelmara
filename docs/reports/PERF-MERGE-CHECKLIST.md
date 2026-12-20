@@ -151,3 +151,52 @@ grep -E "PERF_GATE|判定：" /tmp/perf3/gate.log
 5. **改内联相关逻辑前**先读 `tests/qlmc_test.py` 的 `RET0` 与 `INLINE-CAP` 两块判据，
    跑完必须两块全绿（v5.60 M20 的单层自递归内联带来过 b3 +22%/b77 +23% 的收益，
    关掉它是净亏 —— 本轮实测 b89 关掉后 **+73%**）。
+
+---
+
+## 6. 立项前先算预期命中率（本轮最大的教训）
+
+本轮四条优化路径里，**两条是"动手之后才发现零命中/负收益"**（`_opt_copy_zero` 在 78 项
+语料上 IR 逐项不变；砍二层展开让 b89 慢 24%）。这些都能在**动手前 10 分钟**用脚本排除。
+把下面三步作为任何优化立项的**前置门**：
+
+### 6.1 三条硬规则
+
+1. **先写"预期命中形状 + 预期 IR 条数变化"，再动手。**
+   例：`_opt_copy_zero` 的立项句应该是"预期在 b23/b88 命中 ≥5 处，b23 IR 308→≤300"。
+   如果写不出可证伪的预期，说明形状还没确认 —— 先用 `irdump` + grep 数一遍出现次数。
+2. **「自举通过 + 门禁 PASS」只证明正确性，不证明收益。**
+   本轮 `_opt_copy_zero`（`e7a438fe`）与 `IL_REC_SITES_TOTAL=2`（`7be77e64`）
+   **两个实验版都能自举不动点、bench 全部可编可跑**，否决它们的只有性能数字。
+   四条腿里"自举/全量测试"是**必要条件**，收益必须由 A/B + IR 级指标单独证明。
+3. **噪声项（`b86_matrix_diag` / `b84_pair_swap` / `b42_matrix_transpose`）只能看
+   IR 级指标或 `perf_selfcontrol` 定档，不能看单次 ms。**
+   b86 自对拍 spread 13.35%、b84 两趟漂移 15.3%、b42 历史漂移 10–17%。
+   对这类项的正确证据是"IR 条数下降 / 帧访存次数下降 / 指令条数下降"，
+   或 selfcontrol 判定 `separable` 后的大样本分布。
+
+### 6.2 立项前的三步脚本化检查
+
+```bash
+# ① 形状真的存在吗？（零命中的最直接排除）
+wine build/qlmc.exe irdump bench/speed/quelmara/<bench>.qma <fn> | grep -cE '<目标形态>'
+#    预期：>= 立项句里写的出现次数。为 0 ⇒ 立刻停手，不要写 pass。
+
+# ② IR 级指标是否有可下降空间？（作为收益主判据，不依赖 ms）
+for f in bench/speed/quelmara/*.qma; do
+  wine build/qlmc.exe irdump "$f" | head -1
+done > /tmp/ir_before.txt     # 记录每个函数的 ir= / vregs= / frame=
+#    改完再跑一遍 → 逐函数对比 IR 条数与 frame 字节数
+
+# ③ 噪声项先定档，再决定要不要碰
+python3 tools/dev/perf_selfcontrol.py --runs 3 --only <项>
+#    判 noisy-item / noise-dominated ⇒ 该项不得作为收益判据
+```
+
+### 6.3 本轮的反面教材（写下来防重犯）
+
+| 立项方向 | 动手前若做的检查 | 会得到的结论 |
+|---|---|---|
+| `ADD d = a + 0` 拷贝转发 | ① `grep -c 'ADD .* b=0'` 在 78 项 IR 上 | **0 处命中** → 不用写 pass |
+| 砍掉二层自递归展开 | ② 先测 `--no-rec-inline` 已显示内联是收益 | 展开深度必然同向 → 不该砍 |
+| b86 微秒项优化 | ③ selfcontrol 定档 | `spread 13.35%` → 不作判据 |
