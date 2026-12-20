@@ -3785,6 +3785,78 @@ def main():
                 f"（{len(DV_WANT)} B）/ stderr={DV_ERR!r}；实得 rc={rr.returncode} "
                 f"stdout={rr.stdout[:120]!r} stderr={dv_err[:200]!r}")
 
+    # ---- v5.67（DEFECTS-ROUND3 D4 / 07-gaps §7.68.3）：`@ffi ... -> bool`
+    # 的返回值必须按 **32 位零扩展**------------------------------------------------
+    #
+    # Win64 的 C 侧 `BOOL` 是 32 位，被调方**只保证写 EAX**；RAX 高 32 位未定义。
+    # Quelmara 的 `bool` 存整个 64 位字，`print` / `if` 都按 64 位非零判 ——
+    # 高位脏就把 `false` 读成 `true`。修前 qlmc 一条指令都不做（stage-0 在
+    # `qlm_pe.py` 的 @ffi 返回路径做了 32 位零扩展，两个编译器的契约因此分叉）。
+    #
+    # **为什么判据是 IR 而不是运行期**：wine 上高 32 位碰巧是 0，运行期永远
+    # 观察不到这个缺陷（与 §7.68.3 当初"静态证据"的结论一致）。所以这里钉
+    # IR：`CALLIAT` 之后、第一次使用结果之前，必须出现 `AND` 且其掩码常量是
+    # `0xFFFFFFFF`。运行期证据在报告里用 mingw 编的"脏高 32 位" DLL 给出
+    # （`dirty_false()` 返回 EAX=0 / RAX=0xDEADBEEF00000000）。
+    print("== @ffi -> bool：返回值必须 32 位零扩展（§7.68.3） ==")
+    fb_src = os.path.join(BUILD, "robust_gen_ffi_bool.qma")
+    with open(fb_src, "w", encoding="utf-8") as f:
+        f.write(
+            "@ffi(\"dirty.dll\", \"dirty_false\")\n"
+            "fn dirty_false() -> bool\n"
+            "\n"
+            "fn main() {\n"
+            "    let b = dirty_false()\n"
+            "    print(b)\n"
+            "}\n")
+    fb_ir_r = run_timed(_exe_runner(QLMC) + ["irdump", fb_src, "main",
+                                            "--target", "win"],
+                        cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+    fb_ir = (fb_ir_r.stdout or "") + (fb_ir_r.stderr or "")
+    if fb_ir_r.timed_out:
+        bad(timed_out_msg("@ffi bool 零扩展", fb_ir_r))
+    else:
+        # 逐行解析：找到 CALLIAT，然后往后找 AND 与它的掩码 CONST
+        fb_lines = fb_ir.splitlines()
+        fb_iat_at = None
+        for _i, _ln in enumerate(fb_lines):
+            if "CALLIAT" in _ln:
+                fb_iat_at = _i
+                break
+        fb_has_mask = any(re.search(r"imm=4294967295\b", _ln)
+                          for _ln in fb_lines)
+        fb_has_and = any(re.match(r"\s*\d+\s+AND\b", _ln) for _ln in fb_lines)
+        fb_after = "\n".join(fb_lines[fb_iat_at:]) if fb_iat_at is not None else ""
+        fb_and_after = bool(re.search(r"^\s*\d+\s+AND\b", fb_after, re.M))
+        if fb_iat_at is not None and fb_has_and and fb_has_mask and fb_and_after:
+            ok("@ffi -> bool：CALLIAT 之后有 `AND 0xFFFFFFFF`（32 位零扩展，"
+               "高位脏不再把 false 读成 true）")
+        else:
+            bad("@ffi -> bool：CALLIAT 之后缺少 `AND 0xFFFFFFFF` 零扩展"
+                f"（CALLIAT={'有' if fb_iat_at is not None else '无'}、"
+                f"AND={fb_has_and}、掩码常量={fb_has_mask}、"
+                f"AND 在 CALLIAT 之后={fb_and_after}）")
+        # 负向对照：返回类型是 `int` 时**不得**插零扩展（否则会截断真实 int64）
+        fb2_src = os.path.join(BUILD, "robust_gen_ffi_int.qma")
+        with open(fb2_src, "w", encoding="utf-8") as f:
+            f.write(
+                "@ffi(\"kernel32.dll\", \"GetTickCount64\")\n"
+                "fn tick() -> int\n"
+                "\n"
+                "fn main() {\n"
+                "    print(tick())\n"
+                "}\n")
+        fb2_r = run_timed(_exe_runner(QLMC) + ["irdump", fb2_src, "main",
+                                              "--target", "win"],
+                          cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+        fb2_ir = (fb2_r.stdout or "") + (fb2_r.stderr or "")
+        if fb2_r.timed_out:
+            bad(timed_out_msg("@ffi int 不得零扩展", fb2_r))
+        elif re.search(r"imm=4294967295\b", fb2_ir):
+            bad("@ffi -> int：**不该**有 0xFFFFFFFF 掩码（会把真实 int64 截断）")
+        else:
+            ok("@ffi -> int：没有 0xFFFFFFFF 掩码（零扩展只对 bool，未误伤 int64）")
+
     # 聚合实参：qlmc 必须编译期拒绝（修前是拿句柄当 str 指针 → page fault）。
     # stage-0 会把聚合句柄当整数打出来（无意义但"能跑"），所以这条**只钉
     # qlmc 侧**，不进 check_bad 的"两侧同拒"清单（属已知能力差异）。

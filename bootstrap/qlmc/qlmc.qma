@@ -14264,6 +14264,19 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
         if fc.fns.get(fi).body < 0 {
             // @ffi：`call [rip+IAT]`，槽号 = 内置 4 个之后
             _ir_emit(fc, OP_CALLIAT, d, 0, 0, I_USER + fc.fns.get(fi).nlocals)
+            // v5.67（DEFECTS-ROUND3 D4 / 07-gaps §7.68.3）：**`bool` 返回值必须
+            // 按 32 位零扩展**。Win64 的 `BOOL` 是 32 位，被调方只保证写 EAX；
+            // RAX 的高 32 位是**未定义**（真 Windows 上常见脏值）。Quelmara 的
+            // `bool` 存整个 64 位字，`print` / `if` 都按 64 位非零判 ——
+            // 高位脏就把 `false` 读成 `true`，是典型的静默错值。
+            //
+            // stage-0 在 `qlm_pe.py` 的 @ffi 返回路径做的是同一件事（32 位
+            // 零扩展），qlmc 一直没有，两边因此可能给出不同答案。
+            // 三端同口径：ELF 没有 IAT（`@ffi` 在 ELF 是声明期硬失败），
+            // A64 同样走不到这里，所以这条只影响 PE —— 但正是 PE 的主要场景。
+            if fret == TY_BOOL {
+                _ffi_zext32_into(fc, d)
+            }
         } else {
             _ir_emit(fc, OP_CALL, d, 0, 0, fi)
         }
@@ -42284,6 +42297,26 @@ fn _bi_tcp_connect(fc: FnCtx, host: int, port: int) -> int {
 /// 同文件的 `_net_fail_if_neg1` 用的是同一套 `shl` + `OP_SAR`，那边一直是
 /// 对的 —— 只有这里写错了操作码。这个坑在 v3.42 的 `tcp_listen` 上踩过，
 /// 是所有 Winsock `int` 返回值的通例。
+
+/// `@ffi` 返回 `bool` 时的 **32 位零扩展**（v5.67 / DEFECTS-ROUND3 D4）。
+///
+/// Win64 的 C 侧 `BOOL` 是 32 位，被调方只保证写 EAX；RAX 高 32 位**未定义**
+/// （真 Windows 上常见脏值，wine 上恰好是 0 所以本地测试一直是绿的）。
+/// Quelmara 的 `bool` 存整个 64 位字，`print` / `if` / `assert` 都按 64 位
+/// 非零判 —— 高位脏就把 `false` 读成 `true`，静默错值。
+///
+/// 修法与 stage-0 `qlm_pe.py` 的 @ffi 返回路径同口径（32 位零扩展）。
+/// 实现取 `& 0xFFFFFFFF`：与 `_sext32` 的 `shl` + `OP_SAR` 对称，两条 IR，
+/// 且不占新的移位量常量。**就地覆盖 `v`**——调用方 `_lower_expr` 的
+/// E_CALL 分支已经把它当返回值，新开 vreg 会让调用方拿到没定义过的那个。
+/// 单独成函数是因为 `_lower_expr` 的帧贴着上限，调用点只加一行。
+fn _ffi_zext32_into(fc: FnCtx, v: int) {
+    let m = _vnew(fc)
+    fc.vty.set(m, TY_INT)
+    _ir_emit(fc, OP_CONST, m, 0, 0, 4294967295)
+    _ir_emit(fc, OP_AND, v, v, m, 0)
+}
+
 fn _sext32(fc: FnCtx, v: int) -> int {
     let t32 = _vnew(fc)
     fc.vty.set(t32, TY_INT)
