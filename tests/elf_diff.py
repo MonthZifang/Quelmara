@@ -99,6 +99,11 @@ from qlm_stdout_norm import compare_stdout  # noqa: E402
 # 统一有界子进程执行器（超时 → 整组 SIGKILL + 有界收尾；见 tests/sp_run.py）。
 import sp_run  # noqa: E402
 
+#: v5.67（DEFECTS-ROUND3 D3）：`run_exe()` 遇到超时返回的哨兵 rc。
+#: 取 1000+，与任何真实进程退出码 / sp_run 的 TIMEOUT_RC(124) 都不撞，
+#: 下游 `run_case` 据此把它归成 TIMEOUT（红），而不是当成 stdout 分叉。
+TIMEOUT_RC_SENTINEL = 1000
+
 # 已知红：用例名 → (原因, 登记章节)。**只放"已登记、有明确修复归属"的缺口**，
 # 不许把普通回归塞进来充数。
 #
@@ -159,8 +164,18 @@ def build(argv, src, out, target):
 
 
 def run_exe(path):
+    """跑 ELF 产物，返回 `(rc, stdout)`。
+
+    v5.67（DEFECTS-ROUND3 D3）：超时**必须**是 `rc=124` 之外的可判别状态，
+    否则"这次没跑完"会被下游的 stdout 差分当成**真分叉**（空 stdout ≠ 参考
+    输出 → DIFF），把一个调度问题报成语义缺陷。这里把 `timed_out` 折进
+    返回码的**哨兵值** `TIMEOUT_RC_SENTINEL`，宿主沿用既有 rc 判据即可看见，
+    同时 `DIFF` 的语义不被污染（`run_case` 会把它归到 TIMEOUT 而不是 DIFF）。
+    """
     os.chmod(path, 0o755)
     r = sp_run.run([path], capture_output=True, timeout=120)
+    if getattr(r, "timed_out", False):
+        return TIMEOUT_RC_SENTINEL, r.stdout
     return r.returncode, r.stdout
 
 
@@ -226,6 +241,13 @@ def one(name, rel):
         rcb, outb = run_exe(o1)
     except Exception as ex:
         return "FAIL", f"{name}: qlmc 产物跑挂 {ex}"
+    # v5.67（D3）：超时**不能**被当成 stdout 分叉。`run_exe` 用哨兵 rc 报超时，
+    # 这里先拦下来判 TIMEOUT（红），再交给 judge_run 做真正的语义差分 ——
+    # 否则一次调度超时（空 stdout）会被记成"两侧输出不同"，把排查方向带偏。
+    if rca == TIMEOUT_RC_SENTINEL or rcb == TIMEOUT_RC_SENTINEL:
+        who = "stage-0" if rca == TIMEOUT_RC_SENTINEL else "qlmc"
+        return "TIMEOUT", (f"{name}: {who} 产物运行超时（120 s 预算内没有退出）"
+                           f" —— 判红；不是 stdout 分叉")
     return judge_run(name, rca, outa, rcb, outb)
 
 

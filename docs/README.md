@@ -128,6 +128,7 @@
 | [`DEFECT-LEDGER-V563.md`](reports/DEFECT-LEDGER-V563.md) |
 | [`DEFECTS2-REPORT.md`](reports/DEFECTS2-REPORT.md) |
 | [`DEFECT-R2-VULN.md`](reports/DEFECT-R2-VULN.md) |
+| [`DEFECTS-ROUND3.md`](reports/DEFECTS-ROUND3.md) |
 | [`DOCS-V557-REPORT.md`](reports/DOCS-V557-REPORT.md) |
 | [`ELF-STRTOD-REPORT.md`](reports/ELF-STRTOD-REPORT.md) |
 | [`F64-ELF-TEST-FIX-REPORT.md`](reports/F64-ELF-TEST-FIX-REPORT.md) |

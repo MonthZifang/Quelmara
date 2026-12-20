@@ -96,6 +96,7 @@ def part_a_semantics():
     refb = subprocess.run([sys.executable, "-c", "print('hi')"],
                           capture_output=True)
     check("A3 bytes 模式 stdout 为 bytes 且全等",
+          rb.timed_out is False and
           rb.stdout == refb.stdout and isinstance(rb.stdout, bytes),
           repr(rb.stdout))
 
@@ -112,12 +113,16 @@ def part_a_semantics():
     ri = sp_run.run([sys.executable, "-c",
                      "import sys; sys.stdout.write(sys.stdin.read().upper())"],
                     input="abc", capture_output=True, text=True)
-    check("A5 input= 转发 + 文本大写结果", ri.stdout == "ABC", repr(ri.stdout))
+    check("A5 input= 转发 + 文本大写结果",
+          ri.timed_out is False and ri.stdout == "ABC",
+          repr((ri.stdout, ri.timed_out)))
 
     # 不捕获输出（stdout 继承/重定向到 DEVNULL）
     rn = sp_run.run([sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL)
     check("A6 不捕获时 stdout=None 且 rc=0",
-          rn.stdout is None and rn.returncode == 0, repr((rn.stdout, rn.returncode)))
+          rn.timed_out is False and
+          rn.stdout is None and rn.returncode == 0,
+          repr((rn.stdout, rn.returncode, rn.timed_out)))
 
 
 def part_b_ingroup():
@@ -260,7 +265,7 @@ def part_f_escaped_without_pipe():
     survived = _pgrep(marker)
     try:
         check("F1 逃逸且不持本次管道的孙进程不在清扫范围（边界，非挂死来源）",
-              r.returncode == 124 and survived is True,
+              r.returncode == 124 and r.timed_out is True and survived is True,
               "rc=%r survived=%r" % (r.returncode, survived))
     finally:
         _cleanup(marker)

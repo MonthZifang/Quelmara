@@ -29,6 +29,7 @@ Xvfb。合并对照时最怕"漏跑一条"和"两条用不同编译器"，于是
  17. std_import    python3 tools/dev/check_std_import.py            78 个 std 模块可单独导入
  18. std_elf_lib   python3 tools/dev/check_std_elf_lib.py --strict --max-gap 13
                                                                    （需编译器/wine）
+ 19. sp_timeout    python3 tools/dev/check_sp_timeout.py            sp_run 超时判据（秒级）
 
 特性专项门禁（feat 层，默认同跑；--no-feat 关闭）：
  19. irdump        python3 tests/irdump_test.py                    （wine；IR 抓取工具）
@@ -62,8 +63,8 @@ aux 把这类秒级的"台账/一致性"门禁并进同一条命令；它们不�
 v1/v2/v3、尾递归改写、统一核心单核/多核）与门禁自测的**唯一**可观察判据，
 却一直只由各自任务手工跑；18 项全绿、特性已坏，正是本轮两条 P0 的类型
 （docs/reports/V560-FEATURE-GATES-VERIFY.md §5）。feat 层把它们并进同一条命令，空载
-实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 18 项
-（8 main + 10 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
+实测合计约 50 秒（同文档 §0/§2），默认同跑；`--no-feat` 回退 19 项
+（8 main + 11 aux）。共享机负载高时 autovec 单项会显著变慢（wine 调用多），
 超时按数量级留足，不因慢机器误判。
 
 特性专项口径：
@@ -100,12 +101,12 @@ stderr），--json-out 另存一份。
     python3 tools/dev/gate_all.py --compiler /root/Quelmara/wt-mx/build/qlmc.exe
     python3 tools/dev/gate_all.py --compiler build/qlmc.exe --json
     python3 tools/dev/gate_all.py --only docs,cases,static_words
-    python3 tools/dev/gate_all.py --only aux            # 只跑 10 项辅助一致性门禁
+    python3 tools/dev/gate_all.py --only aux            # 只跑 11 项辅助一致性门禁
     python3 tools/dev/gate_all.py --only feat           # 只跑 6 项特性专项门禁
     python3 tools/dev/gate_all.py --only docs,feat      # 层级/单项可自由组合
-    python3 tools/dev/gate_all.py --perf                # 24 项 + 76 项 vs C 性能回归门禁（25 项）
+    python3 tools/dev/gate_all.py --perf                # 19 项 + 76 项 vs C 性能回归门禁（25 项）
     python3 tools/dev/gate_all.py --only perf --perf    # 只跑性能回归门禁（opt-in）
-    python3 tools/dev/gate_all.py --no-feat             # 回退 18 项（main + aux）
+    python3 tools/dev/gate_all.py --no-feat             # 回退 19 项（main + aux）
     python3 tools/dev/gate_all.py --no-aux --no-feat    # 旧口径：只跑 8 项主门禁
     python3 tools/dev/gate_all.py --list
 """
@@ -148,7 +149,7 @@ COMPILER_GATES = {"bad", "qlmc_test", "bootstrap", "elf_diff", "gfx_test",
 # feat 层（见 FEAT_IDS）。
 AUX_IDS = ("names", "origin", "ledger", "ledger_status", "stdlib_doc",
            "builtin_arity", "op_names", "status_doc", "std_import",
-           "std_elf_lib")
+           "std_elf_lib", "sp_timeout")
 
 # feat 层：优化特性专项判据（默认同跑；--no-feat 回退 18 项）。
 # 为什么单列一层：它们是 autovec v1/v2/v3、尾递归改写、统一核心提升这些
@@ -196,6 +197,7 @@ TIMEOUTS = {
     "status_doc": 120,
     "std_import": 600,
     "std_elf_lib": 900,
+    "sp_timeout": 120,
     # feat 层（空载实测合计约 50s；共享机高负载时 autovec 可到分钟级，
     # 另见 docs/reports/GATE-FEAT-REPORT.md §4 的 9m53s 负载实测）
     "irdump": 600,
@@ -487,6 +489,15 @@ def gate_specs(compiler: str, with_perf: bool = False, workdir: str = DEFAULT_WO
         ("std_elf_lib", "std ELF 库覆盖棘轮（65 必过 / 13 已声明）", "cmd",
          [PY, "tools/dev/check_std_elf_lib.py", "--strict", "--max-gap", "13"],
          TIMEOUTS["std_elf_lib"], ("wine",)),
+        # v5.67（DEFECTS-ROUND3 D3）：`sp_run.run` 的**超时判据**自检。
+        # 背景：`sp_run.run` 在超时路径上自己吃掉 `TimeoutExpired`、返回
+        # `timed_out=True`，所以调用点里 `except subprocess.TimeoutExpired`
+        # 永远是死代码；81 个调用点里 66 个连 `timed_out` 都没查，超时会被
+        # 后续的 stdout/rc 比较**当成算错**（空 stdout）甚至骗成假绿。
+        # 本项是纯静态扫描（不跑子进程，秒级），只报"返回值参与判定却没有
+        # timed_out 检查"的调用点 + 死代码 except；白名单逐条带理由。
+        ("sp_timeout", "sp_run 超时判据（check_sp_timeout）", "cmd",
+         [PY, "tools/dev/check_sp_timeout.py"], TIMEOUTS["sp_timeout"], ()),
         # ---- feat 层：优化特性专项（默认同跑；--no-feat 关闭） ----
         ("irdump", "IR 抓取工具回归（autovec/尾递归判据的共同依赖）", "cmd",
          [PY, "tests/irdump_test.py"], TIMEOUTS["irdump"], ("wine",)),
