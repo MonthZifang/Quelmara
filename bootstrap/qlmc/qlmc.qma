@@ -22903,16 +22903,15 @@ fn _licm_entry_ok(ir: vec[Ir], h: int) -> int {
 /// 循环体内有没有调用族（外提值整段占临时寄存器，调用会清 caller-saved；
 /// 被调方还可能通过别名改内存）。清单与 `_alloc` 的 cp[] 屏障一致：
 /// PRINT 发 `__print_i64` 调用、SYSCALL 破坏 R11，二者都算跨调用屏障。
+/// v5.70（LICM-R5 靶子 B）：清单与"哪些调用**不算**屏障"的判断都收在
+/// `_callish_barrier` 一个函数里 —— 越界检查的 fail-fast 冷路径
+/// （`_bounds_fail_ir` 的 `LEA/ARG/CALLRT(RT_EPRINT)/CONST/EXIT`）不算屏障，
+/// 理由见 `_ff_cold_at` 的三条论证。两条 pass 共用同一份判据，避免像
+/// v5.68 那样"两个入口各写一遍、改一处漏一处"。
 fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
     let mut m = h
     while m <= e && m < len(ir) {
-        let x = ir.get(m)
-        if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
-           x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
-           x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
-           x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
-           x.op == OP_RETAGG || x.op == OP_PRINT || x.op == OP_SYSCALL ||
-           x.op == OP_AVXM || x.op == OP_AVXF {
+        if _callish_barrier(ir, m, h, e) == 1 {
             return 1
         }
         m = m + 1
@@ -23132,6 +23131,298 @@ fn _opt_load_hoist(fc: FnCtx, ndef: vec[int]) {
     }
 }
 
+/// 从 `p` 起跳过 `NOP` / `ALIGN`（优化期会往这些位置塞占位指令），返回第一条
+/// 实指令的下标（没有则 `n`）。**只给"看相邻指令"的判据用** —— 它们关心的是
+/// "控制流上紧邻"，不是"下标紧邻"（b37 的 `ARG` 与 `CALLRT` 之间就夹着一条
+/// `NOP`，是 `_opt_copy` 转发后留下的占位）。
+fn _skip_void(ir: vec[Ir], p: int) -> int {
+    let n = len(ir)
+    let mut i = p
+    while i < n {
+        let op = ir.get(i).op
+        if op != OP_NOP && op != OP_ALIGN {
+            return i
+        }
+        i = i + 1
+    }
+    return n
+}
+
+/// 从 `p` 往**回**跳过 `NOP` / `ALIGN`，返回第一条实指令的下标（没有则 -1）。
+fn _skip_void_back(ir: vec[Ir], p: int) -> int {
+    let mut i = p
+    while i >= 0 {
+        let op = ir.get(i).op
+        if op != OP_NOP && op != OP_ALIGN {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+/// `p` 之前（含 `p`，回扫到 `h` 为止）的最后一条 `LAB` 的下标，没有则 -1。
+///
+/// v5.70（LICM-R5 靶子 B）：`_ff_cold_at` 用它认"发射顺序上紧贴冷路径的那条
+/// 标签"。越界检查的发射形状是 "`jb lok`（落空）→ `LAB lfail` → 冷路径 →
+/// `LAB lok`"，所以 `LAB lfail` 按发射顺序就在冷路径上游；回扫止于 `h`，
+/// 不会越出循环体。"中间只许有 `NOP`/`ALIGN`" 的严格版由调用方用
+/// `_skip_void_back` 校验。
+fn _lab_before(ir: vec[Ir], p: int, h: int) -> int {
+    let mut i = p
+    while i >= h {
+        if ir.get(i).op == OP_LAB {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+/// `j` 是不是**条件**跳转（`jcc` / `jc` / `jnz` 一族）。无条件 `JMP` 不在内 ——
+/// 它是"必经"，条件跳转才是"落空才走冷块"。
+fn _is_cond_jump(op: int) -> int {
+    if op == OP_JCMP || op == OP_JCMPI || op == OP_JCMPVLEN ||
+       op == OP_JCMPSTR || op == OP_JZ || op == OP_JNZ {
+        return 1
+    }
+    return 0
+}
+
+/// 一个"区间"（`lo..hi`，两端含）里有没有提到标签 id `lid` 的指令
+/// （`LAB` 或任何带标签字段的跳转）。`_ff_cold_at` 用它证明"冷块里没有分叉"。
+fn _has_lab_ref(ir: vec[Ir], lo: int, hi: int, lid: int) -> int {
+    if lid < 0 {
+        return 0
+    }
+    let mut i = lo
+    while i <= hi {
+        let x = ir.get(i)
+        if x.op == OP_LAB && x.imm == lid {
+            return 1
+        }
+        if _is_cond_jump(x.op) == 1 && x.imm == lid {
+            return 1
+        }
+        if x.op == OP_JMP && x.imm == lid {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+/// v5.70（LICM-R5 靶子 B）：循环体内的 `CALLRT`（下标 `c`）是不是**越界检查的
+/// fail-fast 冷路径**？
+///
+/// 识别的是 `_bounds_fail_ir` 的**精确发射形状**（`bootstrap/qlmc/qlmc.qma`
+/// 的 `_bounds_fail_ir`，任何改动都必须回来同步这里；四条边界检查 —— vec 下标、
+/// 定长数组 `/ 切片 / str 下标 —— 都发同一组 IR）：
+///
+/// ```
+///   JCMP*  0x82, i, <len>, lok   <- 落空（下标 >= 长度）才进冷块
+///   LAB    lfail                 <- 冷块入口
+///   LEA    msgv, 0, 0, <sid>     <- .rdata 里的保留诊断串（只读）
+///   ARG    0, msgv, 0, 0         <- 唯一实参
+///   CALLRT 0, 0, 0, RT_EPRINT    <- stderr 一行诊断
+///   CONST  one, 0, 0, 1
+///   EXIT   0, one, 0, 0          <- 不返回
+///   LAB    lok                   <- 正常路径的汇合点
+/// ```
+///
+/// 判据是"**静态形状**"而不是"猜"。下面每条都必须在 `[h, e]` 内逐字对上，
+/// 任何一条不成立就返回 0（= 照旧算屏障，最坏情况只是"没优化"）：
+///
+///   A. `c` 是 `CALLRT dst=0 imm=RT_EPRINT`（唯一的实参走 `ARG`）。
+///   B. `CALLRT` 之后跳过 `NOP`/`ALIGN`：`CONST one(=1, dst>0)` 紧跟
+///      `EXIT a == one`（同一条直线、中间只有占位）。→ **永不返回**。
+///   C. `CALLRT` 往前跳过 `NOP`/`ALIGN`：`ARG a=msgv>0 imm=0` 紧跟
+///      `LEA dst=msgv`（同一条直线）→ 实参是**常量串地址**，没有任何
+///      用户数据被读。
+///   D. 这段冷路径的入口标签 `LAB lfail` 在 `[h, e]` 内、且**整段在循环体里**。
+///   E. **唯一入边**：全 IR 里提到 `lfail` 的条件跳转恰好一条，且它的
+///      `imm` 指向的 `LAB lok` 就在冷块**出口之后紧邻**（`EXIT` 之后跳过
+///      `NOP`/`ALIGN` 就是 `LAB lok`）；除它之外**没有任何** `JMP`/条件跳转
+///      指向 `lfail`，冷块**内部**也没有任何跳转/标签（`lfail` 那条除外）。
+///      这一条保证"进冷块的唯一方式是 `JCMP*` 落空"，即**只在越界时执行**。
+///
+/// **为什么可以把它排除在"有别名副作用的调用"之外**（三条论证）：
+///
+/// 1. **只读、不写用户内存、无返回值**：`LEA` 只算 .rdata 里一条保留诊断串的
+///    地址（`_seed_reserved_strs` 的 SID），`ARG` 只把该地址搬进实参寄存器；
+///    `RT_EPRINT` 就是 `__eprint_str`（`WriteFile(stderr)` / `write(2)`），
+///    实参即那条串 —— 不读用户数据、不写用户内存、不改任何 vreg
+///    （`dst` / `a` / `b` 全 0 或只写那个一次性的 `msgv`）。所以它**不是**
+///    "可能的别名写"，`_alloc` 里为 `OP_CALL` 设的 cp[] 屏障对它不适用。
+/// 2. **永不返回**（判据 B）：`CALLRT` 之后同一条直线上只有 `CONST 1` +
+///    `EXIT`。外提的装载插在循环头**之前**，所以在"走到冷路径"和
+///    "循环正常迭代"两条路径上都**先于**这段执行；冷路径也不消费任何
+///    外提值（它只用到 `msgv` 和 `one`，两者都是这里自己定义的）。
+///    "调用会清 caller-saved"这条否决理由因此不成立 —— 它没有返回点。
+/// 3. **只在越界时执行**（判据 D/E）：进入冷块的唯一一条边是 `JCMP*` 落空，
+///    而落空 = 下标 >= 长度 = **越界**（`jb` 是无符号比较，负数也落这里）。
+///    越界本身就是"程序终止"：stderr 少/多打一行诊断，退出码仍是 1；
+///    **终止前后没有任何可观察差异**依赖那个外提值。
+///
+/// **为什么不用"运行时标记 / 新 static_word 槽"**：v5.69.1 用两次真回归
+/// （`--check-opt` 常开、`--trace` 静默失效）换来的纪律是**不借位、不扩槽**
+/// —— 槽号一变，引用该槽的产物就可能位移，且 qlmc 自己与目标程序是两套
+/// 编号，要同步三处。这里是**纯静态模式匹配**，不引入任何运行时状态，
+/// 也不动 `_alloc` 的 cp[] 屏障（外提值仍然只在"没有真调用"的循环里活着）。
+fn _ff_cold_at(ir: vec[Ir], c: int, h: int, e: int) -> int {
+    let n = len(ir)
+    if c <= h || c >= e || e > n || h < 0 {
+        return 0
+    }
+    // ---- A. CALLRT / RT_EPRINT / dst 0 ----
+    let call = ir.get(c)
+    if call.op != OP_CALLRT || call.imm != RT_EPRINT || call.dst != 0 {
+        return 0
+    }
+    // ---- B. 之后：CONST 1 + EXIT same ----
+    let after = _skip_void(ir, c + 1)
+    if after >= e {
+        return 0
+    }
+    let one = ir.get(after)
+    if one.op != OP_CONST || one.dst <= 0 || one.imm != 1 {
+        return 0
+    }
+    let ex = _skip_void(ir, after + 1)
+    if ex >= e || ir.get(ex).op != OP_EXIT || ir.get(ex).a != one.dst {
+        return 0
+    }
+    // ---- E(出口侧)：EXIT 之后紧邻 `LAB lok`（冷块出口的唯一汇合点）----
+    let lout = _skip_void(ir, ex + 1)
+    if lout <= ex || lout >= e || ir.get(lout).op != OP_LAB {
+        return 0
+    }
+    let lok = ir.get(lout).imm
+    // ---- C. 之前：ARG(msgv) + LEA msgv ----
+    let ai = _skip_void_back(ir, c - 1)
+    if ai < h {
+        return 0
+    }
+    let arg = ir.get(ai)
+    if arg.op != OP_ARG || arg.a <= 0 || arg.dst != 0 || arg.imm != 0 {
+        return 0
+    }
+    let msgv = arg.a
+    let li = _skip_void_back(ir, ai - 1)
+    if li < h {
+        return 0
+    }
+    let lea = ir.get(li)
+    if lea.op != OP_LEA || lea.dst != msgv || lea.a != 0 {
+        return 0
+    }
+    // ---- D. 冷块入口标签：LEA 上游紧邻（只隔占位）的 `LAB` ----
+    let head = _lab_before(ir, li - 1, h)
+    if head < 0 {
+        return 0
+    }
+    if _skip_void_back(ir, li - 1) != head {
+        return 0
+    }
+    let lfail = ir.get(head).imm
+    // ---- E(入口侧)：唯一入边 = `JCMP*` 落空 ----
+    // 冷块内部（`head+1 .. lout-1`）除了 `lfail` 之外不许有任何跳转/标签：
+    // 有分叉就不再是"一条直线走到 EXIT"。
+    let mut q = head + 1
+    while q < lout {
+        let w = ir.get(q)
+        if w.op == OP_LAB || w.op == OP_JMP || _is_cond_jump(w.op) == 1 {
+            return 0
+        }
+        q = q + 1
+    }
+    // 全函数范围：所有提到 `lfail` 的地方。
+    let mut m = 0
+    let mut nedge = 0
+    let mut last_m = -1
+    while m < n {
+        let w = ir.get(m)
+        if w.op == OP_JMP && w.imm == lfail {
+            return 0                      // 无条件跳进冷块 = 不是"越界才走"
+        }
+        if _is_cond_jump(w.op) == 1 && w.imm == lfail {
+            nedge = nedge + 1
+            last_m = m
+        }
+        if w.op == OP_LAB && w.imm == lfail {
+            if m != head {
+                return 0                  // 同一个标签定义了两次
+            }
+        }
+        m = m + 1
+    }
+    if nedge != 1 || last_m < 0 || last_m >= head {
+        return 0
+    }
+    // 那条跳转的落空路径必须直接就是 `LAB lfail`（中间只隔占位），
+    // 且它的"条件成立"目标必须是冷块出口的 `LAB lok`。
+    if _skip_void(ir, last_m + 1) != head {
+        return 0
+    }
+    if ir.get(last_m).imm != lfail || lok < 0 {
+        return 0
+    }
+    // `lok` 必须在冷块出口之后（不跳回冷块里，也不指向自己）。
+    if lok == lfail {
+        return 0
+    }
+    if _has_lab_ref(ir, head + 1, lout, lok) == 0 {
+        return 0
+    }
+    // 冷块之外不许还有人跳到 `lok` 之前的冷块内部标签（上面已保证冷块内无标签）。
+    // 循环体 `[h, e]` 之外也不许有 `lfail` 的引用 —— 外提插在 `h` 之前，
+    // 若 `lfail` 还能从别处进来，"只在越界时执行"就不成立。
+    if head < h || lout > e {
+        return 0
+    }
+    m = 0
+    while m < n {
+        if m < h || m > e {
+            let w = ir.get(m)
+            if (w.op == OP_LAB || w.op == OP_JMP || _is_cond_jump(w.op) == 1) &&
+               w.imm == lfail {
+                return 0
+            }
+        }
+        m = m + 1
+    }
+    return 1
+}
+
+/// 循环体内所有**会拦下外提**的调用族判据（`_opt_licm` 的
+/// `_licm_has_call` 与 `_opt_load_hoist` 的 callish 扫描共用这一份）。
+///
+/// 返回 1 = `m` 这条指令是屏障；0 = 不是。
+/// 唯一的放行项是"越界检查的 fail-fast 冷路径"（见 `_ff_cold_at` 的三条论证）。
+fn _callish_barrier(ir: vec[Ir], m: int, h: int, e: int) -> int {
+    let x = ir.get(m)
+    let mut is_call = 0
+    if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
+       x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
+       x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
+       x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
+       x.op == OP_RETAGG || x.op == OP_PRINT || x.op == OP_SYSCALL ||
+       x.op == OP_AVXM || x.op == OP_AVXF {
+        is_call = 1
+    }
+    if is_call == 0 {
+        return 0
+    }
+    // `ARG` 单独出现也可能属于别的调用（`_opt_copy` 之后 `CALL` 会被转发掉），
+    // 所以两种操作码都问 `_ff_cold_at`，由它做精确形状匹配。
+    if x.op == OP_CALLRT || x.op == OP_ARG {
+        if _ff_cold_at(ir, m, h, e) == 1 {
+            return 0
+        }
+    }
+    return 1
+}
+
 /// 重扫一遍 IR，至多外提一条装载。返回 1 = 提了。
 /// 区间偏移不用手工维护：_ir_insert 已对全体 vreg 的 vstart/vend 做后移。
 ///
@@ -23189,14 +23480,7 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
         let mut callish = 0
         let mut m = h
         while m <= e && m < len(ir) {
-            let x = ir.get(m)
-            if x.op == OP_CALL || x.op == OP_CALLRT || x.op == OP_CALLIAT ||
-               x.op == OP_CALLR || x.op == OP_CALLV || x.op == OP_ARG ||
-               x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
-               x.op == OP_MEMMOVEN ||
-                x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG ||
-                x.op == OP_PRINT || x.op == OP_SYSCALL || x.op == OP_AVXM ||
-                x.op == OP_AVXF {
+            if _callish_barrier(ir, m, h, e) == 1 {
                 callish = 1
             }
             m = m + 1
