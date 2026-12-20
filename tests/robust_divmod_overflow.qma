@@ -1,0 +1,58 @@
+// tests/robust_divmod_overflow.qma —— v5.67（DEFECTS-ROUND3 D1）
+// `INT64_MIN / -1` 与 `INT64_MIN % -1` 必须在**三端**走同一条 fail-fast
+//
+// ## 变异（修前，master b42a01e5）
+//
+// x86 的 `idiv r/m64` 在**商装不进 64 位**时抛 #DE —— 与除零同一个陷阱。
+// 而 `_lower_divmod` 的零除数守卫**只比除数**，所以它拦不住"除数 = -1、
+// 被除数 = INT64_MIN"这一对唯一会让商溢出的组合：
+//
+//     v = INT64_MIN; d = -1
+//     print(v / d)        # 修前
+//     #   x86 ELF : Floating point exception (core dumped)   rc=136
+//     #   PE/wine : Unhandled division by zero → 弹调试器      rc=5
+//     #   A64     : -9223372036854775808                      rc=0   ← 静默
+//
+// A64 的 `SDIV` 不陷阱、按硬件回绕（商 = INT64_MIN、`MSUB` 给余数 0），
+// 于是同一个程序**两端给出两种答案**，一端还是硬崩。这既是崩溃类缺陷，
+// 也是"三端语义不一致"（静默错值）类缺陷。
+//
+// ## 修法
+//
+// 判据放在 lowering 层（`_lower_divmod` → `_divmod_ovf_guard`），与零除数
+// 守卫**共用同一个 `lf` 冷路径**，所以 PE / ELF / A64 打同一条诊断、退同
+// 一个 rc。**统一 fail-fast，不统一回绕**：溢出在 Quelmara 里没有定义，
+// 静默回绕正是本仓反复栽跟头的那类（07-gaps §7.61 ⑦）；而"除数恰好 -1 且
+// 被除数恰好 INT64_MIN"在真实程序里是错误而不是边界。
+//
+// ## 判据
+//
+// 前半段（**正常路径**）必须逐条正确、rc=0：`INT64_MIN / 2`、`/ 1`、
+// `% 1`、`-9223372036854775807 / -1` 都没有溢出，不能被守卫误伤。
+// 后半段**故意**在最后一行触发溢出：前面全部打印完，最后一条
+// `INT64_MIN / -1` 是唯一的 exit 点 —— stdout 逐字节 + rc=1 + stderr
+// `quelmara: integer division by zero (fail-fast)` 三项都对才算过。
+//
+// `d` 走变量而不是字面量 `-1`，这样走的是**带守卫**的那条路径（字面量非零
+// 除数会被 `_node_const_nonzero` 省掉整段守卫，那条路径由
+// `_node_const_minus_one` 单独兜底 —— 两份实现都要覆盖，见 §"两份实现"）。
+fn main() {
+    // ---- 正常路径：不能被溢出守卫误伤 ----
+    let lo = -9223372036854775807 - 1          // INT64_MIN（不经字面量回绕）
+    let mut two = 2
+    print(lo / two)                             // -4611686018427387904
+    let mut one = 1
+    print(lo / one)                             // -9223372036854775808
+    print(lo % one)                             // 0
+    let hi = -9223372036854775807               // INT64_MIN + 1
+    let mut neg = 0
+    neg = 0 - 1                                 // -1（运行期算出来的，不是字面量）
+    print(hi / neg)                             // 9223372036854775807
+    print(hi % neg)                             // 0
+    print("divmod-bounds-ok")
+
+    // ---- 溢出：INT64_MIN / -1，必须 fail-fast（不是 SIGFPE、不是回绕）----
+    print("before-overflow")
+    print(lo / neg)                             // ← 唯一 exit(1) 点
+    print("UNREACHABLE")
+}

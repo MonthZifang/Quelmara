@@ -486,3 +486,34 @@ python3 tools/dev/diff_sweep.py --dir tests --only t23_float \
 ## 9. 提交
 
 见 `git log --oneline`（`fix(qlmc): …` 与 `docs(ledger): …` 两笔）。
+
+---
+
+# 附录 A（v5.67 / DEFECTS-ROUND3）—— 本轮三条
+
+## A.1 D3：`sp_run` 超时判据是死代码（门禁自身的缺陷）
+
+- 症状：全量门禁里 `slice_f64_cmp（win）` 在负载 9+ 的窗口报「运行超时」，
+  单跑 20/20 全绿；无法判断是夹具死循环还是机器太慢。
+- 根因：`tests/sp_run.py::run` 超时路径**自己**捕获 `TimeoutExpired`、杀进程组、
+  返回 `rc=124 + timed_out=True`，**从不外抛**；`qlmc_test.py` 里 3 处
+  `except subprocess.TimeoutExpired` 因此是死代码；且 81 个 `sp_run.run` 赋值点里
+  有 66 个根本不看 `timed_out` → 超时被当成「算错」，或被空 stdout 骗成假绿。
+- 修法：`sp_run._finish()` 带 `timeout_s`；`qlmc_test.run_timed()` /
+  `timed_out_msg()` 统一口径；新增常备自检 `tools/dev/check_sp_timeout.py`
+  （静态扫描 `tests/*.py`，对「参与判定的赋值点」要求 `timed_out` 检查在比较**之前**，
+  并把 `try: sp_run.run ... except TimeoutExpired` 判红）。
+- 判据：超时**永远 FAIL**（不是 PASS/SKIP），且诊断点名预算秒数。
+  自检自测：`check_sp_timeout.py` → PASS（21 个判定点全覆盖，死代码 0 处）；
+  `tests/sp_run_selfcheck.py` → SELFTEST: PASS。
+
+## A.2 D1：`INT64_MIN / -1` 三端分叉（x86 #DE 崩溃 / wine 弹调试器 / A64 静默回绕）
+
+- 修法：lowering 层 `_divmod_ovf_guard`（与零除数守卫共用冷路径），字面量 `-1`
+  单独用 `_node_const_minus_one` 兜底；三端统一 fail-fast。
+- 夹具：`tests/robust_divmod_overflow.qma`（先验正常路径不被误伤，再触发溢出）。
+
+## A.3 D2：台账门禁在 master 上是红的
+
+- `python3 tools/dev/backlog_gen.py --check` → FAIL（BACKLOG.md 与真实枚举不一致）。
+- 修法：`backlog_gen.py --write` 重生成；复跑 `--check` PASS。

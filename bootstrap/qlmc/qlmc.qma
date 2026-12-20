@@ -13609,6 +13609,25 @@ fn _node_const_nonzero(nodes: vec[Node], nid: int) -> int {
     return 0
 }
 
+/// 右操作数是否是**编译期字面量 -1**（`-1`，或 `18..19` 那道回绕下的
+/// `-9223372036854775808 - 1 - 1` 不在此列：只认最朴素的一元负号）。v5.67。
+///
+/// 唯一用途：`_lower_divmod` 决定"字面量非零除数能不能省掉整段守卫"时，
+/// `-1` 必须单独拎出来 —— 它是 `idiv` 唯一还会抛 #DE 的非零除数。
+fn _node_const_minus_one(nodes: vec[Node], nid: int) -> int {
+    if nid < 0 || nid >= len(nodes) {
+        return 0
+    }
+    let nd = nodes.get(nid)
+    if nd.op == E_UN && nd.a == P_MINUS {
+        let c = nodes.get(nd.b)
+        if c.op == E_NUM && c.a == 1 {
+            return 1
+        }
+    }
+    return 0
+}
+
 /// 除法/取模的**运行期零除数守卫**（v4.307）。
 ///
 /// 在真正发 `OP_DIV/OP_MOD` 之前插一次 `cmp r, 0` + `je <fail>`；命中就走
@@ -13626,14 +13645,23 @@ fn _node_const_nonzero(nodes: vec[Node], nid: int) -> int {
 fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int, line: int, rnid: int) -> int {
     // 只在 x86-64（PE/ELF）上省守卫：A64 产物必须逐字节不变（task-47 判据）。
     if _cur_arch() == ARCH_X64 && _node_const_nonzero(fc.nodes, rnid) == 1 {
-        let tc = _emit_bin(fc, opnd, d, l, r, line)
-        fc.vty.set(d, tc)
-        return d
+        // v5.67（DEFECTS-ROUND3 D1）：**除数是字面量非零也还有一条可达的
+        // 硬件异常** —— `INT64_MIN / -1`。x86 的 `idiv` 在商溢出时同样抛
+        // #DE（Linux 送 SIGFPE），与除零同一个信号。修前 `x / -1` 直接
+        // `idivq` 崩成 rc=136（ELF）/ wine `Unhandled division by zero`，
+        // 而 A64 后端 `sdiv`/`msub` 按硬件回绕给出 INT64_MIN / 0。
+        // 所以字面量 `-1` 走下面的通用溢出检查，其余非零字面量照旧省守卫。
+        if _node_const_minus_one(fc.nodes, rnid) == 0 {
+            let tc = _emit_bin(fc, opnd, d, l, r, line)
+            fc.vty.set(d, tc)
+            return d
+        }
     }
     let z = _map_const(fc, 0)
     let lf = _newlab(fc.labs)
     let lok = _newlab(fc.labs)
     _ir_emit(fc, OP_JCMP, 0x84, r, z, lf)      // je：除数为 0 → fail
+    _divmod_ovf_guard(fc, opnd, l, r, lf)
     let t = _emit_bin(fc, opnd, d, l, r, line)
     fc.vty.set(d, t)
     _ir_emit(fc, OP_JMP, 0, 0, 0, lok)
@@ -13641,6 +13669,56 @@ fn _lower_divmod(fc: FnCtx, opnd: int, d: int, l: int, r: int, line: int, rnid: 
     _bounds_fail_ir(fc, SID_DIV_FAIL)
     _ir_emit(fc, OP_LAB, 0, 0, 0, lok)
     return d
+}
+
+/// `INT64_MIN / -1` 与 `INT64_MIN % -1` 的溢出守卫（v5.67 / DEFECTS-ROUND3 D1）。
+///
+/// **三端分叉，两侧都要修**：x86 的 `idiv r/m64` 在商装不进 64 位时抛 #DE
+/// （Linux 送 SIGFPE，wine 走 `Unhandled division by zero`），而除数零守卫
+/// （`_lower_divmod` 主体）**只比除数**，拦不住「除数 = -1、被除数 =
+/// INT64_MIN」。A64 的 `SDIV` 不陷阱、按硬件回绕（商 = INT64_MIN、余 = 0），
+/// 于是在旧版上：**x86 硬崩 rc=136 / wine 弹调试器，A64 静默打出
+/// -9223372036854775808**。两条后端给出两种答案，属"静默错值 + 崩溃"双料。
+///
+/// 修法选**统一 fail-fast**（不是统一回绕）：溢出在 Quelmara 里没有定义，
+/// 静默回绕正是本仓反复栽跟头的那类缺陷（见 07-gaps §7.61 ⑦）；而"算出来
+/// 的除数恰好是 -1 且被除数恰好是 INT64_MIN"在真实程序里是错误而不是边界。
+/// 判据在 lowering 层、与除零守卫共用同一个 `lf` 冷路径，所以 PE/ELF/A64
+/// 三端打**同一条**诊断、退**同一个** rc。
+///
+/// 判据是 `r == -1 && l == INT64_MIN`。`-1` 的判据用 `r + 1 == 0`（而不是
+/// `r == -1`）：不必让常量池出一个 -1，代价是多一条 `OP_ADD`，只在**非字面量
+/// 除数**这条路径上（字面量除数要么被 `_node_const_nonzero` 省掉整段守卫、
+/// 要么本来就走这里）。
+
+fn _divmod_ovf_guard(fc: FnCtx, opnd: int, l: int, r: int, lf: int) {
+    let lo = _newlab(fc.labs)
+    let lchk = _newlab(fc.labs)
+    let one = _map_const(fc, 1)
+    // r 是不是 -1：r + 1 == 0（先拷一份，别改到调用方的除数 vreg）。
+    // 变量名不能用 `rc` —— 那是语言关键字（K_RC，裸 syscall 寄存器），
+    // `let rc = ...` 会报「let 后期望变量名」。
+    let r1 = _vnew(fc)
+    fc.vty.set(r1, TY_INT)
+    _ir_emit(fc, OP_MOV, r1, r, 0, 0)
+    _ir_emit(fc, OP_ADD, r1, r1, one, 0)
+    let z = _map_const(fc, 0)
+    _ir_emit(fc, OP_JCMP, 0x85, r1, z, lchk)    // r != -1 → 没有溢出可能
+    // r == -1：只有 `INT64_MIN / -1` 和 `INT64_MIN % -1` 会抛 #DE。
+    // 判 l == INT64_MIN 用 `l - 1`：INT64_MIN 减 1 回绕成 INT64_MAX，
+    // 所以"l == INT64_MIN" ⟺ "l - 1 == 9223372036854775807"，而后者是
+    // **正数**字面量，`_mov_imm` 走 `movabs` 即可（不必依赖常量池的
+    // 0x8000000000000000 编码）。
+    let lim = _map_const(fc, 9223372036854775807)
+    let l1 = _vnew(fc)
+    fc.vty.set(l1, TY_INT)
+    _ir_emit(fc, OP_MOV, l1, l, 0, 0)
+    _ir_emit(fc, OP_SUB, l1, l1, one, 0)
+    _ir_emit(fc, OP_JCMP, 0x85, l1, lim, lo)    // l - 1 != INT64_MAX → 安全
+    // 命中：与除零同一条诊断 + 同一个退出码（消费方按 rc 判好处）
+    _ir_emit(fc, OP_JMP, 0, 0, 0, lf)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lo)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lchk)
 }
 
 /// v5.9：一元 `-` 不能用于 str（stage-0 `qlm_native.py` 的 unop 分支）。

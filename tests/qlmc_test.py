@@ -89,6 +89,60 @@ def cb_stdout_big_ints(out):
     return [v for v in vals if abs(v) > CB_STDOUT_MAX_ABS]
 
 
+# v5.67（DEFECTS-ROUND3 D3）：**"运行超时"必须是硬 FAIL，而且要说清预算**。
+#
+# 修前本文件 6 处「跑产物」的块是这个形状：
+#
+#     try:
+#         rr = sp_run.run([...], capture_output=True, env=_RUN_ENV, timeout=60)
+#     except subprocess.TimeoutExpired:
+#         bad("... 运行超时"); continue
+#     if getattr(rr, "timed_out", False):
+#         bad("... 运行超时"); continue
+#
+# 那个 `except` 是**死代码**：`sp_run.run`（v5.66 起的统一有界执行器）在超时
+# 路径上自己捕获 `TimeoutExpired`、杀整个进程组、合成 `returncode=124` +
+# `result.timed_out=True` **返回**，从不向外抛（`tests/sp_run.py` 的模块
+# 文档就是这么写的）。所以真正起作用的只有下面那条 `timed_out` 检查。
+#
+# 为什么还要收口：
+#   ① `getattr(rr, "timed_out", False)` 的默认值是 False —— 只要执行器换了实现
+#      或被 monkeypatch，超时就会被**后续的 `rr.returncode == 0 and rr.stdout
+#      == WANT` 比较吞掉**（进程被 SIGKILL 后 stdout 是空的）。
+#   ② 修前的诊断只说"运行超时"，看不出是 60 s 的夹具预算被吃满、还是执行器
+#      600 s 兜底触发 —— 这两种情况的排查方向完全不同（前者是真挂死/死循环，
+#      后者多半是这台机器负载太高）。真实一击：v5.67 的发布门禁里
+#      `slice_f64_cmp（win）` 单跑 5 次 × 20 轮全部 rc=0 / 45 B，而全量跑时
+#      报过一次"运行超时" —— 没有预算秒数就分不清是哪一类。
+#
+# `run_timed()` 只做两件事，**不改任何判据**：
+#   * 兼容标准库语义（万一天真的抛 `TimeoutExpired` 也能收口成同形结果）；
+#   * 保证返回值一定带 `.timed_out`（False 也显式带上）+ `.timeout_s`。
+
+def run_timed(cmd, timeout=60, **kw):
+    """跑一条命令并保证 `timed_out` / `timeout_s` 一定存在（超时=硬 FAIL）。"""
+    # 不在外面套 `except subprocess.TimeoutExpired`：sp_run.run 契约上是**从不抛**
+    # （超时返回 rc=124 + timed_out=True），外面再套一层就是死代码 —— 而这层死代码
+    # 恰是 v5.67 门禁里那条"运行超时"没被看穿的同一类问题
+    # （`tools/dev/check_sp_timeout.py` 会把这种套法判红）。
+    rr = sp_run.run(cmd, timeout=timeout, **kw)
+    if not hasattr(rr, "timed_out"):
+        rr.timed_out = False
+    if getattr(rr, "timeout_s", None) is None:
+        rr.timeout_s = timeout
+    return rr
+
+
+def timed_out_msg(tag, rr):
+    """超时项的统一诊断正文：点名夹具 + 预算秒数 + 明确"这是 FAIL"。
+
+    区分"真的算错"与"根本没跑完"是排查方向的分水岭：本机负载高时 `wine`
+    单次调用可能被调度拖几十秒，与语义错误必须分开报（不许混成一条 FAIL）。
+    """
+    return (f"{tag}：运行超时（{getattr(rr, 'timeout_s', '?')} s 预算内没有退出，"
+            f"rc={getattr(rr, 'returncode', '?')}）—— 超时判 FAIL，不是 PASS/SKIP")
+
+
 # v4.123：这里曾经有一个 EXPECTED_OUTPUTS 逃生口，用来把 `unsigned_scope`
 # 的期望值钉成手写的 C 语义——因为 stage-0 当时在那种控制流形状上算错。
 # 那是**拿测试绕过被测 bug**：只要被测编译器一直错，测试就一直绿。
@@ -1455,6 +1509,16 @@ CASES = [
     # ⑦ **正向对照**：源文件必须是合法 UTF-8，但字符串字面量里的 `\xNN`
     #    仍要能产出任意原始字节（`str` 是字节串）。
     ("robust_utf8_runtime", "tests/robust_utf8_runtime.qma"),
+    # ---- v5.67（DEFECTS-ROUND3 D1）：`INT64_MIN / -1` 的三端分叉 ----
+    #
+    # 修前是"崩溃 + 静默错值"双料，且**两端答案不同**：
+    #   x86 ELF : `idiv` 抛 #DE → SIGFPE，rc=136；
+    #   PE/wine : `Unhandled division by zero` → 弹调试器，rc=5；
+    #   A64     : `SDIV` 不陷阱、硬件回绕 → 静默打出 -9223372036854775808。
+    # 零除数守卫只比除数，拦不住"除数 = -1、被除数 = INT64_MIN"这一对。
+    # 修法：lowering 层的 `_divmod_ovf_guard` 与零除数守卫共用冷路径，三端同
+    # 诊断同 rc。夹具前半段钉"正常除法不被误伤"，最后一行故意溢出。
+    ("robust_divmod_overflow", "tests/robust_divmod_overflow.qma"),
     # ---- v5.66（task-38）：**类型关键字补口**（07-gaps §7.74） ----
     #
     # 修前 qlmc 三处报"未知类型 …"（rc=2）而 stage-0 正常：
@@ -2234,9 +2298,11 @@ def main():
             os.chmod(iface_exe, 0o755)
         except OSError:
             pass
-        b = sp_run.run(_exe_runner(iface_exe), capture_output=True,
-                           env=_RUN_ENV)
-        if b.returncode == 0 and b.stdout == b"42\n":
+        b = run_timed(_exe_runner(iface_exe), capture_output=True,
+                      env=_RUN_ENV)
+        if b.timed_out:
+            bad(timed_out_msg("接口装箱运行", b))
+        elif b.returncode == 0 and b.stdout == b"42\n":
             ok("let i: Iface = make()：stage-0 接受、装箱后调用输出 42")
         else:
             bad(f"接口装箱运行输出不对：rc={b.returncode} "
@@ -2354,8 +2420,11 @@ def main():
                 ("stage0", [PY, CLI, "build", csrc, "--target", "win"]),
                 ("qlmc", _exe_runner(QLMC) + ["build", csrc, "--target", "win"])):
             out = os.path.join(BUILD, f"sleep_huge_{cname}_{tag}.exe")
-            r = sp_run.run(argv + ["-o", out], cwd=ROOT,
-                               capture_output=True, text=True)
+            r = run_timed(argv + ["-o", out], cwd=ROOT,
+                               capture_output=True, text=True, timeout=600)
+            if r.timed_out:
+                bad(f"{cname}: {tag} 构建超时（{r.timeout_s:.0f} s 预算内没有退出）")
+                continue
             if r.returncode != 0 or not os.path.exists(out):
                 bad(f"{cname}: {tag} 构建失败：{(r.stdout + r.stderr)[-200:]}")
                 continue
@@ -2557,8 +2626,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        r0 = sp_run.run(_exe_runner(o0), capture_output=True)
-        r1 = sp_run.run(_exe_runner(o1), capture_output=True)
+        r0 = run_timed(_exe_runner(o0), capture_output=True)
+        r1 = run_timed(_exe_runner(o1), capture_output=True)
         same = (r0.returncode == 1 and r1.returncode == 1
                 and _EXPECT_DIV0 in r0.stderr and _EXPECT_DIV0 in r1.stderr
                 and compare_diag(r0.stderr, r1.stderr) != "diff")
@@ -2744,8 +2813,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        a = sp_run.run(_exe_runner(o0), capture_output=True, env=_RUN_ENV)
-        b = sp_run.run(_exe_runner(o1), capture_output=True, env=_RUN_ENV)
+        a = run_timed(_exe_runner(o0), capture_output=True, env=_RUN_ENV)
+        b = run_timed(_exe_runner(o1), capture_output=True, env=_RUN_ENV)
         if a.returncode == 0 and b.returncode == 0 and a.stdout == b.stdout == _FS_WANT:
             ok("fs double-close / 关闭后再读：两侧 rc=0 且输出确定"
                "（close 0 次成功、再关 -1、读回 0 字节）")
@@ -3188,19 +3257,18 @@ def main():
     elif os.name == "nt":
         ok("s110 --target elf：rc=0 且产物是 ELF（Windows host 跳过 execve —— 平台差异）")
     else:
-        try:
-            os.chmod(out_s110, 0o755)
-            rr = sp_run.run([out_s110], capture_output=True, timeout=60)
-            got = rr.stdout.decode("utf-8", "replace")
-            if getattr(rr, "timed_out", False):
-                bad("s110 实跑超时（epoll_wait 挂死？）")
-            elif rr.returncode == 0 and got == _S110_OUT:
-                ok("s110 实跑：epoll echo 全流程 stdout 逐字节一致（40 行）")
-            else:
-                bad(f"s110 实跑不符：rc={rr.returncode} "
-                    f"stdout={got[:160]!r}（期望 {_S110_OUT[:60]!r}…）")
-        except subprocess.TimeoutExpired:
-            bad("s110 实跑超时（epoll_wait 挂死？）")
+        # v5.67（D3）：去掉 `try/except subprocess.TimeoutExpired` —— sp_run.run
+        # 超时路径自己吃掉异常并返回 timed_out=True，那段 except 是死代码。
+        os.chmod(out_s110, 0o755)
+        rr = run_timed([out_s110], capture_output=True, timeout=60)
+        got = rr.stdout.decode("utf-8", "replace")
+        if rr.timed_out:
+            bad(timed_out_msg("s110 实跑", rr))
+        elif rr.returncode == 0 and got == _S110_OUT:
+            ok("s110 实跑：epoll echo 全流程 stdout 逐字节一致（40 行）")
+        else:
+            bad(f"s110 实跑不符：rc={rr.returncode} "
+                f"stdout={got[:160]!r}（期望 {_S110_OUT[:60]!r}…）")
 
     # ④ 平台边界：PE 目标必须**明确拒绝**（不是静默编过）
     out_pe = os.path.join(BUILD, "s110_epoll_pe.exe")
@@ -3271,19 +3339,17 @@ def main():
             bad(f"reactor_linux 端到端构建失败：rc={r.returncode} "
                 f"{(r.stdout + r.stderr)[-200:]!r}")
         else:
-            try:
-                os.chmod(out_rx2, 0o755)
-                rr = sp_run.run([out_rx2], capture_output=True, timeout=60)
-                got = rr.stdout.decode("utf-8", "replace")
-                if getattr(rr, "timed_out", False):
-                    bad("reactor_linux 端到端超时（net_serve 挂死？）")
-                elif rr.returncode == 0 and got == want_rx:
-                    ok("reactor_linux 端到端：线程 net_serve + 客户端 echo 往返一致")
-                else:
-                    bad(f"reactor_linux 端到端不符：rc={rr.returncode} "
-                        f"stdout={got[:160]!r}（期望 {want_rx!r}）")
-            except subprocess.TimeoutExpired:
-                bad("reactor_linux 端到端超时（net_serve 挂死？）")
+            # v5.67（D3）：死 except 已删，超时走 timed_out（见 run_timed 注释）
+            os.chmod(out_rx2, 0o755)
+            rr = run_timed([out_rx2], capture_output=True, timeout=60)
+            got = rr.stdout.decode("utf-8", "replace")
+            if rr.timed_out:
+                bad(timed_out_msg("reactor_linux 端到端", rr))
+            elif rr.returncode == 0 and got == want_rx:
+                ok("reactor_linux 端到端：线程 net_serve + 客户端 echo 往返一致")
+            else:
+                bad(f"reactor_linux 端到端不符：rc={rr.returncode} "
+                    f"stdout={got[:160]!r}（期望 {want_rx!r}）")
 
     # ---- v5.58（task-27）：f64 局部跨循环 → XMM 活跃区间跨回边 ----
     #
@@ -3392,20 +3458,15 @@ def main():
                 bad(f"f64 跨循环（{tag}/{tgt}）构建失败：rc={r.returncode} "
                     f"{(r.stdout + r.stderr)[-200:]!r}")
                 continue
-            try:
-                os.chmod(outx, 0o755)
-                # ELF 产物直接 execve；**不能走 `_exe_runner`**（那是给 PE 的：
-                # wine 跑 ELF 会把退出码吞成 1，stdout 却是对的）。
-                rr = sp_run.run([outx] if tgt == "elf" else _exe_runner(outx),
-                                    capture_output=True,
-                                    env=_RUN_ENV, timeout=60)
-            except subprocess.TimeoutExpired:
-                bad(f"f64 跨循环（{tag}/{tgt}）：运行超时（死循环 —— "
-                    f"XMM 临时值又被循环体复用？）")
-                continue
-            if getattr(rr, "timed_out", False):
-                bad(f"f64 跨循环（{tag}/{tgt}）：运行超时（死循环 —— "
-                    f"XMM 临时值又被循环体复用？）")
+            # v5.67（D3）：死 except 已删（sp_run 从不抛 TimeoutExpired）
+            os.chmod(outx, 0o755)
+            # ELF 产物直接 execve；**不能走 `_exe_runner`**（那是给 PE 的：
+            # wine 跑 ELF 会把退出码吞成 1，stdout 却是对的）。
+            rr = run_timed([outx] if tgt == "elf" else _exe_runner(outx),
+                           capture_output=True,
+                           env=_RUN_ENV, timeout=60)
+            if rr.timed_out:
+                bad(timed_out_msg(f"f64 跨循环（{tag}/{tgt}）", rr))
                 continue
             if rr.returncode == 0 and rr.stdout == want:
                 ok(f"f64 跨循环（{tag}/{tgt}）：stdout = {want!r}，"
@@ -3471,9 +3532,11 @@ def main():
                 f"{(r.stdout + r.stderr)[-200:]!r}")
             continue
         os.chmod(outx, 0o755)
-        rr = sp_run.run([outx] if tgt == "elf" else _exe_runner(outx),
-                            capture_output=True, env=_RUN_ENV, timeout=60)
-        if rr.returncode == 0 and rr.stdout == want_pit:
+        rr = run_timed([outx] if tgt == "elf" else _exe_runner(outx),
+                       capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg(f"XMM 保存槽（{tgt}）", rr))
+        elif rr.returncode == 0 and rr.stdout == want_pit:
             ok(f"XMM 保存槽（{tgt}）：stdout = {want_pit!r}，与 stage-0 相同")
         else:
             bad(f"XMM 保存槽（{tgt}）：期望 {want_pit!r}，实得 "
@@ -3512,15 +3575,14 @@ def main():
                 f"{(r.stdout + r.stderr)[-200:]!r}")
             continue
         os.chmod(lpc_out, 0o755)
-        try:
-            rr = sp_run.run([lpc_out] if lpc_tgt == "elf"
-                                else _exe_runner(lpc_out),
-                                capture_output=True, env=_RUN_ENV, timeout=60)
-        except subprocess.TimeoutExpired:
-            bad(f"licm_print_clobber（{lpc_tgt}）运行超时")
-            continue
-        if getattr(rr, "timed_out", False):
-            bad(f"licm_print_clobber（{lpc_tgt}）运行超时")
+        # v5.67（DEFECTS-ROUND3 D3）：超时=硬 FAIL，诊断里带预算秒数。
+        # 旧版这里的 `except subprocess.TimeoutExpired` 是**死代码** ——
+        # `sp_run.run` 超时路径自己吃掉异常、返回 rc=124 + timed_out=True。
+        rr = run_timed([lpc_out] if lpc_tgt == "elf"
+                       else _exe_runner(lpc_out),
+                       capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg(f"licm_print_clobber（{lpc_tgt}）", rr))
             continue
         if rr.returncode == 0 and rr.stdout == LICM_PRINT_WANT:
             ok(f"licm_print_clobber（{lpc_tgt}）：stdout 与硬编码期望逐字节相同"
@@ -3565,15 +3627,14 @@ def main():
                 f"{(r.stdout + r.stderr)[-200:]!r}")
             continue
         os.chmod(sf_out, 0o755)
-        try:
-            rr = sp_run.run([sf_out] if sf_tgt == "elf"
-                                else _exe_runner(sf_out),
-                                capture_output=True, env=_RUN_ENV, timeout=60)
-        except subprocess.TimeoutExpired:
-            bad(f"slice_f64_cmp（{sf_tgt}）运行超时")
-            continue
-        if getattr(rr, "timed_out", False):
-            bad(f"slice_f64_cmp（{sf_tgt}）运行超时")
+        # v5.67（DEFECTS-ROUND3 D3）：超时=硬 FAIL，诊断里带预算秒数。
+        # 旧版这里的 `except subprocess.TimeoutExpired` 是**死代码** ——
+        # `sp_run.run` 超时路径自己吃掉异常、返回 rc=124 + timed_out=True。
+        rr = run_timed([sf_out] if sf_tgt == "elf"
+                       else _exe_runner(sf_out),
+                       capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg(f"slice_f64_cmp（{sf_tgt}）", rr))
             continue
         if rr.returncode == 0 and rr.stdout == SF64_WANT:
             ok(f"slice_f64_cmp（{sf_tgt}）：stdout 与硬编码期望逐字节相同"
@@ -3609,15 +3670,14 @@ def main():
                 f"{(r.stdout + r.stderr)[-200:]!r}")
             continue
         os.chmod(ep_out, 0o755)
-        try:
-            rr = sp_run.run([ep_out] if ep_tgt == "elf"
-                                else _exe_runner(ep_out),
-                                capture_output=True, env=_RUN_ENV, timeout=60)
-        except subprocess.TimeoutExpired:
-            bad(f"eprint_types（{ep_tgt}）运行超时")
-            continue
-        if getattr(rr, "timed_out", False):
-            bad(f"eprint_types（{ep_tgt}）运行超时")
+        # v5.67（DEFECTS-ROUND3 D3）：超时=硬 FAIL，诊断里带预算秒数。
+        # 旧版这里的 `except subprocess.TimeoutExpired` 是**死代码** ——
+        # `sp_run.run` 超时路径自己吃掉异常、返回 rc=124 + timed_out=True。
+        rr = run_timed([ep_out] if ep_tgt == "elf"
+                       else _exe_runner(ep_out),
+                       capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg(f"eprint_types（{ep_tgt}）", rr))
             continue
         # wine 自身的诊断行不算程序输出（与差分判据同一份 strip 规则）
         ep_stderr = strip_noise_lines(rr.stderr)
@@ -3630,6 +3690,68 @@ def main():
                 f"（{len(EP_OUT)} B）、stderr={EP_ERR[:60]!r}…（{len(EP_ERR)} B）；"
                 f"实得 rc={rr.returncode} stdout={rr.stdout[:120]!r} "
                 f"stderr={ep_stderr[:200]!r}")
+
+    # ---- v5.67（DEFECTS-ROUND3 D1）：`INT64_MIN / -1` 的**三端**语义一致 ----
+    #
+    # 为什么不能只靠 CASES 差分：CASES 比的是 stage-0 与 qlmc 的 **x86** 产物，
+    # 而这条缺陷最糟的一面是 **A64 与 x86 给出两种答案**（x86 硬崩、A64 静默
+    # 回绕成 INT64_MIN）。差分门禁对"两端都错"是瞎的，所以这里按**硬编码
+    # stdout + rc + stderr** 逐个目标钉死，三端必须完全一致。
+    #
+    # 判据（三条缺一不可）：
+    #   ① stdout 恰好是下面 DV_WANT（溢出那一行之前全部打完，之后为空）；
+    #   ② rc == 1（fail-fast 的约定退出码，不是 136/5/0）；
+    #   ③ stderr 是**那一条**诊断（不是一个空的 stderr，也不是 SIGFPE 崩溃）。
+    #
+    # 三端只在"怎么跑"上不同：ELF 直接 execve、PE 走 wine、A64 走 qemu。
+    print("== INT64_MIN/-1 溢出守卫：三端同诊断同 rc（v5.67 / D1） ==")
+    DV_WANT = (b"-4611686018427387904\n"      # INT64_MIN / 2
+               b"-9223372036854775808\n"      # INT64_MIN / 1
+               b"0\n"                          # INT64_MIN % 1
+               b"9223372036854775807\n"       # (INT64_MIN+1) / -1
+               b"0\n"                          # (INT64_MIN+1) % -1
+               b"divmod-bounds-ok\n"          # 正常路径一条都没被守卫误伤
+               b"before-overflow\n")           # 之后是唯一的 exit(1) 点
+    DV_ERR = b"quelmara: integer division by zero (fail-fast)"
+    dv_src = os.path.join(ROOT, "tests", "robust_divmod_overflow.qma")
+    # 三个目标：PE 走 wine、ELF 走 execve、arm64 走 qemu-aarch64。
+    # 缺 qemu 就 SKIP（**不计 PASS**，与 a64_exec_sweep 同口径）。
+    dv_pairs = [("pe", "exe", None), ("elf", "elf", None)]
+    _qemu = shutil.which("qemu-aarch64")
+    if _qemu:
+        dv_pairs.append(("arm64", "bin", _qemu))
+    else:
+        print("  [SKIP] INT64_MIN/-1 溢出守卫（arm64）：缺 qemu-aarch64，跳过"
+              "（**不计 PASS**，与 a64_exec_sweep 同口径）")
+    for dv_tgt, dv_ext, dv_emu in dv_pairs:
+        dv_out = os.path.join(BUILD, f"robust_divmod_overflow_{dv_tgt}.{dv_ext}")
+        r = sp_run.run(_exe_runner(QLMC) + ["build", dv_src,
+                                            "--target", dv_tgt,
+                                            "-o", dv_out],
+                       cwd=ROOT, capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(dv_out):
+            bad(f"INT64_MIN/-1（{dv_tgt}）构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            continue
+        os.chmod(dv_out, 0o755)
+        if dv_emu is not None:
+            dv_cmd = [dv_emu, dv_out]
+        elif dv_tgt == "elf":
+            dv_cmd = [dv_out]
+        else:
+            dv_cmd = _exe_runner(dv_out)
+        rr = run_timed(dv_cmd, capture_output=True, env=_RUN_ENV, timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg(f"INT64_MIN/-1（{dv_tgt}）", rr))
+            continue
+        dv_err = strip_noise_lines(rr.stderr).strip()
+        if rr.returncode == 1 and rr.stdout == DV_WANT and dv_err == DV_ERR:
+            ok(f"INT64_MIN/-1（{dv_tgt}）：stdout {len(DV_WANT)} B + rc=1 + "
+               f"同一条 stderr 诊断（不是 SIGFPE、不是静默回绕）")
+        else:
+            bad(f"INT64_MIN/-1（{dv_tgt}）：期望 rc=1 / stdout={DV_WANT[-40:]!r}…"
+                f"（{len(DV_WANT)} B）/ stderr={DV_ERR!r}；实得 rc={rr.returncode} "
+                f"stdout={rr.stdout[:120]!r} stderr={dv_err[:200]!r}")
 
     # 聚合实参：qlmc 必须编译期拒绝（修前是拿句柄当 str 指针 → page fault）。
     # stage-0 会把聚合句柄当整数打出来（无意义但"能跑"），所以这条**只钉
@@ -3690,8 +3812,8 @@ def main():
                 os.chmod(out1, 0o755)
             except OSError:
                 pass
-            b = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
-            b2 = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            b = run_timed(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+            b2 = run_timed(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
             if (b.returncode == b2.returncode == 0
                     and b.stdout == b2.stdout == expect_only):
                 ok(f"{name}: qlmc-only 回调夹具（stage-0 仅编译；两次运行逐字节一致）"
@@ -3723,8 +3845,8 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        a = sp_run.run(_exe_runner(out0), capture_output=True, env=_RUN_ENV)
-        b = sp_run.run(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
+        a = run_timed(_exe_runner(out0), capture_output=True, env=_RUN_ENV)
+        b = run_timed(_exe_runner(out1), capture_output=True, env=_RUN_ENV)
         # v4.123：不再有"手写期望值"的逃生口——两个编译器必须逐字节一致。
         # v4.300：**加入 stderr 诊断判据**（归一化后比较，规则见
         # `tests/qlm_diag_norm.py`）。平台差异不进这里；已知真分叉走
@@ -3805,12 +3927,14 @@ def main():
     r1 = sp_run.run(_exe_runner(QLMC) + ["build", args_src, "-o", a1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = sp_run.run(_exe_runner(a0) + ["alpha", "beta"],
-                            capture_output=True)
-        p1 = sp_run.run(_exe_runner(a1) + ["alpha", "beta"],
-                            capture_output=True)
+        p0 = run_timed(_exe_runner(a0) + ["alpha", "beta"],
+                       capture_output=True)
+        p1 = run_timed(_exe_runner(a1) + ["alpha", "beta"],
+                       capture_output=True)
         want = b"2\nalpha\nbeta\n"
-        if p0.stdout == want and p1.stdout == want and p0.returncode == 0 \
+        if p0.timed_out or p1.timed_out:
+            bad(timed_out_msg("args()/arg(i)", p0 if p0.timed_out else p1))
+        elif p0.stdout == want and p1.stdout == want and p0.returncode == 0 \
                 and p1.returncode == 0:
             ok("args()/arg(i) 两侧一致：len=2 / alpha / beta")
         else:
@@ -3843,8 +3967,8 @@ def main():
     r1 = sp_run.run(_exe_runner(QLMC) + ["build", ti_src, "-o", t1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = sp_run.run(_exe_runner(t0), capture_output=True)
-        p1 = sp_run.run(_exe_runner(t1), capture_output=True)
+        p0 = run_timed(_exe_runner(t0), capture_output=True)
+        p1 = run_timed(_exe_runner(t1), capture_output=True)
         want_out = b"-9223372036854775807\n"
         want_err = b"quelmara: str.to_int() invalid decimal input (fail-fast)\n"
         # v5.59（M29）：wine 会在 stderr 前加环境噪声行（同一批假红），
@@ -3899,10 +4023,10 @@ def main():
     r1 = sp_run.run(_exe_runner(QLMC) + ["build", sa_src, "-o", sa1],
                         capture_output=True, text=True)
     if r0.returncode == 0 and r1.returncode == 0:
-        p0 = sp_run.run(_exe_runner(sa0), capture_output=True,
-                            env=_RUN_ENV)
-        p1 = sp_run.run(_exe_runner(sa1), capture_output=True,
-                            env=_RUN_ENV)
+        p0 = run_timed(_exe_runner(sa0), capture_output=True,
+                       env=_RUN_ENV)
+        p1 = run_timed(_exe_runner(sa1), capture_output=True,
+                       env=_RUN_ENV)
         want = b"slice-arg ok\n"
         if p0.stdout == want and p1.stdout == want \
                 and p0.returncode == 0 and p1.returncode == 0:
@@ -4032,9 +4156,11 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        p0 = sp_run.run(_exe_runner(lp0), capture_output=True, env=_RUN_ENV)
-        p1 = sp_run.run(_exe_runner(lp1), capture_output=True, env=_RUN_ENV)
-        if p0.stdout == want_pos and p1.stdout == want_pos \
+        p0 = run_timed(_exe_runner(lp0), capture_output=True, env=_RUN_ENV)
+        p1 = run_timed(_exe_runner(lp1), capture_output=True, env=_RUN_ENV)
+        if p0.timed_out or p1.timed_out:
+            bad(timed_out_msg("LICM 正控", p0 if p0.timed_out else p1))
+        elif p0.stdout == want_pos and p1.stdout == want_pos \
                 and p0.returncode == 0 and p1.returncode == 0:
             ok(f"LICM 正控：两侧 stdout 逐字节相同且等于手算值 {want_pos!r}"
                f"（rc=0，无崩溃）")
@@ -4064,9 +4190,11 @@ def main():
                 os.chmod(_p, 0o755)
             except OSError:
                 pass
-        p0 = sp_run.run(_exe_runner(ln0), capture_output=True, env=_RUN_ENV)
-        p1 = sp_run.run(_exe_runner(ln1), capture_output=True, env=_RUN_ENV)
-        if p0.stdout == want_neg and p1.stdout == want_neg \
+        p0 = run_timed(_exe_runner(ln0), capture_output=True, env=_RUN_ENV)
+        p1 = run_timed(_exe_runner(ln1), capture_output=True, env=_RUN_ENV)
+        if p0.timed_out or p1.timed_out:
+            bad(timed_out_msg("LICM 负控", p0 if p0.timed_out else p1))
+        elif p0.stdout == want_neg and p1.stdout == want_neg \
                 and p0.returncode == 0 and p1.returncode == 0:
             ok(f"LICM 负控：调用族/变化操作数不外提，产物 stdout 逐字节相同"
                f"（{want_neg!r}）")
@@ -4109,9 +4237,11 @@ def main():
             os.chmod(on, 0o755)
         except OSError:
             pass
-        rr = sp_run.run(_exe_runner(on), capture_output=True,
-                            env=_RUN_ENV, timeout=180)
-        if rr.returncode == 0 and rr.stdout == want:
+        rr = run_timed(_exe_runner(on), capture_output=True,
+                       env=_RUN_ENV, timeout=180)
+        if rr.timed_out:
+            bad(timed_out_msg(label, rr))
+        elif rr.returncode == 0 and rr.stdout == want:
             ok(f"{label}：产物可执行且 stdout={want!r}（rc=0）")
         else:
             bad(f"{label}：期望 stdout={want!r} rc=0；实得 "
@@ -4226,8 +4356,10 @@ def main():
             os.chmod(outs[1], 0o755)
         except OSError:
             pass
-        r = sp_run.run(_exe_runner(outs[1]), capture_output=True)
-        if r.returncode == 0 and r.stdout == b"123013\n":
+        r = run_timed(_exe_runner(outs[1]), capture_output=True)
+        if r.timed_out:
+            bad(timed_out_msg("shell-exit 叠加（win）", r))
+        elif r.returncode == 0 and r.stdout == b"123013\n":
             ok("-j4 产物运行结果正确（200 个函数的累加）")
         else:
             bad(f"-j4 产物运行异常 rc={r.returncode} out={r.stdout[:60]!r}")

@@ -111,6 +111,10 @@ def _finish(args, rc, out, err, timed_out, text_mode, seconds,
             err = (err or b"") + marker.encode("utf-8", "replace")
     result = subprocess.CompletedProcess(args, rc, out, err)
     result.timed_out = timed_out
+    # v5.67（DEFECTS-ROUND3 D3）：把**本次调用的超时值**一起带出去。
+    # 修前超时项只能报"运行超时"，看不出是 60 s 还是 600 s 的预算被吃满 ——
+    # `tests/qlmc_test.py` 的 `timed_out_msg()` 直接引用它。
+    result.timeout_s = seconds
     return result
 
 
