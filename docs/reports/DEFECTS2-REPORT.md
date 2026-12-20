@@ -511,7 +511,12 @@ python3 tools/dev/diff_sweep.py --dir tests --only t23_float \
 
 - 修法：lowering 层 `_divmod_ovf_guard`（与零除数守卫共用冷路径），字面量 `-1`
   单独用 `_node_const_minus_one` 兜底；三端统一 fail-fast。
-- 夹具：`tests/robust_divmod_overflow.qma`（先验正常路径不被误伤，再触发溢出）。
+- 夹具：**运行期生成**到 `build/robust_gen_divmod_overflow.qma`（与 `_write_snip`
+  同一约定；先验正常路径不被误伤，再触发溢出）。**刻意不落 `tests/*.qma`**：
+  `check_cases --strict` 会把"被引用但未差分"记成新缺口，而这条是 qlmc-only
+  判据（stage-0 无溢出守卫），不该进 CASES 差分表，也不该抬冻结的 `--max-gap 108`。
+  三端口径（PE / ELF / arm64）的判定块在 `tests/qlmc_test.py`；完整证据见
+  [`DEFECTS-ROUND3.md`](DEFECTS-ROUND3.md) §1。
 
 ## A.3 D2：台账门禁在 master 上是红的
 
