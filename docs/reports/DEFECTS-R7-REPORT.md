@@ -302,7 +302,7 @@ stdout + rc 逐字节比较：
 | # | commit | 内容 | 一句话结论 |
 |---|---|---|---|
 | 1 | `c3dc7c39` | `fix(defects): cstr_read 上界两侧同口径（stage-0 补 64 MiB fail-fast）` | 条 1：stage-0 补 `CSTR_READ_MAX` / `EXIT 7`，与 qlmc 同码；三端 rc=7 逐字节一致 |
-| 2 | 见本节末 | `fix(defects): stage-0 展开器提前出口闸（DH1，编译期 KeyError → 编得过）` | DH1：保守闸 `_drop_unrenamed_exits`，修前 KeyError / 修后 rc=7，全量 A/B 0 回归 |
+| 2 | `5af951ab` | `fix(defects): stage-0 展开器提前出口闸（DH1，编译期 KeyError → 编得过）` | DH1：保守闸 `_drop_unrenamed_exits`，修前 KeyError / 修后 rc=7，全量 A/B 0 回归 |
 
 ## 6. 遗留（诚实清单）
 
