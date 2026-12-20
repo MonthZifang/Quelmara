@@ -1677,6 +1677,7 @@ alpha = "registry|path:../qreg|1.2.0|<sha256>|<1.2.0>|<tree>|beta@^1.0;gamma@~2.
 | `tools/dev/frame_scan.py` | **v2.19**：扫 PE 里所有函数的帧大小（`push rbp; mov rbp,rsp; sub rsp,N`），报出 ≥ 阈值的——帧 > 4 KB 必须做栈探测，见 §7.17 |
 | `tools/dev/check_frame_slots.py` | **帧槽预算**：解析 `qlmc irdump` 清单，按 `slots=(frame-32)/8` 查 `_lower_builtin` / `_emit_ir` / `lex` / `parse` 的 `SLOT_TEMP=416` 余量；`WARN >= 410`、`FAIL > 416`（416 是 `_st_units` 的合法上限）。需 `build/qlmc.exe`（非 Windows 走 wine），挂在 `run_win_tests` 的 `case_frame_slots` |
 | `tools/dev/check_cases.py` | **v5.14**：扫 `tests/selfhost/*.qma` 与根 `tests/*.qma`。差分档只认 `tests/qlmc_test.py` 的 `CASES`（`elf_diff.py` 从同一张表派生）；`run_win_tests.py` **只按调用点解析** —— `case_selfcheck*` / `case_output` / `build` 只编 stage-0，`case_qlmc_*` / `_build_with_qlmc` 只编 qlmc，都不是差分。根目录历史 B-diff 大量未注册，`--strict` 会如实判红；CI 用 `--report` 每轮暴露真实分布（只报不红），本地注册棘轮用 `--strict` |
+| `tools/dev/check_parse_diag_prefix.py` | **v5.71（提示级）**：编译期诊断「出口前缀」盘点。`check_bad.norm()` 与 `qlmc_test.neg_msg_body()` 都只去掉**一个** CLI 前缀（stage-0 `[qlm] 编译错误：` **含行号** / qlmc `error: `），所以 qlmc 走 `_fail`（拼 `qlmc: line N:`）或 `eprint("qlmc: line N, col C: …")` 的诊断**永远进不了** `NEGATIVE_BOTH_SIDES` —— 一整类语言级检查无法被差分门禁钉住。本脚本把出口分成 `_err_line`（可登记）/ `_fail` / `qlmc: line` 三类并出清单（`--list` 逐条）；**默认提示级不判红**，`--strict` 留给"批量改出口"那一轮接进 `gate_all.py`。为什么不本轮批量改：改出口会改掉用户可见的诊断首行前缀，`06-status.md` / `07-gaps.md` 里按前缀写死的期望文本要跟着清，且"改前缀"本身不等于"两侧同文"（还要逐条确认 stage-0 给同一句正文），收益/风险不成比例 |
 | `quelmara doc std --missing` + `gen_stdlib_doc.py --check --require-doc` | 公开 API 面缺 `///` 文档、doc 块脱离、`03-stdlib.md` 与源码漂移 |
 
 ```bash
