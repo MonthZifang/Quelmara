@@ -2554,6 +2554,44 @@ def main():
         else:
             ok("--slot-limit 480（新上界）: 编过并跑出 3")
 
+    # ---- v5.70（DEFECTS-R5 §2）：**数值参数的位数闸** ----
+    #
+    # 背景（defects4 §4.3 的低优先级残留）：`_cli_int` 只判"是不是数字字符"，
+    # 不管长度。于是 `--heap-mb 18446744073709551616`（20 位，> INT64_MAX）
+    # 一路走到 `raw.to_int()`，而 `to_int` 溢出是**运行期 fail-fast**：
+    #     `quelmara: str.to_int() invalid decimal input (fail-fast)` rc=**1**
+    # 退出码与其余 CLI 校验（rc=2）不一致，消息也看不出是哪个参数。
+    #
+    # 判据：① 超长/畸形值一律 rc=2 且诊断点名 `--heap-mb`；
+    #       ② 合法值（1 / 4096 / 65536）仍然编得过 —— 否则只是把闸上得太狠。
+    print("== --heap-mb 位数闸（v5.70 DEFECTS-R5 §2） ==")
+    hm_src = os.path.join(BUILD, "heap_mb_digits.qma")
+    with open(hm_src, "w", encoding="utf-8") as f:
+        f.write('fn main() {\n    print(1)\n}\n')
+    for bad_val in ("18446744073709551616", "99999999999999999999",
+                    "92233720368547758071", "abc", "1e9", "0x10"):
+        r = sp_run.run(_exe_runner(QLMC) + ["build", hm_src, "--target", "pe",
+                                             "--heap-mb", bad_val,
+                                             "-o", os.path.join(BUILD, "hm_bad.exe")],
+                       capture_output=True, text=True, timeout=120)
+        txt = (r.stdout or "") + (r.stderr or "")
+        if r.returncode != 2:
+            bad(f"--heap-mb {bad_val}: rc={r.returncode}（期望 2）{txt[-160:]}")
+        elif "--heap-mb" not in txt:
+            bad(f"--heap-mb {bad_val}: 诊断没点名参数：{txt[-200:]}")
+        else:
+            ok(f"--heap-mb {bad_val}: rc=2 且点名 --heap-mb（不再落 to_int 的 rc=1）")
+    for good_val in ("1", "4096", "65536"):
+        r = sp_run.run(_exe_runner(QLMC) + ["build", hm_src, "--target", "pe",
+                                             "--heap-mb", good_val,
+                                             "-o", os.path.join(BUILD, "hm_ok.exe")],
+                       capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            bad(f"--heap-mb {good_val}（合法值）编不过：rc={r.returncode} "
+                f"{(r.stdout or '')[-160:]}{(r.stderr or '')[-160:]}")
+        else:
+            ok(f"--heap-mb {good_val}（合法值）：编过（位数闸未误伤）")
+
     # ---- v5.66（defects4-D1）：**函数 IR 过大**必须明确拒绝（不是挂死）----
     #
     # 背景：`let x = 1+1+…+1`（n 项，语法完全合法）在基线编译器上是

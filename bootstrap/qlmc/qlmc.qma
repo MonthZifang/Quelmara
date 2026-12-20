@@ -2696,6 +2696,36 @@ fn _cli_int(name: str, raw: str) -> int {
     if bad == 1 || ndigits == 0 {
         _cli_int_die(name, raw)
     }
+    // v5.70（DEFECTS-R5 §2 / defects4 §4.3 收口）：**位数闸**。
+    //
+    // 上面只判了"是不是数字字符"，长度没管。于是 `--heap-mb
+    // 18446744073709551616`（> INT64_MAX，19 位）能一路走到 `raw.to_int()`，
+    // 而 `to_int` 溢出时是**运行期 fail-fast**：
+    //     `quelmara: str.to_int() invalid decimal input (fail-fast)` rc=**1**
+    // ① 退出码错 —— 用法错误是 rc=2，与其它 CLI 校验不一致；
+    // ② 消息错 —— 报的是"字符串转整数失败"，看不出是**哪个参数**越界。
+    // 合法范围最大的参数是 `--heap-mb`（1..65536），任何超过 19 位数字的输入
+    // 都不可能是合法值，所以这里在**进 `to_int` 之前**就拦下（顺带保证
+    // 累加不会溢出）。
+    //
+    // 19 位仍然可能溢出 INT64_MAX（9223372036854775807 正好 19 位），所以
+    // 19 位还要按字典序比一次上界 —— 见下面逐位比较。
+    let mut j = 0
+    if raw[0] == 45 {
+        j = 1
+    }
+    let nd = len(raw) - j
+    if nd > 19 {
+        _cli_int_die(name, raw)
+    }
+    if nd == 19 {
+        // 19 位只可能与 INT64_MAX（正）或 INT64_MIN 的绝对值（负）相当。
+        // 对 CLI 数值参数（全为正、上限 65536）来说，任何 19 位正数都超界，
+        // 负 19 位数一律超下界 —— 所以直接 reject。这样做不改变任何**合法**
+        // 输入的命运：`--heap-mb` / `--slot-limit` / `--hoist-*` / `-j` /
+        // `--loop-align` 的上界都远小于 1e18。
+        _cli_int_die(name, raw)
+    }
     return raw.to_int()
 }
 
