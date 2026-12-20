@@ -40,7 +40,7 @@ DEFAULT_CONFIG = {
     "build": {"opt": "speed", "lto": True, "target": "native",
               # v4.155：qlmc 帧槽上限（64..512）。0 = 用 qlmc 的编译期默认 416。
               # 由 qlm_cli 的 build 子命令透传给 qlmc 的 --slot-limit。
-              "bounds_check": True, "slot_limit": 0},
+              "bounds_check": True, "slot_limit": 0},  # 有效区间 64..480（v5.66）
 }
 
 # 文件命名契约（唯一权威，见 docs/EXTENSIONS.md）
@@ -164,8 +164,15 @@ if sys.getrecursionlimit() < 30000:
 
 
 def nest_guard(toks, max_depth=MAX_NEST_DEPTH):
-    """括号层数 + 连续前缀运算符个数超上限就抛 SyntaxError（正文与 qlmc 同文）。"""
+    """括号层数 + 连续前缀运算符个数超上限就抛 SyntaxError（正文与 qlmc 同文）。
+
+    v5.66（defects4-D4）：扫完还剩没闭合的左括号也在这里拒绝。判据与 qlmc 的
+    `_nest_guard` 同一份：Quelmara 的花括号是必须的，不存在"无括号块"，所以
+    "符号栈没清空"必然是语法错；报**被剩下的最早那个左括号**的行（与 qlmc
+    取 `lstack[0]` 一致），而不是缺右括号之后 100 行处的连带错位。
+    """
     depth = run = 0
+    lstack = []
     for t in toks:
         if t.kind == "SYM":
             v = t.val
@@ -174,9 +181,11 @@ def nest_guard(toks, max_depth=MAX_NEST_DEPTH):
                 if depth + run > max_depth:
                     raise SyntaxError(
                         f"line {t.line}: 嵌套层次过深（括号/前缀运算符，上限 {max_depth} 层）")
+                lstack.append(t.line)
             elif v in (")", "]", "}"):
                 if depth > 0:
                     depth -= 1
+                    lstack.pop()
                 run = 0
             elif v in ("-", "!", "~"):
                 run += 1
@@ -187,6 +196,8 @@ def nest_guard(toks, max_depth=MAX_NEST_DEPTH):
                 run = 0
         else:
             run = 0
+    if lstack:
+        raise SyntaxError(f"line {lstack[0]}: 括号没有闭合（缺少与之配对的右括号）")
 
 
 # v5.65（task-14）：整型字面量的 uint64 上界（与 qlmc 的 `_int_lit_lim` 同源）。

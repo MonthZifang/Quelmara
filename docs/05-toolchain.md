@@ -1317,7 +1317,7 @@ opt          = "speed"
 lto          = true
 target       = "native"
 bounds_check = true      # false = 去掉定长数组越界检查（更快，越界即 UB）
-slot_limit   = 0         # qlmc 帧槽上限（64..512）；0 = 编译器默认 416
+slot_limit   = 0         # qlmc 帧槽上限（64..480）；0 = 编译器默认 416
 c_march      = ""        # 仅 bench：C/C++ 侧 -march=<值>；"" = 编译器默认档
 ```
 
@@ -1330,7 +1330,7 @@ qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行�
 | 限制 | 默认 | 配置键 | qlmc 命令行 | 说明 |
 |---|---|---|---|---|
 | 堆上限 | 64 MB | `[memory] heap_limit_mb` | `--heap-mb N` | 编译期 mmap/VirtualAlloc 的字节数，封顶 2 GiB |
-| 帧槽上限 | 416 槽 | `[build] slot_limit` | `--slot-limit N` | 单个函数的局部变量+聚合槽数，64..512 |
+| 帧槽上限 | 416 槽 | `[build] slot_limit` | `--slot-limit N` | 单个函数的局部变量+聚合槽数，64..480（v5.66 起；上界留 32 个临时槽池，见下） |
 | C 侧 ISA 档 | 编译器默认 | `[build] c_march` | `run.py --c-march ARCH` | **只影响 bench**：给 C/C++ 加 `-march=<ARCH>` |
 | 循环头对齐 | 16 字节 | `[build] loop_align` | `qlmc --loop-align N` / `run.py --loop-align N` | 0..64，**0 = 关掉对齐**（v4.167） |
 | 每头外提条数 | 1 | `[build] hoist_per_head` | `qlmc --hoist-per-head N` / `run.py --hoist-per-head N` | 1..8，一个循环头最多外提几条装载（v4.172） |
@@ -1340,7 +1340,9 @@ qlmc 有两类原本**硬编码**的上限，现在都能从配置或命令行�
 **帧槽上限为什么重要**：`_st_units` 一旦超限就 `exit(2)` 并打印"局部变量/聚合超出帧"。
 历史上三个 emit 函数（`_emit_ir` / `_lower_builtin` / `_emit_f64`）就是因为贴着
 416 而被迫**把大分支拆成独立函数**（v3.90 实测 417 就编不过自己）。
-调大它可以少拆函数；代价是临时值溢出池按 `512 - slot_limit` 自动收缩。
+调大它可以少拆函数；代价是临时值溢出池按 `512 - slot_limit` 自动收缩 ——
+所以上界是 **480**（池至少保留 32 个）：v5.66 之前允许取到 512，那时池为 0，
+`--slot-limit 512` 连 `examples/fib.qma` 都编不过（报「活跃临时值超过 0 个」）。
 
 命令行优先级高于配置文件；`bench/speed/run.py` 从 `Quelmara.toml` 读出这些值
 再传给 qlmc（qlmc 自己没有 toml 解析器）。
