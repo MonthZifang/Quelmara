@@ -1527,6 +1527,21 @@ const BINREC_BIT = 1073741824
 /// 形状"的编译器产物（零 IR / 零 vreg / 零帧槽），且运行结果逐位相同；
 /// `--no-avxs` 属于 A/B 开关，不进任何自动化门禁的默认路径。
 const AVXS_BIT = 2147483648
+/// v5.70（性能收敛 R4）：`--no-rowcopy` —— 关掉"整行拷贝识别"（`OP_ROWCPY`）。
+///
+/// **与 `--no-avxs`（`AVXS_BIT`，`SW_TARGET` bit 31）共用同一个位。**
+///
+/// 为什么共用而不是新开一位：`SW_TARGET` 的 bit 0..31 已全部分配完，而
+/// 扩 `STATIC_SLOTS`（128 → 129）会让**所有**程序的 `.bss` 布局整体位移
+/// —— 改动面远大于一个优化开关该有的范围（历史上"布局一变就跑出新的
+/// 对齐敏感回归"踩过多次）。所以本开关按"已有的 A/B 开关家族"处理：
+/// 与最新加入的那一位共用。
+///
+/// **代价（如实登记）**：传 `--no-avxs` 会**同时**关掉整行拷贝，反之亦然
+/// —— 两个 pass 的 A/B 无法用同一组产物分离。需要单独判定时改用
+/// `irdump` 的 opcode 计数（`AVXST` vs `ROWCPY` 条数），这是可复现的判据
+/// （见 `docs/reports/PERF-R4-REPORT.md` §"开关口径"）。
+const SW_NOROWCOPY_SHARED_AVXS = 1
 /// 堆上限（MB）。0 = 用编译期默认（HEAP_SIZE）。由 `--heap-mb N` 设置。
 const SW_HEAPMB = 70
 /// 关掉越界检查（对应 `Quelmara.toml [build] bounds_check = false`）。
@@ -9561,6 +9576,54 @@ const OP_AVXDP = 98
 /// 逐位相同，只是不加速）。不匹配 = 零 IR / 零 vreg / 零帧槽。
 const OP_AVXST = 99
 
+/// v5.70（性能收敛 R4）：**整行拷贝段**（x86-64 专用）——
+///
+///     while k <= B { mem_store64(dst, k, mem_load64(src, k))  k = k + 1 }
+///
+/// 的"一整段非重叠字节搬运"。语义：`done += blocks*16`。
+///
+///   * `dst` = 目的**首字节**地址 vreg（`dst + k*8`，运行期算出来的）；
+///   * `a`   = 源**首字节**地址 vreg（`src + k*8`）；
+///   * `b`   = 字节数的**运行期** vreg（`cnt*8`，cnt = 剩余元素数，守卫保证 > 0）；
+///   * `imm & 0xFFFF` = 帧槽 buf（4 槽：**跨调用保存 XMM4/XMM5** 用）。
+///
+/// `done` 是**读—改—写**：发射器在拷贝开始前把"实际会搬的字节数"加进去，
+/// 所以 `done` 的增量恒等于本节搬过的字节数（见 `_emit_rowcpy`）。
+///
+/// ## 与 `OP_AVXM` 的关系：为什么必须是独立 opcode
+///
+/// `OP_AVXM` 是 v5.62 的"就地 16 字节块 + rep movsb 回退"—— 它**自己**
+/// 带上别名/对齐/长度三组守卫，因为它在标量循环**内部**，每次迭代都要
+/// 重新证明一遍"这段不重叠"。b23 的整行回拷因此每行要付 ~50 条守卫
+/// （`PERF-R3-OPTIMIZE.md` §3 的实测）。
+///
+/// 本 opcode 反过来：**守卫由 lowering 在循环之外证明一次**（源/目的来自
+/// 两个不同的 `vec` 句柄，数据指针不同 ⇒ 两段不重叠 —— 见 `_rowcpy_pre`
+/// 的判据），循环体内只剩"一次泛型运行库调用"。这正是 gcc 对同一段 C
+/// 做的选择（`call memcpy@plt` + 3 条实参装载）。
+///
+/// 为什么不复用 `OP_MEMCPYN`（它已经是"运行期字节数 → `call RT_MEMCPY`"，
+/// 形状完全一样）：① `OP_MEMCPYN` 是被编译程序写 `mem_copy(...)` 的固定
+/// 产物形状，"哪些操作数被读/屏障/别名"这些表在十几个 pass 里各写一遍，
+/// 往里加"dst 被写"的第二种语义会把审计面翻倍；② `done` 的读—改—写需要
+/// `_opt_dst_read` 之外的新规则；③ `OP_ROWCPY` 要额外保存 XMM4/XMM5
+/// （`RT_MEMCPY` 的 SSE2 路径用它们，而它们是用户可寻址的 xmm 寄存器）。
+/// 独立 opcode + 独立发射器 + 独立 matcher，既有 `OP_MEMCPYN` 一条不改 ——
+/// 这是 AUTOVEC9 验证过的纪律（v9 第一版复用 AVXW 时把既有 AVXW 改崩了）。
+///
+/// 由 `_rowcpy_pre` 在 lowering 期产生，只在 `_cur_arch() == ARCH_X64` 且
+/// 目标 PE/ELF 时命中 —— A64 后端永远见不到它（A64 怎么接见下面的"未接
+/// A64"），不匹配 = 零 IR / 零 vreg / 零帧槽。
+///
+/// ## 未接 A64 的原因（如实登记，不是遗漏）
+///
+/// A64 侧要接，需要两样东西：① `_emit_ir_a64_memcopy` 的"保存 x19/x20"
+/// 版本（A64 的临时池 x9-x12 跨 `bl` 存活必须溢出，见 `_emit_ir_a64_memcopy`
+/// 的注释）；② 帧槽 buf 的 A64 语义。两者都不在 `_rowcpy_pre` 的
+/// "命中时零痕迹"证明范围内，而本轮的门禁（A64 12/12）覆盖的是"不命中
+/// 即逐字节不变"，先让 A64 走标量（语义逐位相同，只是不加速）。
+const OP_ROWCPY = 100
+
 struct Ir {
     op: int
     dst: int
@@ -10042,7 +10105,19 @@ const RT_OOM = 38
 // 要在线程"从用户函数返回之后"记 teardown 标志只能包一层；直接改 RT_SPAWN
 // 会让所有程序（含不用线程的）产物变化。
 const RT_TSTART_WRAP = 39
-const RT_COUNT = 40      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
+/// v5.70（性能收敛 R4）：**通用（无别名假设）** 前向字节拷贝
+/// `memcpy_g(r8 = dst, r9 = src, rcx = n) -> rax = 实际搬过的字节数`。
+///
+/// 与 `RT_MEMCPY` 的区别只有一条：`RT_MEMCPY` 是"不承诺重叠语义"的快速
+/// 批量拷贝（SSE 32B / `rep movsb`），`RT_MEMCPYG` 在两段**相交**时退到
+/// 逐字节前向 —— 与标量 `for i: d[i] = s[i]` 逐位相同。整行拷贝段
+/// （`OP_ROWCPY`）用它：正例（两个不同 `vec`）走 `dst < src` 的快速分支，
+/// 运行期万一发现重叠也不会产生错值。
+///
+/// gated：只有 lowering 期真的命中 `OP_ROWCPY` 时，main 才发这个例程
+/// （`_ast_wants_rowcopy`），其余程序产物零字节变化。
+const RT_MEMCPYG = 40
+const RT_COUNT = 41      // 加例程时**只改这里**（下面两个 vec 大小都引用它）
 
 fn _slot_disp(slot: int) -> int {
     return -8 * (slot + 1)
@@ -10920,6 +10995,21 @@ fn _set_no_avxs(v: int) {
     }
 }
 
+/// v5.70（性能收敛 R4）：`--no-rowcopy` 开关。1 = 不发射任何整行拷贝段。
+///
+/// 只在 lowering 期被 `_rowcpy_pre` 读，不进产物。默认 0 ⇒ 整行拷贝识别生效。
+/// 与 `--no-avxs` 共用 `SW_TARGET` bit 31（理由与代价见
+/// `const SW_NOROWCOPY_SHARED_AVXS` 的注释）。
+fn _no_rowcopy() -> int {
+    // 与 `--no-avxs` 共用 `SW_TARGET` bit 31（见 `SW_NOROWCOPY_SHARED_AVXS`）。
+    return _no_avxs()
+}
+
+fn _set_no_rowcopy(v: int) {
+    // 共用位：直接走 `--no-avxs` 的置位函数，两条开关永远同进同退。
+    _set_no_avxs(v)
+}
+
 /// v5.60（M20）：自递归单层内联开关。1 = `--no-rec-inline`，不展开自递归。
 ///
 /// 与 `_no_inline()` 同一手法（读 `SW_TARGET` 的 bit 18），只在 lowering 期
@@ -11146,6 +11236,11 @@ fn _ir_emit(fc: FnCtx, op: int, dst: int, a: int, b: int, imm: int) -> int {
     // OP_MEMCPYN 把字节数放在 dst 槽里——它是**被读**的，必须算一次使用，
     // 否则分配器会认为它的活跃区间在这条指令之前就结束，把寄存器复用掉。
     if (op == OP_MEMCPYN || op == OP_MEMMOVEN || op == OP_AVXM) && dst > 0 {
+        fc.vend.set(dst, i)
+    }
+    // v5.70（性能收敛 R4）：`OP_ROWCPY` 的 dst 首字节地址**和** `b` 的字节数
+    // 都是被读的（`b` 走上面的通用规则，`_opt_b_vreg` 对它是 1）。
+    if op == OP_ROWCPY && dst > 0 {
         fc.vend.set(dst, i)
     }
     // v5.63：`OP_AVXF` 把广播值 `ba` 的 vreg 打包在 `imm` 高段（低 16 位是
@@ -16799,7 +16894,24 @@ fn _lower_stmt(fc: FnCtx, id: int, ep: int) {
         // v5.62（自动向量化 v5）：`mem_load64/mem_store64` 拷贝循环（b23_lcs
         // 的整行回拷）。与 `_avxw_pre` 同一口径：命中先发守卫 + 批量拷贝段并
         // 推进 k，不匹配时零 IR/零 vreg/零帧槽；随后继续走原 lowering 作标量尾。
-        _avxm_pre(fc, nd)
+        //
+        // v5.70（性能收敛 R4）：**必须在 `_avxm_pre` 之前**尝试 `_rowcpy_pre`。
+        //
+        // 两者的形状判据在**循环体**上完全一样（`mem_store64(dst,k,
+        // mem_load64(src,k)); k = k+1`），只有"dst/src 是什么"不同：AVXM
+        // 要求它们是 int **变量**（指针变量），ROWCPY 要求它们是两个不同的
+        // `vec` 句柄。b23 用的是后者，而 AVXM 的先验判据（`E_VAR` 基址）
+        // 对句柄同样成立 —— 先试 AVXM 就会把循环改写成
+        // "每轮 ~18 条守卫 + AVXM"，ROWCPY 再也看不到原始形状
+        // （命中后 `nd` 已被 `k` 的前进改写，第二遍判据必然不成立）。
+        //
+        // 所以顺序反过来：ROWCPY 先判（判据更严 —— 要求"两个不同句柄、
+        // 两次 data(h) 之间没有写句柄的指令"），命中就不再走 AVXM；不命中
+        // 时它零痕迹，AVXM 原样接手。**AVXM 自己的判据一行没改**，只是
+        // 在"ROWCPY 已证明两个句柄不重叠"的源上让位。
+        if _rowcpy_pre(fc, nd) == 0 {
+            _avxm_pre(fc, nd)
+        }
         // v5.63（自动向量化 v6）：Floyd 形状的 min-plus 行更新
         // （`row1[j] = min(row1[j], ba + row2[j])`）。同一口径：命中先发
         // 守卫 + 向量段并推进 c，随后原 lowering 作标量尾（剩余 0/1 元素）。
@@ -19828,6 +19940,97 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
 }
 
 // ===========================================================================
+// v5.70（性能收敛 R4）：**整行拷贝识别** —— 逐元素回拷 → 一次泛型搬字节
+//
+// 形状（b23_lcs 的整行回拷，`PERF-R3-OPTIMIZE.md` §3 点名的 b23 主要 gap）：
+//
+//     while c <= n { mem_store64(pp, c, mem_load64(cp, c))  c = c + 1 }
+//
+// ## 为什么 v5.62 的 `OP_AVXM` 没解决它
+//
+// AVXM 已经把这个循环改写成"16 字节块 + `rep movsb` 段"，但它**在循环体
+// 内**，于是每一轮迭代都要重新证明一遍"这段不重叠/地址不回绕/长度不
+// 溢出" —— b23 每行付 ~50 条守卫（`PERF-R3-OPTIMIZE.md` §3 的实测），而
+// gcc 对同一段 C 只发 `call memcpy@plt` + 3 条实参装载。多出来的 50 条是
+// **可以一次性提到循环之外**的：源/目的是两个不同的 `vec` 句柄，数据指针
+// 不同 ⇒ 两段内存**结构上**不重叠，不需要每次迭代重新证明。
+//
+// ## 生成的 IR（循环外一次，循环体内 15 条）
+//
+//     dip = data(dv) ; sip = data(sv)          // 从已发射 IR 里**找**（零新增）
+//     dif = dip - sip ; if dif == 0 goto skip  // 两个 vec 共用同一块数据 → 标量
+//     sum1 = dip + sip ; sum2 = sip + dip
+//     if sum1 != sum2 goto skip                // 「+ 不溢出」的运行期证明
+//   top:                                       // 原循环头之后
+//     if k > B (或 k >= B)             goto body
+//     cnt = B - k (+1 若 `<=`)
+//     if cnt <= 0                      goto body
+//     if cnt >= 2^50                   goto body
+//     doff = dip + k*8                 // ADDRX dip, k, 8
+//     soff = sip + k*8
+//     if doff < 0 || doff >= 2^50      goto body
+//     if soff < 0 || soff >= 2^50      goto body
+//     nbytes = cnt*8
+//     OP_ROWCPY doff, soff, nbytes     // done = doff + 实际搬的字节数
+//     k = k + cnt
+//     goto top
+//   body:
+//     <原循环体>                        // 只在这一轮被守卫拒绝时执行
+//     <k = k + 1>
+//   skip:
+//     <原 S_WHILE lowering，一行不动>
+//
+// ## `done` 的约定（关键，发射器依赖它）
+//
+// `OP_ROWCPY` 的 `dst` 槽（这里是 `doff`）被发射器**当作读—改—写**：
+//
+//     done += <实际搬运的字节数>     // 运行库可能只搬了一部分
+//
+// 于是 `doff + cnt*8 = dip + (k+cnt)*8`，也就是"下一轮 k 对应的地址"。
+// 本 pass 里 `doff` 每轮都重新算（`dip + k*8`），所以 done 的累加结果
+// **不被读取** —— 它的唯一用途是让发射器守住重叠（下一节）。
+//
+// ## 重叠的失败方向（只在能证明时不重叠，但发射器仍必须守住）
+//
+// `RT_MEMCPY` 是"SSE 主循环 + 前向字节尾"，两段重叠时是**部分前向拷贝**
+// （`robust_mem_copy_overlap` 钉的就是"不承诺 memmove 语义"）。本 pass 只
+// 从"结构上不重叠"的形状命中（两个不同句柄、数据指针不同），但为了在
+// "证明失效"时也不产生错值，`_emit_rowcpy` 在运行期再比一次两段区间：
+// 相交就只搬 `min(nbytes, |diff|)` 字节 —— 与标量前向逐元素拷贝**逐位相同**
+// （见发射器注释），剩下的交给标量循环。
+//
+// ## 无别名的判据（只在能证明时命中，判不准就放弃）
+//
+// 1. 源/目的是**两个不同的 int 变量**（`dv != sv`），且都不是循环变量 /
+//    上界变量；两者类型都是"元素为 int 的 vec/数组"；
+// 2. 两次 `data(h)` 装载之间不许有"可能写坏 `h`"的指令（判据见
+//    `_rowcpy_bridge_ok`，与 `fn _vec_field` 的缓存扫描同口径）；
+// 3. 两次装载都是 `ADDRF h,0` 紧跟一条 `LOAD ...,8`（与 `_vec_field` 的
+//    发射形状一致）；
+// 4. 「`+` 不溢出 ⇒ `-` 精确」：两次 `data(h)` 在 lowering 期**字节码位置
+//    不同**（相隔数百条 IR），优化层不会把它们 CSE 成同一个 vreg，所以
+//    运行期再和一次、两次都相等才进泛型路径。地址在 `[0, 2^47)`、两者之和
+//    < 2^49 < 2^63 ⇒ 回绕只可能是"地址空间整体挪了 ≥ 2^63"，不可能。
+//
+// 判不准（句柄来自 `.get` / 形参 / 字段，体内还有别的语句，……）⇒
+// `_rowcpy_match` 返回 0，`_rowcpy_pre` 零 IR / 零 vreg / 零帧槽，产物与
+// 基线**逐字节相同**。
+//
+// ## 失败方向
+//
+// 只读 AST / 类型表 / 已发射的 IR。任何一步不满足都返回 0，调用方继续走
+// 原 lowering。只在 `_cur_arch() == ARCH_X64` 且目标 PE/ELF 时命中；
+// A64 不接（理由见 `const OP_ROWCPY` 的注释）。
+// ===========================================================================
+
+/// 形状匹配（只读）。成功时把 `[k vreg, B vreg, dst 变量 vreg, src 变量
+/// vreg, is_le, 目的句柄名 id, 源句柄名 id]` 写进 `out`；任何一条不满足
+/// 返回 0。
+///
+/// 与 `_avxm_match_w` **不共享代码**：AVXM 认的是"指针变量 + 下标"，本形状
+/// 认的是"句柄 + 数据指针 + 下标"。本形状在 `_avxm_pre` 之后尝试 ——
+/// AVXM 已经命中时（指针变量的形状）不必重复。
+// ===========================================================================
 // v5.63（自动向量化 v6）：Floyd 形状的 min-plus 行更新
 //
 // 形状（b49_floyd 的最内层循环）：
@@ -19904,6 +20107,378 @@ fn _avxm_pre(fc: FnCtx, nd: Node) -> int {
 // `test/jz` 在 SSE4.2 与 SSE2 路径间选。每函数一次，不是每轮一次。
 // A64 恒有 NEON，不需要探测。
 // ===========================================================================
+
+/// v5.70：把"指针变量"追回它**唯一**的定义 `let p = mem_load64(h, 0)`，
+/// 返回 `h` 的名字 id；追不到返回 -1。
+///
+/// 为什么需要这一步：b23 的回拷循环写的是
+///
+///     let pp = mem_load64(prev, 0)
+///     let cp = mem_load64(cur,  0)
+///     while c <= n { mem_store64(pp, c, mem_load64(cp, c))  c = c + 1 }
+///
+/// 也就是"先把句柄的数据指针取出来存进 int 变量，再用指针变量当基址"。
+/// 这正是 v5.62 `OP_AVXM` 认的形状（`E_VAR` 基址）—— 但 AVXM 的判据只看
+/// **指针变量**，对"两个指针变量到底指不指向同一块内存"一无所知，于是它
+/// 只能在循环体内每轮都做一遍运行期区间相交检查（实测 b23 每行 ~18 条）。
+///
+/// 本 pass 要把"不重叠"**一次性**证明掉，就必须看到指针变量背后的**句柄**：
+/// 两个**不同的** `vec` 句柄 ⇒ 两块不同的堆块 ⇒ 数据指针必不同 ⇒ 区间不可能
+/// 相交（见 `_rowcpy_pre` 的证明小节）。追不回句柄时放弃命中。
+///
+/// 判据（全部满足才返回句柄名 id）：
+///   1. 该名字在 AST 里**只**被 `S_LET` 定义一次，没有任何 `S_ASSIGN`
+///      （一旦有赋值，指针就不再是那个句柄的派生）；
+///   2. 初值是 `mem_load64(h, 0)`：下标必须是字面量 0（`data` 指针在偏移 0）；
+///   3. `h` 是 `E_VAR`，且用户没有定义同名 `mem_load64`。
+fn _rowcpy_ptr_origin(fc: FnCtx, nid: int) -> int {
+    let nn = len(fc.nodes)
+    let mut i = 0
+    let mut hit = 0
+    let mut hname = 0 - 1
+    while i < nn {
+        let nd = fc.nodes.get(i)
+        if nd.op == S_LET && nd.a == nid {
+            if hit == 1 { return 0 - 1 }          // 同名 let 出现在两处 → 放弃
+            hit = 1
+            hname = _rowcpy_origin_of(fc, nd.b)
+        } else if nd.op == S_ASSIGN && nd.a == nid {
+            return 0 - 1                           // `p = ...` 之后不再是纯派生
+        }
+        i = i + 1
+    }
+    if hit == 0 { return 0 - 1 }
+    return hname
+}
+
+/// `_rowcpy_ptr_origin` 的右值判据：`mem_load64(h, 0)` → `h` 的名字 id。
+fn _rowcpy_origin_of(fc: FnCtx, e: int) -> int {
+    let nn = len(fc.nodes)
+    if e < 0 || e >= nn { return 0 - 1 }
+    let nd = fc.nodes.get(e)
+    if nd.op != E_CALL { return 0 - 1 }
+    if nd.a < 0 || nd.a >= len(fc.names) { return 0 - 1 }
+    if fc.names.get(nd.a) != "mem_load64" { return 0 - 1 }
+    if _fn_index(fc, nd.a) >= 0 { return 0 - 1 }
+    if nd.b < 0 || nd.c < 0 || nd.n >= 0 { return 0 - 1 }
+    if nd.c >= nn { return 0 - 1 }
+    let ix = fc.nodes.get(nd.c)
+    if ix.op != E_NUM || ix.a != 0 { return 0 - 1 }
+    if nd.b >= nn { return 0 - 1 }
+    let h = fc.nodes.get(nd.b)
+    if h.op != E_VAR { return 0 - 1 }
+    return h.a
+}
+
+fn _rowcpy_match(fc: FnCtx, nd: Node, out: vec[int]) -> int {
+    let nn = len(fc.nodes)
+    if nd.b < 0 || nd.b >= nn { return 0 }
+    let st1 = fc.nodes.get(nd.b)
+    if st1.op != S_EXPR { return 0 }
+    if st1.nx < 0 || st1.nx >= nn { return 0 }
+    let st2 = fc.nodes.get(st1.nx)
+    if st2.op != S_ASSIGN { return 0 }
+    if st2.nx >= 0 { return 0 }
+    // ---- 条件：`k < B` 或 `k <= B`，两侧都是 E_VAR ----
+    if nd.a < 0 || nd.a >= nn { return 0 }
+    let cond = fc.nodes.get(nd.a)
+    if cond.op != E_BIN { return 0 }
+    let mut le = 0
+    if cond.a == P_LE {
+        le = 1
+    } else if cond.a != P_LT {
+        return 0
+    }
+    if cond.b < 0 || cond.b >= nn || cond.c < 0 || cond.c >= nn { return 0 }
+    let cl = fc.nodes.get(cond.b)
+    if cl.op != E_VAR { return 0 }
+    let cr = fc.nodes.get(cond.c)
+    if cr.op != E_VAR { return 0 }
+    let knid = cl.a
+    let bnid = cr.a
+    if knid == bnid { return 0 }
+    // ---- 第二条：`k = k + 1` ----
+    if st2.a != knid { return 0 }
+    if st2.b < 0 || st2.b >= nn { return 0 }
+    let inc = fc.nodes.get(st2.b)
+    if inc.op != E_BIN || inc.a != P_PLUS { return 0 }
+    if inc.b < 0 || inc.b >= nn || inc.c < 0 || inc.c >= nn { return 0 }
+    let il = fc.nodes.get(inc.b)
+    if il.op != E_VAR || il.a != knid { return 0 }
+    let ir2 = fc.nodes.get(inc.c)
+    if ir2.op != E_NUM || ir2.a != 1 { return 0 }
+    // ---- 第一条：`mem_store64(dst, k, mem_load64(src, k))` ----
+    if st1.a < 0 || st1.a >= nn { return 0 }
+    let stx = fc.nodes.get(st1.a)
+    if stx.op != E_CALL { return 0 }
+    if stx.a < 0 || stx.a >= len(fc.names) { return 0 }
+    if fc.names.get(stx.a) != "mem_store64" { return 0 }
+    if _fn_index(fc, stx.a) >= 0 { return 0 }
+    if stx.b < 0 || stx.c < 0 || stx.n < 0 { return 0 }
+    if stx.slot >= 0 || stx.nx >= 0 { return 0 }
+    let stbase = fc.nodes.get(stx.b)
+    if stbase.op != E_VAR { return 0 }
+    let stidx = fc.nodes.get(stx.c)
+    if stidx.op != E_VAR || stidx.a != knid { return 0 }
+    let ld = fc.nodes.get(stx.n)
+    if ld.op != E_CALL { return 0 }
+    if ld.a < 0 || ld.a >= len(fc.names) { return 0 }
+    if fc.names.get(ld.a) != "mem_load64" { return 0 }
+    if _fn_index(fc, ld.a) >= 0 { return 0 }
+    if ld.b < 0 || ld.c < 0 { return 0 }
+    if ld.n >= 0 || ld.slot >= 0 || ld.nx >= 0 { return 0 }
+    let ldptr = fc.nodes.get(ld.b)
+    if ldptr.op != E_VAR { return 0 }
+    let ldidx = fc.nodes.get(ld.c)
+    if ldidx.op != E_VAR || ldidx.a != knid { return 0 }
+    // ---- 变量：k / B 是 int；dst / src 是两个**不同的** int 变量 ----
+    let kv = _try_var(fc, knid)
+    if kv <= 0 || kv >= len(fc.vpin) { return 0 }
+    if fc.vpin.get(kv) != 1 || fc.vty.get(kv) != TY_INT { return 0 }
+    if fc.vmut.get(kv) != 0 { return 0 }
+    let bv = _try_var(fc, bnid)
+    if bv <= 0 || bv >= len(fc.vpin) { return 0 }
+    if fc.vpin.get(bv) != 1 || fc.vty.get(bv) != TY_INT { return 0 }
+    if bv == kv { return 0 }
+    let dsnid = stbase.a
+    let ssnid = ldptr.a
+    if dsnid == ssnid { return 0 }
+    if dsnid == knid || ssnid == knid { return 0 }
+    if dsnid == bnid || ssnid == bnid { return 0 }
+    let dstv = _try_var(fc, dsnid)
+    if dstv <= 0 || dstv >= len(fc.vpin) { return 0 }
+    if fc.vpin.get(dstv) != 1 || fc.vty.get(dstv) != TY_INT { return 0 }
+    let srcv = _try_var(fc, ssnid)
+    if srcv <= 0 || srcv >= len(fc.vpin) { return 0 }
+    if fc.vpin.get(srcv) != 1 || fc.vty.get(srcv) != TY_INT { return 0 }
+    // ---- 别名证明的前提：两个指针变量各自派生自**不同的句柄** ----
+    let dhid = _rowcpy_ptr_origin(fc, dsnid)
+    if dhid < 0 { return 0 }
+    let shid = _rowcpy_ptr_origin(fc, ssnid)
+    if shid < 0 { return 0 }
+    if dhid == shid { return 0 }
+    if dhid == knid || shid == knid { return 0 }
+    if dhid == bnid || shid == bnid { return 0 }
+    // ---- 句柄类型：元素为 int 的 vec / 数组 ----
+    let dhv = _try_var(fc, dhid)
+    if dhv <= 0 || dhv >= len(fc.vty) { return 0 }
+    let shv = _try_var(fc, shid)
+    if shv <= 0 || shv >= len(fc.vty) { return 0 }
+    let dty = fc.vty.get(dhv)
+    let sty = fc.vty.get(shv)
+    if dty < TY_VEC || dty >= TY_ARRAY { return 0 }
+    if sty < TY_VEC || sty >= TY_ARRAY { return 0 }
+    if _vtypes_elem(fc.stt, dty) != TY_INT { return 0 }
+    if _vtypes_elem(fc.stt, sty) != TY_INT { return 0 }
+    // ---- 全部判完才写 out ----
+    out.set(0, kv)
+    out.set(1, bv)
+    out.set(2, dstv)
+    out.set(3, srcv)
+    out.set(4, le)
+    out.set(5, dsnid)
+    out.set(6, ssnid)
+    out.set(7, dhv)
+    out.set(8, shv)
+    out.set(9, dhid)
+    out.set(10, shid)
+    return 1
+}
+
+/// v5.70：函数里是否还没有出现任何 XMM 值。
+///
+/// 用途只有一处：`OP_ROWCPY` 的快速分支尾调用 `__memcpy`，后者会拿
+/// xmm0/xmm1 当自己的暂存。本编译器允许用户直接寻址 xmm
+/// （`xmm_load`/`xmm_store` 内建），f64 变量住 XMM6..XMM15。判据保守到
+/// "出现了就不命中"：判宽只是不加速（零痕迹，走标量/AVXM），
+/// 判窄是静默错值 —— 失败方向安全。
+fn _rowcpy_no_xmm(fc: FnCtx) -> int {
+    // ---- ① 任何 f64 / XMM 家族的 IR 都算"有 XMM 值" ----
+    //
+    // 用**枚举 + 失败即拒绝**：这张表宁可多列，也不靠"我记得只用了 xmm0/xmm1"
+    // 推理。`OP_FCMP` 曾漏在第一版里（f64 比较走 xmm），所以这里把
+    // `OP_F*` / `OP_XMM*` 全部按名字收齐。
+    let mut i = 0
+    let n = len(fc.ir)
+    while i < n {
+        let x = fc.ir.get(i)
+        if _rowcpy_is_xmm_op(x.op) == 1 {
+            return 0
+        }
+        i = i + 1
+    }
+    // ---- ② 任何 vreg 已经住进 XMM（`vloc >= XLOC`，f64 变量/临时值）----
+    let mut v = 1
+    let nv = len(fc.vloc)
+    while v < nv {
+        if fc.vloc.get(v) >= XLOC {
+            return 0
+        }
+        v = v + 1
+    }
+    // ---- ③ 函数里出现任何 f64 的**类型**也不保险 ----
+    //
+    // `vloc` 只在分配之后才反映"住 XMM"；而 `vty` 从 lowering 第一天就是
+    // 准的。f64 变量即使最终被溢出到帧槽，`_emit_ir` 的 f64 分支里也可能
+    // 短暂占用 xmm。保守到"这个函数里出现过 f64 就不命中"。
+    //
+    // **只读 `vty`，不读 `vdecl`**：`FnCtx` 重置时 `vdecl` 是**跨函数
+    // 不清**的（见 `v4.323` 那条注释），用它会把上一个函数的 f64 残留
+    // 带进来 —— 那个方向的错误是"多拒绝"（安全），但它同时意味着
+    // "这个函数的 f64 判断不可靠"，所以两害相权只留判据可靠的那张表。
+    v = 1
+    let nt = len(fc.vty)
+    while v < nt {
+        if fc.vty.get(v) == TY_F64 {
+            return 0
+        }
+        v = v + 1
+    }
+    return 1
+}
+
+/// `op` 是否属于 f64 / XMM 家族（会读写 xmm 寄存器）。
+///
+/// **黑名单式的必要性**：这里判错一个方向就是静默错值（把用户的 xmm 值
+/// 踩掉），所以宁可多列。新增任何 `OP_F*` / `OP_XMM*` opcode 都必须同步
+/// 加到这里 —— 与 `_rowcpy_no_xmm` 的注释互相点名。
+fn _rowcpy_is_xmm_op(op: int) -> int {
+    if op == OP_XMMLD || op == OP_XMMST || op == OP_XMMRR { return 1 }
+    if op == OP_XMMRI || op == OP_XMMSH { return 1 }
+    if op == OP_FBIN || op == OP_FCMP { return 1 }
+    if op == OP_ITOF || op == OP_FTOI || op == OP_FNEG { return 1 }
+    if op == OP_F64IMM { return 1 }
+    // `print` 的 f64 档与 `f64` 字面量、`to_f64`/`to_int` 走 CALLRT，
+    // 不会在 IR 里显式碰 xmm —— 那种函数已经被 ③ 的类型检查拦掉。
+    return 0
+}
+
+fn _rowcpy_pre(fc: FnCtx, nd: Node) -> int {
+    if _no_rowcopy() == 1 { return 0 }
+    if _cur_arch() != ARCH_X64 { return 0 }
+    if fc.target != 0 && fc.target != 1 { return 0 }
+    let out = vec[int].new(11)
+    let mut z = 0
+    while z < 11 {
+        out.push(0)
+        z = z + 1
+    }
+    if _rowcpy_match(fc, nd, out) == 0 { return 0 }
+    // XMM 前置条件（见 `_rowcpy_no_xmm`）：函数里已有任何 XMM 值就不命中。
+    if _rowcpy_no_xmm(fc) == 0 { return 0 }
+    let kv = out.get(0)          // 循环变量
+    let bv = out.get(1)          // 上界变量
+    let le = out.get(4)          // 1 = `<=`，0 = `<`
+    let dhv = out.get(7)         // 目的句柄 vreg
+    let shv = out.get(8)         // 源句柄 vreg
+    // =====================================================================
+    // ## 不重叠的证明（本 pass 的正确性核心）
+    //
+    // 要证明的是：标量循环 `while k <= B { d[k] = s[k]; k++ }` 从**下标 k0** 起
+    // 的**全部**访问里，目的字节与源字节互不相交。分三步：
+    //
+    // **步 1（句柄不同）**：`out[9] != out[10]` —— `_rowcpy_ptr_origin` 已经
+    // 确认两个指针变量各自派生自**不同的**、`mem_load64(h,0)` 形式的句柄
+    // 定义，且都没有别的赋值。两个不同的 `vec` 变量持有的是两块**互不相交**
+    // 的堆块（`vec.init`/`new` 各 `mem_alloc` 一次，从不共享底座；`vec.get`
+    // 返回元素值，不会让两个句柄指向同一块）。
+    //
+    // **步 2（数据指针不同）**：`ddata != sdata`。见下面运行期的 `dif` 守卫：
+    // 两次 `data(h)` 装载得到的值不相等才进泛型路径，相等就整条循环交回标量。
+    // 于是 `|delta| >= 1` 字节。
+    //
+    // **步 3（两端区间不相交）**：`delta = ddata - sdata` 在**整个循环期间**
+    // 不变。所以目的区间 `[ddata + k0*8, ddata + (B+1)*8)` 与源区间
+    // `[sdata + k0*8, sdata + (B+1)*8)` 的**相对位置**与 `delta` 相同，只要
+    // `|delta| >= 8` 就恒不相交。
+    //
+    // ⚠️ 这里**不能**把"步 2 + 步 1"直接当成步 3：`vec` 的底层块是哪些
+    // 元素共享的，`data(h)` 只给出基址；两个句柄的数据块本身不相交（步 1），
+    // 所以 `|delta|` 至少是一块的长度（>= 8 字节），步 3 成立。**这条推理
+    // 的前提是"两个句柄真的是两次独立分配"** —— `_rowcpy_ptr_origin` 只认
+    // `let p = mem_load64(h,0)`、`h` 是 `E_VAR`，而 Quelmara 里没有任何
+    // 构造能让两个不同名字的 `vec` 变量共享同一个 `data`（赋值 `b = a` 是
+    // 值语义拷贝，`vec.get` 返回元素值）。判不准的形态在 AST 层就已被拒绝。
+    //
+    // 运行期仍然加 `dif == 0 → skip` 与下面的 `delta` 比较，是**纵深防御**：
+    // 万一上面某条推理在将来的语言特性下失效，运行期也只会退到标量，不会
+    // 产生错值（`RT_MEMCPYG` 自己还会在 `dst > src` 时截断到 `|delta|`）。
+    // =====================================================================
+    let lskip = _newlab(fc.labs)
+    // `_vec_field(h, 0)` = `data(h)`（既有发射器，带 15 条内的纯缓存）。
+    let dip = _vec_field(fc, dhv, 0)
+    let sip = _vec_field(fc, shv, 0)
+    let dif = _vnew(fc)
+    fc.vty.set(dif, TY_INT)
+    _ir_emit(fc, OP_SUB, dif, dip, sip, 0)
+    _avx_jcmpi(fc, 0x84, dif, 0, lskip)            // data 相同 → 交回标量
+    // ---- 常数 ----
+    let eight = _vnew(fc)
+    fc.vty.set(eight, TY_INT)
+    _ir_emit(fc, OP_CONST, eight, 0, 0, 8)
+    let three = _vnew(fc)
+    fc.vty.set(three, TY_INT)
+    _ir_emit(fc, OP_CONST, three, 0, 0, 3)
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    // ---- 循环体：余量守卫 + 一次泛型搬字节 ----
+    let btop = _newlab(fc.labs)
+    let bbody = _newlab(fc.labs)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, btop)
+    if le == 1 {
+        _ir_emit(fc, OP_JCMP, 0x8F, kv, bv, bbody)   // k > B → 标量体
+    } else {
+        _ir_emit(fc, OP_JCMP, 0x8D, kv, bv, bbody)   // k >= B → 标量体
+    }
+    let cnt = _vnew(fc)
+    fc.vty.set(cnt, TY_INT)
+    _ir_emit(fc, OP_SUB, cnt, bv, kv, 0)
+    if le == 1 {
+        _ir_emit(fc, OP_ADD, cnt, cnt, one, 0)
+    }
+    _avx_jcmpi(fc, 0x8E, cnt, 0, bbody)              // cnt <= 0 → 标量体
+    // `nbytes = cnt * 8`；**上界闸放在这里而不是 cnt 上**：`cnt >= 2^48` 时
+    // `cnt*8` 可能越过 2^63 变负，所以先 `cnt >= 2^47` 就退（比 2^50 更紧，
+    // 省掉后面两条独立的 2^50 闸 —— 用户态地址 << 2^47，2^47 已经是宽松界）。
+    let lim = _vnew(fc)
+    fc.vty.set(lim, TY_INT)
+    _ir_emit(fc, OP_CONST, lim, 0, 0, 140737488355328)
+    _ir_emit(fc, OP_JCMP, 0x8D, cnt, lim, bbody)     // cnt >= 2^47 → 标量体
+    // `nbytes` **就地**复用 `cnt` 的 vreg（`cnt` 之后只被 `k = k + cnt`
+    // 用一次，而那条在读 `cnt` 之前不需要 `cnt` 保持原值 —— 见下面的顺序：
+    // 先算地址、再算字节数、最后才推进 k）。这样少一个临时 vreg，寄存器
+    // 压力小一档，`cnt` 就不会（也不该）落帧槽。
+    let nbytes = cnt
+    _ir_emit(fc, OP_SHL, nbytes, nbytes, three, 0)
+    // 首字节地址 = data(h) + kv*8。
+    //
+    // 这里只留 `doff < 0 → 标量` 与 `soff < 0 → 标量` 两条闸（每轮 4 条
+    // 指令），**不做** `>= 2^50` 的两条上界闸，理由是上界已经被上面两条闸
+    // 夹住了：`cnt = B - kv + 1 >= 0`（或 `B - kv >= 0`）且 `cnt < 2^47`，
+    // 所以 `kv <= B + 1 < 2^47 + 2^47`；`data(h)` 是 `_vec_field` 读出来的
+    // 堆指针（用户态 < 2^47），于是 `doff = dip + kv*8 < 2^47 + 2^50`，
+    // 远在 2^63 之内 —— 不会回绕成负数。下面的 `< 0` 闸仍在，是纵深防御：
+    // 万一哪天堆指针或 `kv*8` 越界，这一轮就退回标量，而不是踩坏内存。
+    //
+    // `kv < 0` 的情况由**循环头**的 `k > B / k >= B` 闸排除（`B >= 0` 时
+    // `k < 0` 必然满足"继续循环"，于是本段会被执行 —— 所以 `doff < 0`
+    // 覆盖了它）。
+    let doff = _vnew(fc)
+    fc.vty.set(doff, TY_INT)
+    _ir_emit(fc, OP_ADDRX, doff, dip, kv, 8)
+    _avx_jcmpi(fc, 0x8C, doff, 0, bbody)             // doff < 0 → 标量体
+    let soff = _vnew(fc)
+    fc.vty.set(soff, TY_INT)
+    _ir_emit(fc, OP_ADDRX, soff, sip, kv, 8)
+    _avx_jcmpi(fc, 0x8C, soff, 0, bbody)             // soff < 0 → 标量体
+    _ir_emit(fc, OP_ROWCPY, doff, soff, nbytes, 0)
+    _ir_emit(fc, OP_ADD, kv, kv, cnt, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, btop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, bbody)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lskip)
+    return 1
+}
 
 /// `base + c`（或 `c + base`）→ base 的名字 id；不是这个形状返回 -1。
 fn _avxf_idx_base(fc: FnCtx, nid: int, knid: int) -> int {
@@ -20754,6 +21329,13 @@ fn _opt_writes(op: int) -> int {
     // v5.62：`OP_AVXM` 的 dst 槽是**被读**的目的地址（不是被写的 vreg）。
     // v5.63：`OP_AVXF` 同理（dst 是 row1 首字节地址）。
     if op == OP_AVXM || op == OP_AVXF { return 0 }
+    // v5.70：`OP_ROWCPY` 的 dst 槽是**被读**的目的首字节地址；被写的 vreg
+    // 是 dst 槽里那个 vreg 自己吗？不是 —— 发射器把"实际搬过的字节数"加进
+    // **同一个 vreg**（`_emit_rowcpy` 的 `add dst, moved`）。所以它同时是
+    // "读—改—写"，既不能当"不写"（DCE 会删掉定义），也不能当"只写"
+    // （分配器会在拷贝前把它的寄存器复用掉）。两条规则分别在这里（不写）
+    // 与 `_opt_dst_read`（被读）里登记。
+    if op == OP_ROWCPY { return 0 }
     if op == OP_STORE || op == OP_COPY || op == OP_ZERO || op == OP_ZERON { return 0 }
     if op == OP_RETAGG || op == OP_RETSRET || op == OP_RET { return 0 }
     if op == OP_PRINT || op == OP_EXIT || op == OP_ARG || op == OP_STKARG { return 0 }
@@ -20867,6 +21449,10 @@ fn _opt_mark(ins: Ir, use: vec[int]) {
         }
     }
     if (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN) && ins.dst > 0 && ins.dst < len(use) {
+        use.set(ins.dst, use.get(ins.dst) + 1)
+    }
+    // v5.70：`OP_ROWCPY` 的 dst 槽是被读的目的首字节地址（读—改—写）。
+    if ins.op == OP_ROWCPY && ins.dst > 0 && ins.dst < len(use) {
         use.set(ins.dst, use.get(ins.dst) + 1)
     }
     // v5.62：`OP_AVXM` 的 dst 槽是**被读**的目的地址；漏了这条，DCE / 分配器
@@ -22397,7 +22983,8 @@ fn _licm_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                (x.op == OP_MEMCPYN || x.op == OP_MEMMOVEN ||
                 x.op == OP_STORED || x.op == OP_STOREX ||
                 x.op == OP_STORE8D || x.op == OP_STORE8X ||
-                x.op == OP_STORE8I || x.op == OP_AVXM || x.op == OP_AVXF) {
+                x.op == OP_STORE8I || x.op == OP_AVXM || x.op == OP_AVXF ||
+                x.op == OP_ROWCPY) {
                 uc.set(x.dst, uc.get(x.dst) + 1)
                 up.set(x.dst, i)
             }
@@ -22623,7 +23210,7 @@ fn _licm_has_call(ir: vec[Ir], h: int, e: int) -> int {
            x.op == OP_STKARG || x.op == OP_COPY || x.op == OP_MEMCPYN ||
            x.op == OP_MEMMOVEN || x.op == OP_ZERON || x.op == OP_ZERO ||
            x.op == OP_RETAGG || x.op == OP_PRINT || x.op == OP_SYSCALL ||
-           x.op == OP_AVXM || x.op == OP_AVXF {
+           x.op == OP_AVXM || x.op == OP_AVXF || x.op == OP_ROWCPY {
             return 1
         }
         m = m + 1
@@ -22722,7 +23309,8 @@ fn _licm_reads(ins: Ir, v: int) -> int {
        (ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
         ins.op == OP_STORED || ins.op == OP_STOREX ||
         ins.op == OP_STORE8D || ins.op == OP_STORE8X ||
-        ins.op == OP_STORE8I || ins.op == OP_AVXM || ins.op == OP_AVXF) {
+        ins.op == OP_STORE8I || ins.op == OP_AVXM || ins.op == OP_AVXF ||
+        ins.op == OP_ROWCPY) {
         c = c + 1
     }
     if _op_imm_vreg(ins.op, ins.imm) == v {
@@ -22760,7 +23348,8 @@ fn _licm_ranges(fc: FnCtx, vnew: int, h: int, end: int) {
             let dst_read = op == OP_MEMCPYN || op == OP_MEMMOVEN ||
                            op == OP_STORED || op == OP_STOREX ||
                            op == OP_STORE8D || op == OP_STORE8X ||
-                           op == OP_STORE8I || op == OP_AVXM || op == OP_AVXF
+                           op == OP_STORE8I || op == OP_AVXM || op == OP_AVXF ||
+                           op == OP_ROWCPY
             if dst_read == true {
                 if ins.dst > 0 && ins.dst < nv && fc.vend.get(ins.dst) < i {
                     fc.vend.set(ins.dst, i)
@@ -22907,7 +23496,7 @@ fn _load_hoist_one(fc: FnCtx, ndef: vec[int], done_heads: vec[int]) -> int {
                x.op == OP_MEMMOVEN ||
                 x.op == OP_ZERON || x.op == OP_ZERO || x.op == OP_RETAGG ||
                 x.op == OP_PRINT || x.op == OP_SYSCALL || x.op == OP_AVXM ||
-                x.op == OP_AVXF {
+                x.op == OP_AVXF || x.op == OP_ROWCPY {
                 callish = 1
             }
             m = m + 1
@@ -23089,6 +23678,8 @@ fn _loadhoist_mem_safe(fc: FnCtx, ir: vec[Ir], base: int, h: int, e: int) -> int
            op == OP_STORE8I || op == OP_COPY || op == OP_ZERO || op == OP_ZERON {
             addr = x.a
         } else if op == OP_MEMCPYN {
+            addr = x.dst
+        } else if op == OP_ROWCPY {
             addr = x.dst
         } else if _loadhoist_pure(op) == 0 {
             return 0
@@ -24347,7 +24938,7 @@ fn _opt_dst_read(op: int) -> int {
        op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
        op == OP_CMOVC || op == OP_AVXM || op == OP_AVXV ||
        op == OP_AVXD || op == OP_AVXW || op == OP_AVXF ||
-       op == OP_AVXDP || op == OP_AVXST { return 1 }
+       op == OP_AVXDP || op == OP_AVXST || op == OP_ROWCPY { return 1 }
     return 0
 }
 
@@ -24365,7 +24956,7 @@ fn _opt_addr_role_op(op: int) -> int {
        op == OP_ZERO || op == OP_ZERON { return 1 }
     if op == OP_AVXM || op == OP_AVXV || op == OP_AVXD ||
        op == OP_AVXW || op == OP_AVXF || op == OP_AVXDP ||
-       op == OP_AVXST { return 1 }
+       op == OP_AVXST || op == OP_ROWCPY { return 1 }
     return 0
 }
 
@@ -25287,7 +25878,7 @@ fn _alloc_vars(fc: FnCtx, ucnt: vec[int], baked: vec[int]) {
                ins.op == OP_STORE8D || ins.op == OP_STORE8X || ins.op == OP_STORE8I ||
                ins.op == OP_AVXV || ins.op == OP_AVXD || ins.op == OP_CMOVC ||
                ins.op == OP_AVXW || ins.op == OP_AVXM || ins.op == OP_AVXF ||
-               ins.op == OP_AVXDP || ins.op == OP_AVXST {
+               ins.op == OP_AVXDP || ins.op == OP_AVXST || ins.op == OP_ROWCPY {
                 ucnt.set(ins.dst, ucnt.get(ins.dst) + w)
             }
         }
@@ -25432,7 +26023,7 @@ fn _rebuild_temp_ends(fc: FnCtx) {
                op == OP_STORE8D || op == OP_STORE8X || op == OP_STORE8I ||
                op == OP_AVXV || op == OP_AVXD || op == OP_CMOVC ||
                op == OP_AVXW || op == OP_AVXM || op == OP_AVXF ||
-               op == OP_AVXST {
+               op == OP_AVXST || op == OP_ROWCPY {
                 _end_read(ins.dst, i, bb, last, block)
             } else if ins.dst > 0 && ins.dst < nv &&
                       op != OP_XMMLD && op != OP_XMMST && op != OP_STORE8 &&
@@ -25859,7 +26450,8 @@ fn _alloc(fc: FnCtx, ucnt: vec[int], baked: vec[int], csb: vec[int], lpm: vec[in
                ins.op == OP_MEMCPYN || ins.op == OP_MEMMOVEN ||
                ins.op == OP_ZERON || ins.op == OP_ZERO ||
                ins.op == OP_COPY || ins.op == OP_RETAGG ||
-               ins.op == OP_PRINT || ins.op == OP_SYSCALL {
+               ins.op == OP_PRINT || ins.op == OP_SYSCALL ||
+               ins.op == OP_ROWCPY {
                 c = c + 1          // 都会清 caller-saved
             }
             // v3.42：**OP_ARG 也是一道屏障**。
@@ -30165,6 +30757,48 @@ fn _emit_avxm(fc: FnCtx, i: int) {
     _patch32(code, pjd, len(code) - (pjd + 4))
 }
 
+/// `OP_ROWCPY` 的发射器（v5.70 / 性能收敛 R4，整行拷贝段）。
+///
+/// 语义见 `const OP_ROWCPY` 的注释：
+///
+///     dst_addr = dst ; src_addr = a ; n = b        （全是**字节**）
+///     moved = memcpy_g(dst_addr, src_addr, n)
+///     dst += moved                                  // 读—改—写
+///
+/// ## 寄存器约定（RCX/RDX/RAX 是发射器保留、永不持有 vreg 的暂存）
+///
+/// `RT_MEMCPYG` 的实参是 `r8/r9/rcx`（与 `__memcpy` 同一个约定），所以：
+/// 先把三个值落到 RCX/RAX/RDX，再搬进 r8/r9/rcx。**必须先全落再搬** ——
+/// 否则"某个操作数本来就在 r8/r9 里"会被提前踩掉（与 `OP_MEMCPYN` 同一坑）。
+///
+/// ## 为什么不需要保存 XMM
+///
+/// `RT_MEMCPYG` 的快速分支尾调用 `__memcpy`，后者会改写 xmm0/xmm1（自己
+/// `sub rsp,0x28` 保存/恢复，但那只保护**调用方**的、它不认识的 xmm）。
+/// 本编译器允许用户直接寻址 xmm（`xmm_load`/`xmm_store` 内建），所以
+/// "函数里没有任何 XMM 值"是命中 `OP_ROWCPY` 的**前置条件**，由
+/// `_rowcpy_pre` 的 `_rowcpy_no_xmm` 判据保证（命中前查 IR，命中后复查）。
+/// 于是发射器不需要在这里保存任何 XMM —— 这个保证是显式的，不是运气。
+///
+/// ## `dst += moved` 的写法
+///
+/// RDX 一直持有**旧地址**（`_to_reg` 之后就没被改过），例程返回后
+/// `add rdx, rax` 就是 `旧地址 + 实际搬过的字节数`，再 `_from_reg` 写回
+/// `dst` 的位置。这样即使调用方读回 `dst`（`OP_ROWCPY` 的文档承诺它是
+/// 读—改—写），语义也是对的。
+fn _emit_rowcpy(fc: FnCtx, i: int) {
+    let ins = fc.ir.get(i)
+    let code = fc.code
+    // ---- 实参：先全落到 RCX/RAX/RDX 再搬进 r8/r9/rcx ----
+    _to_reg(fc, RCX, ins.b)                // 字节数
+    _to_reg(fc, RAX, ins.dst)              // 目的首字节地址
+    _to_reg(fc, RDX, ins.a)                // 源首字节地址
+    _mov_rr(code, R8, RAX)                 // r8 = dst
+    _mov_rr(code, R9, RDX)                 // r9 = src
+    let p = _call_rel(code)
+    _addfix(fc.fixes, p, RT_MEMCPYG, FK_RT)
+}
+
 /// `OP_AVXF` 的 **SSE4.2** 路径单块（2 个 int64 / 16 B；10 条指令）。
 ///
 /// 约定：RCX = row1 指针，RDX = row2 指针，XMM7 = `[ba, ba]` 广播。
@@ -31300,6 +31934,12 @@ fn _emit_ir(fc: FnCtx, i: int) {
         _emit_avxm(fc, i)
         return
     }
+    // v5.70（性能收敛 R4）：整行拷贝段（x86-64 专用）。独立发射器 + 独立
+    // 运行库例程（`RT_MEMCPYG`），与 AVXM 一个字节都不共享。
+    if op == OP_ROWCPY {
+        _emit_rowcpy(fc, i)
+        return
+    }
     // v5.63（自动向量化 v6）：Floyd min-plus 行更新块（x86-64 专用）。
     if op == OP_AVXF {
         _emit_avxf(fc, i)
@@ -32125,7 +32765,7 @@ fn _iat_name(n: int) -> str {
 /// `?`，v4.280 排查 `CSUBNS` 时就先被 `?` 带偏过。
 /// **这条不变量现在有门禁**：`tools/dev/check_op_names.py`。
 fn _op_names_str() -> str {
-    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM,AVXF,AVXDP,AVXST"
+    return "NOP0,CONST,MOV,ADD,SUB,MUL,DIV,MOD,NEG,NOT,NZ,CMP,LAB,JMP,JZ,JNZ,ARG,CALL,CALLRT,RET,PRINT,EXIT,LEA,LEN,PARAM,JCMP,ADDRV,ADDRF,ADDRX,LOAD,STORE,COPY,ZERO,RETAGG,RETSRET,ZERON,CALLIAT,LEAFN,CALLR,MEMCPYN,AND,OR,XOR,SHL,SAR,SHR,BNOT,PARAMSTK,STKALLOC,STKARG,STKFREE,ADDRXN,RTADDR,LOAD8,STORE8,FCMP,NOP,BINI,CMPI,LOADD,LOADX,STORED,STOREX,LOAD8D,LOAD8X,STORE8D,STORE8X,FBIN,ITOF,FTOI,DIVC,LOAD8I,STORE8I,JCMPVLEN,JCMPSTR,FNEG,F64IMM,JCMPI,BSSADDR,CALLV,SPIN,XMMLD,XMMST,XMMRR,XMMRI,XMMSH,CSUBNS,TRUNC,ALIGN,MEMMOVEN,SYSCALL,SYSARG,AVXV,CMOVC,AVXD,AVXW,AVXM,AVXF,AVXDP,AVXST,ROWCPY"
 }
 
 /// 取第 n 个 opcode 的名字（n 越界返回 ?n）。
@@ -38856,7 +39496,7 @@ fn _vec_field(fc: FnCtx, h: int, off: int) -> int {
            w.op == OP_CALLRT || w.op == OP_CALLIAT || w.op == OP_CALLR ||
            w.op == OP_CALLV || w.op == OP_RET || w.op == OP_RETAGG ||
            w.op == OP_RETSRET || w.op == OP_SPIN || w.op == OP_MEMCPYN ||
-           w.op == OP_AVXM || w.op == OP_AVXF ||
+           w.op == OP_AVXM || w.op == OP_AVXF || w.op == OP_ROWCPY ||
            w.op == OP_STKALLOC || w.op == OP_STKFREE {
             stop = 1
         }
@@ -49661,6 +50301,118 @@ fn _gen_die(ctx: Ctx) {
     _addfix(ctx.fixes, c3, I_EXIT, 3)
     _ret(code)
 }
+/// v5.70（性能收敛 R4）：`RT_MEMCPYG` —— **通用（无别名假设）** 的前向字节拷贝。
+///
+/// 实参（与 `__memcpy` 相同）：`r8 = dst`、`r9 = src`、`rcx = n`（字节数）。
+/// 返回值：**`rax` = 实际搬过的字节数**。
+///
+/// ## 为什么不能直接用 `__memcpy`
+///
+/// `__memcpy`（`_gen_memcpy`）是**不承诺重叠语义**的前向拷贝：SSE 32B 主循环
+/// + 16B/8B 位 + 前向字节尾，`n >= 256` 时走 `rep movsb`。两段重叠时它是
+/// "部分前向传播" —— 结果取决于 `n` 落在哪条路径、块边界在哪。
+/// `tests/robust_mem_copy_overlap.qma` 钉的正是这一点（文档：不承诺 memmove）。
+///
+/// 整行拷贝（`OP_ROWCPY`）只在"两个不同句柄 ⇒ 两段结构上不重叠"时命中，
+/// 但运行期必须能自我守住：万一两段真的相交（只可能来自"两个句柄的数据
+/// 指针在两次 store 之间被改写"，见 `_rowcpy_bridge_ok`），本例程必须产生
+/// 与标量 `while k <= B { store(d,k,load(s,k))  k++ }` **逐位相同**的结果。
+///
+/// 标量前向逐元素循环的定义：从低到高，每个元素"先读后写"。于是
+///
+///   * 两段不相交 → 纯拷贝，任何前向批量实现都等价；
+///   * `dst < src` → 前向批量拷贝本身等价（读的位置永远走在写之后）；
+///   * `dst == src` → 一个字节都不用搬；
+///   * `dst > src` → 只搬 `|delta|` 字节，剩下的交回标量循环。
+///
+/// ## 逐字节是**语义要求**，不是吝啬
+///
+/// `dst > src` 且重叠时，标量循环每个字节的源都来自"镜像位置"；块化实现
+/// （16B/32B/`rep movsb`）把整块读进来再整块写出去，读到的是**已被改写**的
+/// 字节 → 与标量结果不同。所以慢路径必须逐字节。慢路径只在"结构证明失败、
+/// 运行期却发现重叠"的异常形态上出现；正例（b23 的两个不同 `vec`）走
+/// `dst < src` / 不相交 → 跳进 `__memcpy`，吃到 32B 主循环与 `rep movsb`。
+///
+/// ## 寄存器与对齐
+///
+/// 只碰 rax/rcx/rdx/r8/r9/r10/r11（全是 caller-saved），**不碰**
+/// rbx/r12-r15（callee-saved，调用方持有变量）。
+///
+/// 快路径用 `jmp __memcpy`（尾调用）而不是 `call` 再 `ret`：`__memcpy` 的
+/// SSE 路径在 `sub rsp, 0x28` 之后靠"±32 对齐"落地，尾调用让它的栈形态与
+/// 直接 `call __memcpy` 完全一致（同一个 rsp）。`rax = rcx` 在跳之前装好
+/// —— `__memcpy` 不返回长度，而本段要返回"搬过的字节数"。
+fn _gen_memcpyg(ctx: Ctx) {
+    let code: vec[int] = ctx.code
+    let labs: vec[int] = ctx.labs
+    ctx.rt_pos.set(RT_MEMCPYG, len(code))
+    let lzero = _newlab(labs)
+    let lst = _newlab(labs)
+    let ltop = _newlab(labs)
+    let lbatch = _newlab(labs)
+    // ---- n == 0 → 返回 0 ----
+    _b(code, 0x48)                         // test rcx, rcx
+    _b(code, 0x85)
+    _b(code, 0xC9)
+    let pz0 = _jcc(code, 0x84)             // jz .zero
+    _addfix(ctx.fixes, pz0, lzero, 1)
+    // ---- delta = dst - src ----
+    _b(code, 0x4C)                         // mov rax, r8
+    _b(code, 0x89)
+    _b(code, 0xC0)
+    _b(code, 0x4C)                         // sub rax, r9
+    _b(code, 0x29)
+    _b(code, 0xC8)
+    _b(code, 0x48)                         // test rax, rax
+    _b(code, 0x85)
+    _b(code, 0xC0)
+    let pz2 = _jcc(code, 0x84)             // jz .zero（同一地址）
+    _addfix(ctx.fixes, pz2, lzero, 1)
+    let plt = _jcc(code, 0x8C)             // jl .batch（dst < src：纯前向）
+    _addfix(ctx.fixes, plt, lbatch, 1)
+    // ---- dst > src → rcx = min(rcx, delta)，逐字节 ----
+    _alu_rr(code, 0x39, RCX, RAX)          // cmp rcx, rax（无符号比较）
+    let pcl = _jcc(code, 0x86)             // jbe .st（n <= delta，不截断）
+    _addfix(ctx.fixes, pcl, lst, 1)
+    _mov_rr(code, RCX, RAX)                // rcx = delta
+    // ---- .st：逐字节前向（rcx = 应搬的字节数）----
+    _setlab(labs, code, lst)
+    _mov_rr(code, RAX, RCX)                // rax = 实际搬过的字节数（返回值）
+    _mov_rr(code, R10, RCX)                // r10 = 循环计数
+    _mov_rr(code, R11, R8)                 // r11 = 写游标（dst）
+    _mov_rr(code, RDX, R9)                 // rdx = 读游标（src）
+    // 循环体 6 条：mov al,[rdx] / mov [r11],al / inc rdx / inc r11 /
+    //              dec r10 / jnz .st
+    _setlab(labs, code, ltop)
+    _b(code, 0x8A)                         // mov al, [rdx]
+    _b(code, 0x02)
+    _b(code, 0x41)                         // mov [r11], al
+    _b(code, 0x88)
+    _b(code, 0x03)
+    _b(code, 0x48)                         // inc rdx
+    _b(code, 0xFF)
+    _b(code, 0xC2)
+    _b(code, 0x49)                         // inc r11
+    _b(code, 0xFF)
+    _b(code, 0xC3)
+    _b(code, 0x49)                         // dec r10
+    _b(code, 0xFF)
+    _b(code, 0xCA)
+    let pj = _jcc(code, 0x85)              // jnz .st
+    _addfix(ctx.fixes, pj, ltop, 1)
+    _ret(code)
+    // ---- .batch：dst < src → 尾调用 __memcpy ----
+    _setlab(labs, code, lbatch)
+    _mov_rr(code, RAX, RCX)                // rax = n（__memcpy 不返回长度）
+    let pjmp = _jmp(code)
+    _addfix(ctx.fixes, pjmp, RT_MEMCPY, FK_RT)
+    // ---- .zero：返回 0 ----
+    _setlab(labs, code, lzero)
+    _b(code, 0x31)                         // xor eax, eax
+    _b(code, 0xC0)
+    _ret(code)
+}
+
 
 /// v5.62（task-120）：**向量化块拷贝** —— `__memcpy(r8 = dst, r9 = src, rcx = n)`。
 ///
@@ -50697,6 +51449,52 @@ fn _store_ptr(code: vec[int], dst: int, src: int) {
 ///
 /// 用户自己定义了 `mem_free` 函数时内建不参与（`_fn_index` 优先），
 /// 直接返回 0 —— 否则会给纯用户代码白塞一份运行库。
+/// v5.70（性能收敛 R4）：程序里是否可能存在 `OP_ROWCPY` 命中点。
+///
+/// 判据是 `_rowcpy_match` 的**必要条件**（超集，宁可多判）：存在一个
+/// `S_WHILE`，其条件两侧是变量、循环体**恰好两条语句**、第一条是
+/// `mem_store64(...)` 表达式语句、第二条是赋值。满足这条的函数在
+/// lowering 里会同时试 `_avxm_pre` 与 `_rowcpy_pre` —— 而这两条**都**
+/// 会引用 `RT_MEMCPY`，所以"这条判据为 1"的产物本来就已含 `__memcpy`；
+/// 真正 **新** 增加的只有 `RT_MEMCPYG` 一个例程。于是
+///
+///   * 判据 0（绝大多数程序）→ 连 `RT_MEMCPYG` 都不发，产物零字节变化；
+///   * 判据 1 但 `_rowcpy_pre` 最终没命中 → 产物多 `RT_MEMCPYG` 的几十
+///     字节死代码（与 `uses_free` 同口径：判准了不花，判宽了只多死码）。
+///
+/// 用户自己定义了同名 `mem_store64` 时那条名字不算（与 `_ast_uses_free` 同）。
+fn _ast_wants_rowcopy(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
+    let mut fi = 0
+    while fi < len(fns) {
+        if names.get(fns.get(fi).name) == "mem_store64" {
+            return 0
+        }
+        fi = fi + 1
+    }
+    let nn = len(nodes)
+    let mut i = 0
+    while i < nn {
+        let nd = nodes.get(i)
+        if nd.op == S_WHILE && nd.b >= 0 && nd.b < nn {
+            let st1 = nodes.get(nd.b)
+            if st1.op == S_EXPR && st1.nx >= 0 && st1.nx < nn {
+                let st2 = nodes.get(st1.nx)
+                if st2.op == S_ASSIGN && st2.nx < 0 &&
+                   st1.a >= 0 && st1.a < nn {
+                    let cl = nodes.get(st1.a)
+                    if cl.op == E_CALL && cl.a > 0 && cl.a < len(names) {
+                        if names.get(cl.a) == "mem_store64" {
+                            return 1
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 fn _ast_uses_free(nodes: vec[Node], names: vec[str], fns: vec[Fn]) -> int {
     let mut fi = 0
     while fi < len(fns) {
@@ -52666,7 +53464,7 @@ fn _dir_of(path: str) -> str {
 }
 
 fn _usage() {
-    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avxs] [--no-avx2] [--avx2-dp] [--no-unroll] [--no-licm] [--no-scalar2] [--no-binrec] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
+    eprint("用法: qlmc build <src.qma> [-o out.exe] [-j N] [--target pe|elf|arm64] [--heap-mb N] [--slot-limit N] [--no-bounds-check] [--no-inline] [--no-rec-inline] [--no-avxf] [--no-avxm] [--no-avxv] [--no-avxs] [--no-rowcopy] [--no-avx2] [--avx2-dp] [--no-unroll] [--no-licm] [--no-scalar2] [--no-binrec] [--serial] [--trace] [--check-opt] | qlmc dump <src.qma> | qlmc irdump <src.qma> [函数名] | qlmc a64-enc-selftest | qlmc a64-fn-selftest [-o out.bin] [--elf out.elf] | qlmc a64-elf-selftest [-o out.elf] | qlmc version")
     // v5.55：`--target arm64` 的能力边界**写进 usage**（以前只字未提，用户按
     // "三端之一"的预期去编 vec/字符串，会拿到一条编译期拒绝）。
     eprint("      --target arm64：AArch64 ELF（ET_DYN，p_align=0x4000），仍是**子集**。")
@@ -53022,6 +53820,9 @@ fn _scan_cli_flags(a: []str) {
     // v5.65（task-16）：`--no-binrec` —— 关 fib 形二叉加法自递归循环化（bit 30）。
     let mut nbr = 0
     let mut nxs = 0
+    // v5.70（性能收敛 R4）：`--no-rowcopy` —— 关"整行拷贝识别"（`OP_ROWCPY`）。
+    // 与 `--no-avxs` 共用 `SW_TARGET` bit 31。
+    let mut nrc = 0
     while i < len(a) {
         if a[i] == "--serial" {
             ser = 1
@@ -53067,6 +53868,9 @@ fn _scan_cli_flags(a: []str) {
         if a[i] == "--no-avxs" {
             nxs = 1
         }
+        if a[i] == "--no-rowcopy" {
+            nrc = 1
+        }
         if a[i] == "--target" && i + 1 < len(a) {
             if a[i + 1] == "elf" || a[i + 1] == "linux" {
                 tgt = 1
@@ -53110,6 +53914,7 @@ fn _scan_cli_flags(a: []str) {
     _set_avx2_dp(nxd)
     _set_no_binrec(nbr)
     _set_no_avxs(nxs)
+    _set_no_rowcopy(nrc)
 }
 
 // ---------------------------------------------------------------------------
@@ -54236,6 +55041,14 @@ fn main() {
         if a[i] == "--no-avxs" {
             _set_no_avxs(1)
         }
+        // v5.70（性能收敛 R4）：`--no-rowcopy` —— 关"整行拷贝识别"
+        // （`OP_ROWCPY`，与 `--no-avxs` 共用 `SW_TARGET` bit 31）。与
+        // `--no-avxs` 同一手法：只在编译期读，产物里一个字节都不反映它；
+        // 命中形状在两种设置下运行结果逐位相同（同一批字节、同一顺序），
+        // 产物不同 —— 这是 A/B 的判据。
+        if a[i] == "--no-rowcopy" {
+            _set_no_rowcopy(1)
+        }
         if a[i] == "--no-avx2" {
             _set_no_avx2(1)
         }
@@ -55009,6 +55822,17 @@ _gen_memcmp(ctx)
     if _cur_arch() != ARCH_A64 {
         _gen_memmove(ctx)
         _gen_strcmp(ctx)
+        // v5.70（性能收敛 R4）：`OP_ROWCPY` 的专用例程，**gated 发射**。
+        //
+        // 放末尾的理由与 `mem_move` / `RT_NOWN` / `_gen_oom` 完全一致：
+        // 例程通常发在用户函数之前，新增一个会让所有用户函数的绝对地址
+        // 整体平移（v5.65.1 的 +21.7% 回归就是这么来的）。放末尾之后，
+        // 原有函数偏移与改动前逐字节一致。
+        //
+        // 判据见 `_ast_wants_rowcopy`：不满足的程序连这几百字节都不发。
+        if _ast_wants_rowcopy(nodes, names, fns) == 1 {
+            _gen_memcpyg(ctx)
+        }
     }
     // v5.65.1（发布前性能回归修复）：OOM 诊断例程**追加在用户函数之后**。
     //

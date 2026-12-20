@@ -1509,6 +1509,11 @@ CASES = [
     ("robust_int_wrap_ok", "tests/robust_int_wrap_ok.qma"),
     # ⑥ `mem_copy` 的重叠语义 = memmove（两方向结果都钉住），不是 C memcpy 的 UB。
     ("robust_mem_copy_overlap", "tests/robust_mem_copy_overlap.qma"),
+    # v5.70（性能收敛 R4）：整行拷贝识别（`OP_ROWCPY`）的正控 + 三组负控。
+    # ① 两个不同 vec 的整行回拷（命中，内容必须正确）；
+    # ② 同一句柄两个偏移互相拷（**重叠**：不命中；即使命中也要逐位正确）；
+    # ③ 空区间（B < k0）；④ 指针变量二次赋值（不再是纯派生）。
+    ("s_row_copy", "tests/s_row_copy.qma"),
     # ⑦ **正向对照**：源文件必须是合法 UTF-8，但字符串字面量里的 `\xNN`
     #    仍要能产出任意原始字节（`str` 是字节串）。
     ("robust_utf8_runtime", "tests/robust_utf8_runtime.qma"),
