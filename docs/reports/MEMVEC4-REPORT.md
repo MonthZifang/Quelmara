@@ -16,7 +16,8 @@
 | 实测代价 | 同一内核去掉 `break`：b61 类扫描 **680 ps/元素 → 95 ps/元素（−86%）**，见 §1.3 |
 | 第二缺口 **G2** | `_avxw_pre` 族「向量段 + 原 lowering 当标量尾」在**累加器初值为 0** 时**双重累加（静默错值）**，§1.5 |
 | 本阶段源码改动 | **未落地**（见 §4：两次改动的现场证据、为什么按纪律不提交） |
-| 提交 | 只有本报告 + `docs/README.md` 一行索引 |
+| 提交 | 5 个（报告 / 夹具 / 口径修正），见 §7 |
+| 门禁 | 自举 **s1==s2==s3 = `b42a01e5`**（与 master 的 `build/qlmc.exe` 同 md5，源码未改）；`qlmc_test` 全绿（项数见 `docs/06-status.md`）；`check_docs` PASS；`check_cases --strict --max-gap 108` RATCHET PASS |
 
 > 一句话：本轮把「向量/容器访存」在 qlmc 上的真实缺口从"凭印象"变成
 > **可复现的 IR/反汇编对照表 + 两个已定位到代码行的根因**，并顺手发现
@@ -322,3 +323,36 @@ wine /tmp/mv4/b4/q1.exe build bench/speed/quelmara/b52_io_scan.qma --target elf 
   -o /tmp/b52 --heap-mb 512 --loop-align 16 --hoist-per-head 1 --hoist-dcnt 5 \
   --no-bounds-check && chmod +x /tmp/b52 && /tmp/b52   # 1499999500000 → 2999999000000
 ```
+
+## 7. 提交与门禁（本阶段收尾）
+
+| 提交 | 内容 |
+|---|---|
+| `27193620` | docs：MEMVEC4-REPORT（缺口清单 G1–G5 + 噪声口径 + 未合入理由）+ `docs/README.md` 一行索引 |
+| `84550e6b` | test：`tests/auto_vec_break.qma`（自动向量化族 × 提前退出/累加器初值的 9 个形状）+ 登记进 `CASES` |
+| `6c8043f4` | docs：§4.3 夹具交付记录（初版 §4.4 误记为 `_tail_plan`） |
+| `ff88a791` | docs：G2 口径修正（已合入的 `_avxw_pre` 推进 `k`、标量尾只处理余数，**无双算**） |
+| `60eadf3c` | test+docs：静默错值最小复现 `docs/reports/memvec4-callarg-ldisp.qma.txt` + §4.4 更正 |
+
+**验收数字（本树 HEAD，源码 = master `b9f9594d` 的 `qlmc.qma`，一个字节都没改）**
+
+| 项 | 结果 |
+|---|---|
+| 自举 | q1 = q2 = q3 = **`b42a01e5eda9c2c56114adade209214c`**（= master `build/qlmc.exe`，三次均 5.4–5.7 s） |
+| `tests/qlmc_test.py --qlmc build/qlmc.exe` | 全绿（891 项、0 失败；3 m 36 s；逐项数字见 `docs/06-status.md`） |
+| 新增夹具 `auto_vec_break` | PASS（PE32+ 10752 B；与 stage-0 输出逐字节相同 56 B，rc=0） |
+| `check_docs.py` | PASS（862 个 md） |
+| `check_cases.py --strict --max-gap 108` | RATCHET PASS（108 ≤ 108，无新增缺口） |
+| 三端 stdout | b52_io_scan：ELF `1499999500000` / PE `1499999500000` / stage-0 `1499999500000`（一致；计时列不计） |
+
+**未完成 / 明确不做**
+
+1. **G1（loop-exit 守卫）没有合入**：实现思路、判据、探针证据都在 §1/§4.1，但要先修
+   G2 那一族的顺序守卫（§1.5），否则一开开关就错值；全量 A/B 在本机一次 20 分钟以上，
+   45 分钟窗口放不下"逐字节 + 三端 + 自举"全套证据。
+2. **G3（`.get` 的 len 复用）没有合入**：只在默认构建（越界检查开）有收益，
+   基准口径恒 0；`tests/` 与 `std/` 的验证面没有覆盖到 76 项 bench 之外的形状。
+3. **§4.4 的静默错值没有修**：只给了最小复现 + 三端 + 开关矩阵 + 机器码证据；
+   根因定位停在了"不在 `ck` 里、`irdump` 调用点也正确"这一层，建议单独立项。
+4. **arm64 端**：`--target arm64` 能出 ELF 容器，但本机没有跑 qemu 的验收
+   （本轮没有改产物，A64 走的是与 master 相同的路径，故未补跑 `run_a64_gates.sh`）。
