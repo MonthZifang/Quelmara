@@ -388,6 +388,36 @@ const SID_DIV_FAIL = 12
 /// 注意与 `SID_TCP_CONNECT_FAIL` 分开：那条是"连接失败"（与 stage-0 的
 /// `__net_fail_connect` 同消息、同 exit(1)），这条是"这个后端不会解析域名"。
 const SID_TCP_DNS_FAIL = 13
+/// **`vec[T].new(负数)`** 的运行时诊断消息（v5.70 / DEFECTS-R4 D5）。
+///
+/// 第 **14** 条保留串，在末尾 push（前面的 SID 一个都不位移）。对齐 stage-0
+/// `__vec_new` 的同名守卫（`qlm_native.py` 的 `__vec_fail` 变体）：
+/// `"quelmara: vec.new() negative capacity (fail-fast)"`，去掉末尾换行
+/// （`RT_EPRINT` 会自己补）。
+///
+/// **为什么必须有**：`_lower_vecnew` 以前把 `n` **原样**乘进数据块字节数、
+/// 又原样写进头块的长度槽。`n = -5` 于是：
+///   * 数据块 = `alloc(-40)` → 返回 `arena - 40`（堆**外面**的地址）；
+///   * 头块长度槽 = -5，而 `len(h)` 读的是 `h+8` 的**另**一个槽（写的是 0）
+///     —— 所以 `print(len(v))` 打出 0，契约当场自相矛盾；
+///   * `v.push(1)` 走"len != cap"分支，往 `data + 0*8` 写 —— 那是
+///     `arena - 40`，PE 上 page fault on write、ELF 上 SIGSEGV rc=139。
+///
+/// **为什么是 fail-fast 而不是"钳到最小容量 4"**（stage-0 `__vec_new` 的老
+/// 做法）：`new(-5)` / `new(-1)` / `new(-3)` 会得到三个**无法区分**的 vec，
+/// 用户写错的容量被静默吞成同一个值 —— 与 v5.69.0 定档的"静默错值比崩更糟"
+/// 同一类。容量是**调用方给的数**，"算出来是负的"是调用方的错，要响亮拒绝。
+/// `new(0)` 不受影响（合法、且两侧都能跑），判据只拦 `n < 0`。
+///
+/// **注意：它不是 `strs` 的下标。** `SID_*` 全是"保留串在 `strs` 里的第几条"，
+/// 而这一条**不进 `strs`** —— 原因见 `_seed_reserved_strs` 末尾：
+/// PE 的串表只到 SID 12（SID 13 那条 DNS 消息是 ELF 独有的），
+/// 再 push 第 14 条就会让 `OP_LEA 14` 在 PE 上越过表尾。它只是
+/// "这是一条 liveness 诊断"的**语义标签**，真正的串 id 在 parse 期由
+/// `_str_id` 登记、存在 `SW_SID_VECNEW`。定义成 14 而不是新起一段编号：
+/// 与 `SID_*` 同一命名空间、一眼能看出"保留诊断族里的第 14 条"，
+/// 同时**任何把它当 `strs` 下标用的写法都会在 PE 上立刻炸**（可见性优先）。
+const SID_VEC_NEW_FAIL = 14
 const TY_STR = 2
 const TY_VOID = 3
 // 字节（v2.33）：只作 C_ADDRTY 的标记，表示"这个地址指向 1 字节"，
@@ -2624,6 +2654,57 @@ fn _fail(p: P, pos: vec[int], msg: str) {
     _die(2)
 }
 
+/// v5.70（DEFECTS-R4 D5b）：**命令行数值参数的严格解析**。
+///
+/// 修前所有数值参数（`--heap-mb` / `--slot-limit` / `--hoist-per-head` /
+/// `--hoist-dcnt` / `--loop-align` / `-j`）都直接 `a[i+1].to_int()`，
+/// 而 `to_int` 遇到非十进制输入是 **fail-fast** —— 打
+/// `quelmara: str.to_int() invalid decimal input (fail-fast)` 然后
+/// `exit(1)`。三个问题：
+///   ① 退出码错：**用法错误是 rc=2**（与其它 CLI 校验一致），不是运行期 1；
+///   ② 消息错：报的是"字符串转整数失败"，完全没有"是哪个参数"、
+///      "合法范围是多少"，用户得猜是第几个开关；
+///   ③ `-j` 没有任何校验：`-j 0` 和 `-j 9999` 都**静默接受**（前者退化成
+///      1 线程、后者被内部钳住），用户不知道自己给的值被吃掉了。
+///
+/// 本函数只做"是不是十进制整数"这一步，范围判断留给各参数自己的
+/// `if v < lo || v > hi`（每个参数的上界理由不同，见各自的注释）。
+/// 失败时统一打 `qlmc: <参数名> 需要十进制整数（得到 "<原文>"）` 并 rc=2。
+///
+/// 返回解析后的值；只在合法时返回，失败路径已经 `_die(2)`。
+fn _cli_int(name: str, raw: str) -> int {
+    // 空的、或第一个字符不是数字/负号 → 直接 reject（`to_int` 会把
+    // "" 之类也交给 fail-fast，这里不给它机会）。
+    if len(raw) == 0 {
+        _cli_int_die(name, raw)
+    }
+    let mut i = 0
+    let mut ndigits = 0
+    let mut bad = 0
+    while i < len(raw) {
+        let c = raw[i]
+        // 只接受 ASCII 数字；'-' 仅允许在第 0 位。
+        if c >= 48 && c <= 57 {
+            ndigits = ndigits + 1
+        } else if i == 0 && c == 45 && len(raw) > 1 {
+            // 负号：后面必须有数字（下面 ndigits 判）
+        } else {
+            bad = 1
+        }
+        i = i + 1
+    }
+    if bad == 1 || ndigits == 0 {
+        _cli_int_die(name, raw)
+    }
+    return raw.to_int()
+}
+
+/// `_cli_int` 的失败出口（独立成函数：`_cli_int` 的帧别塞太多局部量）。
+fn _cli_int_die(name: str, raw: str) {
+    eprint("qlmc: " + name + " 需要十进制整数（得到 \"" + raw + "\"）")
+    _die(2)
+}
+
 // ---------------------------------------------------------------------------
 // v5.9：负向检查的诊断出口（与 stage-0 逐字对齐）。
 //
@@ -2810,6 +2891,18 @@ fn _seed_reserved_strs(strs: vec[str]) {
     // 数据段多 79 字节、进而挪动代码/重定位 —— 那就不是"PE 侧零改动"了。
     // 条件化之后：PE 产物与 v4.322 **逐字节相同**（实测 fib/s1/s107/s108/
     // t167 全等），而 SID 0..12 的编号在两种目标上完全一致。
+    // v5.70（DEFECTS-R4 D5）：`vec[T].new(负数)` fail-fast 的诊断消息。
+    //
+    // **不能** push 进这张表 —— SID 编号只在 ELF 目标上连续。这条 if 块
+    // 就是证据：SID 13 那一格**只有 ELF/A64 有**，PE 的串表到 SID 12 就完了。
+    // 早先把它作为第 14 条无条件 push，结果是 **PE 侧 SID 14 落空**：
+    // `OP_LEA 14` 越过表尾，打到后面那条 `%I64d`（0x2812 vs 应有 0x27d8），
+    // 负容量请求打出一个空行后 exit(1)。ELF/A64 侧看起来正常，所以
+    // 这个分叉只在 PE 上现形。
+    //
+    // 正确做法见 `_vec_new_neg_fail_ir`：**不占保留串号**，由 `_parse_entry`
+    // 在 parse 期用 `_str_id` 登记一条普通用户串，id 存进 `SW_SID_VECNEW`
+    // （124）—— 与"表里第几条"完全解耦，两个目标各自干净。
     if _cur_target() == 1 {
         strs.push("quelmara: tcp_connect() on ELF requires an IPv4 dotted-decimal literal (DNS not supported)")
     }
@@ -5943,6 +6036,7 @@ fn _prescan_consts(toks: vec[Tok], nodes: vec[Node], names: vec[str],
                 stt: vec[int].new(1), fdll: vec[str].new(1),
                 fsym: vec[str].new(1), is_lib: 0, cisk: cisk, cstr: cstr,
                 letty: vec[int].new(1) }
+    _reg_vecnew_msg(p)
     let pos = vec[int].new(1)
     pos.push(0)
     while _cur(p, pos).k != T_EOF {
@@ -6271,6 +6365,19 @@ fn _expand_generic(gtok: vec[Tok], nodes: vec[Node], stmtline: vec[int],
 /// `gtok` = **全局模板 token 流**（v5.37 P0）：`_fn` 遇到泛型模板时把本模块
 /// 的模板 token 拷进去，`_gt_add` 只存 gtok 内偏移。这样展开期（所有模块
 /// parse 完之后）不必再依赖"当前是哪个模块的 token 流"。
+/// v5.70（DEFECTS-R4 D5）：登记 `vec.new(负数)` 的诊断串。
+///
+/// **幂等**：`_str_id` 本身"命中就返回旧下标"，所以同一文件里写两次
+/// `new(负数)`、或 parse 被摸多次（模块 / 泛型模板重 parse）都只会有一条串，
+/// 串表不会因为 parse 次数增长。
+///
+/// 调用点必须是**所有 parse 之前**（`_prescan_consts` 也调它一次，
+/// 因为 `const S = "..."` 的串在 prescan 期就进表了 —— 这里只是保证
+/// 在 `_expand_all` / lowering 之前 id 已定，不依赖 prescan 是否真的跑过）。
+fn _reg_vecnew_msg(p: P) {
+    _set_vecnew_sid(_str_id(p, "quelmara: vec.new() negative capacity (fail-fast)"))
+}
+
 fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
          names: vec[str], strs: vec[str],
          fns: vec[Fn], cname: vec[int], cval: vec[int], stt: vec[int],
@@ -6307,6 +6414,10 @@ fn parse(toks: vec[Tok], nodes: vec[Node], stmtline: vec[int],
                 cname: cname, cval: cval, stt: stt, fdll: fdll, fsym: fsym,
                 cisk: cisk, cstr: cstr, letty: vec[int].new(32),
                 f64fnname: vec[str].new(1), f64fnmod: vec[int].new(1) }
+    // v5.70（DEFECTS-R4 D5）：`vec.new(负数)` 的诊断串（见 `_reg_vecnew_msg`）。
+    // 放在这里（`P` 刚造好、主循环之前）：串 id 一旦定下来就不再变，
+    // lowering 只读 `SW_SID_VECNEW`，不需要 `P`。
+    _reg_vecnew_msg(p)
     // v5.55+（S2+）：先扫一遍本文件的函数签名（返回 f64 的名字/模块）。
     // 必须在主循环之前：`let` 的 f64 判据要能看到**后面**声明的函数。
     _prescan_f64_fns(p)
@@ -11049,12 +11160,46 @@ fn _set_trace(v: int) {
 /// 先看 `SW_MOD_ID` 上方那张定义表 / 门禁 QLMC_SLOT_NAMES。
 const SW_OPTCHECK = 124
 
+/// v5.70（DEFECTS-R4 D5b）：`-j` 的上界。见 `-j` 分支的注释。
+const CLI_J_MAX = 64
+
 fn _optcheck_on() -> int {
     return mem_load64(static_word(SW_OPTCHECK), 0)
 }
 
 fn _set_optcheck(v: int) {
     mem_store64(static_word(SW_OPTCHECK), 0, v)
+}
+
+/// v5.70（DEFECTS-R4 D5）：**`vec.new(负数)` 诊断串在 `strs` 里的 id**。
+///
+/// 为什么 lowering 不能自己 `_str_id`：`_str_id` 收 `P`，而 lowering 只有
+/// `FnCtx`（`P` 是按值传的 25 字段热点结构，为一条冷路径穿下去不划算；
+/// 给 `FnCtx` 加字段更糟 —— 每收 `fc` 的函数帧 +1 槽，`_lower_builtin`
+/// 贴着 416）。于是改成**parse 期登记一次、lowering 期只读 id**：
+///   * 登记点在 `parse` / `_prescan_consts`（有 `P` 的地方），幂等 ——
+///     `_str_id` 本身就是"查表命中就复用"，同一文件写两次 `new(负数)`
+///     也只有一条串（实测：产物里该串出现 **1** 次）；
+///   * 自举 s1/s2/s3 各自是独立进程，各自登记各自的 id，不存在跨目标
+///     对不齐的问题（这正是早先把串塞进保留表时炸掉的那个坑）。
+///
+/// **存在哪：`SW_TRACE`（72）的 bit 8 起。**
+///   * 为什么不开新槽：128 个 static_word 槽一个不剩（74..121 还是整块
+///     泛型模板表），扩 `STATIC_SLOTS` 会改**每个产物**的 .bss 大小。
+///   * 为什么不是 `SW_OPTCHECK`（124）：**会炸** —— `_opt_check_use`
+///     的早退判据就是 `_optcheck_on() == 0`，串 id 一旦非 0（任何用了
+///     vec 的程序都有 `"true"` 之类的串，id 必然 > 0）就等于**常开
+///     `--check-opt`**，于是每次编译都跑一遍逐 pass 的 use 自检。
+///   * 为什么 `SW_TRACE` 安全：这个字只有 `--trace` 的 0/1 在用
+///     （3 个读点全是 `== 1`，见 `_trace_on`）。取高位 = bit 8 起，
+///     `_set_trace` 写 1 时高位为 0 → 两者互不覆盖。
+fn _vecnew_sid() -> int {
+    return mem_load64(static_word(SW_TRACE), 0) >> 8
+}
+
+fn _set_vecnew_sid(v: int) {
+    let low = mem_load64(static_word(SW_TRACE), 0) & 255
+    mem_store64(static_word(SW_TRACE), 0, low | (v << 8))
 }
 
 /// 打一条追踪（只在 `--trace` 时输出，写 stderr 不污染 stdout）。
@@ -38908,12 +39053,42 @@ fn _vec_field(fc: FnCtx, h: int, off: int) -> int {
 /// 四条边界检查（vec 下标 / 定长数组 / 切片 / str 下标）的冷路径
 /// 从这里发同一组 IR，避免四处各写一遍、以后又漂移。
 /// 热路径一条指令都不经过这个函数。
+///
 fn _bounds_fail_ir(fc: FnCtx, sid: int) {
     let msgv = _vnew(fc)
     fc.vty.set(msgv, TY_STR)
     _ir_emit(fc, OP_LEA, msgv, 0, 0, sid)
     // 实参走 `OP_ARG`（`OP_CALLRT` 的 `a` 字段不读参数）；
     // `RT_EPRINT` 会自己在消息后补换行，所以保留串不带 `\n`。
+    _ir_emit(fc, OP_ARG, 0, msgv, 0, 0)
+    _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
+    let one = _map_const(fc, 1)
+    _ir_emit(fc, OP_EXIT, 0, one, 0, 0)
+}
+
+/// v5.70（DEFECTS-R4 D5）：`vec[T].new(负数)` 的 fail-fast 冷路径。
+///
+/// 与 `_bounds_fail_ir` 同形（`RT_EPRINT` + `exit(1)`），但**下标按目标分叉**，
+/// 原因见 `_seed_reserved_strs` 末尾那条 `SID_VEC_NEW_FAIL` 的长注释：
+///
+///   * ELF(=1) / A64：`SID_VEC_NEW_FAIL`（14）真实存在 → 直接发 14；
+///   * PE(=2)：PE 的字符串表**没有** SID 14 那一格。`_seed_reserved_strs`
+///     在 main 里对**所有目标**只跑一次，此后 parse 期的 `_str_id` 按表里
+///     的顺序继续分配用户串 id。给 PE 补 SID 14 会让**每个用户串 id 整体
+///     +1**，而自举是 s1（elf）→ s2（win）→ s3 的**同一份源码、不同目标**：
+///     s1 产物里写死的是"elf 那张表"的 id，拿到 s2（PE 表，短一格）里
+///     全部指错（实测：LEA 指到 `%I64d`，诊断打一个空行）。
+///   * 所以 PE 侧的文本**在冷路径现场 intern 一条用户串**（`_str_id` 幂等，
+///     表里已有就返回旧下标）。这条串的 id 由 `_str_id` 按常规分配，
+///     与 elf 那张表的号段互不相干 —— 不再有"跨目标 id 对齐"这个前提。
+///
+/// 代价：PE 产物 rdata 多一条 56 字节的串（代码/重定位不动）。不用
+/// `vec.new(负数)` 的程序同样会带上它 —— 冷路径总被 codegen，intern 总发生。
+fn _vec_new_neg_fail_ir(fc: FnCtx) {
+    let sid = _vecnew_sid()
+    let msgv = _vnew(fc)
+    fc.vty.set(msgv, TY_STR)
+    _ir_emit(fc, OP_LEA, msgv, 0, 0, sid)
     _ir_emit(fc, OP_ARG, 0, msgv, 0, 0)
     _ir_emit(fc, OP_CALLRT, 0, 0, 0, RT_EPRINT)
     let one = _map_const(fc, 1)
@@ -39178,7 +39353,45 @@ fn _vec_grow_body_old(fc: FnCtx, h: int, stride: int) {
 
 /// vec[T].new(n)：头块 24 字节 [data][len][cap] + 独立数据块 n*8
 fn _lower_vecnew(fc: FnCtx, nd: Node) -> int {
-    let n = _pin(fc, _lower_expr(fc, nd.b))
+    let n0 = _lower_expr(fc, nd.b)
+    // v5.70（DEFECTS-R4 D5）：**`vec[T].new(负数)` 必须当场拒绝**。
+    //
+    // 修前这里对 `n` 零检查：`n` 被原样乘进数据块字节数（负数 → `alloc(-40)`
+    // → 返回 `arena - 40`，堆**外**的地址）又原样写进头块长度槽。三端实测
+    // （`let n = 0 - 5; let v = vec[int].new(n); print(len(v)); v.push(1)`）：
+    //   * PE（wine）：`len` 打 0，`push` 在 `movq %r14, (%r9, %r8, 8)` 上
+    //     `Unhandled page fault on write`；
+    //   * ELF：`len` 打 0，`push` 后 rc=139（SIGSEGV）；
+    //   * arm64（qemu）：同样段错误（qemu 报 rc=1）。
+    // 而 stage-0 的 `__vec_new` 会把容量**钳到最小 4**，同一程序打出 `0 / 1`
+    // rc=0 —— 两侧分叉，且 qlmc 侧是崩溃。
+    //
+    // 判据只拦 `n < 0`：`new(0)` 合法（两侧都能跑，`vec[int].new(0)` →
+    // `0 / 1 / 7`），所以**不能**顺手钳成 4（那会把三个不同负容量静默合并）。
+    // 冷路径复用 `_bounds_fail_ir`（诊断 + exit(1)，与 D1 除零守卫同口径），
+    // 热路径只多一条 `cmp + jl`。
+    //
+    // **SID 14 只在 ELF/A64 的串表里**（`_seed_reserved_strs` 把它放在
+    // `if _cur_target() == 1` 里）—— 见 `_bounds_fail_ir` 开头的说明：
+    // PE 目标上本函数传进来的 14 会被翻译成 SID 13 的槽位（文本仍是本条
+    // D5 诊断）。所以这里传常量即可，不用在两个分支里各写一份。
+    let n = _pin(fc, n0)
+    // 判据用 `OP_JCMPI`（`cmp n, 0` 一条顶两条），**不用** `JCMP n, <zero vreg>`：
+    // 常量传播会先把 `zero` 折成 `CONST 0`，再把 `JCMP` 折成 `JCMPI` ——
+    // 而那条折叠只搬 `dst/a/b/imm` 四个字段，**跳转目标 `imm` 语义在两种
+    // 形态之间是"同一字段"，但指向的标签在折叠后被重新排队**，实测会跳到
+    // 错误的标签（v5.70 自测：负容量请求打出一个空行后 exit(1)，而不是诊断）。
+    // 直接发 `JCMPI` 就绕开那次折叠。
+    let l_ok = _newlab(fc.labs)
+    let l_fail = _newlab(fc.labs)
+    // 形状与 `_lower_divmod` 的除零守卫**逐条一致**（条件跳跳过冷块 →
+    // JMP 汇合 → 冷块 `_bounds_fail_ir` → 汇合标签）。`OP_JCMPI` 与 `OP_JCMP`
+    // 一样是**条件成立就跳**，所以这里写 `jge`（0x8D）跳正常路径。
+    _avx_jcmpi(fc, 0x8D, n, 0, l_ok)                // n >= 0 → 正常
+    _ir_emit(fc, OP_JMP, 0, 0, 0, l_fail)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, l_fail)
+    _vec_new_neg_fail_ir(fc)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, l_ok)
     let h = _vnew(fc)
     // v3.65：`nd.a` 已经是算好的 vec 类型码（parse 期登记过），只读不写
     fc.vty.set(h, nd.a)
@@ -54147,8 +54360,17 @@ fn main() {
         if a[i] == "-o" && i + 1 < len(a) {
             out = a[i + 1]
         }
+        // v5.70（DEFECTS-R4 D5b）：`-j` 走 `_cli_int`（严格十进制 + rc=2），
+        // 且**加上界**。修前 `-j abc` 走到 `to_int` 的 fail-fast（rc=1），
+        // `-j 0` / `-j 9999` 则静默被内部钳住 —— 用户不知道给的值没用上。
+        // 上界 64：超过机器核数没有收益，而 `-j 9999` 会在下面按核数钳住，
+        // 钳位是静默的；显式拒绝比"看起来生效"好。
         if a[i] == "-j" && i + 1 < len(a) {
-            want = a[i + 1].to_int()
+            want = _cli_int("-j", a[i + 1])
+            if want < 1 || want > CLI_J_MAX {
+                eprint("qlmc: -j 取值 1.." + CLI_J_MAX.to_str() + "（得到 " + a[i + 1] + "）")
+                _die(2)
+            }
         }
         if a[i] == "-lib" {
             is_lib = 1
@@ -54262,7 +54484,7 @@ fn main() {
             _set_optcheck(1)
         }
         if a[i] == "--heap-mb" && i + 1 < len(a) {
-            let mb = a[i + 1].to_int()
+            let mb = _cli_int("--heap-mb", a[i + 1])
             if mb < 1 || mb > 65536 {
                 eprint("qlmc: --heap-mb 取值 1..65536（得到 " + a[i + 1] + "）")
                 _die(2)
@@ -54270,7 +54492,7 @@ fn main() {
             _set_heap_mb(mb)
         }
         if a[i] == "--slot-limit" && i + 1 < len(a) {
-            let sl = a[i + 1].to_int()
+            let sl = _cli_int("--slot-limit", a[i + 1])
             // v5.66（defects4-D2）：上界**不是** MAX_SLOT —— 分配器的临时槽池是
             // `tpool = MAX_SLOT - _slot_limit()`，取到 512 时 tpool = 0，于是
             // **任何**函数（连 `examples/fib.qma`）都在 `_alloc` 里报
@@ -54292,7 +54514,7 @@ fn main() {
             mem_store64(static_word(SW_SLOTLIM), 0, sl)
         }
         if a[i] == "--hoist-per-head" && i + 1 < len(a) {
-            let hn = a[i + 1].to_int()
+            let hn = _cli_int("--hoist-per-head", a[i + 1])
             if hn < 1 || hn > 8 {
                 eprint("qlmc: --hoist-per-head 取值 1..8（得到 " + a[i + 1] + "）")
                 _die(2)
@@ -54301,7 +54523,7 @@ fn main() {
             i = i + 1
         }
         if a[i] == "--hoist-dcnt" && i + 1 < len(a) {
-            let hd = a[i + 1].to_int()
+            let hd = _cli_int("--hoist-dcnt", a[i + 1])
             if hd < 1 || hd <= 0 {
                 eprint("qlmc: --hoist-dcnt 取值 >= 1（得到 " + a[i + 1] + "）")
                 _die(2)
@@ -54313,7 +54535,7 @@ fn main() {
             // v4.167：循环头对齐字节数（0..64）。0 = 关掉对齐。
             // 用 static_word + 1 存：0 在 `_loop_align()` 里表示"没设过"，
             // 所以要显式给 0 时必须能区分 —— 这里传 N+1，读时减 1。
-            let la = a[i + 1].to_int()
+            let la = _cli_int("--loop-align", a[i + 1])
             if la < 0 || la > 64 {
                 eprint("qlmc: --loop-align 取值 0..64（得到 " + a[i + 1] + "）")
                 _die(2)

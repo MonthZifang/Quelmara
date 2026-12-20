@@ -8937,9 +8937,40 @@ class Lower:
             f.emit("ret", ("imm", 0))
             self.out.append(f)
 
+            # __vec_new_fail()：`vec[T].new(负数)` 的 fail-fast 出口
+            # （v5.70 / DEFECTS-R4 D5）。与 qlmc 的 `SID_VEC_NEW_FAIL` 逐字节
+            # 同文本（qlmc 侧不带末尾换行，`RT_EPRINT` 会自己补；这里显式带上）。
+            msg_nn = "quelmara: vec.new() negative capacity (fail-fast)\n"
+            gid_nn = self.intern_str(msg_nn)
+            f = Fn("__vec_new_fail")
+            f.no_inline = True      # 同 __vec_fail：失败路径只留一条 call
+            f.emit("args", [])
+            bp = f.new_v()
+            f.emit("movaddr", bp, gid_nn)
+            self.emit_write(f, 2, bp, ("imm", len(msg_nn.encode("utf-8"))))
+            self.emit_exit(f, ("imm", 1))
+            f.emit("ret", ("imm", 0))
+            self.out.append(f)
+
             f = Fn("__vec_new")
             cap, ew = f.new_v(), f.new_v()
             f.emit("args", [cap, ew])
+            # v5.70（DEFECTS-R4 D5）：**负数容量 fail-fast**，与 qlmc 的
+            # `_lower_vecnew` 守卫同文本、同退出码（诊断 + exit(1)）。
+            #
+            # 修前这里只有下面的"最小容量 4"钳位，于是 `vec[int].new(-5)`
+            # 被静默当成一个**容量 4 的普通 vec**（len=0），而 qlmc 侧同一
+            # 程序是 PE page fault / ELF SIGSEGV —— 两侧分叉且 qlmc 崩。
+            # 定档为 fail-fast（不是"两侧都钳 4"）：容量是调用方给的数，
+            # 算出来是负的是调用方的错；钳位会把 -5 / -1 / -3 静默合并成
+            # 同一个 vec，正是 v5.69 定档"静默错值比崩更糟"那一类。
+            # `new(0)` 不受影响（判据只拦 `cap < 0`），下面的钳位照旧对它生效。
+            neg = f.new_v()
+            l_pos = f.label("vn.pos")
+            f.emit("cmpset", "l", neg, cap, ("imm", 0))
+            f.emit("jz", neg, l_pos)
+            f.emit("call", f.new_v(), "__vec_new_fail", [])
+            f.emit("label", l_pos)
             b0 = f.new_v()
             l_ok = f.label("vn.ok")
             f.emit("cmpset", "ge", b0, cap, ("imm", 4))     # 最小容量 4
