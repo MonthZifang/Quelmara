@@ -1563,6 +1563,25 @@ CASES = [
     # 0 次迭代 —— 这些形状外提会改变语义，**必须保持现状**。
     # 判据见 docs/reports/LICM-R4-REPORT.md §2/§4。
     ("licm_handle", "tests/s_licm_handle.qma"),
+    # ---- v5.70（DEFECTS-R5 §1）：**表达式求值次序**契约的三端差分夹具 ----
+    #
+    # 契约（`docs/02-language.md` §6.6）：**操作数自左向右**。修前 qlmc 的
+    # `_lower_expr` 对 `E_BIN` 先求值右操作数（"v2.15 的差分口径"），stage-0
+    # 的 `lower_binop` 一直是左到右 —— 于是
+    #   `s = s + a.get(k) + bump(a)`（bump 里 `v.set(0, get(0)+1)`）
+    # 两个参考实现给出 **273 / 272** 两个答案（静默错值 + 两侧分叉）。
+    #
+    # 本夹具 d1–d11 把 11 个形状钉住（每格断言里硬编码期望值，**不依赖另一
+    # 侧**）：d1/d2/d4 是「读同一块 vec + 有副作用调用」的三种嵌套（`s +` 前缀
+    # / 纯双层 / 调用返回值参与运算）；d5/d9/d10 是**正控**（纯形状、短路不
+    # 求值右侧）；d6 是**实参次序**；d7 用内建 `mem_store64` 钉"判据不能只认
+    # 用户函数"；d8 是方法调用 + 读同一 vec；d3/d11 钉短路两侧都读同一块 vec。
+    # 修前基线的实测：d1 273 / d2 273 / d4 409 / d8 214（其余一致，正控全绿）。
+    #
+    # 三端（ELF 直跑 / PE 走 wine / arm64 走 qemu-aarch64）的 stdout+rc 逐字节
+    # 一致，由 `tools/dev/three_end.sh`（三端门禁）与报告里的证据表单独判；
+    # 本夹具进 CASES 负责"两侧编译器同源码同答案"的真差分。
+    ("eval_order", "tests/eval_order.qma"),
 ]
 
 
@@ -4071,6 +4090,71 @@ def main():
     else:
         bad(f"eprint(聚合)：期望 rc=2 且诊断含「eprint 只支持」，实得 "
             f"rc={r.returncode} {ep_agg_msg[-200:]!r}")
+
+    # ---- v5.70（DEFECTS-R5 §1）：求值次序契约的**三端**一致 ----
+    #
+    # 判据：ELF 直跑 / PE 走 wine / arm64 走 qemu，**三方** stdout + rc 逐字节
+    # 相同，且 stdout 里恰好 11 条 "ok"、0 条 "FAIL"、并以 EVAL_ORDER_OK 收尾。
+    # 三方相同只证明"三端一致"，不证明"答案对"；所以还要比对夹具里硬编码的
+    # 期望值（每格 ck 的 want）—— 那是 **契约** 的落地，两侧编译器一起错也红。
+    #
+    # 缺 qemu 就 SKIP arm64（**不计 PASS**，与 `a64_exec_sweep` 同口径）。
+    print("== eval_order：表达式求值次序契约的三端一致（v5.70 / DEFECTS-R5） ==")
+    _eo_src = os.path.join(ROOT, "tests", "eval_order.qma")
+    _eo_qemu = shutil.which("qemu-aarch64")
+    _eo_pairs = [("elf", "elf", None), ("pe", "exe", None)]
+    if _eo_qemu:
+        _eo_pairs.append(("arm64", "bin", _eo_qemu))
+    else:
+        print("  [SKIP] eval_order（arm64）：缺 qemu-aarch64，跳过"
+              "（**不计 PASS**，与 a64_exec_sweep 同口径）")
+    _eo_outs = {}
+    _eo_rcs = {}
+    for _eo_tgt, _eo_ext, _eo_emu in _eo_pairs:
+        _eo_out = os.path.join(BUILD, f"eval_order_{_eo_tgt}.{_eo_ext}")
+        r = run_timed(_exe_runner(QLMC) + ["build", _eo_src, "--target", _eo_tgt,
+                                           "-o", _eo_out],
+                      cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+        if r.timed_out:
+            bad(timed_out_msg(f"eval_order({_eo_tgt}) 构建", r))
+            continue
+        if r.returncode != 0 or not os.path.exists(_eo_out):
+            bad(f"eval_order({_eo_tgt}) 构建失败：rc={r.returncode} "
+                f"{(r.stdout + r.stderr)[-200:]!r}")
+            continue
+        try:
+            os.chmod(_eo_out, 0o755)
+        except OSError:
+            pass
+        if _eo_emu is not None:
+            _eo_cmd = [_eo_emu, _eo_out]
+        elif _eo_tgt == "elf":
+            _eo_cmd = [_eo_out]
+        else:
+            _eo_cmd = _exe_runner(_eo_out)
+        rr = run_timed(_eo_cmd, capture_output=True, env=_RUN_ENV, timeout=120)
+        if rr.timed_out:
+            bad(timed_out_msg(f"eval_order（{_eo_tgt}）", rr))
+            continue
+        _eo_outs[_eo_tgt] = rr.stdout or b""
+        _eo_rcs[_eo_tgt] = rr.returncode
+        _eo_txt = _eo_outs[_eo_tgt].decode("utf-8", "replace")
+        _eo_fail = [ln for ln in _eo_txt.splitlines() if ln == "FAIL"]
+        # 夹具自己的断言（ck 的 want）是**契约**，不是"两侧碰巧一致"
+        if rr.returncode != 0 or _eo_fail or "EVAL_ORDER_OK" not in _eo_txt:
+            bad(f"eval_order（{_eo_tgt}）：rc={rr.returncode}、FAIL 格数="
+                f"{len(_eo_fail)}、结尾={'EVAL_ORDER_OK' in _eo_txt}；"
+                f"输出前 200 B={_eo_txt[:200]!r}")
+        else:
+            ok(f"eval_order（{_eo_tgt}）：{_eo_txt.count(chr(111)+chr(107))} 条 ok、"
+               f"0 条 FAIL、EVAL_ORDER_OK 收尾（契约期望值全中）")
+    if len(_eo_outs) == len(_eo_pairs) and len(set(_eo_outs.values())) == 1 \
+            and len(set(_eo_rcs.values())) == 1:
+        ok(f"eval_order：三端 stdout 逐字节相同（{len(list(_eo_outs.values())[0])} B，"
+           f"rc={list(_eo_rcs.values())[0]}）—— ELF / wine(PE) / qemu-aarch64")
+    else:
+        bad(f"eval_order：三端不一致 —— "
+            f"{ {k: (len(v), _eo_rcs.get(k)) for k, v in _eo_outs.items()} }")
 
     for case in CASES:
         name, rel = case[0], case[1]
