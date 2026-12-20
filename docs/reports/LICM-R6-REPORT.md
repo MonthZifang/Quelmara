@@ -341,6 +341,18 @@ $ md5sum build/s1.exe build/s2.exe build/s3.exe build/qlmc.exe
 ```
 
 **三级同 md5，且等于基线编译器本身** —— 零源码改动的机械证明。
+（在**已提交的树**上重跑一遍，四个 md5 仍完全相同。）
+
+**提交记录**（`git log --oneline`，分支 `r6-a`，起点 master `61431930`）：
+
+```
+d1e6200b docs(licm): LICM-R6 报告补 qlmc_test 实测结论并加口径诚实声明
+95410553 docs(licm): R5 报告两处归因加 v5.71 更正批注（避免下一轮按错归因立项）
+89aff2d7 perf(licm): b37 LOADD 候选可见性统计——立项假设证伪，重定为三道闸门（LICM-R6）
+61431930 release(v5.70.0): …（master 基线）
+```
+
+`git status --short` 提交后为空；无 push、无 merge master、无 tag。
 
 ### 7.4 一条纪律的再确认
 
