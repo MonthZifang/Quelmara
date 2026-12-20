@@ -1357,6 +1357,16 @@ CASES = [
     # 用 `len(定长数组)`。六条都先跑过 `tools/dev/diff_sweep.py` 四格
     # （stage-0 PE / qlmc PE / stage-0 ELF / qlmc ELF），24/24 格 OK、
     # stdout + rc 全一致才登记；`pit2_*` 是本次的两个专项探针。
+    # v5.70（r5-c / MEMVEC5）：G3「`.get` 越界检查句柄副本收敛」的**语义护栏**。
+    # 立项假设（`JCMPVLEN` 前紧贴一条 `LOAD/LOADD`）已被实测证伪 —— 全语料
+    # 290 处检查里紧贴装载 0 次，pass 是死代码（见
+    # docs/reports/MEMVEC5-REPORT.md §2）。本夹具把 b37 那种
+    # "while + .get + .set 混合"的形状钉进差分档：一旦将来的 lowering /
+    # 发射器真的让 `b` 改指副本并且改错了（尤其是 push 扩容前抓的旧指针），
+    # stdout 就会分叉。IR 层的"熔断器"判据在 `tests/get_len_reuse_test.py`
+    # （断言"0 处 b == 某个 LOAD/LOADD 的 dst"；真出现该形状时它会 FAIL
+    # 并提醒开始量收益）。
+    ("s_get_len_reuse", "tests/s_get_len_reuse.qma"),
     ("pit2_float_alias", "tests/pit2_float_alias.qma"),
     ("pit2_len_array", "tests/pit2_len_array.qma"),
     ("t23_float", "tests/t23_float.qma"),

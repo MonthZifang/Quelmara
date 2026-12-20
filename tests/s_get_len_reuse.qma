@@ -1,0 +1,156 @@
+// tests/s_get_len_reuse.qma —— G3「`.get` 越界检查的句柄副本收敛」**护栏夹具**
+//
+// 背景（v5.70 / r5-c / MEMVEC5，结论见 docs/reports/MEMVEC5-REPORT.md §2）：
+//
+// 前两轮的立项假设是「默认构建下 `.get/.set` 的 `JCMPVLEN` 前面紧贴着一条
+// `LOAD/LOADD D <- [b+0]`，于是可以把检查的句柄操作数 `b` 改指 `D`，省一条
+// `mov rcx,[rbp-X]`」。`_opt_jcmpvlen_usedead` 就是按这个假设写的。
+//
+// **假设被证伪**：全语料 290 处 `JCMPVLEN`，紧贴的前一条指令里
+// `LOAD(29)` / `LOADD(59)` 出现 **0 次**（详见报告 §2 的直方图）。
+// 也就是说 b37 那种热路径上，句柄 `b` 是**方法帧槽/形参 vreg**（`v=3`），
+// 前面是 `NOP`(56) / `LAB`(12) / `JCMP`(25) / `BINI`(57) / `LOADX`(60)，
+// 根本没有"装载副本"这条边。pass 因此**永不触发**。
+//
+// 本夹具的双重职责：
+//
+//   A. 语义护栏（本文件，stage-0 与 qlmc 都能编，进 `CASES` 差分）：
+//      把 b37 那种"while + .get + .set 混合"的形状钉住 —— 一旦将来
+//      优化层/发射器改动真的让 `b` 改指副本，只要改错了（比如把 push
+//      扩容前抓的旧数据指针当成新句柄用），这里的结果就会偏。
+//      负控段（`push` 之后再 `.get`）专门钉"push 可能扩容、改写 `[h+0]`"。
+//
+//   B. IR 断言（`tests/get_len_reuse_test.py`，不是本文件）：
+//      `irdump` 扫描本文件所有函数的 `JCMPVLEN`，断言 **`b` 从不等于任何
+//      `LOAD/LOADD` 的 `dst`**。如果将来发射器真的造出「装载紧贴检查」的
+//      形状，这条断言会**失败**并提醒：pass 现在有触发面了，可以开始量收益。
+//      换句话说，本夹具是**给空转 pass 配的熔断器**，不是给它配的用例。
+//
+// 判据：`bad == 0`；`CASES` 再拿整份 stdout 与 stage-0 逐字节比。
+
+fn s_sum(a: vec[int], n: int) -> int {
+    let mut i = 0
+    let mut s = 0
+    while i < n {
+        s = s + a.get(i)
+        i = i + 1
+    }
+    return s
+}
+
+// 正控形状 1：b37_swap 内层的原样拷贝（get/get/set/set 混合、四个检查点）
+fn s_bubble_pass(a: vec[int], n: int) -> int {
+    let mut swaps = 0
+    let mut j = 0
+    while j < n - 1 {
+        if a.get(j) > a.get(j + 1) {
+            let tmp = a.get(j)
+            a.set(j, a.get(j + 1))
+            a.set(j + 1, tmp)
+            swaps = swaps + 1
+        }
+        j = j + 1
+    }
+    return swaps
+}
+
+// 正控形状 2：`while` + 读改写同一个元素（检查点密度最高的直线段）
+fn s_scale_inplace(a: vec[int], n: int) -> int {
+    let mut i = 0
+    while i < n {
+        a.set(i, a.get(i) * 2 + 1)
+        i = i + 1
+    }
+    return a.get(0)
+}
+
+// 负控形状：**push 之后**再 `a.get(k)`。push 可能扩容并把数据指针写回
+// `[h+0]`，所以"push 之前抓到的那份装载"在这一句已经失效；任何把 `b`
+// 改指"push 前装载"的变换都是错的。这里不只依赖 IR 断言，还真的跑一次
+// （容量从 1 开始，前几次 push 必然触发扩容）。
+fn s_push_then_get(n: int) -> int {
+    let a = vec[int].new(1)
+    let mut i = 0
+    while i < n {
+        a.push(i * i)
+        i = i + 1
+    }
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        s = s + a.get(k)
+        k = k + 1
+    }
+    return s
+}
+
+// 负控形状 2：`set` 之后立刻 `get` 另一元素（写会改变长度以外的内容，
+// 但同一句柄上的检查点仍然不许拿旧副本顶替）。
+fn s_set_then_get(n: int) -> int {
+    // `vec[int].new(n)` 只**预留容量**、长度仍是 0（`len(a) == 0`），
+    // 所以先把元素 push 进去，再用 `.set` 覆写 —— 这正是 `.set` 的
+    // 合法用法（越界写会被默认构建的检查 fail-fast，见 t5 探针）。
+    let a = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        a.push(i)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        a.set(i, i * 3)
+        i = i + 1
+    }
+    let mut s = 0
+    let mut k = n - 1
+    // 倒序读：循环条件**不能**写 `k >= 0`。vec 下标是 64 位比较，`k`
+    // 减到 -1 之后 `-1 >= 0` 仍成立会**再进一次**循环，`a.get(-1)` 让默认
+    // 构建的越界检查当场 fail-fast —— 那是"检查正确"的证据，不是本夹具
+    // 要点的形状。所以从 `n-1` 往下读到 `0` 就停。
+    while k > 0 {
+        s = s * 2 + a.get(k)
+        k = k - 1
+    }
+    s = s * 2 + a.get(0)
+    return s
+}
+
+fn main() {
+    let mut bad = 0
+
+    // ---- A. 语义：bubble pass 的交换次数是确定的 ----
+    let v = vec[int].new(0)
+    v.push(5)
+    v.push(3)
+    v.push(9)
+    v.push(1)
+    v.push(7)
+    let nv = 5
+    if s_sum(v, nv) != 25 { bad = bad + 1 }
+    // **一轮**冒泡（不是整趟排序）：[5,3,9,1,7] → [3,5,1,7,9]，3 次交换。
+    // 期望值由独立的 Python 参照算过（见 MEMVEC5-REPORT §2 的夹具验证）。
+    if s_bubble_pass(v, nv) != 3 { bad = bad + 1 }
+    if v.get(0) != 3 { bad = bad + 1 }
+    if v.get(4) != 9 { bad = bad + 1 }
+
+    // ---- B. 语义：inplace 缩放 ----
+    let w = vec[int].new(0)
+    w.push(10)
+    w.push(20)
+    w.push(30)
+    s_scale_inplace(w, 3)
+    if w.get(0) != 21 { bad = bad + 1 }
+    if w.get(1) != 41 { bad = bad + 1 }
+    if w.get(2) != 61 { bad = bad + 1 }
+
+    // ---- C. 负控：push 扩容之后再 get ----
+    // sum(i*i, i in 0..10) = 285
+    if s_push_then_get(10) != 285 { bad = bad + 1 }
+
+    // ---- D. 负控：set 全集之后再 get ----
+    // a[k] = 3k，倒序位权累加：(((a7)*2+a6)*2+...+a1)*2+a0 = 4614
+    // （独立 Python 参照算过，不是手推的——见 MEMVEC5-REPORT §2）
+    if s_set_then_get(8) != 4614 { bad = bad + 1 }
+
+    print(bad)
+}
