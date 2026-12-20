@@ -121,6 +121,7 @@
 | [`BINREC-REPORT.md`](reports/BINREC-REPORT.md) |
 | [`CALL-CODEGEN-V2-REPORT.md`](reports/CALL-CODEGEN-V2-REPORT.md) |
 | [`CALL-OVERHEAD-REPORT.md`](reports/CALL-OVERHEAD-REPORT.md) |
+| [`CALLARG-VERIFY.md`](reports/CALLARG-VERIFY.md) |
 | [`CHORE-REPORT.md`](reports/CHORE-REPORT.md) |
 | [`CI-A64-REPORT.md`](reports/CI-A64-REPORT.md) |
 | [`COPY-COALESCE-REPORT.md`](reports/COPY-COALESCE-REPORT.md) |
