@@ -156,6 +156,14 @@ SYMBOLS = sorted(FOUR_CHAR | THREE_CHAR | TWO_CHAR | set(ONE_CHAR), key=len, rev
 # ---------------------------------------------------------------------------
 MAX_NEST_DEPTH = 512
 
+# v5.71（DEFECTS-R6 §2）：裸 `{}` 语句块的诊断正文。
+#
+# **两侧必须逐字相同**：qlmc 的对应常量是 `bootstrap/qlmc/qlmc.qma` 的
+# `_BARE_BLOCK_MSG`。改一处就必须同步另一处，`tests/bad/bare_block.qma`
+# 的 `NEGATIVE_BOTH_SIDES` 条目会当场变红。
+BARE_BLOCK_MSG = ("本语言没有独立的 {} 语句块："
+                  "{ 只跟在 fn/if/else/while/for/match/arena 之后")
+
 # 512 层括号 × 约 14 个 Python 帧/层 ≈ 7200 帧，超过 CPython 默认的 1000。
 # 抬到 30000 是"守卫之后仍要够用"的余量；**判据仍是 `nest_guard`**，
 # 不是这个数字（否则两侧正文不可能一致）。
@@ -3247,6 +3255,16 @@ class Parser:
 
     def parse_stmt(self):
         t = self.peek()
+        # v5.71（DEFECTS-R6 §2）：**裸 `{}` 语句块是明确的诊断**。
+        #
+        # 本语言没有独立的块语句（`02-language.md` §5 的语句表里没有它）。
+        # 修前 `{ let x = 1 }` 一路落到 `parse_expr` 末尾的
+        # `意外的记号 '{'` —— 报错对象是个**表达式记号**，与真正的原因
+        # （这条语句形式不存在）差得很远，而且与 qlmc 的 `期望表达式`
+        # 正文完全不同。现在两侧给同一段正文 + 同一个行号。
+        # 判据：`tests/bad/bare_block.qma`（`NEGATIVE_BOTH_SIDES`，逐字相同）。
+        if t.kind == "SYM" and t.val == "{":
+            raise SyntaxError(f"line {t.line}: {BARE_BLOCK_MSG}")
         # 语句注解（v1.8）：@simd for ... / @no_preempt while ...
         if t.kind == "SYM" and t.val == "@":
             line = t.line

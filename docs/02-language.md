@@ -707,7 +707,7 @@ while i < refl_field_count[Point]() {
 > | **本语言函数的 ABI**（C 调它时看到的） | **SysV 形状**：`RDI RSI RDX RCX R8 R9`，无 shadow | **Win64**：`RCX RDX R8 R9` + 32 B shadow + call 点 `rsp≡0` |
 > | C → Quelmara 整数回调 | ❌ 读错寄存器（Windows 给 `RCX`，它读 `RDI`）→ 崩溃 | ✅ **1–2 参实测可用**（`s109`–`s111`）；>4 参未单独验证 |
 > | `bool` 返回 | ✅ 按 32 位 BOOL 截断 | ❌ 不截断 |
-> | `cstr_read` | ✅ | ❌ 没有 |
+> | `cstr_read` | ✅ | ✅ v5.71 |
 > | `.pdata` / unwind | ❌ | ❌ |
 >
 > 一句话：**qlmc 的 `@ffi` 是 Win64（整数）；stage-0 的 `@ffi` 出向也按 Win64
@@ -753,7 +753,7 @@ fn main() {
 | 调用约定 | 出向 Win64：整数实参 `RCX RDX R8 R9`、浮点实参 `XMM0-3`（**两类独立计数**），第 5+ 个同类实参落 `[rsp+32+8k]`，32 字节 shadow space 恒留（**本语言函数的 ABI 见上表**：stage-0 是 SysV 形状、qlmc 是 Win64） |
 | 返回值 | stage-0：整数 `RAX`、浮点 `XMM0`，`bool` 按 32 位 BOOL 零扩展；qlmc：一律读 `RAX`（f64 也按位模式），`bool` 不截断 |
 | 隐式转换 | 整数实参 → 浮点形参自动 `cvtsi2sd`（与 C 一致）；反向不隐式 |
-| 字符串 | 用 `cstr(s)` 得到 NUL 结尾指针；stage-0 用 `cstr_read(p)` 读回，**qlmc 没有 `cstr_read`**（只能 `mem_load8` 手工扫 NUL） |
+| 字符串 | 用 `cstr(s)` 得到 NUL 结尾指针；用 `cstr_read(p)` 读回（**两侧都有**：stage-0 v1.87 / qlmc v5.71；qlmc 扫满 64 MB 无 NUL 就 `exit(7)` fail-fast，见 §7.2） |
 | 指针 | 一律 `int`；`mem_alloc` / `mem_ptr` / `mem_load*` / `mem_store*` 自己编组 |
 | 导入表 | 每个 DLL 一组 `{ILT, IAT}`；DLL 名不带扩展名时补 `.dll` |
 
@@ -832,6 +832,28 @@ return expr
 
 > **普通 `for` 也可能并行**：区间 `for` 在形状命中时会被自动提升成并行归约（§8.5.1）——
 > 写代码时**不要假设 `for` 一定串行执行**。需要严格串行时用 `--serial` 编译。
+
+### 5.1 没有独立的 `{}` 语句块（v5.71 明确）
+
+语言里**没有块语句**：`{` 不能单独开始一条语句，块只跟在 `fn` / `if` / `else` /
+`while` / `for` / `parfor` / `match` 的臂 / `arena` 之后。`{ let y = 1 }` 是**语法错**，
+两个编译器给**同一段正文 + 同一个行号**（行号 = `{` 那一行）：
+
+```
+stage0 rc=1  line 9: 本语言没有独立的 {} 语句块：{ 只跟在 fn/if/else/while/for/match/arena 之后
+qlmc   rc=2  line 9: 本语言没有独立的 {} 语句块：{ 只跟在 fn/if/else/while/for/match/arena 之后
+```
+
+**同一位置上的 `{` 在表达式上下文里含义完全不同 —— 那是结构体字面量**，
+不受本限制影响：`let p = Pt { x: 1, y: 2 }` / `Pt{x: 5, y: 6}` / `if c { q = Pt{x: 3} }`
+都照旧可用（正向对照见 `tests/bad/bare_block.qma` 的注释与
+`DEFECTS-R6-REPORT.md` §2）。
+
+> 为什么不做块语句：块作用域本身已经存在（`if` / `while` / `for` 的体都建立
+> 作用域，块内 `let` 不外泄，v5.61），所以"单独的块"唯一的额外语义就是
+> "不绑定任何结构的局部作用域"——收益小，而它会让 `Struct { field: ... }`
+> 在语句位置与表达式位置产生消歧成本（`{` 后面跟的是 `字段名:` 还是语句？）。
+> 需要局部作用域就写 `if true { ... }`。
 
 `test "名字" { ... }` 是内建测试块，`qlm_cli.py test` 会收集执行；普通构建时被剔除。
 
@@ -1018,7 +1040,7 @@ fn make_adder(k: int) -> closure {          // 闭包逃逸：环境在堆上
 | `mem_str(p, n)` | 内存转 str |
 | `str_ptr(s)` | str -> **数据指针**（int，零成本，v3.07）。str 是长度前缀 ABI（`[len:8][bytes]`），变量的值本身就是数据指针；长度在 `ptr-8`。用途：喂 `tcp_send_n` 做零拷贝发送，避免 `substr` 切片的 O(n²) 复制。**指针只在 s 存活期间有效**；不破坏原 str 的类型（拷到新 vreg） |
 | `cstr(s)` | str -> **NUL 结尾**的 C 字符串指针（新分配，返回 int；FFI 传 `char*` 用它，v1.87） |
-| `cstr_read(p)` | C 字符串指针 -> str（扫到首个 NUL，无上界保护，v1.87） |
+| `cstr_read(p)` | C 字符串指针 -> str（扫到首个 NUL）。**v5.71（DEFECTS-R6 §5.2 / D7）：qlmc 也实现了** —— 修前 qlmc 报 `未定义函数 cstr_read`，而本表与 `tests/t120_ffi.qma` 早就在用。两侧差异：stage-0 无上界保护；qlmc 扫满 **64 MB** 仍无 NUL 就 `exit(7)` fail-fast（与 `mem_str` 的长度闸同一口径）。三端（PE / ELF / AArch64）同一份 IR，`tests/t210_cstr_read.qma` 差分钉住 |
 | `mem_load8/32/64(p)`、`mem_store8/64(p, v)` | 裸读写（8/32 是字节偏移，64 是槽索引 ×8） |
 | `mem_alloc(n)` / `mem_free(p, n)` | 裸分配/释放。**`mem_free` 要两个实参**（指针 + 与 alloc 对称的字节数）；写成 `mem_free(p)` 是编译期 `SyntaxError: mem_free(ptr, n) 需要两个实参`（`qlm_native.py:2918`，v2.05 修文档） |
 | `mem_xchg(p, v)` | 原子交换 |

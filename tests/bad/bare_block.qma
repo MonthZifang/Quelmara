@@ -1,0 +1,19 @@
+// v5.71（DEFECTS-R6 §2）：裸 `{}` 语句块 —— 本语言没有这种语句形式。
+//
+// 两侧必须给**同一段正文 + 同一个行号**（`NEGATIVE_BOTH_SIDES` 逐字相同）：
+//   stage-0  `BARE_BLOCK_MSG`（tools/stage0/qlm.py）
+//   qlmc     `_BARE_BLOCK_MSG`（bootstrap/qlmc/qlmc.qma）
+// 报错行是 `{` 那一行 —— 不是后面那条语句、也不是文件末尾。
+//
+// **这里给的正文故意不带 `line N:` 前缀**：`tools/dev/check_bad.py` 的
+// `norm()` 与 `tests/qlmc_test.py` 的 `neg_msg_body()` 都只去掉**一个**
+// CLI 前缀（stage-0 `[qlm] 编译错误：` / qlmc `error: `），而"行号在哪里"
+// 本身就是两侧的历史差异 —— qlmc 的**解析期**诊断拼 `qlmc: line N:`（前缀
+// 在行号前），**降低期**诊断拼 `error: line N:`（前缀包住行号）。行号由
+// 下面这条 `qlmc_test` 段**另外逐条断言**（两侧 rc=1/2、两侧行号相同）。
+fn main() {
+    let mut x = 0
+    let y = 1
+    { let z = 2 }
+    print(x + y)
+}

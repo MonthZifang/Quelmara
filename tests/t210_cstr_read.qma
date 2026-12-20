@@ -1,0 +1,81 @@
+// t210_cstr_read.qma：内建 `cstr_read(p) -> str` 的差分夹具（v5.71，DEFECTS-R6 §5.2 / D7）
+//
+// `docs/02-language.md` §7.2 的内建函数总表把 `cstr_read(p)` 列为**公开内建**
+// （v1.87），stage-0 一直有、qlmc 一直没有（`docs/07-gaps.md` §7.68.2）：
+// 同一份 @ffi 代码在 qlmc 上 rc=2 `未定义函数 cstr_read`。本夹具把两侧的
+// 语义钉在一起 —— 全部用**手工构造的缓冲区**，不依赖任何 Win32 调用，
+// 所以 PE / ELF / AArch64 三端跑的是同一份期望值。
+//
+// 判据（逐字节 stdout + rc）：末行恒为 `ok`，任何一条断言失败都会
+// 打 `assert failed: ...` 并以 rc=1 结束（两侧同口径）。
+//
+// 覆盖：
+//   ① ASCII：长度、内容、与字面量相等
+//   ② 空串（首个字节就是 NUL）：长度 0、等于 ""
+//   ③ 多字节 UTF-8：长度按**字节**算（3），与 3 字节字面量相等
+//   ④ 中间带空格：长度含空格
+//   ⑤ 表内非零前导字节：首字节 0x01 也要被当成内容（不是 C 的 isprint 过滤）
+//   ⑥ 结果确实是**新的 str**（可以再拼接，不与源缓冲区共享生命周期）
+module t210_cstr_read
+
+fn main() {
+    // ① ASCII "hello"
+    let a = mem_alloc(16)
+    mem_store8(a, 0, 104)   // h
+    mem_store8(a, 1, 101)   // e
+    mem_store8(a, 2, 108)   // l
+    mem_store8(a, 3, 108)   // l
+    mem_store8(a, 4, 111)   // o
+    mem_store8(a, 5, 0)
+    let s = cstr_read(a)
+    assert(len(s) == 5, "hello 长度应为 5")
+    assert(s == "hello", "cstr_read 必须逐字节等于源缓冲区")
+    print(s)
+
+    // ② 空串
+    let e = mem_alloc(8)
+    mem_store8(e, 0, 0)
+    let se = cstr_read(e)
+    assert(len(se) == 0, "空串长度应为 0")
+    assert(se == "", "空串应等于 \"\"")
+    print(len(se))
+
+    // ③ 多字节 UTF-8（"你" = E4 BD A0，3 字节）
+    let u = mem_alloc(8)
+    mem_store8(u, 0, 228)
+    mem_store8(u, 1, 189)
+    mem_store8(u, 2, 160)
+    mem_store8(u, 3, 0)
+    let su = cstr_read(u)
+    assert(len(su) == 3, "UTF-8 长度按字节算（3）")
+    assert(su == "你", "多字节串内容必须一致")
+    print(len(su))
+
+    // ④ 中间带空格 "a b"
+    let w = mem_alloc(8)
+    mem_store8(w, 0, 97)
+    mem_store8(w, 1, 32)
+    mem_store8(w, 2, 98)
+    mem_store8(w, 3, 0)
+    assert(cstr_read(w) == "a b", "空格属于内容")
+    print(cstr_read(w))
+
+    // ⑤ 非打印前导字节 0x01 + "Z"：首字节不能被当成"空"
+    let n = mem_alloc(8)
+    mem_store8(n, 0, 1)
+    mem_store8(n, 1, 90)
+    mem_store8(n, 2, 0)
+    assert(len(cstr_read(n)) == 2, "0x01 也是内容字节")
+    print(len(cstr_read(n)))
+
+    // ⑥ 结果是独立的新 str：拼接后可再用，且与源缓冲区互不影响
+    let joined = cstr_read(a) + "!"
+    assert(len(joined) == 6, "拼接后的长度")
+    assert(joined == "hello!", "拼接后的内容")
+    mem_store8(a, 0, 0)                 // 改源缓冲区（首个字节写 NUL）
+    assert(len(cstr_read(a)) == 0, "源缓冲区已改，再读应为空")
+    assert(joined == "hello!", "已构造的 str 不受源缓冲区影响")
+    print(joined)
+
+    print("ok")
+}
