@@ -228,23 +228,72 @@ flags），内层是
   把写死的期望常量作为实参传给另一个函数 —— v5.58 起的 `_tail_plan` /
   `_binrec` 会把那种形状折成错值（见 §1.6）。
 
-### 4.4 顺带发现（未深挖）：`_tail_plan` / `_binrec` 在"常量实参 + 末尾 return"形状上折错
+### 4.4 顺带发现（**静默错值，三端一致，可稳定复现**）：同一函数"不同实参表达式的多次调用"里，中间那次的条件判据被用反
 
-最小复现（v5.68.0 `build/qlmc.exe`，ELF）：
+夹具：`docs/reports/memvec4-callarg-ldisp.qma.txt`（可执行的最小复现，`.txt` 后缀是为了
+不被 `check_cases` 当成未登记用例 —— 见下文"为什么对拍抓不到"；拷成任意 `.qma` 即可复现）。
 
 ```quelmara
-fn f(a: vec[int], hi: int, stop: int) -> int { … while … if k == stop { break } … return acc }
-fn show(name: str, got: int, want: int) {
+fn ck(name: str, got: int, want: int) {
+    print(name)
+    print(got)
+    print(want)
     if got == want { print("ok") } else { print("FAIL") }
 }
-fn main() { … show("b", f(ones, 4096, 1), 0) }      // 期望 acc==1≠0 → FAIL；实测打 ok
+fn main() {
+    let y = 0
+    ck("c1", 9, 0)      // 期望 FAIL —— 实测 FAIL        ✔
+    ck("c2", 9, y)      // 期望 FAIL —— 实测 **ok**      ✘
+    ck("c3", 3, 3)      // 期望 ok   —— 实测 ok          ✔
+}
 ```
 
-`f(…)` 单独 `print` 得到正确值 `1`；一旦作为实参传给 `show`（**写死的常量
-`0` 也当实参**），`show` 里的比较就变成"恒真"。同一文件里 `--no-inline` /
-`--no-rec-inline` / `--no-scalar2` / `--no-binrec` 都不消除它，说明命中点在
-`_tail_plan`（尾递归 → 累加器变换）那一侧。**这是与 G2 无关的另一族缺陷**，
-本阶段只记录最小复现、没有修复（不在"向量/容器访存"范围内），建议单独立项。
+**三端实测（v5.68.0 `build/qlmc.exe`，`b42a01e5`）**：
+
+| 端 | stdout | 结论 |
+|---|---|---|
+| x86 ELF | `c1 9 0 FAIL / c2 9 0 FAIL / c3 3 3 ok` | `c2` 判定行印 `ok`（**错**） |
+| PE（wine） | 同 ELF | 同 |
+| arm64（qlmc） | 只出 ELF 容器（本文未跑 qemu） | — |
+| stage-0（`--target native`） | **与 ELF 逐字节相同** | **同样错** |
+
+**开关矩阵**（全部复现，说明不是某一趟优化）：`--no-inline`、`--no-licm`、
+`--no-unroll`、`--no-scalar2`、`--no-binrec`、`--no-avxv --no-avx2 --no-avxm
+--no-avxf`、`--bounds-check`（即越界检查开着）——**一个都没能消除**。
+
+**IR / 机器码证据**（`qlmc irdump` + `objdump`）：
+
+- `main` 的 IR：三次 `CALL ck` 的 `ARG` 序列都正确（`c1`：`LEA/CONST 9/CONST 0`；
+  `c2`：`LEA/CONST 9/变量 y 的 vreg`；`c3`：`LEA/CONST 3/CONST 3`）。
+- `ck` 的 IR 与机器码都正确：
+
+  ```
+  400d90 mov %rcx,%rbx        ; name
+  400d93 mov %rdx,%r12        ; got
+  400d96 mov %r8,%r13         ; want
+  400d99 mov %rbx,%rcx ; call ; print(name)
+  400da1 mov %r12,%rax ; call ; print(got)
+  400da9 mov %r13,%rax ; call ; print(want)
+  400db1 cmp %r13,%r12 ; jne  ; if got == want    ← 这一条是对的
+  ```
+
+  `got`/`want` 两行**印刷值都是对的**（9 与 0），错的只是分支判据。
+- 结论：缺陷不在 `ck` 里，而在**调用方/调用的中间层**（实参在每个 call
+  点上是各自 `LEA/CONST` 出来的，所以问题等价于"第二次调用之后，某个
+  被当作 `want` 读取的值被改成了 `print` 的返回值 `0`"）。与 `_tail_plan`
+  （尾递归 → 累加器）**无关**：`ck` 没有 `return`，前一轮把它记成
+  `_tail_plan` 是我的误判，特此更正。
+
+**为什么 `qlmc_test` 抓不到**：stage-0 与 qlmc **错得一模一样**（三端同一
+份 stdout），逐字节对拍恒绿。要抓只能靠"硬编码期望值"的夹具，而
+`check_cases` 的 108 棘轮只接受真差分用例 —— 所以本夹具**放在 `docs/reports/` 而不是 `tests/`**（`check_cases --strict` 的
+108 棘轮不允许 `tests/*.qma` 里有未登记用例），判据写进文件头注释（期望 stdout 三行：`c1 9 0 FAIL /
+c2 9 0 FAIL / c3 3 3 ok`）。
+
+**影响面**：任何"同一函数、不同实参表达式、连续多次调用"的程序都可能踩到
+（本仓库自己的 `tests/auto_vec_break.qma` 第一版就是被它咬的）。**建议单独
+立项、最高优先级**：这是静默错值 + 三端一致（不是分叉），比本报告的
+G1/G3 都重要。
 
 ## 5. 下一步（给 lead 排期用）
 
