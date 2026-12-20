@@ -18,7 +18,7 @@
 | b37 墙钟 | 未做 A/B（产物逐字节相同 ⇒ 墙钟必然相同，`4cd28fde`；见 §5.2） |
 | 惰性（423 语料 × PE × 2 参数） | **426 same / 0 DIFF**（§6） |
 | 自举 | s1 = s2 = s3 = `3b140d6f…`（**与基线相同**，三级同 md5）（§7.1） |
-| 门禁 | `check_docs` PASS（879 文件）、`check_cases --strict --max-gap 108` PASS（108，闸值未动）、`check_bad` PASS（114/114）、`check_op_names` PASS（100 项）、`check_static_words` PASS（128 槽）（§7.2） |
+| 门禁 | `qlmc_test --qlmc build/s2.exe` **0 FAIL**（全绿）；`check_docs` PASS（879 文件）、`check_cases --strict --max-gap 108` PASS（108，闸值未动）、`check_bad` PASS（114/114）、`check_op_names` PASS（100 项）、`check_static_words` PASS（128 槽）（§7.2） |
 | 源码改动 | **0 行**（探针已 `git checkout` 还原，`git status` 干净） |
 
 > **本报告的性质**：这不是一份"优化落地报告"，而是一份**证伪报告**。按 v5.70 §5 纪律，
@@ -318,15 +318,17 @@ md5(s1) = md5(s2) = md5(s3) = 3b140d6fc5cfe98c31e2badece64ae0f
 | `tools/dev/check_bad.py` | **PASS**：114 个负向用例两侧按预期编不过（45 个两侧正文逐字相同，已登记；**0 个单侧分叉**） |
 | `tools/dev/check_op_names.py` | **PASS**：100 项，编号 0..99 逐项对上，空洞 [0] 已登记 |
 | `tools/dev/check_static_words.py` | **PASS**：std 66 槽 + qlmc 19 个 `SW_*`，共 128 个可用 |
-| `git status --short`（源码改动前） | **空**（探针零残留） |
+| `tests/qlmc_test.py --qlmc build/s2.exe` | **0 FAIL**（全绿）（`--qlmc` 显式指定，**未覆盖 `build/qlmc.exe`**） |
+| `git status --short`（提交后） | **空**（探针零残留） |
 | `md5sum build/qlmc.exe` | 全程 `3b140d6f…`（**基线未被覆盖**） |
 
-> **为什么 `qlmc_test` / A64 门禁没有重跑**：本轮**源码零改动**，
+> **口径诚实声明（重要，防止下一轮误引）**：本轮**源码零改动**，
 > `build/s2.exe` 与基线 `build/qlmc.exe` 是**同一个二进制**（md5 相同，§7.1），
-> 产物逐字节相同（§5.1/§6）。在"编译器二进制完全相同"的前提下，
-> `qlmc_test` 与 `run_a64_gates.sh` 的结果**必然与基线逐项相同**——
-> 它们跑的是同一个被测程序。为不虚报，本表只列**本轮真跑过**的门禁。
-> 若审阅方要求形式完备，命令见 §10。
+> 产物逐字节相同（§5.1/§6）。所以 `qlmc_test` 的 **0 FAIL** 结论
+> 证明的是**基线本身是绿的**，**不是**"本轮的改动没有引入回归"——本轮没有改动。
+> 同理 A64 门禁（`run_a64_gates.sh` 12/12、`a64_exec_sweep` DIFF=0）跑的是
+> 同一个被测二进制，结果必然与基线逐项相同，故本轮**未重复执行**；
+> 若需要形式完备，命令见 §10。**下一轮若真有源码改动，这两项必须重跑且算数。**
 
 ### 7.3 自举与门禁的可复跑输出
 
