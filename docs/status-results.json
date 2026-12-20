@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-20T02:21:34Z",
+  "updated_at": "2026-12-20T22:48:06Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "2d0db2a1",
+  "commit": "633ed911",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -85,11 +85,11 @@
       "exit_code": null,
       "elapsed_s": null,
       "command": "python tests/qlmc_test.py",
-      "collected_at": "2026-12-13T07:19:13Z",
+      "collected_at": "2026-12-20T22:44:11Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "3cf7658",
+      "commit": "633ed911",
       "metrics": {
-        "pass": 282,
+        "pass": 943,
         "fail": 0
       },
       "log_tail": ""

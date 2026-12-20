@@ -32,8 +32,21 @@ v5.6 之前这里**只跑 stage-0**，所以它证明的其实是"stage-0 拒绝
       → 直接红，强制删除过期条目。
 
 判据（两侧 CLI 前缀各有惯例，比较的是去掉前缀后的正文）：
-  * stage-0 rc=1，前缀 `[qlm] 编译错误：`
-  * qlmc    rc=2，前缀 `error: `
+  * stage-0 rc=1，前缀 `[qlm] 编译错误：`（**1 层**）
+  * qlmc    rc=2，前缀 `error: ` —— 但走 `_fail` / `eprint("qlmc: line …")`
+    出口的诊断在 `error: ` **之内还有一层** `qlmc: `（**2 层**）
+
+### v5.72（R7-b）：`norm()` 从"剥一层"改成"剥到稳定"
+
+原口径只剥一层，于是上面那"2 层"里的第二层被当成**正文**：两份**逐字相同**的
+诊断被判成不同文，落进"单侧分叉"或干脆没人登记。这不是判据严格，是
+**实现细节泄漏成判据**。现在 `norm()` 按 `DIAG_PREFIXES` 白名单循环剥离并
+断言不残留（详见 `norm()` 的 docstring）；剥前缀本身不产生可比内容，
+"正文逐字相同"这条要求一点没放松。
+
+实测（R7-b，108 个夹具）：qlmc 侧残留 `qlmc: line` 的从 56 降到 52 —— 减少的
+4 条正是本轮**新登记**的 `substr_utf8_cut` + 3 个 `lex_*`（之前根本不可比）。
+`tests/qlmc_test.py` 的 `neg_msg_body()` 是同口径的复制品，必须同步。
 
 用法：
     python tools/dev/check_bad.py            # 全量扫描（两侧）
@@ -61,6 +74,15 @@ TEST_SCRIPT = os.path.join(ROOT, "tests", "qlmc_test.py")
 
 S0_PREFIX = "[qlm] 编译错误："
 QLMC_PREFIX = "error: "
+# v5.72（R7-b）：**多**层前缀的白名单（见 `norm()`）。顺序即剥离顺序的候选，
+# 每一项都是**显式**的已知 CLI 前缀；**不用** `\w+: ` 这类宽松正则。
+DIAG_PREFIXES = (
+    "[qlm] 编译错误：",
+    "[qlm] 编译错误:",
+    "[qlm] ",
+    "error: ",
+    "qlmc: ",
+)
 _RUN_ENV = dict(os.environ, WINEDEBUG="-all") if os.name != "nt" else None
 
 
@@ -130,14 +152,53 @@ def runner(exe):
 
 
 def norm(text):
-    """取最后一条真正的诊断，并去掉两侧各自的 CLI 前缀。"""
+    """取最后一条真正的诊断，剥掉**全部**已知 CLI 前缀（v5.72 口径）。
+
+    ## v5.72（R7-b）为什么从"剥一层"改成"剥到稳定"
+
+    原实现只剥**一层**：stage-0 的 `[qlm] 编译错误：` 或 qlmc 的 `error: `。
+    但那两种编译器的首行前缀层数本来就不同：
+
+    ```
+    stage-0 : [qlm] 编译错误：line 3, col 5: 非法字符 '$'      ← 1 层
+    qlmc    : error: qlmc: line 3, col 5: 非法字符 '$'          ← 2 层
+              ↓ 剥一层后 stage-0 是 `line 3, col 5: …`，
+                qlmc 却是 `qlmc: line 3, col 5: …` —— **真实同文被判成不同文**
+    ```
+
+    后果不是"少报一条"：这些诊断会落进 `SINGLE_SIDE_KNOWN`（单侧分叉）或干脆
+    没人登记，一整类"早就同文"的语言级检查因此**永远进不了差分判据**
+    （R7-b 实测：8 处 `eprint("qlmc: line …")` 出口里 5 条与 stage-0 逐字相同，
+    其中 `substr_utf8_cut` 从未登记）。见 `docs/reports/DIAG-NORMALIZE-R7.md` §2。
+
+    判定没有放宽 —— 剥前缀**不产生任何可比内容**：剥完仍要求两侧正文逐字相同。
+    三条约束（按 lead 的口径定的，别再"简化"回去）：
+
+    1. **白名单显式**：`DIAG_PREFIXES` 列出的字面前缀，按顺序循环剥离，
+       最多 `len(DIAG_PREFIXES) + 1` 轮（防"剥离有环"）。**不用** `\\w+: ` 这类
+       宽松正则 —— 那会把 `note: ` / 正文里的冒号吞掉，把判据掏空。
+    2. **留一条残留断言**：剥完之后正文里**不许**再出现 `qlmc: ` / `error: `
+       （在开头位置）—— 万一出口又长出一层前缀，这里会断言失败而不是静默
+       把两层当正文。
+    3. `tests/qlmc_test.py` 的 `neg_msg_body()` 是同一口径的**复制品**
+       （那边不能 import 本工具），改这里必须同步那边；`--self-test` 覆盖。
+    """
     lines = [ln for ln in (text or "").strip().splitlines()
              if not ln.startswith("[qlm] config")]
     last = lines[-1].strip() if lines else ""
-    for pre in (S0_PREFIX, QLMC_PREFIX):
-        if last.startswith(pre):
-            last = last[len(pre):].strip()
+    for _ in range(len(DIAG_PREFIXES) + 1):
+        for pre in DIAG_PREFIXES:
+            if last.startswith(pre):
+                last = last[len(pre):].strip()
+                break
+        else:
             break
+    # 约束 2：剥完不该再有已知前缀（有 = 出口又多长了一层，说明有人改了
+    # 前缀形状却没同步这里；断言比静默容忍更容易被发现）。
+    for pre in ("qlmc: ", "error: "):
+        assert not last.startswith(pre), (
+            f"norm() 剥完仍残留 CLI 前缀 {pre!r}：{last!r}"
+            "（出口前缀形状变了，请同步 DIAG_PREFIXES）")
     return last
 
 
@@ -304,6 +365,45 @@ def self_test():
     expect("干净输入 -> 不红",
            not any(o[k] for k in ("stale0", "broken", "unreg", "undeclared",
                                   "stale_decl", "stale_reg")), o)
+
+    # ---- v5.72（R7-b）：`norm()` 的多层前缀口径 ----
+    #
+    # 这一组是**判据修正**的自测：原口径（剥一层）会把逐字相同的诊断判成
+    # 不同文 —— 那是本门禁历史上最大的假红来源（`substr_utf8_cut` 因此
+    # 从来没进过 NEGATIVE_BOTH_SIDES）。同时钉住"不能剥过头"：
+    # 正文里的 `error: ` / `qlmc: ` 只有在**开头**才算前缀。
+    s0 = norm("[qlm] config x\n[qlm] 编译错误：line 7: 括号没有闭合（缺少与之配对的右括号）")
+    q2 = norm("error: qlmc: line 7: 括号没有闭合（缺少与之配对的右括号）")
+    expect("两层前缀（error: + qlmc:）与 stage-0 一层前缀剥完同文",
+           s0 == q2 == "line 7: 括号没有闭合（缺少与之配对的右括号）", (s0, q2))
+
+    q1 = norm("error: line 7: 括号没有闭合（缺少与之配对的右括号）")
+    expect("一层前缀（error:）也剥到同一正文", q1 == s0, (q1, s0))
+
+    keep = norm("error: 请把 error: 当成正文：不能被吞")
+    expect("只剥开头的前缀，正文中间的 `error: ` 不动",
+           keep == "请把 error: 当成正文：不能被吞", keep)
+
+    keep2 = norm("error: note: 这是正文里的 note: ")
+    expect("不剥白名单之外的 `note: `（不用宽松正则）",
+           keep2 == "note: 这是正文里的 note:", keep2)
+
+    # 与 qlmc_test.neg_msg_body 同口径（那边是复制品，这里对拍防漂移）
+    # 判据：把 `DIAG_PREFIXES` 的每一项当**字面量**去那边找。不猜"哪些字符串
+    # 像前缀"（那会把 docstring 也算进去，也会漏掉 `[qlm] 编译错误:` 这种
+    # 不带全角冒号的变体，因为它不以空格结尾）。
+    try:
+        with open(TEST_SCRIPT, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        fn = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "neg_msg_body")
+        lits = {n.value for n in ast.walk(fn)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        missing = [p for p in DIAG_PREFIXES if p not in lits]
+        expect("qlmc_test.neg_msg_body 的白名单与 check_bad 一致",
+               not missing, f"缺 {missing}")
+    except (OSError, StopIteration, SyntaxError) as exc:
+        expect("qlmc_test.neg_msg_body 的白名单与 check_bad 一致", False, exc)
 
     print(f"=== 自测：PASS={ok} FAIL={bad} ===")
     return 0 if bad == 0 else 1
