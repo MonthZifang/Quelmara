@@ -1535,6 +1535,24 @@ CASES = [
     # 语义（i64==int、byte 无截断）钉住；`u64`/`f32` 是真语义缺口，不进 CASES
     # （qlmc 明确拒绝，见 docs/reports/TYPE-ALIAS-REPORT.md §5）。
     ("pit3_type_alias", "tests/pit3_type_alias.qma"),
+    # ---- LICM-R4（v5.70）：vec 句柄装载外提的两个差分夹具 ----
+    #
+    # 这两个夹具此前是「零引用」—— 只被 LICM-R4 的 agent 手工编跑，于是
+    # `tools/dev/check_cases.py` 的棘轮从 108 涨到 110。登记进 CASES 才是它们
+    # 的正确归宿：两边都正确（基线编译器上 10/10 与 14/14 全绿），所以它们是
+    # **纯扩覆盖**，红了就说明有真分叉。
+    #
+    # `load_hoist_break`：`break` 形状下 vec 数据块基址外提的 10 个形状
+    # （主形状 / get 在 break 前后 / 永假 / 永真 / 出口再用 / 嵌套 / 体内
+    # 元素写 / break 后 push），外加体内 push 与别名写两个负向控制。
+    # 它钉住的判据见 docs/reports/LICM-R4-REPORT.md §1。
+    ("load_hoist_break", "tests/s_load_hoist_break.qma"),
+    # `licm_handle`：**句柄拷贝 / 句柄重载**的 LICM 正控 + 负控。正控 p1–p8
+    # 是形参句柄 + 循环内多次 `.get/.set`（体内无调用、无 push）；负控 n1–n6
+    # 是体内 push / 循环内重定义句柄 / 别名 push / 体内调用 / 体内 clear /
+    # 0 次迭代 —— 这些形状外提会改变语义，**必须保持现状**。
+    # 判据见 docs/reports/LICM-R4-REPORT.md §2/§4。
+    ("licm_handle", "tests/s_licm_handle.qma"),
 ]
 
 
