@@ -129,9 +129,9 @@ qlmc   rc=2  line 17: 本语言没有独立的 {} 语句块：{ 只跟在 fn/if/
   有长度上界校验、`RT_ALLOC`、`MEMCPYN`、补 NUL 与长度头，口径与 stage-0 的
   `__str_from_mem` 一致；
 - **上界** `CSTR_READ_MAX = 64 MB`（与 `_bi_mem_str` 的长度上限同一口径）：扫满仍无 NUL
-  就 `EXIT 7` fail-fast。这是**与 stage-0 有意的差异**：stage-0 无上界保护（指针不合法
-  就一直扫下去），qlmc 把"静默扫穿整片内存"换成能定位的报错。退 7 沿用
-  `_bi_mem_str` 的指纹（降级期拿不到字符串常量，见那里的注释）；
+  就 `EXIT 7` fail-fast。v5.72 起 **stage-0 同口径**（原先"只有 qlmc 有上界"的差异已收口，
+  见 `DEFECTS-R7-REPORT.md` §2）：两侧扫满 64 MB 无 NUL 都退 7，指针不合法不再"一直扫
+  下去"。退 7 沿用 `_bi_mem_str` 的指纹（降级期拿不到字符串常量，见那里的注释）；
 - **平台**：IR 里只有 `OP_JCMPI` / `OP_ADD` / `OP_LOAD8` / `OP_JZ` / `OP_CONST` /
   `OP_MOV` / `OP_JMP` / `OP_EXIT`，**没有任何 `CALLIAT` / `RT_*` 平台分支** ——
   可用范围与 `mem_str` 完全一致（PE / ELF / AArch64 同一份路径）。
@@ -390,4 +390,4 @@ wine build/s2.exe build tests/bad/bare_block.qma --target win -o /tmp/r6b/y.exe
 | 2 | §5.2 第 3 条 静默吞诊断 | 按 §6.3 的规约执行（正向夹具 + 不在 `continue`/不可达块之后） | 无 |
 | 3 | 诊断出口批量改 `_err_line` | 77 个 `_fail` + 8 个 `eprint("qlmc: line …")` 逐个评估；改完把 `check_parse_diag_prefix --strict` 接进 `gate_all.py` | 同步清 `06-status.md` / `07-gaps.md` 里按前缀写死的期望文本 |
 | 4 | D6 `.pdata`/`.xdata` | 按 §7 的四步做，**必须**配 `--no-unwind` + 字节级 A/B | 单独立项（L） |
-| 5 | `cstr_read` 的上界口径 | qlmc 64 MB fail-fast vs stage-0 无上界 —— 建议下一轮把 stage-0 也加上界，统一成 `exit(7)` | 会改 stage-0 产物字节，需门禁 A/B |
+| 5 | ~~`cstr_read` 的上界口径~~ ✅ **v5.72 已收口** | ~~qlmc 64 MB fail-fast vs stage-0 无上界 —— 建议下一轮把 stage-0 也加上界，统一成 `exit(7)`~~ **已做**：stage-0 加 `CSTR_READ_MAX=67108864` / `CSTR_READ_EXIT=7`，两侧同码；判据 `tests/cstr_read_bound.qma.txt`（两侧各编一遍，**都要求 rc=7**）；详见 `docs/reports/DEFECTS-R7-REPORT.md` §2 | 无 |

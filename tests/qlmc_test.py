@@ -4816,6 +4816,54 @@ def main():
     except (RuntimeError, OSError) as ex:
         bad(f"D5 vec.new 夹具失败：{ex}")
 
+    # ---- v5.72（DEFECTS-R7 §2）：`cstr_read` 的扫描上界两侧同口径 ----
+    #
+    # 修前是**有意的差异**（DEFECTS-R6 §10 第 5 条）：qlmc 扫满 64 MB 无 NUL
+    # 就 `EXIT 7`，stage-0 **无上界**——同一份源码在两台编译器上"一个有诊断、
+    # 一个没有"。现在 stage-0 也加了 `CSTR_READ_MAX` / `CSTR_READ_EXIT`（与
+    # qlmc 的 `_bi_cstr_read` / `_bi_mem_str` 同码）。
+    #
+    # 夹具 `tests/cstr_read_bound.qma.txt` 在运行时复制成 build/ 下的 `.qma`
+    # 再编译：**.qma.txt 不是 CASES 成员**（它的判据是 exit(7) 与 stdout 前缀，
+    # 不是两侧 stdout 差分 —— 差分窗里"两侧都退 7"本来就算通过，钉不住
+    # "到底是 7 还是 0"）。这里对**两个编译器**各编一遍，rc 与 stdout 都钉死。
+    print("== v5.72：cstr_read 扫满 64 MB 无 NUL → 两侧都 exit(7) ==")
+    try:
+        cr_src = os.path.join(ROOT, "tests", "cstr_read_bound.qma.txt")
+        cr_tmp = os.path.join(BUILD, "cstr_read_bound.qma")
+        with open(cr_src, encoding="utf-8") as _f:
+            cr_text = _f.read()
+        with open(cr_tmp, "w", encoding="utf-8") as _f:
+            _f.write(cr_text)
+        cr_want_out = b"alloc ok\n"
+        # ("名字", 编译器调用) —— stage-0 走 qlm_cli 的 native 目标，
+        # qlmc 走自己的 elf 目标；两边都是静态 ELF，直接 execve。
+        for who, build_cmd in (
+                ("stage-0", [PY, CLI, "build", cr_tmp, "--target", "native",
+                             "-o", os.path.join(BUILD, "cstr_bound_s0")]),
+                ("qlmc", _exe_runner(QLMC) + ["build", cr_tmp, "--target", "elf",
+                                              "-o", os.path.join(BUILD, "cstr_bound_q")])):
+            exe = build_cmd[build_cmd.index("-o") + 1]
+            r = run_timed(build_cmd, cwd=ROOT, capture_output=True, text=True,
+                          env=_RUN_ENV)
+            if r.timed_out or r.returncode != 0 or not os.path.exists(exe):
+                bad(f"cstr_read 上界（{who}）构建失败：rc={r.returncode} "
+                    f"{(r.stdout + r.stderr)[-200:]!r}")
+                continue
+            os.chmod(exe, 0o755)
+            rr = run_timed([exe], capture_output=True, env=_RUN_ENV, timeout=300)
+            if rr.timed_out:
+                bad(timed_out_msg(f"cstr_read 上界（{who}）", rr))
+                continue
+            if rr.returncode != 7 or (rr.stdout or b"") != cr_want_out:
+                bad(f"cstr_read 上界（{who}）：期望 rc=7 stdout={cr_want_out!r}，"
+                    f"实得 rc={rr.returncode} stdout={(rr.stdout or b'')[:80]!r}")
+            else:
+                ok(f"cstr_read 上界（{who}）：扫满 64 MB 无 NUL → rc=7，"
+                   f"stdout 只到 \"alloc ok\"")
+    except (RuntimeError, OSError) as ex:
+        bad(f"cstr_read 上界夹具失败：{ex}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")

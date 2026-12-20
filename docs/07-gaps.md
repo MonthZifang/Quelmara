@@ -5308,7 +5308,7 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 | # | 风险 | 后果 | 证据 / 复核 |
 |---|---|---|---|
 | 7.68.1 | **没有 `.pdata` / unwind 信息** | C++ 异常或 SEH 展开**穿过 Quelmara 回调帧**时行为未定义（Windows 要求非叶子函数有 pdata/xdata）。异常不会在回调里被捕获，栈回溯也不可信 | qlmc 的 PE 只写 `.text/.rdata/.bss` 三节，数据目录除 import 外全 0（`docs/04-compiler.md` 的 PE 节表说明）；回调 `worker`/`wait_cb`/`timer_cb` 实测 `frame=32B` 但没有 unwind 描述 |
-| ~~7.68.2~~ ✅ v5.71 | ~~**qlmc 没有 `cstr_read`**~~ **已修** | C 返回的 `char*` 转 `str` 需要真扫 NUL 再建长度头。qlmc 现在实现为「纯既有 IR 的 S 形扫描 + `_bi_mem_str`」，**零新 opcode / 零新运行库例程 / 零新 `static_word` 槽**，三端（PE / ELF / AArch64）同一份路径；上界 64 MB，扫满无 NUL 就 `exit(7)` fail-fast（stage-0 无上界） | 判据：`tests/t210_cstr_read.qma`（进 `CASES` 真差分）+ 三端逐字节；详见 `docs/reports/DEFECTS-R6-REPORT.md` §3 |
+| ~~7.68.2~~ ✅ v5.71 | ~~**qlmc 没有 `cstr_read`**~~ **已修** | C 返回的 `char*` 转 `str` 需要真扫 NUL 再建长度头。qlmc 现在实现为「纯既有 IR 的 S 形扫描 + `_bi_mem_str`」，**零新 opcode / 零新运行库例程 / 零新 `static_word` 槽**，三端（PE / ELF / AArch64）同一份路径；上界 64 MB，扫满无 NUL 就 `exit(7)` fail-fast（**v5.72 起 stage-0 同口径**，见 `DEFECTS-R7-REPORT.md` §2） | 判据：`tests/t210_cstr_read.qma`（进 `CASES` 真差分）+ 三端逐字节；详见 `docs/reports/DEFECTS-R6-REPORT.md` §3 |
 | 7.68.3 | **`bool` 返回不截断** | C 的 `BOOL` 高位脏时可能把 `false` 读成 `true`（概率低但真实）；`bool` 形参出向也不保证 32 位 | qlmc 的 `_store_rax` 存整个 `RAX`；stage-0 在 `qlm_pe.py` 的 `@ffi` 返回路径做了 32 位零扩展 |
 | 7.68.4 | **stage-0 奇数个栈实参时 call 点 `rsp≡8`** | Win64 要求 `call` 那一刻 `rsp≡0`。Wine 容忍（实测 7 参探针能跑），**真 Windows 不保证** —— 被调方里对齐 SSE 存取可能 AV | stage-0 的栈实参区只 `sub rsp,8n`、不补齐 16（`tools/stage0/qlm_native.py:12881`、`13975`）；v4.324 用 7 参探针反汇编确认 `sub rsp,8` 后直接 `call` |
 
@@ -5323,7 +5323,10 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 7.68.1 仍成立（`objdump -h build/qlmc.exe` 只有 `.text/.rdata/.bss`，
 Exception Directory 的 size 是 0）；**7.68.2 已于 v5.71 修掉**（当时 qlmc 编
 `cstr_read` 探针 rc=2 `未定义函数 cstr_read`、stage-0 rc=0；现在两侧同值，
-见 `DEFECTS-R6-REPORT.md` §3）；7.68.3 仍成立
+见 `DEFECTS-R6-REPORT.md` §3）。**v5.72 把"两侧同值的范围"补齐**：stage-0 原先
+没有 64 MiB 上界（`DEFECTS-R6-REPORT.md` §10 第 5 条），现在两侧扫满 64 MiB
+无 NUL 都 `exit(7)`；判据 `tests/cstr_read_bound.qma.txt` 对**两个编译器各编
+一遍**、两边都要求 rc=7（`DEFECTS-R7-REPORT.md` §2）；7.68.3 仍成立
 （`irdump` 的 `main` 是 `CALLIAT` 后直接 `PRINT`，没有 `TRUNC`/`MOVZX`）；
 **7.68.4 本轮未复现**：同一台机器上 7 参 `@ffi` 调用点发射的是
 `sub $0x40,%rsp`（32 B shadow + 3×8 栈实参 + 8 B 补齐，16 对齐），

@@ -134,6 +134,7 @@
 | [`DEFECTS-R4-REPORT.md`](reports/DEFECTS-R4-REPORT.md) |
 | [`DEFECTS-R5-REPORT.md`](reports/DEFECTS-R5-REPORT.md) |
 | [`DEFECTS-R6-REPORT.md`](reports/DEFECTS-R6-REPORT.md) |
+| [`DEFECTS-R7-REPORT.md`](reports/DEFECTS-R7-REPORT.md) —— 第 7 轮：`cstr_read` 上界两侧同口径 + stage-0 展开器提前出口缺陷（DH1） |
 | [`DOCS-V557-REPORT.md`](reports/DOCS-V557-REPORT.md) |
 | [`ELF-STRTOD-REPORT.md`](reports/ELF-STRTOD-REPORT.md) |
 | [`F64-ELF-TEST-FIX-REPORT.md`](reports/F64-ELF-TEST-FIX-REPORT.md) |
