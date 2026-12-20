@@ -1,0 +1,90 @@
+// tests/auto_vec_stride_perf.qma —— **自动向量化 v9 步长归约的性能判据**
+//
+// 同一个二进制里放两段**语义等价**的循环（与 `auto_vec_perf.qma` 同一手法）：
+//   * `stride_vec`    : `while k < n { acc = acc + v.get(k + k)  k = k + 1 }`
+//                       —— 命中 `OP_AVXST`
+//   * `stride_scalar` : 同样的循环体**再加一条** `zz = zz`（三语句就不再是
+//                       本形状，编译器不向量化它）—— 标量参照
+// 两段各跑 5 轮取最小值；`auto_vec_stride_test.py` 判 `TS/TV >= 1.5`。
+//
+// stdout 的**稳定部分**只有和 + `AUTOVEC_STRIDE_PERF_OK`（两段必须相等）；
+// 计时行只在带参数运行时打印（`./elf bench`），所以逐字节 stdout 差分不受
+// 计时影响 —— 与 `auto_vec_perf.qma` 的口径完全一致。
+module auto_vec_stride_perf
+
+const N = 8192
+const REPS = 48
+
+fn stride_vec(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn stride_scalar(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+fn main() {
+    let n = N
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push((i * 7919 + 13) % 100003)
+        i = i + 1
+    }
+    // 预热（首次访问会触碰堆页，不能计入计时）
+    let w1 = stride_vec(v, n / 2)
+    let w2 = stride_scalar(v, n / 2)
+    assert(w1 == w2, "warmup mismatch")
+    let mut best_v = 0
+    let mut best_s = 0
+    let mut last = 0
+    let mut tr = 0
+    while tr < 5 {
+        let t0 = now_ns()
+        let mut sv = 0
+        let mut r1 = 0
+        while r1 < REPS {
+            sv = sv + stride_vec(v, n / 2)
+            r1 = r1 + 1
+        }
+        let t1 = now_ns()
+        let t2 = now_ns()
+        let mut ss = 0
+        let mut r2 = 0
+        while r2 < REPS {
+            ss = ss + stride_scalar(v, n / 2)
+            r2 = r2 + 1
+        }
+        let t3 = now_ns()
+        assert(sv == ss, "vector sum == scalar sum")
+        last = sv
+        let dv = t1 - t0
+        let ds = t3 - t2
+        if best_v == 0 || dv < best_v { best_v = dv }
+        if best_s == 0 || ds < best_s { best_s = ds }
+        tr = tr + 1
+    }
+    print(last)
+    print("AUTOVEC_STRIDE_PERF_OK")
+    let ar = args()
+    if len(ar) > 0 {
+        print("TV")
+        print(best_v)
+        print("TS")
+        print(best_s)
+    }
+}

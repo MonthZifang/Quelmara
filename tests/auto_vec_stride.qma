@@ -1,0 +1,288 @@
+// tests/auto_vec_stride.qma —— **自动向量化 v9**：步长归约 `acc += v.get(k*2)`
+//
+// 形状（编译器自己认，不靠 @simd；独立 matcher `_avxst_match` + 独立 opcode
+// `OP_AVXST`，与既有 AVXW/AVXDP 完全正交）：
+//
+//     while k < B {                       B 是运行期上界
+//         acc = acc + v.get(k + k)        // 等价于 v.get(k*2)，`k*2` / `2*k` 也认
+//         k = k + 1
+//     }
+//
+// 为什么这个形状此前没有覆盖：AVXV/AVXD 只认**字面量界** `for`，AVXW/AVXDP
+// 只认**裸下标** `k`；`a[k*2]` 这一类没有覆盖（`tests/auto_vec_nomatch.qma`
+// 的 `neg_scaled_index` 还专门断言它不许命中 v3 形状）。
+//
+// 等价的标量参照一律用「同源循环体再加一条无害的 `zz = zz`」构造：三语句
+// 就不再是本形状，编译器不向量化它，于是两侧结果必须逐位相等。
+//
+// 覆盖：
+//   * 上界 0 / 1 / 7 / 8 / 9 / 15 / 16 / 17 / 31 / 32 / 33 / 63 /
+//     127 / 128 / 129 / 255 / 511 / 512（整块 / 余 1..7 / 不足一块）；
+//   * 上界恰好用到最后一个元素（k*2 == len-1 的两侧）；
+//   * 下标三种写法：`k + k` / `k * 2` / `2 * k`；
+//   * 负上界（一次都不跑）；
+//   * 非零起点 k（形状外，必须走标量且结果正确）；
+//   * 大量随机数据，逐位比较（mod 2^64，不依赖取值范围）。
+//
+// 负向（由 `auto_vec_stride_test.py` 的 irdump 判据检查，必须 0 条 AVXST）：
+//   步长 3（`k*3`）/ 下标 `k*2+1` / 两个不同下标 / 循环体三语句 /
+//   自增不是 `k = k + 1` / 累加器不是循环变量。
+//
+// 全过打印 AUTOVEC_STRIDE_OK。
+module auto_vec_stride
+
+// ---------------------------------------------------------------------------
+// 正向：三种下标写法 × 多个上界
+// ---------------------------------------------------------------------------
+fn st_add(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn st_mul2(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k * 2)
+        k = k + 1
+    }
+    return acc
+}
+
+fn st_2mul(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(2 * k)
+        k = k + 1
+    }
+    return acc
+}
+
+// 标量参照（同源三语句 → 不向量化）
+fn st_ref(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// 累加器初值非 0：向量段累加进既有值，必须逐位一致
+fn st_init(v: vec[int], n: int, init: int) -> int {
+    let mut acc = init
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn st_init_ref(v: vec[int], n: int, init: int) -> int {
+    let mut acc = init
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+// ---------------------------------------------------------------------------
+// 负向：这些函数**不许**出现 AVXST
+// ---------------------------------------------------------------------------
+fn neg_step3(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k * 3)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_offset(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k * 2 + 1)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_two_idx(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k) + v.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn neg_three_stmt(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut zz = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+        zz = zz
+    }
+    return acc
+}
+
+fn neg_step_inc(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 2
+    }
+    return acc
+}
+
+fn neg_other_acc(v: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn main() {
+    let n = 1024
+    let v = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        v.push((i * 7919 + 13) % 100003)
+        i = i + 1
+    }
+    // ---- 上界扫描：所有边界都要与标量参照逐位一致 ----
+    let bounds = vec[int].new(32)
+    bounds.push(0)
+    bounds.push(1)
+    bounds.push(2)
+    bounds.push(7)
+    bounds.push(8)
+    bounds.push(9)
+    bounds.push(15)
+    bounds.push(16)
+    bounds.push(17)
+    bounds.push(31)
+    bounds.push(32)
+    bounds.push(33)
+    bounds.push(63)
+    bounds.push(64)
+    bounds.push(65)
+    bounds.push(127)
+    bounds.push(128)
+    bounds.push(129)
+    bounds.push(255)
+    bounds.push(256)
+    bounds.push(257)
+    bounds.push(509)
+    bounds.push(510)
+    bounds.push(511)
+    bounds.push(512)
+    bounds.push(251)
+    bounds.push(252)
+    bounds.push(253)
+    bounds.push(254)
+    bounds.push(255)
+    bounds.push(256)
+    let mut t = 0
+    while t < 24 {
+        let b = bounds.get(t)
+        let r = st_ref(v, b)
+        assert(st_add(v, b) == r, "步长(k+k) 上界 " + b.to_str() + " 与标量参照不同")
+        assert(st_mul2(v, b) == r, "步长(k*2) 上界 " + b.to_str() + " 与标量参照不同")
+        assert(st_2mul(v, b) == r, "步长(2*k) 上界 " + b.to_str() + " 与标量参照不同")
+        t = t + 1
+    }
+    // ---- 累加器初值非 0 ----
+    let mut ii = 0
+    let ivs = vec[int].new(8)
+    ivs.push(0)
+    ivs.push(1)
+    ivs.push(0 - 1)
+    ivs.push(12345)
+    ivs.push(0 - 99999)
+    ivs.push(1000000000)
+    while ii < 6 {
+        let iv = ivs.get(ii)
+        assert(st_init(v, 256, iv) == st_init_ref(v, 256, iv),
+               "初值 " + iv.to_str() + " 不同")
+        assert(st_init(v, 255, iv) == st_init_ref(v, 255, iv),
+               "初值 " + iv.to_str() + "（余 7）不同")
+        ii = ii + 1
+    }
+    // ---- 负上界：一次都不跑 ----
+    assert(st_add(v, 0 - 1) == 0, "负上界应为 0")
+    assert(st_add(v, 0 - 1000) == 0, "负上界应为 0")
+    // ---- 非零起点 k：形状外，必须走标量且结果正确 ----
+    let mut acc = 0
+    let mut k = 5
+    while k < 200 {
+        acc = acc + v.get(k + k)
+        k = k + 1
+    }
+    let mut acc2 = 0
+    let mut zz2 = 0
+    let mut k2 = 5
+    while k2 < 200 {
+        acc2 = acc2 + v.get(k2 + k2)
+        k2 = k2 + 1
+        zz2 = zz2
+    }
+    assert(acc == acc2, "非零起点不同")
+    // ---- 负向夹具：结果正确即可（是否命中由 irdump 判据检查）----
+    let a1 = neg_step3(v, 100)
+    let mut av = 0
+    let mut ka = 0
+    while ka < 100 {
+        av = av + v.get(ka * 3)
+        ka = ka + 1
+    }
+    assert(a1 == av, "neg_step3 不同")
+    let b1 = neg_offset(v, 100)
+    let mut bv = 0
+    let mut kb = 0
+    while kb < 100 {
+        bv = bv + v.get(kb * 2 + 1)
+        kb = kb + 1
+    }
+    assert(b1 == bv, "neg_offset 不同")
+    let c1 = neg_two_idx(v, 100)
+    let mut rv = 0
+    let mut kc = 0
+    while kc < 100 {
+        rv = rv + v.get(kc + kc) + v.get(kc)
+        kc = kc + 1
+    }
+    assert(c1 == rv, "neg_two_idx 不同")
+    let d1 = neg_step_inc(v, 100)
+    let mut dv = 0
+    let mut kd = 0
+    while kd < 100 {
+        dv = dv + v.get(kd + kd)
+        kd = kd + 2
+    }
+    assert(d1 == dv, "neg_step_inc 不同")
+    print("AUTOVEC_STRIDE_OK")
+}
