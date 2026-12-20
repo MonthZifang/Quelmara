@@ -162,6 +162,7 @@
 | [`LICM-R4-REPORT.md`](reports/LICM-R4-REPORT.md) |
 | [`LICM-R5-REPORT.md`](reports/LICM-R5-REPORT.md) |
 | [`LICM-R6-REPORT.md`](reports/LICM-R6-REPORT.md) |
+| [`LICM-R7-REPORT.md`](reports/LICM-R7-REPORT.md) |
 | [`MASTER-HEAD-VERIFY.md`](reports/MASTER-HEAD-VERIFY.md) |
 | [`MEMVEC-REPORT.md`](reports/MEMVEC-REPORT.md) |
 | [`MEMVEC2-REPORT.md`](reports/MEMVEC2-REPORT.md) |
