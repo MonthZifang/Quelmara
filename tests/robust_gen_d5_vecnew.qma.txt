@@ -1,0 +1,15 @@
+// DEFECTS-R4 D5 生成式夹具：vec[T].new(容量) 的边界。
+// 容量从 argv 来（编译期看不出来 → 守卫必须真发出来）。
+//   0  → 合法，`new(0)` 两侧都放行（0 / 1 / 7）
+//   >0 → 合法
+//   <0 → fail-fast：诊断 + rc=1，三端逐字节一致
+fn main() {
+    let n = 0 - to_int(args()[0])
+    let v = vec[int].new(n)
+    print(len(v))
+    v.push(7)
+    print(len(v))
+    let w = vec[int].new(n)
+    w.push(9)
+    print(w.get(0))
+}

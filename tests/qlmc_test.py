@@ -4603,6 +4603,44 @@ def main():
     except RuntimeError as ex:
         bad(f"INLINE-CAP 负控编译失败：{ex}")
 
+    # ---- D5：vec.new(负数) 必须 fail-fast，new(0) 放行（v5.70） ----
+    print("== D5：vec.new(负数) fail-fast / new(0) 放行（三端同文） ==")
+    try:
+        d5_src = os.path.join(ROOT, "tests", "robust_gen_d5_vecnew.qma.txt")
+        d5_tmp = os.path.join(BUILD, "robust_gen_d5_vecnew.qma")
+        with open(d5_src, encoding="utf-8") as _f:
+            d5_text = _f.read()
+        with open(d5_tmp, "w", encoding="utf-8") as _f:
+            _f.write(d5_text)
+        d5_msg = b"quelmara: vec.new() negative capacity (fail-fast)\n"
+        # (argv, 期望 rc, 期望 stdout) —— 容量 = 0 - argv
+        for argv, want_rc, want_out in (("5", 1, b""), ("1", 1, b""),
+                                        ("1000", 1, b""), ("0", 0, b"0\n1\n9\n")):
+            elf = os.path.join(BUILD, f"d5_vecnew_{argv}.elf")
+            r = run_timed(_exe_runner(QLMC) + ["build", d5_tmp, "--target", "elf",
+                                               "-o", elf],
+                          cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+            if r.timed_out or r.returncode != 0 or not os.path.exists(elf):
+                bad(f"D5 new(-{argv}) 构建失败：rc={r.returncode} "
+                    f"{(r.stdout + r.stderr)[-200:]!r}")
+                continue
+            os.chmod(elf, 0o755)
+            rr = run_timed([elf, argv], capture_output=True, env=_RUN_ENV, timeout=120)
+            if rr.timed_out:
+                bad(timed_out_msg(f"D5 new(-{argv}) 运行", rr))
+                continue
+            if rr.returncode != want_rc or (rr.stdout or b"") != want_out:
+                bad(f"D5 new(-{argv})：期望 rc={want_rc} stdout={want_out!r}，"
+                    f"实得 rc={rr.returncode} stdout={rr.stdout!r} "
+                    f"stderr={(rr.stderr or b'')[-120:]!r}")
+            elif want_rc == 1 and (rr.stderr or b"") != d5_msg:
+                bad(f"D5 new(-{argv})：诊断文本不符，实得 "
+                    f"{(rr.stderr or b'')[-160:]!r}，应为 {d5_msg!r}")
+            else:
+                ok(f"D5 new(-{argv})：rc={want_rc} 且 stdout/stderr 逐字节相同")
+    except (RuntimeError, OSError) as ex:
+        bad(f"D5 vec.new 夹具失败：{ex}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")
