@@ -23655,7 +23655,10 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // fail-fast）；这三个数组在 `_opt` 里按函数重填，跨函数复用容量。
     _opt_var_temp(fc, cok, cval, use)
     _opt_idx_disp(fc, cok)
-    _opt_chain_into_var(fc, cok, cval)
+    // v5.68.0：**停用链原地化**。它在 b37_swap 上把内层循环 `and` 链改成了
+    // 更差的形式（实测 2.85ms → 4.92ms，+74%，复测 4 趟同值），而收益只有 b65
+    // 的 ~4%。留代码不调用，等有更细的判据再开。
+    // _opt_chain_into_var(fc, cok, cval)
 }
 
 /// v5.64（task-10）：**循环内 `if { … break }` 的体外移到循环出口之后**。

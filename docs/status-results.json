@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "tool": "tools/dev/gen_status_doc.py",
-  "updated_at": "2026-12-19T20:03:05Z",
+  "updated_at": "2026-12-20T02:21:34Z",
   "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-  "commit": "701183ba",
+  "commit": "2d0db2a1",
   "suites": {
     "artifacts": {
       "status": "PASS",
@@ -171,18 +171,18 @@
     "selfhost_status": {
       "status": "PASS",
       "exit_code": 0,
-      "elapsed_s": 11.05,
+      "elapsed_s": 12.17,
       "command": "python tools/dev/selfhost_status.py",
-      "collected_at": "2026-12-19T20:03:05Z",
+      "collected_at": "2026-12-20T02:21:34Z",
       "host": "Linux-7.0.0-44-generic-x86_64 / Python 3.14.4",
-      "commit": "701183ba",
+      "commit": "2d0db2a1",
       "metrics": {
         "stages_ok": 8,
         "stages_total": 8,
         "e2e": "✅ 成立",
-        "core_lines": 58647,
+        "core_lines": 59208,
         "stage0_lines": 40573,
-        "qlmc_lines": 53826,
+        "qlmc_lines": 54387,
         "components": [
           {
             "name": "词法",
@@ -199,37 +199,37 @@
           {
             "name": "降级/IR",
             "status": "✅ 自举",
-            "line": 10985,
+            "line": 10986,
             "desc": "AST → 三地址 IR"
           },
           {
             "name": "优化",
             "status": "✅ 自举",
-            "line": 23368,
+            "line": 23369,
             "desc": "常量折叠/强度削减/融合/DCE/LICM"
           },
           {
             "name": "寄存器分配",
             "status": "✅ 自举",
-            "line": 24155,
+            "line": 24644,
             "desc": "线性扫描 + 循环深度加权"
           },
           {
             "name": "x86-64 编码",
             "status": "✅ 自举",
-            "line": 30055,
+            "line": 30616,
             "desc": "IR → 机器码字节"
           },
           {
             "name": "ELF64 写出",
             "status": "✅ 自举",
-            "line": 50864,
+            "line": 51425,
             "desc": "→ Linux 可执行文件"
           },
           {
             "name": "PE32+ 写出",
             "status": "✅ 自举",
-            "line": 50935,
+            "line": 51496,
             "desc": "→ Windows 可执行文件"
           }
         ],
