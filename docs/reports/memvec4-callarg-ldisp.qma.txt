@@ -1,0 +1,80 @@
+// tests/qlmc_test.py --only-tail-plan-arg 的夹具（不是 CASES 条目）
+//
+// 说明：本文件**不登记**进 `tests/qlmc_test.py` 的 CASES —— 因为 stage-0 与
+// qlmc 的错误**完全一致**（两侧 stdout 逐字节相同），对拍判据在这里恒绿，
+// 登记进去也抓不到任何东西。它的判据是**硬编码期望 stdout**，见下面注释与
+// `docs/reports/MEMVEC4-REPORT.md` §4.4。
+//
+// ===========================================================================
+// 缺陷：**同一文件里"同一函数被以不同实参表达式调用多次"时，中间那次调用的
+// 条件判据被用反**（静默错值；ELF / PE / stage-0 三端一致）
+//
+// 形状（v5.68.0 `build/qlmc.exe`，`--target elf/pe`、stage-0 `--target native`）：
+//
+//     fn ck(name: str, got: int, want: int) {
+//         print(name)
+//         print(got)
+//         print(want)
+//         if got == want { print("ok") } else { print("FAIL") }
+//     }
+//     fn main() {
+//         let y = 0
+//         ck("c1", 9, 0)      // 期望 FAIL —— 实测 FAIL        ✔
+//         ck("c2", 9, y)      // 期望 FAIL —— 实测 **ok**      ✘  ← 错在这一处
+//         ck("c3", 3, 3)      // 期望 ok   —— 实测 ok          ✔
+//     }
+//
+// 三端实测（均为 `--no-bounds-check`；不加也一样）：
+//
+//     c1 9 0 FAIL  c2 9 0 FAIL  c3 3 3 ok      ← **c2 的判定错了**：
+//     `got` / `want` 两个值都印对了（9 / 0），只有 `if got == want` 判真。
+//
+// 机器码（`ck` 的实参搬运是对的，错在比较的**方向/位置**）：
+//
+//     400d90 mov %rcx,%rbx          ; name
+//     400d93 mov %rdx,%r12          ; got
+//     400d96 mov %r8,%r13           ; want
+//     400d99 mov %rbx,%rcx ; call   ; print(name)
+//     400da1 mov %r12,%rax  ; call  ; print(got)
+//     400da9 mov %r13,%rax  ; call  ; print(want)
+//     400db1 cmp %r13,%r12 ; jne     ; if got == want ……（这一条是对的！）
+//
+// 也就是说 `irdump` 与 `ck` 自己的机器码都正确，出问题的是**调用方**——
+// 具体是 `main` 里"第二次调用"那条路径把 `want` 的实参换成了别的东西
+// （真值仍是 0，所以打印看起来对，比较却不是那个值）。这条缺陷在
+// **`--no-inline` / `--no-licm` / `--no-unroll` / `--no-scalar2` /
+// `--no-binrec` / 关闭全部向量化 / 关闭越界检查**下**全部复现**。
+//
+// 复数量级：`ck(9,0)` + `ck(9,y)` 两次调用就够；三次调用（如上）必定复现
+// "中间那次错"。把三次全换成常量或全换成变量都复现，说明触发面很宽：
+// **任何"同一函数、不同实参表达式、连续多次调用"的程序都可能踩到**，
+// 包括本仓库自己的夹具（`tests/auto_vec_break.qma` 第一版就是被它咬的）。
+//
+// ===========================================================================
+// 判据（硬编码，不依赖对拍）：stdout 必须逐行是
+//
+//     c1 / 9 / 0 / FAIL
+//     c2 / 9 / 0 / FAIL
+//     c3 / 3 / 3 / ok
+//
+// 运行：`qlmc build tests/callarg_ldisp.qma --target elf -o /tmp/a && /tmp/a`
+//       （期望当前编译器在 `c2` 那行打出 `ok` = 缺陷复现）
+module callarg_ldisp
+
+fn ck(name: str, got: int, want: int) {
+    print(name)
+    print(got)
+    print(want)
+    if got == want {
+        print("ok")
+    } else {
+        print("FAIL")
+    }
+}
+
+fn main() {
+    let y = 0
+    ck("c1", 9, 0)
+    ck("c2", 9, y)
+    ck("c3", 3, 3)
+}

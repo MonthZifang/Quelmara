@@ -1,0 +1,162 @@
+// tests/auto_vec_break.qma —— **自动向量化族 × 提前退出 / 累加器初值**（语义面夹具）
+//
+// 背景（docs/reports/MEMVEC4-REPORT.md §1.5）：`_avxw_pre` / `_avxdp_pre` /
+// `_avxm_pre` / `_avxf_pre` 的形状是"运行期守卫 → 向量段（推进 k）→ 原
+// lowering 当标量尾"。只要循环体里出现 `break` / `continue` / `return`，
+// "向量段 = 整遍、标量尾 = 空"这个前提就可能被打破 —— 累加器会被重复累加。
+//
+// 本夹具对每个"运行期上界 + 提前退出 / 非 0 初值 / 循环后再写"的形状断言
+// **标量语义的期望值**：任何"向量段 + 标量尾"的重复累加组合都会被抓住。
+// 形状判据本身另有 `tests/auto_vec_vec.qma` 覆盖，两者互补。
+//
+// 写法约束（很重要）：断言一律写成
+//     let c = f(...)          // 一次函数调用
+//     if c != 期望 { fails++ }
+// 绝不把"写死的期望常量"作为实参传给另一个函数 —— v5.58 起的
+// `_tail_plan`（尾递归变换）/ `_binrec`（fib 形二叉加法自递归循环化）会把
+// 那种形状折成错值（v5.68.0 实测仍可复现，属另一族缺陷，见报告 §1.6）。
+//
+// 运行：`qlmc build tests/auto_vec_break.qma --target elf -o /tmp/a && /tmp/a`
+// 判据：stdout 末行 `AUTOVEC_BREAK_OK`；否则 `AUTOVEC_BREAK_FAIL` 且退 1。
+module auto_vec_break
+
+/// 运行期上界 + 循环体前段 `break`：`acc` 只累加前 `stop` 个元素。
+fn sum_break_before(a: vec[int], hi: int, stop: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < hi {
+        if k == stop {
+            break
+        }
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+/// 运行期上界 + 循环体**后段** `break`（`while k < hi { acc += …; k++; if … { break } }`）。
+fn sum_break_after(a: vec[int], hi: int, stop: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < hi {
+        acc = acc + a.get(k)
+        k = k + 1
+        if k == stop {
+            break
+        }
+    }
+    return acc
+}
+
+/// 运行期上界 + `continue`（偶数跳过）。
+fn sum_skip_odd(a: vec[int], hi: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < hi {
+        if k % 2 == 1 {
+            acc = acc + a.get(k)
+        }
+        k = k + 1
+    }
+    return acc
+}
+
+/// 运行期上界 + 非 0 初值（提前退出之外的对照）。
+fn sum_seed(a: vec[int], hi: int, seed: int) -> int {
+    let mut acc = seed
+    let mut k = 0
+    while k < hi {
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+/// 运行期上界 + 循环后再写一次 `acc`。
+fn sum_mixed(a: vec[int], hi: int, add: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < hi {
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    acc = acc + add
+    return acc
+}
+
+/// 运行期上界 + 循环体里 `return`（提前离开整个函数）。
+fn sum_return_at(a: vec[int], hi: int, stop: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < hi {
+        if k == stop {
+            return acc
+        }
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+fn main() {
+    let mut fails = 0
+    // 1000 个 1
+    let n = 1000
+    let ones = vec[int].new(n)
+    let mut i = 0
+    while i < n {
+        ones.push(1)
+        i = i + 1
+    }
+    // 带序数据：第 i 个元素是 i+1
+    let seq = vec[int].new(n)
+    i = 0
+    while i < n {
+        seq.push(i + 1)
+        i = i + 1
+    }
+
+    let c1 = sum_break_before(ones, n, 100)
+    print(c1)
+    if c1 != 100 { fails = fails + 1 }
+
+    let c2 = sum_break_after(ones, n, 100)
+    print(c2)
+    if c2 != 100 { fails = fails + 1 }
+
+    let c3 = sum_skip_odd(ones, n)
+    print(c3)
+    if c3 != 500 { fails = fails + 1 }
+
+    let c4 = sum_seed(seq, n, 1)
+    print(c4)
+    if c4 != 500501 { fails = fails + 1 }
+
+    let c5 = sum_mixed(seq, n, 7)
+    print(c5)
+    if c5 != 500507 { fails = fails + 1 }
+
+    let c6 = sum_break_before(ones, n, 129)
+    print(c6)
+    if c6 != 129 { fails = fails + 1 }
+
+    let c7 = sum_break_before(ones, 0, 10)
+    print(c7)
+    if c7 != 0 { fails = fails + 1 }
+
+    let c8 = sum_break_after(ones, n, 1)
+    print(c8)
+    if c8 != 1 { fails = fails + 1 }
+
+    let c9 = sum_return_at(ones, n, 64)
+    print(c9)
+    if c9 != 64 { fails = fails + 1 }
+
+    print(fails)
+    if fails == 0 {
+        print("AUTOVEC_BREAK_OK")
+    } else {
+        print("AUTOVEC_BREAK_FAIL")
+        exit(1)
+    }
+}
