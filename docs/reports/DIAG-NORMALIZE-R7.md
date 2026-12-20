@@ -284,7 +284,7 @@ $ python3 tools/dev/gate_all.py --only diag_prefix
 | A64 | `bash tools/dev/run_a64_gates.sh --qlmc build/s2.exe` | **12 PASS / 0 FAIL / 0 SKIP**（127 s；含 a64_exec 302 PASS / 86 SKIP） |
 | 新门禁 | `python3 tools/dev/check_parse_diag_prefix.py --strict` | **rc=0**（`--self-test` 11/11） |
 | `check_bad` 自测 | `python3 tools/dev/check_bad.py --self-test` | **17 PASS / 0 FAIL**（新增 5 条前缀口径用例） |
-| 全套 | `python3 tools/dev/gate_all.py --compiler build/s2.exe --no-feat` | **19 PASS / 1 FAIL / 0 SKIP**（main 8/8 PASS，含 qlmc_test 与 elf_diff）——唯一 FAIL 是 `ledger`：`docs/BACKLOG.md` 因本轮给 `07-gaps` §5.2 加了一行而**行号漂移**（台账按 §7.x 行号记），用 `backlog_gen.py --write` 重生成后 `--check` PASS、`backlog_status` PASS（见下一次提交） |
+| 全套 | `python3 tools/dev/gate_all.py --compiler build/s2.exe --no-feat` | **19 PASS / 1 FAIL / 0 SKIP**（main 8/8 PASS，含 qlmc_test 与 elf_diff）——唯一 FAIL 是 `ledger`：`docs/BACKLOG.md` 因本轮给 `07-gaps` §5.2 加了一行而**行号漂移**（台账按 §7.x 行号记），用 `backlog_gen.py --write` 重生成后 `--check` PASS、`backlog_status` PASS；**重跑 `--only docs,cases,static_words,ledger,ledger_status,status_doc,diag_prefix` = 7/7 PASS** |
 
 > 本轮**只改门禁脚本、夹具与文档**，`bootstrap/qlmc/qlmc.qma` 与 stage-0 **零改动**，
 > 所以 s2 与基线 md5 相同、产物逐字节不变 —— 这也是"诊断文本变化不影响运行"的最强证据。
