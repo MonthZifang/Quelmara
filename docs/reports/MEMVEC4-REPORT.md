@@ -204,6 +204,41 @@ flags），内层是
   而它的收益只在**默认构建**（越界检查开）里出现、基准口径下恒为 0。
   按纪律：**宁可留证据不留半成品**。
 
+### 4.3 已交付：`tests/auto_vec_break.qma`（G2 的语义面夹具）
+
+- 9 个形状：运行期上界 × {前段 break、后段 break、continue、非 0 初值、
+  循环后再写 acc、中间 break、空区间、自增后 break、循环体里 return}。
+  每个形状都断言**标量语义的期望值**，任何"向量段 + 标量尾"的重复累加都会被抓。
+- 在**当前 master 编译器**（`build/qlmc.exe`，v5.68.0）上：`AUTOVEC_BREAK_OK`
+  （56 B stdout，rc=0），与 stage-0（`--target native`）**逐字节相同**；
+  已登记进 `tests/qlmc_test.py` 的 `CASES`，`check_cases --strict` 仍 RATCHET PASS。
+- 它没有在 master 上变红 —— 这不是坏消息：说明今天**没有任何一条被接受的
+  向量化形状**同时满足"运行期上界 + 累加器从 0 起 + 体内有提前退出"。
+  这条夹具的价值是**把那条悬崖边缘标出来**：谁把 `_avxw_pre` 一族的形状
+  放宽到含 `break` 的循环（例如本报告 §4.1 的 G1 修复解除了 `dcnt` 闸），
+  它就会立刻变红。
+- 写法约束（写进夹具头注释）：断言一律"一次函数调用 + 直接比较"，**不要**
+  把写死的期望常量作为实参传给另一个函数 —— v5.58 起的 `_tail_plan` /
+  `_binrec` 会把那种形状折成错值（见 §1.6）。
+
+### 4.4 顺带发现（未深挖）：`_tail_plan` / `_binrec` 在"常量实参 + 末尾 return"形状上折错
+
+最小复现（v5.68.0 `build/qlmc.exe`，ELF）：
+
+```quelmara
+fn f(a: vec[int], hi: int, stop: int) -> int { … while … if k == stop { break } … return acc }
+fn show(name: str, got: int, want: int) {
+    if got == want { print("ok") } else { print("FAIL") }
+}
+fn main() { … show("b", f(ones, 4096, 1), 0) }      // 期望 acc==1≠0 → FAIL；实测打 ok
+```
+
+`f(…)` 单独 `print` 得到正确值 `1`；一旦作为实参传给 `show`（**写死的常量
+`0` 也当实参**），`show` 里的比较就变成"恒真"。同一文件里 `--no-inline` /
+`--no-rec-inline` / `--no-scalar2` / `--no-binrec` 都不消除它，说明命中点在
+`_tail_plan`（尾递归 → 累加器变换）那一侧。**这是与 G2 无关的另一族缺陷**，
+本阶段只记录最小复现、没有修复（不在"向量/容器访存"范围内），建议单独立项。
+
 ## 5. 下一步（给 lead 排期用）
 
 1. **先修 G2（安全）**：给 `_avxw_pre`/`_avxdp_pre`/`_avxm_pre`/`_avxf_pre` 的
