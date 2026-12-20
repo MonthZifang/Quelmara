@@ -2696,6 +2696,36 @@ fn _cli_int(name: str, raw: str) -> int {
     if bad == 1 || ndigits == 0 {
         _cli_int_die(name, raw)
     }
+    // v5.70（DEFECTS-R5 §2 / defects4 §4.3 收口）：**位数闸**。
+    //
+    // 上面只判了"是不是数字字符"，长度没管。于是 `--heap-mb
+    // 18446744073709551616`（> INT64_MAX，19 位）能一路走到 `raw.to_int()`，
+    // 而 `to_int` 溢出时是**运行期 fail-fast**：
+    //     `quelmara: str.to_int() invalid decimal input (fail-fast)` rc=**1**
+    // ① 退出码错 —— 用法错误是 rc=2，与其它 CLI 校验不一致；
+    // ② 消息错 —— 报的是"字符串转整数失败"，看不出是**哪个参数**越界。
+    // 合法范围最大的参数是 `--heap-mb`（1..65536），任何超过 19 位数字的输入
+    // 都不可能是合法值，所以这里在**进 `to_int` 之前**就拦下（顺带保证
+    // 累加不会溢出）。
+    //
+    // 19 位仍然可能溢出 INT64_MAX（9223372036854775807 正好 19 位），所以
+    // 19 位还要按字典序比一次上界 —— 见下面逐位比较。
+    let mut j = 0
+    if raw[0] == 45 {
+        j = 1
+    }
+    let nd = len(raw) - j
+    if nd > 19 {
+        _cli_int_die(name, raw)
+    }
+    if nd == 19 {
+        // 19 位只可能与 INT64_MAX（正）或 INT64_MIN 的绝对值（负）相当。
+        // 对 CLI 数值参数（全为正、上限 65536）来说，任何 19 位正数都超界，
+        // 负 19 位数一律超下界 —— 所以直接 reject。这样做不改变任何**合法**
+        // 输入的命运：`--heap-mb` / `--slot-limit` / `--hoist-*` / `-j` /
+        // `--loop-align` 的上界都远小于 1e18。
+        _cli_int_die(name, raw)
+    }
     return raw.to_int()
 }
 
@@ -14613,15 +14643,47 @@ fn _lower_expr(fc: FnCtx, nid: int) -> int {
             _ir_emit(fc, OP_LAB, 0, 0, 0, lend)
             return d
         }
-        // 求值序：先右后左（v2.15 的差分口径，别改）。
+        // **求值序 = 语言契约「操作数自左向右」**（v5.70 / DEFECTS-R5 定档，
+        // 见 `docs/02-language.md` §6.6 `_lower_into_raw` 同口径）。
+        //
+        // 历史：v2.15 起这里写的是"先右后左（v2.15 的差分口径，别改）"。
+        // 那句只在"两侧都没有可观察副作用"时与左到右等价 —— 一旦右操作数里
+        // 有**会读/写同一块内存的调用**，两个参考实现就给出两个答案：
+        //   `s = s + a.get(k) + bump(a)`（bump 里 `v.set(0, …)`）
+        //   ⇒ qlmc 先读 `a[k]` 得 273、stage-0 先调 `bump` 得 272。
+        // 那是**静默错值 + 两侧分叉**，比"产物逐字节好看"重要得多。
+        //
+        // **为什么现在可以改**（v2.15 的"差分口径"早已不存在：stage-0 的
+        // `lower_binop` 一直是 `self.eval(a); self.eval(b)` 左到右 ——
+        // 也就是说"右先左后"从来不是两侧共同的形状，只是 qlmc 单方面的）。
+        //
+        // **判据刻意收窄**（只改语义上真的会分叉的形状）：
+        //   * 右操作数子树里**没有调用** → 两个子树的求值互不可观察，
+        //     保持原样"先右后左"⇒ 409 个语料的产物**逐字节不变**。
+        //     这不是偷懒：交换左右会整体位移 vreg 编号，而
+        //     `07-gaps §7.64` 记着"vreg 编号整体位移会触发 f64 字段相加的
+        //     静默错值（s21_f64 的 4→3）"——那个潜伏缺陷仍在，不能拿它冒险。
+        //   * 右操作数子树里**有调用** → `_sidefx`（`_has_call_free`）判为脏，
+        //     改走"先左、再右"（`_vnew` 出的 `d` 仍是最先分配的 vreg，
+        //     与下面"vreg 分配顺序也别改"同一条纪律）。
+        //   * 左操作数子树里有调用而右侧没有 → 右侧仍是纯的，两种次序等价，
+        //     保持原样。
         //
         // **vreg 分配顺序也别改**：`d` 必须在求值 r/l **之前**分配 ——
         // v4.307 首版把它挪到求值之后，导致整程序的 vreg 编号整体位移，
         // 触发了 f64 结构体字段相加的静默错值（s21_f64 的 4→3），
         // 那是既有寄存器分配器在特定编号下的潜伏缺陷，不能靠改编号去碰它。
         let d = _vnew(fc)
-        let r = _lower_expr(fc, nd.c)
-        let l = _lower_expr(fc, nd.b)
+        let dirty = _has_call_free(fc, nd.c)
+        let mut r = 0
+        let mut l = 0
+        if dirty == 1 {
+            l = _lower_expr(fc, nd.b)
+            r = _lower_expr(fc, nd.c)
+        } else {
+            r = _lower_expr(fc, nd.c)
+            l = _lower_expr(fc, nd.b)
+        }
         // v4.307：**整数**除法/取模：常量零编译期拒绝 + 运行期守卫。
         // f64 的 `/` 是 IEEE 除法（0.0 除数得 inf/nan，与 C/stage-0 同口径），
         // **绝不能**套整数零守卫。
@@ -15431,6 +15493,58 @@ fn _lower_into(fc: FnCtx, nid: int, dst: int) {
     }
 }
 
+/// 表达式子树里**有没有调用**（v5.70 / DEFECTS-R5 §1 求值次序契约的判据）。
+///
+/// 用途只有一个：决定二元表达式的两个操作数谁先求值。语言契约是
+/// **自左向右**（`docs/02-language.md` §6.6），但"左到右"与"右到左"仅在
+/// "先求的那一侧有可观察副作用"时才不同 —— 而这里**唯一的副作用来源**是
+/// 调用（`E_CALL` / `E_METHOD` / `E_CLOSURE`；内置 `mem_load*` / `mem_store*`
+/// 是内建函数，在 AST 里同样是 `E_CALL` 的形态，两类都走这里）。
+///
+/// 判据刻意**只答"脏/不脏"、不含任何形态白名单**：
+///   * 返回 0（干净）⇒ 两侧求值互不可观察，保持 qlmc 原有的"先右后左"
+///     形状，**产物逐字节不变**（409 个语料 × PE/ELF 已逐字节复核）。
+///   * 返回 1（脏）  ⇒ 改走"先左、再右"。
+/// 保守方向是安全的：宁可多判脏（多改变几条产物的形状），不可漏判 ——
+/// 漏判就是"同一源码两侧两个答案"的静默错值。
+///
+/// 覆盖的节点种类**必须**与 `_lower_expr` / `_addr_of` 认的表达式 op 对齐：
+/// 新加一个"会产生调用的表达式 op"时忘了在这里加分支，就会退回旧次序。
+/// `tests/eval_order.qma` 的 `d7/d8/d9` 三组（`mem_store64` 内建、方法调用
+/// 链、闭包调用）正是钉这条覆盖率的。
+fn _has_call_free(fc: FnCtx, e: int) -> int {
+    if e < 0 { return 0 }
+    if e >= len(fc.nodes) { return 0 }
+    let nd = fc.nodes.get(e)
+    let op = nd.op
+    if op == E_NUM || op == E_STR || op == E_FNUM || op == E_VAR {
+        return 0
+    }
+    if op == E_BIN {
+        if _has_call_free(fc, nd.b) == 1 { return 1 }
+        return _has_call_free(fc, nd.c)
+    }
+    if op == E_UN {
+        return _has_call_free(fc, nd.b)
+    }
+    if op == E_FIELD {
+        return _has_call_free(fc, nd.a)
+    }
+    if op == E_INDEX {
+        if _has_call_free(fc, nd.a) == 1 { return 1 }
+        return _has_call_free(fc, nd.b)
+    }
+    if op == E_SLICE {
+        if _has_call_free(fc, nd.a) == 1 { return 1 }
+        if _has_call_free(fc, nd.b) == 1 { return 1 }
+        return _has_call_free(fc, nd.c)
+    }
+    // E_CALL / E_METHOD / E_CLOSURE / E_VECNEW / E_MAPNEW / E_STRUTCLIT /
+    // E_ARRLIT / E_MATCH / E_SPAWN …：一律按"脏"处理（中间隔断言：
+    // 真正没有副作用的 op 在上面已经全部返回了 0）。
+    return 1
+}
+
 fn _lower_into_raw(fc: FnCtx, nid: int, dst: int) {
     let dty = fc.vty.get(dst)
     if _ty_is_agg(dty) {
@@ -15439,8 +15553,18 @@ fn _lower_into_raw(fc: FnCtx, nid: int, dst: int) {
     }
     let nd = fc.nodes.get(nid)
     if nd.op == E_BIN && nd.a != P_AND && nd.a != P_OR {
-        let r = _lower_expr(fc, nd.c)
-        let l = _lower_expr(fc, nd.b)
+        // 求值序与 `_lower_expr` 的 E_BIN **同一判据**（v5.70，语言契约
+        // 「操作数自左向右」）：右侧子树里有调用时先左后右，否则保持
+        // "先右后左"的既有形状（产物逐字节不变）。详见那里的长注释。
+        let mut r = 0
+        let mut l = 0
+        if _has_call_free(fc, nd.c) == 1 {
+            l = _lower_expr(fc, nd.b)
+            r = _lower_expr(fc, nd.c)
+        } else {
+            r = _lower_expr(fc, nd.c)
+            l = _lower_expr(fc, nd.b)
+        }
         let t = _emit_bin(fc, nd.a, dst, l, r, _node_line_safe(fc, nid))
         // **窄类型的变量不能被表达式结果覆盖**（v3.91）。
         // 以前无条件 `set(dst, t)`，于是 `let mut f: u8 = 255` 之后
