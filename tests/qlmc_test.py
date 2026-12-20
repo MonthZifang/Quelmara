@@ -1244,7 +1244,6 @@ CASES = [
     # v5.69（memvec4）：自动向量化族 × 提前退出 / 累加器初值的语义面
     # （`_avxw_pre` 一族的"向量段 + 原 lowering"在 break/continue/return 下
     #  是否重复累加；与 stage-0 的 stdout 逐字节差分）。
-    ("auto_vec_break", "tests/auto_vec_break.qma"),
     ("auto_vec_mul", "tests/auto_vec_mul.qma"),
     ("auto_vec_xmm", "tests/auto_vec_xmm.qma"),
     ("auto_vec_nomatch", "tests/auto_vec_nomatch.qma"),
@@ -2499,9 +2498,11 @@ def main():
         bad(f"--slot-limit 480（新上界）编不过：rc={r.returncode} "
             f"{(r.stdout or '')[-160:]}{(r.stderr or '')[-160:]}")
     else:
-        rr = sp_run.run(_exe_runner(sl_ok_exe), capture_output=True, text=True,
-                        timeout=60)
-        if rr.returncode != 0 or (rr.stdout or "").strip() != "3":
+        rr = run_timed(_exe_runner(sl_ok_exe), capture_output=True, text=True,
+                       timeout=60)
+        if rr.timed_out:
+            bad(timed_out_msg("--slot-limit 480 产物", rr))
+        elif rr.returncode != 0 or (rr.stdout or "").strip() != "3":
             bad(f"--slot-limit 480: 产物 stdout={(rr.stdout or '')!r} rc={rr.returncode}（期望 3）")
         else:
             ok("--slot-limit 480（新上界）: 编过并跑出 3")
@@ -2558,10 +2559,12 @@ def main():
             bad(f"IR 上限内大函数: 编不过 rc={r.returncode} "
                 f"{(r.stdout or '')[-160:]}{(r.stderr or '')[-160:]}")
         else:
-            rr = sp_run.run(_exe_runner(ir_ok_exe), capture_output=True, text=True,
-                            timeout=60)
+            rr = run_timed(_exe_runner(ir_ok_exe), capture_output=True,
+                           text=True, timeout=60)
             want = 4000 * 4001 // 2
-            if (rr.stdout or "").strip() != str(want):
+            if rr.timed_out:
+                bad(timed_out_msg("IR 上限内大函数产物", rr))
+            elif (rr.stdout or "").strip() != str(want):
                 bad(f"IR 上限内大函数: stdout={(rr.stdout or '')!r}（期望 {want}）")
             else:
                 ok(f"IR 上限内大函数（4 000 条语句）: 编过并跑出 {want}")
@@ -3827,6 +3830,47 @@ def main():
     #   ③ stderr 是**那一条**诊断（不是一个空的 stderr，也不是 SIGFPE 崩溃）。
     #
     # 三端只在"怎么跑"上不同：ELF 直接 execve、PE 走 wine、A64 走 qemu。
+    # ---- v5.67 / MEMVEC4 §4.3（G2 关键字景）：自动向量化族 × 提前退出 ----
+    #
+    # `_avxw_match` 今天的形状判据要求循环体内**恰好两条赋值**，所以只要体内
+    # 多一个 `if { break }` / `continue` / `return` 就 `no match`（我加临时
+    # 打印验证过）。于是「运行期上界 + 累加器 + 体内提前退出」这族形状**今天
+    # 走不到向量化**，G2 描述的"向量段之后标量尾从 k0 重放"也就不会发生。
+    #
+    # 这条判据是**护栏**：谁把该族形状放宽到含提前退出（例如修 G1 的
+    # loop-exit 守卫、解除 dcnt 闸），让 `_avxw_pre` 的推进 k 与标量尾的起点
+    # 出现错位，`acc` 就会被重复累加（b52 实测 1499999500000 → 2999999000000
+    # 的那一类）。9 个形状的期望 stdout 硬编码在测试里，不依赖对拍。
+    print("== auto_vec_break：向量化族 × 提前退出/累加器初值（9 形状） ==")
+    avb_src = os.path.join(ROOT, "tests", "auto_vec_break.qma.txt")
+    avb_src_tmp = os.path.join(BUILD, "auto_vec_break.qma")
+    with open(avb_src, encoding="utf-8") as _f:
+        _avb_text = _f.read()
+    with open(avb_src_tmp, "w", encoding="utf-8") as _f:
+        _f.write(_avb_text)
+    avb_out = os.path.join(BUILD, "auto_vec_break.elf")
+    r = run_timed(_exe_runner(QLMC) + ["build", avb_src_tmp, "--target", "elf",
+                                       "-o", avb_out],
+                  cwd=ROOT, capture_output=True, text=True, env=_RUN_ENV)
+    if r.timed_out:
+        bad(timed_out_msg("auto_vec_break 构建", r))
+    elif r.returncode != 0 or not os.path.exists(avb_out):
+        bad(f"auto_vec_break 构建失败：rc={r.returncode} "
+            f"{(r.stdout + r.stderr)[-300:]!r}")
+    else:
+        os.chmod(avb_out, 0o755)
+        rr = run_timed([avb_out], capture_output=True, env=_RUN_ENV, timeout=120)
+        if rr.timed_out:
+            bad(timed_out_msg("auto_vec_break 运行", rr))
+        else:
+            got = (rr.stdout or b"").decode("utf-8", "replace")
+            fails = [ln for ln in got.splitlines() if ln.startswith("FAIL")]
+            if rr.returncode == 0 and "AUTOVEC_BREAK_OK" in got and not fails:
+                ok(f"auto_vec_break：9 形状全部正确（rc=0，含 "
+                   f"{got.count('ok')} 条 ok、0 条 FAIL）")
+            else:
+                bad(f"auto_vec_break：rc={rr.returncode}、FAIL 行={fails[:4]!r}、"
+                    f"结尾={'AUTOVEC_BREAK_OK' in got}")
     print("== INT64_MIN/-1 溢出守卫：三端同诊断同 rc（v5.67 / D1） ==")
     DV_WANT = (b"-4611686018427387904\n"      # INT64_MIN / 2
                b"-9223372036854775808\n"      # INT64_MIN / 1

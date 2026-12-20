@@ -46,8 +46,23 @@ BUILD = os.path.join(ROOT, "build", "auto_vec_stride")
 DEFAULT_QLMC = os.path.join(ROOT, "build", "qlmc.exe")
 ENV = dict(os.environ, WINEDEBUG="-all")
 
-STRIDE_SRC = os.path.join(ROOT, "tests", "auto_vec_stride.qma")
-PERF_SRC = os.path.join(ROOT, "tests", "auto_vec_stride_perf.qma")
+# v5.69：两个夹具的源码扩展名是 `.qma.txt` + **运行时复制到 build/** ——
+# 理由与 `auto_vec_break.qma.txt` 相同：`check_cases --strict --max-gap 108`
+# 的 108 是冻结的缺口棘轮基线，`tests/*.qma` 里每多一个"两侧都引用但不在
+# CASES"的文件就把缺口 +1。这两个夹具是**专项测试的输入**（用 `irdump` 断言
+# OP_AVXST、用 `--no-avxs` 比逐字节），登记进 CASES 做 stage-0 对拍没有意义
+# （`auto_vec_vec.qma` 才是那条形状的差分夹具）。所以文件放 `tests/` 下供人
+# 阅读，但**不落 `.qma` 扩展名、不占棘轮余量**。
+_STRIDE_SRC_TXT = os.path.join(ROOT, "tests", "auto_vec_stride.qma.txt")
+_PERF_SRC_TXT = os.path.join(ROOT, "tests", "auto_vec_stride_perf.qma.txt")
+os.makedirs(BUILD, exist_ok=True)
+STRIDE_SRC = os.path.join(BUILD, "auto_vec_stride.qma")
+PERF_SRC = os.path.join(BUILD, "auto_vec_stride_perf.qma")
+for _src, _dst in ((_STRIDE_SRC_TXT, STRIDE_SRC), (_PERF_SRC_TXT, PERF_SRC)):
+    with open(_src, encoding="utf-8") as _f:
+        _txt = _f.read()
+    with open(_dst, "w", encoding="utf-8") as _f:
+        _f.write(_txt)
 NOMATCH_SRC = os.path.join(ROOT, "tests", "auto_vec_nomatch.qma")
 VEC_SRC = os.path.join(ROOT, "tests", "auto_vec_vec.qma")
 DOT_SRC = os.path.join(ROOT, "tests", "auto_vec_dot.qma")

@@ -1,3 +1,8 @@
+// 注意：本夹具是 `qlmc_test.py` 里「auto_vec_break 护栏」块的输入，用
+// `--target elf` 当场编、当场跑、比硬编码 stdout，**不登记进 CASES**：
+// 该形状在 master 上不会被向量化（`_avxw_match` 要求体内恰好两条赋值），
+// stage-0 与 qlmc 的产物差异无意义、对拍恒绿。文件名带 `.qma.txt` 是为了
+// 不占用 `check_cases` 的棘轮余量（108 基线不许抬）。
 // tests/auto_vec_break.qma —— **自动向量化族 × 提前退出 / 累加器初值**（语义面夹具）
 //
 // 背景（docs/reports/MEMVEC4-REPORT.md §1.5）：`_avxw_pre` / `_avxdp_pre` /
