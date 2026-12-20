@@ -1,0 +1,38 @@
+// dh1_break_unroll.qma —— stage-0 循环展开器的**提前出口**缺陷（v5.72，DEFECTS-R7 §3）
+//
+// `tests/qlmc_test.py` 在运行时把它复制成 build/ 下的 `.qma`（`.qma.txt` = 模板，
+// 不进 CASES —— 判据是"**能编出来**且三端 rc/stdout 一致"，普通差分窗钉不住
+// 编译期崩溃）。
+//
+// 症状（修前）：stage-0 编**这种形状**直接抛 Python 异常并退出 1：
+//
+//     KeyError: 'main.cstrd.5.u1'
+//     （tools/stage0/qlm_native.py: allocate() -> label_pos[ins[2]]）
+//
+// 最小形状（本文件就是它，只是借 `cstr_read` 的扫描环产出）：
+//   * 一个**体内含 label** 的 while 循环 —— 任何 `while … { if … { break } }`
+//     都是（lower_while 先把出口标签落在循环头**之前**，lower_if 再在体内挂
+//     `ibody/ielse/iend`）；
+//   * 循环的 hi-lo 能被 4 整除且 >= min_trip(8) —— 展开器愿意展开；
+//   * 循环体足够小（<= 64 条），不会撞"体内含 label 不展开"之外的其他闸。
+//
+// 根因见 `docs/07-gaps.md` §7.75。qlmc 侧**没有** `opt_loop_unroll` 这个 pass，
+// 所以 qlmc 从来不受影响 —— 这是 stage-0 独有的缺陷。
+//
+// 判据：两侧（stage-0 native / qlmc elf）都**编得过**，且 rc 与 stdout 一致。
+// 64 MiB 全是 'A'、没有 NUL，所以 `cstr_read` 落到 64 MiB 上界 → 两侧都 exit(7)；
+// "alloc ok" 是**上界**这条路的唯一可观测证据（证明是运行期 fail-fast，
+// 不是编译期拒绝，也不是扫到隔壁页的 SIGSEGV）。
+module dh1_break_unroll
+
+fn main() {
+    let big = mem_alloc(67108864)
+    let mut i = 0
+    while i < 67108864 {
+        mem_store8(big, i, 65)
+        i = i + 1
+    }
+    print("alloc ok")
+    let s = cstr_read(big)
+    print(len(s))
+}

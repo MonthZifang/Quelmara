@@ -1,0 +1,35 @@
+// cstr_read_bound.qma —— `cstr_read` 的**扫描上界**口径（v5.72，DEFECTS-R7 §2）
+//
+// 这个夹具由 `tests/qlmc_test.py` 在运行时复制成 `build/cstr_read_bound.qma`
+// 再编译（`.qma.txt` 后缀 = 模板，不直接进 `CASES`；`check_cases.py` 会把
+// 裸 `.qma` 当成待注册夹具，而它的判据是"进程被 exit(7) 杀掉、stdout 只有
+// 一行"，**不是**两侧 stdout 差分 —— 所以不能按普通差分用例注册）。
+//
+// 契约（`docs/02-language.md` §7.2 内建总表 + §7.2 的 `cstr_read` 行）：
+// 两侧（stage-0 / qlmc）扫到首个 NUL 为止；**扫满 67108864 字节（64 MiB）
+// 仍没有 NUL 就 exit(7) fail-fast**，不许无限扫下去。
+//
+// 为什么这个夹具不能太小：64 MiB 是**字节数**上界，要真的把 64 MiB 都填成
+// 非零字节才能走到那条边。分配 64 MiB 走 `mem_alloc`（mmap / MEM_RESERVE，
+// 只在写到的页上真花内存），逐字节填 65 ('A')。运行时间在本机 ~0.5 s，
+// 内存 ~64 MiB（qlmc 默认堆 256 MB，余量够）。
+//
+// 期望（由 qlmc_test 钉死，不看默认产物输出）：
+//   stdout == "alloc ok\n"   ← 前一行必须**先**打出来（证明上界不是编译期拒绝，
+//                                而是运行期的 fail-fast）
+//   rc     == 7              ← 与 qlmc `_bi_cstr_read` / `_bi_mem_str` 同一个码
+module cstr_read_bound
+
+fn main() {
+    let big = mem_alloc(67108864)
+    let mut i = 0
+    while i < 67108864 {
+        mem_store8(big, i, 65)
+        i = i + 1
+    }
+    print("alloc ok")
+    // 64 MiB 全是 'A'、没有 NUL —— 两侧都必须在这里退 7，而不是扫到
+    // 隔壁页（越界页通常 SIGSEGV，块尾恰好有 NUL 时更糟：静默返回短串）。
+    let s = cstr_read(big)
+    print(len(s))
+}

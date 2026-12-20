@@ -5318,7 +5318,7 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 | # | 风险 | 后果 | 证据 / 复核 |
 |---|---|---|---|
 | 7.68.1 | **没有 `.pdata` / unwind 信息** | C++ 异常或 SEH 展开**穿过 Quelmara 回调帧**时行为未定义（Windows 要求非叶子函数有 pdata/xdata）。异常不会在回调里被捕获，栈回溯也不可信 | qlmc 的 PE 只写 `.text/.rdata/.bss` 三节，数据目录除 import 外全 0（`docs/04-compiler.md` 的 PE 节表说明）；回调 `worker`/`wait_cb`/`timer_cb` 实测 `frame=32B` 但没有 unwind 描述 |
-| ~~7.68.2~~ ✅ v5.71 | ~~**qlmc 没有 `cstr_read`**~~ **已修** | C 返回的 `char*` 转 `str` 需要真扫 NUL 再建长度头。qlmc 现在实现为「纯既有 IR 的 S 形扫描 + `_bi_mem_str`」，**零新 opcode / 零新运行库例程 / 零新 `static_word` 槽**，三端（PE / ELF / AArch64）同一份路径；上界 64 MB，扫满无 NUL 就 `exit(7)` fail-fast（stage-0 无上界） | 判据：`tests/t210_cstr_read.qma`（进 `CASES` 真差分）+ 三端逐字节；详见 `docs/reports/DEFECTS-R6-REPORT.md` §3 |
+| ~~7.68.2~~ ✅ v5.71 | ~~**qlmc 没有 `cstr_read`**~~ **已修** | C 返回的 `char*` 转 `str` 需要真扫 NUL 再建长度头。qlmc 现在实现为「纯既有 IR 的 S 形扫描 + `_bi_mem_str`」，**零新 opcode / 零新运行库例程 / 零新 `static_word` 槽**，三端（PE / ELF / AArch64）同一份路径；上界 64 MB，扫满无 NUL 就 `exit(7)` fail-fast（**v5.72 起 stage-0 同口径**，见 `DEFECTS-R7-REPORT.md` §2） | 判据：`tests/t210_cstr_read.qma`（进 `CASES` 真差分）+ 三端逐字节；详见 `docs/reports/DEFECTS-R6-REPORT.md` §3 |
 | 7.68.3 | **`bool` 返回不截断** | C 的 `BOOL` 高位脏时可能把 `false` 读成 `true`（概率低但真实）；`bool` 形参出向也不保证 32 位 | qlmc 的 `_store_rax` 存整个 `RAX`；stage-0 在 `qlm_pe.py` 的 `@ffi` 返回路径做了 32 位零扩展 |
 | 7.68.4 | **stage-0 奇数个栈实参时 call 点 `rsp≡8`** | Win64 要求 `call` 那一刻 `rsp≡0`。Wine 容忍（实测 7 参探针能跑），**真 Windows 不保证** —— 被调方里对齐 SSE 存取可能 AV | stage-0 的栈实参区只 `sub rsp,8n`、不补齐 16（`tools/stage0/qlm_native.py:12881`、`13975`）；v4.324 用 7 参探针反汇编确认 `sub rsp,8` 后直接 `call` |
 
@@ -5333,7 +5333,10 @@ Win64（`RCX/RDX/R8/R9` + 32 B shadow + call 点 `rsp≡0`）。下面四条是
 7.68.1 仍成立（`objdump -h build/qlmc.exe` 只有 `.text/.rdata/.bss`，
 Exception Directory 的 size 是 0）；**7.68.2 已于 v5.71 修掉**（当时 qlmc 编
 `cstr_read` 探针 rc=2 `未定义函数 cstr_read`、stage-0 rc=0；现在两侧同值，
-见 `DEFECTS-R6-REPORT.md` §3）；7.68.3 仍成立
+见 `DEFECTS-R6-REPORT.md` §3）。**v5.72 把"两侧同值的范围"补齐**：stage-0 原先
+没有 64 MiB 上界（`DEFECTS-R6-REPORT.md` §10 第 5 条），现在两侧扫满 64 MiB
+无 NUL 都 `exit(7)`；判据 `tests/cstr_read_bound.qma.txt` 对**两个编译器各编
+一遍**、两边都要求 rc=7（`DEFECTS-R7-REPORT.md` §2）；7.68.3 仍成立
 （`irdump` 的 `main` 是 `CALLIAT` 后直接 `PRINT`，没有 `TRUNC`/`MOVZX`）；
 **7.68.4 本轮未复现**：同一台机器上 7 参 `@ffi` 调用点发射的是
 `sub $0x40,%rsp`（32 B shadow + 3×8 栈实参 + 8 B 补齐，16 对齐），
@@ -6245,3 +6248,69 @@ v5.65 相同）—— 属新能力、且要同时改 stage-0 才不分叉，单�
 的运行库未改（其产物仍有同一竞态）。
 
 - 完整报告：`docs/reports/TSTART-TEARDOWN-REPORT.md`。
+
+### 7.89 ✅ 已修（v5.72）：stage-0 循环展开器对**提前出口**生成悬空跳转 —— 编译期 `KeyError` / 静默少跑
+
+**qlmc 侧没有这个 pass** —— `opt_loop_unroll` 只存在于
+`tools/stage0/qlm_opt.py`，qlmc 的优化层（`bootstrap/qlmc/qlmc.qma` 的 `_opt_*`）
+没有循环展开。所以这条是**纯 stage-0 缺陷**：同一个 `.qma` 在 qlmc 上编得过、
+在 stage-0（台架 / `qlm_cli.py` / `qlmc_test` 的 stage-0 差分臂）上直接抛异常。
+
+**症状**（v5.72 之前）：
+
+```
+$ python3 tools/stage0/qlm_cli.py build build/dh1_break_unroll.qma --target native -o /tmp/dh1
+Traceback (most recent call last):
+  File "/root/Quelmara/wt-r7c/tools/stage0/qlm_native.py", line 15499, in transpile_native
+    blob = cg.gen_all()
+  File "/root/Quelmara/wt-r7c/tools/stage0/qlm_native.py", line 15092, in gen_functions
+    self.used_xcallee) = allocate(fn, f64=self.f64v)
+  File "/root/Quelmara/wt-r7c/tools/stage0/qlm_native.py", line 13323, in allocate
+    succs[i] = [label_pos[ins[2]], i + 1]
+                ~~~~~~~~~^^^^^^^^^^^^^^^
+KeyError: 'main.cstrd.5.u1'
+[exit 1]
+```
+
+**最小复现**：`tests/dh1_break_unroll.qma.txt`（qmlc_test 运行时复制成
+`build/dh1_break_unroll.qma`）。触发语句只有一句
+`let s = cstr_read(big)` —— `cstr_read` 的扫描环是**纯 IR 拼的** `while + break`
+（`k=0; ltop: jcc ge k,MAX; load8; jz 出口; k+=1; jmp ltop`），循环体里**没有 label**，
+`lo=0` / `hi=67108864` / `hi-lo` 整除 4 / 体长 2 —— 展开器的全部前置条件都满足。
+
+> **为什么用户源码写的 `while … { if … { break } }` 触发不了**：那种形状降级后
+> 循环体里**一定**有 `label`（`lower_if` 的 `ibody/ielse/iend`），被展开器既有的
+> "体内含 label 不展开"闸挡住。所以本缺陷在 v5.71 之前**一直潜伏**，直到 qlmc
+> 侧（v5.71）用纯 IR 拼出这条扫描环、而 stage-0 又跟着有了同一份 `cstr_read`
+> 实现（本报告 §2）才真正暴露。闸保护的是**形状**，不是某一个内建。
+
+**根因**（`tools/stage0/qlm_opt.py`）：展开按 4 份复制循环体，第 K 份靠
+`('__renameset__', '.uK')` 让 `_apply_rename` 改名 —— 而改名**只覆盖重建区间内**
+的指令。`break` 的目标标签（`lower_while` 的出口）落在循环头**之前**，不在区间里，
+于是副本 1..3 的 `jz cond, <出口>.uK` 指向**不存在**的标签 → `label_pos[...]`
+抛 KeyError；若同名标签恰好存在，则副本 1..3 的提前出口跳到副本 0 的出口，
+**跳过后面副本的整段迭代、静默少跑最多 factor-1 次**。
+
+**一个隐形陷阱**：各份副本的起始下标（`marks`）必须在 **`_apply_rename` 之前**
+取证 —— 改名会把 `__renameset__` 标记全部消费掉，事后按标记写的闸看不见任何东西
+（第一版闸就是这样失效的）。
+
+**修法（方案 C：保守闸）**：`_drop_unrenamed_exits(rebuilt, marks)` —— 副本 K ≥ 1
+里只要有一条分支的目标不在重建段内，就**放弃这次展开**。不展开只有性能损失、
+语义**严格不变**（与"嵌套循环不展开""hi 是调用结果不展开"同一条纪律）。
+另两个方案（改 `_apply_rename` 的后写赢语义 / 给每份副本补自己的出口 label）
+都被否决：前者"编得过、跑错"，后者有"归纳变量差一次 + 第 K 份出口变死代码"
+两处未论证的语义风险。
+
+**判据**：
+- `tests/dh1_break_unroll.qma.txt` + `tests/qlmc_test.py` 新增段的 L1/L2 两层
+  （stage-0 编得过且 rc=7 / qlmc 编 elf 未变，两侧逐字节一致）；
+- 全量 A/B（483 个 `.qma`，stage-0 `--target native`）：编得过 446 → **447**
+  （新增的正是 `tests/t210_cstr_read.qma`）、**0 回归**、产物 md5 相同 430 /
+  不同 16（全部是"基线崩溃中断 → 闸后正常展开"的效应）。
+
+**代价量化**：同一份语料上展开接受次数 基线 **2** → 闸后 **75**、闸后放弃 10 ——
+基线那 2 次里有 1 次正是"编不过"的那条；闸后 75 变多是"崩溃消失后暴露出的正常展开"，
+**没有一次是基线成功且正确的展开被牺牲**。
+
+- 完整报告：`docs/reports/DEFECTS-R7-REPORT.md` §3。

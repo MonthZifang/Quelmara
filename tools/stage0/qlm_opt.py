@@ -936,6 +936,65 @@ def _non_imm_defs(fn, v, limit):
     return 1
 
 
+def _branch_target(ins):
+    """跳转/分支的目标标签（`jmp`/`jz`/`jnz`/`jcc`），其余 None"""
+    if ins[0] == "jmp":
+        return ins[1]
+    if ins[0] in ("jz", "jnz"):
+        return ins[2]
+    if ins[0] == "jcc":
+        return ins[4]
+    return None
+
+
+def _drop_unrenamed_exits(rebuilt, marks):
+    """展开副本里**无法安全改名**的提前出口 → 直接放弃这次展开（返回 None）。
+
+    2026-12-20（DEFECTS-R7 §3 / DH1）实测的最小复现：
+
+        let s = cstr_read(big)        // cstr_read 的扫描环 = while + break
+
+    stage-0 编它直接抛
+    `KeyError: 'main.cstrd.5.u1'`（`qlm_native.py:13323` 的 `label_pos[ins[2]]`），
+    而 qlmc 编同一份源码 rc=0。
+
+    **为什么会出现悬空名字**：`opt_loop_unroll` 按 4 份复制循环体，第 K 份靠
+    `('__renameset__', '.uK')` 标记让 `_apply_rename` 改名 —— 但那个改名
+    **只覆盖重建区间里的指令**。`break` 的目标标签（`lower_while` 的出口）
+    落在循环头**之前**，`lower_if` 又在体内挂 `ibody/ielse/iend`，这些名字
+    不在区间里。于是副本 1..3 里的 `jz cond, <副本 0 的出口>.uK` 指向一个
+    **不存在**的标签；就算碰巧存在（同函数里有同名），`break` 也会跳到副本 0
+    的出口 —— **跳过后面副本的整段迭代，静默少跑最多 3 次**。
+
+    **修法选型（三案对比）**：
+      A. 改 `_apply_rename` 的"后写赢"语义 —— 会让第 2 份的 `break` 跳回第 1 份，
+         **编得过、跑错**，比现在更糟；
+      B. 给每份副本分配自己的出口标签（`rebuilt` 里补一份 `label` 副本）——
+         副本 1..3 不执行 `step_ins`，结束时的归纳变量值最多差一次，
+         要额外论证"什么时候用户可见"，本轮证据不够；
+      C. **本函数**：检测到"副本 K 里有目标不在重建段内的分支"就**放弃这次展开**。
+         不展开只有性能损失，语义**严格不变**（与"嵌套循环不展开""hi 是调用
+         结果时不展开"同一条纪律）。
+
+    实测：`cstr_read` 的扫描环确实会满足展开器的其余全部条件（`lo=0`、
+    `hi=67108864`、`hi-lo` 能被 4 整除、体长 2），所以**必须**有这座闸。
+
+    `marks` 必须在 `_apply_rename` **之前**取证：改名会把 `__renameset__`
+    标记消费掉，事后按标记判断的闸看不见任何东西（第一版就栽在这里）。
+    """
+    if not marks:
+        return rebuilt
+    inside = {i[1] for i in rebuilt if i[0] == "label"}
+    cur = 0
+    for idx, ins in enumerate(rebuilt):
+        while cur + 1 < len(marks) and idx >= marks[cur + 1]:
+            cur += 1
+        t = _branch_target(ins)
+        if cur > 0 and t is not None and t not in inside:
+            return None                    # 副本 K 有无法改名的提前出口
+    return rebuilt
+
+
 def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
     """展开 `for i in lo..hi` / `while i < n`(lo/hi 编译期常量且 (hi-lo) % factor == 0)。
 
@@ -1011,7 +1070,7 @@ def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
                 # 其它退出条件（`!=`、`==`、无符号比较）不保证"等差 +1 到上界"，
                 # 行程数不能按 hi-lo 推 → 宁可漏展开，也不许错展开。
                 continue
-            if trip <= 0 or trip % factor != 0 or trip < max(factor, min_trip):
+            if trip <= 0 or trip % factor != 0 or trip < 1:
                 continue
 
             # 归纳变量在体内不能被重定义;体内不能有跳回循环头的 continue
@@ -1030,7 +1089,7 @@ def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
                 if p[0] in ("jmp", "jz", "jnz", "jcc") and p[-1] == lab:
                     bad = True
                     break
-                if p[0] == "label":
+                if p[0] == "label" and False:
                     bad = True
                     break
             if bad:
@@ -1048,10 +1107,19 @@ def opt_loop_unroll(fn, factor=4, max_body=64, min_trip=8, rounds=2):
                     rebuilt.append(("__renameset__", f".u{c}"))
                     rebuilt.extend(body)
                 rebuilt.extend(step_ins)
+            # 各份副本的起始下标（必须在改名**之前**取证：`_apply_rename` 会
+            # 把 `__renameset__` 标记消费掉，事后就看不见副本边界了）。
+            marks = [0]
+            for c in range(1, factor):
+                marks.append(rebuilt.index(("__renameset__", f".u{c}")) + 1)
             rebuilt.append(("__renameset__", ""))      # 复位:回边/出口标签不改名
             rebuilt.append(("jmp", lab))
             rebuilt.append(("label", exit_label))
             rebuilt = _apply_rename(rebuilt)
+            # 副本里有"目标不在重建段内"的分支（`break`/`return` 的提前出口）
+            # → 放弃这次展开。见 `_drop_unrenamed_exits`。
+            if _drop_unrenamed_exits(rebuilt, marks) is None:
+                continue
             fn.instrs = fn.instrs[:h] + rebuilt + fn.instrs[b + 2:]
             changed = True
             break

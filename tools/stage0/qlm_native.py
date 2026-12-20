@@ -4032,7 +4032,15 @@ class Lower:
             return d
         if name == "cstr_read" and name not in self.fns_ast:
             # cstr_read(p) -> str：C 字符串指针 -> str（v1.87，找首个 NUL）。
-            # 无上界保护：p 必须真的指向 NUL 结尾的缓冲区（Win32 返回值满足）。
+            #
+            # v5.72（DEFECTS-R7 §2）：**加上界，与 qlmc 同口径**。原来这里
+            # "无上界保护"——指针不合法（C 返回未初始化 / 已 free 的缓冲）就
+            # 一直扫进隔壁页，越界页通常会 SIGSEGV，**但块尾剩余字节里若恰好
+            # 有 NUL，就静默返回一段短串**，比崩溃更难查。qlmc（v5.71）早就
+            # 用 CSTR_READ_MAX = 64 MB + EXIT 7 fail-fast 收口，两侧不一致本身
+            # 也是缺陷（同一份源码 在两台编译器上"一个有诊断、一个没有"）。
+            # 现在两侧都扫满 67108864 字节仍无 NUL 就 exit(7)（rc=7 是这条
+            # 检查的指纹，与 qlmc 的 `_bi_cstr_read` / `_bi_mem_str` 同一口径）。
             if len(e[2]) != 1:
                 raise SyntaxError("cstr_read(p) 需要且只需要一个指针实参")
             if self.arch != "x86_64":
@@ -4043,12 +4051,20 @@ class Lower:
             fn.emit("mov", k, ("imm", 0))
             l_scan = fn.label("cstrs")
             l_done = fn.label("cstrd")
+            l_max = fn.label("cstrm")
             fn.emit("label", l_scan)
+            fn.emit("jcc", "ge", k, ("imm", CSTR_READ_MAX), l_max)
             ch = fn.new_v()
             fn.emit("load8", ch, p, k)          # 字节偏移寻址（scale 0）
             fn.emit("jz", ch, l_done)
             fn.emit("bin", "add", k, k, ("imm", 1))
             fn.emit("jmp", l_scan)
+            # 扫满上限 → fail-fast（**不**汇合到 l_done：那里是正常返回路径，
+            # 与 qlmc `_bi_cstr_read` 的"直接 EXIT"形状一致，别引入汇合点）。
+            # 退 7 是这条检查的**指纹**（与 qlmc `_bi_mem_str` / `_bi_cstr_read`
+            # 同一个码；临时值非 0 故不触发死代码消除）。
+            fn.emit("label", l_max)
+            self.emit_exit(fn, ("imm", CSTR_READ_EXIT))
             fn.emit("label", l_done)
             d = fn.new_v()
             fn.emit("call", d, "__str_from_mem", [p, k])
@@ -13494,6 +13510,14 @@ SYSCALLS = {
 
 # 小对象尺寸类数量：32 字节粒度，覆盖 32..1024 字节（__alloc/__free 空闲链）
 FREE_CLASSES = 32
+
+# cstr_read 的扫描上界（v5.72，DEFECTS-R7 §2）：扫满 64 MiB 仍没有 NUL 就
+# exit(7) fail-fast。数值必须与 qlmc 的 `CSTR_READ_MAX`（bootstrap/qlmc/qlmc.qma）
+# **逐字节一致** —— 这也是 `_bi_mem_str` 的长度上限，改这里要同步三处，
+# tests/t211_cstr_read_bound.qma 是把两侧钉在一起的那条夹具。
+CSTR_READ_MAX = 67108864
+# 上界命中时的退出码（= qlmc `_bi_cstr_read` / `_bi_mem_str` 的 7）
+CSTR_READ_EXIT = 7
 
 
 class Codegen:
