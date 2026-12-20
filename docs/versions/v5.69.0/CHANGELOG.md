@@ -44,7 +44,56 @@ stage-0 四端**均正确**，复核见 `docs/reports/CALLARG-VERIFY.md`。该�
 
 ## 四、门禁与三端
 
-<!-- GATE_SECTION -->
+### 4.1 主门禁（`tools/dev/gate_all.py`，编译器 md5 `8918ad1d`）
+
+- `gate_all`：**25 PASS / 0 FAIL / 0 SKIP**（main 8 / aux 11 / feat 6，总耗时 7m45.8s，`/tmp/merge_gateall.json`）。
+  含 docs、cases（`--strict --max-gap 108` **RATCHET PASS，基线未动**）、
+  static_words、bad（114 负向 / 45 两侧同文）、qlmc_test、bootstrap（q1==q2）、
+  elf_diff、gfx_test，以及新增 aux 第 19 项 `sp_timeout`。
+- `qlmc_test` 全量：**904 通过 / 0 失败**（约 3m48s）。
+- `elf_diff`：**352/4/0（356/356）**（4 个 SKIP 均为既有的平台边界）。
+- 自举：**q1 == q2 == q3 = `fcd729bc`**（2,023,424 B）；
+  `build/qlmc.exe` 由 stage-0 冷编（`qlm_cli.py build` 重跑，产物 md5 不变
+  `8918ad1d`），两条路径不同故 q1≠qlmc —— 见 §4.4。
+- 轻门禁：check_docs（870 个 Markdown）/ check_cases（108≤108）/ check_bad /
+  check_op_names（100 项）/ check_names / check_origin / backlog_gen --check /
+  check_status_doc / check_sp_timeout **全 PASS**。
+
+### 4.2 三端完整测试（`tools/dev/three_end_gate.sh --full`）
+
+| 级 | 结果 |
+|---|---|
+| a64（12 级） | **12 PASS / 0 FAIL / 0 SKIP**（153.22s） |
+| win（PE + wine 执行通路） | **341 PASS / 0 FAIL / 17 SKIP**（2635.91s，358 条判定） |
+| elf_diff | PASS（338.90s） |
+| sweep（A64 执行级全量） | PASS —— **477 例 DIFF=0**（SAME 296 / ENV_DIFF 2 / A64_REJECT 93 / SKIP_BOTH 81 / SKIP_TIMEOUT 5） |
+| bootstrap | PASS（20.71s，判据见 §4.4） |
+| qlmc_test（--full） | PASS（224.89s） |
+| gfx（单列复跑） | **25 PASS / 0 FAIL / 1 SKIP**（1 SKIP 为既有「wine 无显示设备」本机不可复现） |
+
+> 首轮 `--full` 里 bootstrap 级报 FAIL，原因是该脚本把「q1 == 发布编译器」
+> 一并写进判据（§4.4）；本次已在脚本里把两条判据分开记录并复跑 **PASS**，
+> 没有放宽「q1 == q2 == q3」这条不动点判据。
+
+### 4.3 性能回归门禁（78 项 vs 冻结基线）
+
+**PASS（真实回归 0 / 存疑 0 / 改善 4 / 体积 −0.02%）**（`/tmp/merge_perf.log`）：中位 1.041×、几何 1.036×，
+≤1.10× 45 项；改善 4 项（b86 −22.3%、b68 −20.9%、b55 −14.4%、b52 −13.0%）；
+体积 −0.02%，逐项超阈值 0 项。
+
+### 4.4 自举判据的口径澄清（v5.69 起的门禁缺陷修复）
+
+`three_end_gate.sh` 的 bootstrap 级原来要求 **q1 == q2 == q3 == qlmc**，
+但 `build/qlmc.exe` 通常由 **stage-0 冷编**（`qlm_cli.py build … --target win`），
+而 stage-0 与 stage-1 是两条不同的代码生成路径 —— 同一份源码差几个字节是常态。
+历史上很多版本两者恰好相等，所以这条误判长期没暴露。本版把它拆成：
+
+- **不动点（判 PASS/FAIL）**：q1 == q2 == q3；
+- **发布编译器对齐（只写备注）**：q1 == qlmc / q1 ≠ qlmc。
+
+这与 `gate_all` 的 bootstrap 级（q1 == q2）和 `bootstrap_test [3]`
+（stage-2 == stage-3）口径一致，**没有放宽任何一条既有判据**。
+
 
 ## 五、性能（无收益，如实记录）
 

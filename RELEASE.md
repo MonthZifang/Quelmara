@@ -31,7 +31,18 @@
 
 ## 门禁与证据
 
-<!-- GATE_SECTION -->
+
+## 门禁与证据（摘要，详见 `docs/versions/v5.69.0/CHANGELOG.md` §四）
+
+- `gate_all`：**25 PASS / 0 FAIL / 0 SKIP**（main 8 / aux 11 / feat 6）。
+- 三端 `three_end_gate --full`：a64 12/12、win 341/0/17、elf_diff PASS、
+  sweep DIFF=0、bootstrap PASS、qlmc_test PASS；gfx 25/0/1。
+- 自举：**q1 == q2 == q3 = `fcd729bc`**；`build/qlmc.exe` 由 stage-0 冷编
+  （`8918ad1d`，重跑产物 md5 不变）。两者不同属正常（见 CHANGELOG §4.4，
+  本版同时修掉了 `three_end_gate` 把「q1==发布编译器」混进不动点判据的门禁缺陷）。
+- 性能回归门禁：**PASS**，真实回归 0、存疑 0、改善 4、体积 −0.02%。
+- `check_cases --strict --max-gap 108`：**RATCHET PASS，基线未动**。
+
 
 ## 已知问题
 

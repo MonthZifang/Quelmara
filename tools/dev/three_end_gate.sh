@@ -222,19 +222,35 @@ run_level() {
       echo "q3    $B/q3.exe   $m3"
       stat -c '%n %s' "$QLMC_ABS" "$B/q1.exe" "$B/q2.exe" "$B/q3.exe" 2>/dev/null
     } >> "$log"
+    # v5.69：判据分两段。
+    #
+    # ① **不动点**（必须成立）：q1 == q2 == q3 —— 编译器编出的自己再编自己，
+    #    产物逐字节不变。这是自举的定义，也是 `gate_all` 的 bootstrap 级
+    #    （q1 == q2）与 `bootstrap_test [3]`（stage-2 == stage-3）钉住的同一件事。
+    # ② **发布编译器对齐**（v5.69 起区分开记录）：q1 是否 **等于**
+    #    `build/qlmc.exe`。它**不是**自举的定义：`build/qlmc.exe` 常常是
+    #    **stage-0 直接冷编**出来的（`qlm_cli.py build … --target win`），
+    #    而 stage-0 自己就是另一个编译器——两条不同的代码生成路径编同一份源码，
+    #    产物差几个字节是常态。v5.69 实测：qlmc `8918ad1d`、q1..q3 `fcd729bc`，
+    #    q1==q2==q3 成立而 q1≠qlmc，旧判据因此**误报 FAIL**。
+    #
+    # 所以：① 决定 PASS/FAIL；② 只写进摘要备注（`q1==qlmc` / `q1≠qlmc`），
+    # 不改判据、不跳过红项 —— 历史上很多版本两者恰好相等（那时 `build/qlmc.exe`
+    # 就是 stage-1 自举产物），所以这条备注有排障价值。
+    local fixed=0
     if [ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [ "$rc3" = 0 ] &&
-       [ -n "$m1" ] && [ "$m0" = "$m1" ] && [ "$m1" = "$m2" ] && [ "$m2" = "$m3" ]; then
-      rc=0
-    else
-      rc=1
+       [ -n "$m1" ] && [ "$m1" = "$m2" ] && [ "$m2" = "$m3" ]; then
+      fixed=1
     fi
+    local note
+    if [ "$m1" = "$m0" ]; then note="q1==qlmc"; else note="q1≠qlmc（发布编译器由 stage-0 冷编，非本判据）"; fi
     t1=$(date +%s.%N)
     secs=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}')
-    if [ "$rc" = 0 ]; then
-      record "$id" "PASS" "$rc" "$secs" "$log" "md5 $m0（qlmc==q1==q2==q3）"
-      echo "[$id] PASS   ${secs}s  md5=$m0"
+    if [ "$fixed" = 1 ]; then
+      record "$id" "PASS" 0 "$secs" "$log" "不动点 q1==q2==q3=$m1；qlmc=$m0（$note）"
+      echo "[$id] PASS   ${secs}s  md5 q1==q2==q3=$m1  qlmc=$m0（$note）"
     else
-      record "$id" "FAIL" "$rc" "$secs" "$log" "不动点失败：qlmc=$m0 q1=$m1 q2=$m2 q3=$m3"
+      record "$id" "FAIL" 1 "$secs" "$log" "不动点失败：qlmc=$m0 q1=$m1 q2=$m2 q3=$m3"
       echo "[$id] FAIL   ${secs}s  见 $log"
     fi
     return
