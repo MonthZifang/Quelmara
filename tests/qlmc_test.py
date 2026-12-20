@@ -1187,6 +1187,10 @@ CASES = [
     # （stage-0 是标量）是"stdout 与标量版逐字节相同"的另一半证据。
     # 负向夹具的产物逐字节不变，由 tests/auto_vec_test.py --baseline 判。
     ("auto_vec_sum", "tests/auto_vec_sum.qma"),
+    # v5.69（memvec4）：自动向量化族 × 提前退出 / 累加器初值的语义面
+    # （`_avxw_pre` 一族的"向量段 + 原 lowering"在 break/continue/return 下
+    #  是否重复累加；与 stage-0 的 stdout 逐字节差分）。
+    ("auto_vec_break", "tests/auto_vec_break.qma"),
     ("auto_vec_mul", "tests/auto_vec_mul.qma"),
     ("auto_vec_xmm", "tests/auto_vec_xmm.qma"),
     ("auto_vec_nomatch", "tests/auto_vec_nomatch.qma"),
