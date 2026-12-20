@@ -156,6 +156,7 @@
 | [`LEDGER-RED-REPORT.md`](reports/LEDGER-RED-REPORT.md) |
 | [`LICM-PRINT-CLOBBER-REPORT.md`](reports/LICM-PRINT-CLOBBER-REPORT.md) |
 | [`LICM-REPORT.md`](reports/LICM-REPORT.md) |
+| [`LICM-R4-REPORT.md`](reports/LICM-R4-REPORT.md) |
 | [`MASTER-HEAD-VERIFY.md`](reports/MASTER-HEAD-VERIFY.md) |
 | [`MEMVEC-REPORT.md`](reports/MEMVEC-REPORT.md) |
 | [`MEMVEC2-REPORT.md`](reports/MEMVEC2-REPORT.md) |

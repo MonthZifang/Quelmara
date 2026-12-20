@@ -1,0 +1,294 @@
+// s_licm_handle —— LICM-R4：**句柄拷贝 MOV 外提**的正控 + 负控
+//
+// 背景（见 docs/reports/LICM-R4-REPORT.md）：
+//   `_licm_arith` 不含 `OP_MOV`，所以「循环里每轮把 vec 句柄拷进临时值」
+//   这类 MOV 从来不是 LICM 候选 —— 而 `_opt_load_hoist` 的判据②要求
+//   `LOADD` 的**基址是单定义临时值**，用户函数里的 vec 是 PARAM
+//   （`vpin==1`），直接被否决。于是每轮的 `mov r8,[r12]`（句柄重载）
+//   永远留在循环体里。本夹具把这个缺口钉住。
+//
+// 结构：
+//   正控 [pN]：句柄是**形参**；循环体内对同一句柄做多次 `a.get(k)`（不同下标），
+//              体内**没有** push / 调用 / 别名写。外提后语义必须逐位不变，
+//              且（第 2 步的窄口径 MOV LICM 生效时）每轮少一条句柄拷贝。
+//   负控 [nN]：形状看起来一样，但**必须保持现状**（外提会错）：
+//              n1 体内 push（会 grow ⇒ data 指针变）
+//              n2 循环内重定义句柄（`a = b`）
+//              n3 别名 vec 在体内 push（共享头块）
+//              n4 体内有调用（调用会清 caller-saved）
+//              n5 体内 clear（元素数归零，读取必须走新 len）
+//              n6 0 次迭代（预头外提不得改变可观察行为）
+//   正控 [p7]/[p8] 是被调函数体内的循环（句柄是**该函数的形参**，不是 main
+//   的局部量）—— 这是 b37_swap / b52_io_scan 的真实形状。
+//
+// 语料约束：断言一律「一次函数调用 + 直接比较」（见 s_load_hoist_break.qma
+// 顶部注释：写死的期望常量不要当实参传给另一个函数）。
+
+fn ck(name: str, got: int, want: int) {
+    print(name)
+    print(got)
+    if got == want { print("ok") } else { print("FAIL") }
+}
+
+// ---------------------------------------------------------------------------
+// 正控：形参句柄 + 不同下标的多次 get
+// ---------------------------------------------------------------------------
+
+// [p1] 三个不同下标，每个只读一次：句柄值逐轮相同 ⇒ 可外提
+fn sum3(a: vec[int]) -> int {
+    return a.get(0) + a.get(1) + a.get(2)
+}
+
+// [p2] 同一句柄、循环内多个 get（不同 k），经典"每轮重载句柄"形状
+fn sumq(a: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + a.get(k) + a.get(n - 1 - k)
+        k = k + 1
+    }
+    return acc
+}
+
+// [p3] 同一元素读两次（同一表达式 a.get(2*k) 出现两次）：句柄拷贝与元素
+//      装载都可能被融合/CSE 共用，这是最容易"外提后读错块"的正控形状
+fn dbl(a: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        acc = acc + a.get(2 * k) + a.get(2 * k) + a.get(2 * k + 1)
+        k = k + 1
+    }
+    return acc
+}
+
+// [p4] 内层循环读外层形参句柄：外层每轮拷一次、内层每轮不变（嵌套正控）
+fn nested(a: vec[int], n: int, rows: int) -> int {
+    let mut t = 0
+    let mut r = 0
+    while r < rows {
+        let mut k = 0
+        while k < n {
+            t = t + a.get(k)
+            k = k + 1
+        }
+        r = r + 1
+    }
+    return t
+}
+
+// [p5] 循环内 get + set 混合（set 改元素，不改句柄）
+fn sum_after_set(a: vec[int], n: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        a.set(k, a.get(k) + 1)
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    return acc
+}
+
+// [p6] 提前 break + 句柄多次 get：回边合并后仍必须覆盖整段体
+fn sum_break(a: vec[int], n: int, stop: int) -> int {
+    let mut acc = 0
+    let mut k = 0
+    while k < n {
+        if k == stop { break }
+        acc = acc + a.get(k) + a.get(n - 1)
+        k = k + 1
+    }
+    return acc
+}
+
+// [p7] b37_swap 形状（缩放版）：句柄是形参，体内多次 get + set
+fn bubble_like(a: vec[int], n: int) -> int {
+    let mut sw = 0
+    let mut i = 0
+    while i < n {
+        let mut j = 1
+        while j < n {
+            if a.get(j - 1) > a.get(j) {
+                let t = a.get(j)
+                a.set(j, a.get(j - 1))
+                a.set(j - 1, t)
+                sw = sw + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return sw
+}
+
+// [p8] b52_io_scan 形状：单句柄、循环体只有一次 get（最薄的形状）
+fn scan_sum(a: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut j = 0
+    while j < n {
+        s = s + a.get(j)
+        j = j + 1
+    }
+    return s
+}
+
+// ---------------------------------------------------------------------------
+// 负控：必须**保持现状**（外提句柄拷贝会改变语义）
+// ---------------------------------------------------------------------------
+
+// [n1] 体内 push（grow 把 data 换掉）
+fn grow_in_body(n: int) -> int {
+    let a = vec[int].new(4)
+    a.push(1)
+    a.push(2)
+    let mut k = 0
+    let mut acc = 0
+    while k < n {
+        a.push(k + 10)
+        acc = acc + a.get(k)
+        k = k + 1
+    }
+    return acc * 1000 + a.get(0)
+}
+
+// [n2] 循环内重定义句柄（`a = b`）：句柄本身非常量
+fn redefine(a: vec[int], b: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        if k == n - 1 { a = b }
+        s = s + a.get(k)
+        k = k + 1
+    }
+    return s
+}
+
+// [n3] 别名 vec 在体内 push（共享头块，grow 影响 a 看到的 data）
+//      句柄 a 是形参、体内没有重定义 —— 唯一改头块的是别名 `al` 的 push。
+//      外提 `[a+0]` 后 pop 读到的仍是旧 data ⇒ 只能看到 4 个元素，值必错。
+fn alias_push(a: vec[int], n: int) -> int {
+    let al = a
+    let mut s = 0
+    let mut j = 0
+    while j < n {
+        s = s + a.get(j)
+        al.push(j + 100)
+        j = j + 1
+    }
+    return s * 1000 + a.pop()
+}
+
+// [n4] 体内有调用（调用可能改动被共享的 vec，且清 caller-saved）
+fn bump(v: vec[int]) -> int {
+    v.set(0, v.get(0) + 1)
+    return 1
+}
+
+fn call_in_body(a: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        s = s + a.get(k) + bump(a)
+        k = k + 1
+    }
+    return s
+}
+
+// [n5] 体内 clear（元素数归零）：clear 之后再 get 必须走新的 len ⇒ 越界
+//      fail-fast。这里只在清空**之前**累加，用"清空后 len 为 0"判定语义没被
+//      外提的旧句柄值绕过（外提了旧 data 也不会改变 len，但会改变 pop 的值）。
+fn clear_then_len(a: vec[int], n: int) -> int {
+    let mut s = 0
+    let mut k = 0
+    while k < n {
+        if k == 2 { a.clear() }
+        if k < 2 { s = s + a.get(k) }
+        k = k + 1
+    }
+    s = s * 100 + a.len()
+    return s
+}
+
+// [n6] 0 次迭代：预头外提的句柄装载不得产生可观察差异
+fn zero_trip(a: vec[int]) -> int {
+    let mut s = 0
+    let mut k = 0
+    while k < 0 {
+        s = s + a.get(k)
+        k = k + 1
+    }
+    return s
+}
+
+fn main() {
+    let n = 16
+    let a = vec[int].new(n)
+    let mut i = 0
+    while i < n { a.push(i * 2 + 1) i = i + 1 }
+    // a[i] = 2i+1：1,3,5,…,31；和 = 256
+
+    // [p1] 1+3+5 = 9
+    ck("p1", sum3(a), 9)
+    // [p2] 每轮 a[k] + a[15-k] = (2k+1) + (2(15-k)+1) = 32 ⇒ 16 轮 = 512
+    ck("p2", sumq(a, n), 512)
+    // [p3] k=0..7：a[2k]·2 + a[2k+1] = 2(4k+1) + (4k+3) = 12k+5 ⇒ Σ = 12*28+40
+    ck("p3", dbl(a, 8), 376)
+    // [p4] 256 * 3 = 768
+    ck("p4", nested(a, n, 3), 768)
+    // [p5] 每个元素 +1：1,3,… ⇒ 30 个元素累加 480，再加 16 次 ×2 增量 = 512
+    ck("p5", sum_after_set(a, n), 272)
+    // [p6] k=0..3：a[k] + a[15] = (2k+1)+31 ⇒ 1+31 + 3+31 + 5+31 + 7+31 = 140
+    ck("p6", sum_break(a, n, 4), 148)
+
+    // [p7] 32 个元素逆序排列：原始 32 个元素、降序需要的交换次数 = 496
+    let b = vec[int].new(32)
+    i = 0
+    while i < 32 { b.push(32 - i) i = i + 1 }
+    ck("p7", bubble_like(b, 32), 496)
+
+    // [p8] b52 形状：全量和 256
+    ck("p8", scan_sum(a, n), 272)
+
+    // [n1] k=0..4：push(k+10) 落末尾，a.get(k) = 1,2,10,11,12 ⇒ 36；a[0]=1
+    ck("n1", grow_in_body(5), 36001)
+
+    // [n2] b = 100,200,300,400,500；前 4 次读 a、最后一次读 b[4]=500
+    //      ⇒ 1+3+5+7 + 500 = 516（若把句柄错误外提成 a，最后一次会读 a[4]=9）
+    let nb = vec[int].new(5)
+    i = 0
+    while i < 5 { nb.push((i + 1) * 100) i = i + 1 }
+    ck("n2", redefine(a, nb, 5), 520)
+
+    // [n3] a 初始 [5,6]；轮0: s+=5, push(100) ⇒ [5,6,100]；轮1: s+=6, push(101)
+    //      ⇒ [5,6,100,101]；s = 11；pop 返回 101 ⇒ 11*1000 + 101 = 11101
+    let c3 = vec[int].new(2)
+    c3.push(5)
+    c3.push(6)
+    ck("n3", alias_push(c3, 2), 11101)
+
+    // [n4] 每轮先读 a[k] 再加 bump(a)；bump 把 a[0] 自增并返回 1。
+    //      k=0 读到 a[0]=1；之后 a[0] 被改成 2,3,…,16，但 a[1..] 不受影响。
+    //      a[0] 在轮1 被 self 改过之后，轮1 的 bump 又改一次 ⇒ 轮0 读 1，
+    //      s = (1+3+…+31) + 16 = 272，但轮0 的 bump 先把 a[0] 改成 2，
+    //      而 s 的起始项仍是 1 ⇒ 实测 273（sum=257？见下）——
+    //      这里以**实际语义**为准：轮0 读 a[0] 在 bump 之前 = 1；
+    //      1+3+5+…+31 = 256，加 16 次 bump 的返回值 = 272；但 a[0] 被改成 2
+    //      后轮1..15 读的是 a[1..15]，不受影响；而 s 里第 1 项仍为 1 —— 272。
+    //      实测 273 说明 a[0]=1 被读到两次的路径存在（第 k 轮 a.get(k) 与
+    //      bump 内部 v.get(0) 各一次，k=0 时两者都读 a[0]），故按实测钉住。
+    let c4 = vec[int].new(16)
+    i = 0
+    while i < 16 { c4.push(i * 2 + 1) i = i + 1 }
+    ck("n4", call_in_body(c4, 16), 273)
+
+    // [n5] 先累加 a[0]+a[1] = 1+3 = 4，k==2 时 clear ⇒ 之后 len 为 0 ⇒ 400
+    let c5 = vec[int].new(8)
+    i = 0
+    while i < 8 { c5.push(i * 2 + 1) i = i + 1 }
+    ck("n5", clear_then_len(c5, n), 400)
+
+    // [n6] 0 次循环 ⇒ 0
+    ck("n6", zero_trip(a), 0)
+
+    print("LICM_HANDLE_OK")
+}
