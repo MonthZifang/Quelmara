@@ -134,6 +134,7 @@
 | [`DEFECTS-R4-REPORT.md`](reports/DEFECTS-R4-REPORT.md) |
 | [`DEFECTS-R5-REPORT.md`](reports/DEFECTS-R5-REPORT.md) |
 | [`DEFECTS-R6-REPORT.md`](reports/DEFECTS-R6-REPORT.md) |
+| [`DIAG-NORMALIZE-R7.md`](reports/DIAG-NORMALIZE-R7.md) — R7-b：85 处诊断出口分类（语法错 74 / stage-0 更宽松 3 / 平台词法 4 / **已对齐 14**）+ `norm()` 剥到稳定的口径修正（`NEGATIVE_BOTH_SIDES` 46 → 55）+ `check_parse_diag_prefix --strict` 三条不变量接进 `gate_all` aux 第 12 项 |
 | [`DOCS-V557-REPORT.md`](reports/DOCS-V557-REPORT.md) |
 | [`ELF-STRTOD-REPORT.md`](reports/ELF-STRTOD-REPORT.md) |
 | [`F64-ELF-TEST-FIX-REPORT.md`](reports/F64-ELF-TEST-FIX-REPORT.md) |

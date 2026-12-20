@@ -61,7 +61,7 @@
 | IR 架构无关对拍 | **PASS=132 FAIL=0 SKIP=115** | `python tests/irdiff.py` | 2026-12-13T07:26:32Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | 发射层确定性对拍 | **PASS=10 FAIL=0** | `python tests/emitdiff.py` | 2026-12-17T04:26:27Z，Linux-7.0.0-44-generic-x86_64，19.8s，462d4581 |
 | **自举与编译器** | | | |
-| qlmc PE 差分（stage-0 vs qlmc） | **PASS=282 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-13T07:19:13Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
+| qlmc PE 差分（stage-0 vs qlmc） | **PASS=943 FAIL=0** | `python tests/qlmc_test.py` | 2026-12-20T22:44:11Z，Linux-7.0.0-44-generic-x86_64，633ed911 |
 | 自举等价 + 不动点 | **等价 97/97 组；不动点 PASS** | `python tests/bootstrap_test.py --strict --keep` | 2026-12-13T07:20:36Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | qlmc 覆盖 std/ 模块 | **70/70 个模块** | `python tools/dev/qlmc_coverage.py` | 2026-12-13T07:25:15Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
 | 并行编译确定性（-j4 vs -j1） | **60/60 次 -j4 全部成功且产物 == -j1** | `python tests/parallel_j4_gate.py --runs 60` | 2026-12-13T07:21:46Z，Linux-7.0.0-44-generic-x86_64，3cf7658 |
