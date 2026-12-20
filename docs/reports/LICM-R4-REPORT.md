@@ -230,24 +230,77 @@ IR 层的 CSE 把「两个 `LOADX` + 一条 `CMP`」折成了「一条 `LOADX` +
 已记入 §5 的后续项，本轮不修（不扩范围）。
 ---
 
-## §3 改判据：让「循环外定义、循环内不变」的基址也能外提（第 2 步）
+## §3 第 2 步：放宽 `_load_hoist_one` 的基址谓词 —— **实测命中数 0，已撤回**
 
-（本节在第 2 步提交时补全实测数据。）
+### §3.1 改了什么
 
-放宽点只选**最小、可证明**的那一条：`_loadhoist_base_ok` 的判据②从
-「只认 pinned 变量」放宽到「**循环外唯一定义 + 循环内无重定义**」。`PARAM`
-天然满足（形参在帧入口必达），`PARAMSTK` 同理；两者都不改其它判据
-（循环体内无 STORE/调用/别名写 ⇒ `_loadhoist_mem_safe` 原样保留）。
+只删一条谓词：`_load_hoist_one` 候选判据里的 `fc.vpin.get(w.a) != 0`
+（`qlmc.qma:22973`）。这条要求基址是 pinned 变量，于是
+`_loadhoist_base_ok` 里专门为 `OP_PARAM`/`OP_PARAMSTK` 写的 `return 1`
+（`qlmc.qma:23020`，「形参在帧入口必达」）**从来只是死代码**。
 
-安全性依据：
+安全性论证（改的时候写进了源码注释）：删掉后并不是「不检查了」，而是回到
+`_loadhoist_base_ok` 自己的三条判据 —— ①基址全函数单定义；②定义点在 `h`
+之前、且不在任何循环内、不被任何跳转跳过（PARAM 天然满足「无条件可达」）；
+③`vstart(base)==0` ⇒ 预头读到的形参已由 prologue 写好，**不存在**「0 次迭代
+读到未初始化栈槽」。`_loadhoist_mem_safe`（别名闭包 + `_loadhoist_pure` 白名单）
+原样保留。
 
-* `_loadhoist_mem_safe` 的别名闭包是**全函数**传播（`MOV`/`ADDRF` 闭包），
-  所以 `let al = a; al.push(x)` 这种体内别名 push 仍会被拒；
-* `PARAM` 的 `vstart==0`，外提值在预头读取时形参已就位，0 次迭代不改变
-  可观察行为（`tests/s_licm_handle.qma` 的 n6 钉住）；
-* 不新增 static_word 槽（`STATIC_SLOTS` 已满 128），开关沿用已有位。
+### §3.2 为什么撤回：命中数 0
 
-主判据仍是 **irdump/objdump 的每轮条数**，ms 只作参考。
+用改后源码自举出 s1（`build/s1.exe` md5 `0f186709`，编译 5992 ms），然后在
+`_load_hoist_one` 的每个 `continue` 上打 trace，跑**全语料 420 个文件**
+（`bench/speed/quelmara/*.qma` 78 项 + `tests/*.qma` 342 项）：
+
+| 环节 | 数量 |
+|---|---|
+| 语料文件总数 | 420 |
+| 走到「候选前门」（`e.pin==0` 且 `ndef==1` 的 `LOADD`）的候选 | **4** |
+| 通过 `_loadhoist_mem_safe` 的 | 1 |
+| 通过 `_loadhoist_base_ok` 的 | 2 |
+| **同时通过两条、真正被外提的** | **0** |
+
+4 个候选的去向：
+
+| 文件 | `h` / `e` | `baseok` | `memsafe` | 结论 |
+|---|---|---|---|---|
+| `tests/s_ref.qma` | 4 / 12 | 1 | **0** | 体内有写落在基址别名集上 |
+| `tests/t156_interp_enum.qma` | 74 / 98 | **0** | 1 | 基址定义点不满足「无条件可达」 |
+| `tests/t194_qlmc_syntax.qma` | 1115 / 1148（2 个候选） | **0** | 1 | 同上 |
+
+### §3.3 更关键的一层：越界检查的冷路径把 `callish` 打到 1
+
+`_load_hoist_one` 在候选扫描**之前**有一条 `callish` 一票否决：循环体内出现
+任何 `ARG`/`CALLRT`/`COPY`/`MEMCPYN`/`PRINT`/`SYSCALL`… 就整圈跳过。而
+`_vec_check` 的越界 fail-fast 冷路径（`_bounds_fail_ir`）恰恰在**循环体内**
+发 `LEA + ARG + CALLRT(RT_EPRINT) + EXIT`，所以**任何带越界检查的
+`.get/.set` 循环都过不了这一关**。最小形状（`fn s(a: vec[int], n: int)` 里
+`while k < n { acc = acc + a.get(k) k = k + 1 }`）的 trace 是：
+
+```
+（默认，带越界检查）
+DBG LOOP h=26 e=43
+DBG REJ callish h=26          <- 冷路径的 ARG/CALLRT 在这里被算进循环体
+
+（--no-bounds-check）
+DBG LOOP h=26 e=35
+DBG LOADD k=29 dst=19 base=1 baseok=1 memsafe=1 h=26 e=35   <- 命中
+```
+
+也就是说：**这个改动只在「循环体内没有越界检查」的前提下才可能生效**，
+而默认构建（`Quelmara.toml` 的 `bounds_check = true`）下所有 `vec.get/set`
+都带检查。这决定了它的收益面实际是空的。
+
+### §3.4 结论
+
+已按纪律**撤回源码改动**（`git checkout -- bootstrap/qlmc/qlmc.qma`，
+工作树对 `bootstrap/qlmc/qlmc.qma` 零 diff），只保留第 1 步的诊断交付
+`ca877cd1`。`build/qlmc.exe` 仍是发布基线 `9152b61c`（与主工作树一致）。
+
+**本改动不该进发布版**：命中数 0 = 零收益，而零收益的 pass 改动在
+`docs/07-gaps.md` 有明确先例（v5.58 的 LICM 重写被记为「零收益、零回归
+（基础设施提交）」）—— 但那一次至少是在为后续铺路。这一次连铺路的价值都
+没有：真正的杠杆在 §6 列的三处，不在这条谓词。
 
 ---
 
@@ -276,6 +329,9 @@ LICM_HANDLE_OK
 
 ## §5 待办与排序（基于 §2 的实测重新排序）
 
+> **第 2 步结论：实测命中数 0，源码改动已撤回（见 §3.4）。** 本节是据此
+> 重新排序的后续路线，§6 是给下一轮的明确靶子。
+
 原计划的「第 2 步 = 放宽 `_loadhoist_base_ok` 判据② 放行 `PARAM` 基址」，按
 §2.5/§2.6 的实测**收益被高估**了：
 
@@ -288,6 +344,8 @@ LICM_HANDLE_OK
   `fc.vpin.get(w.a) != 0`，就能让既有的 `OP_PARAM` 分支生效，判据其余部分
   （`_loadhoist_mem_safe` 的别名闭包、`_loadhoist_pure` 白名单）原样保留。
   **这是本轮唯一「几行就能做完、可证明、可逐字节验证」的改动**，作为第 2 步。
+
+**但 §3.2 的全语料实测证明它其实连这一点的收益都没有：命中数 0。**
 
 按收益/风险排序的完整清单：
 
@@ -310,3 +368,109 @@ LICM_HANDLE_OK
 s1==s2==s3、`tests/qlmc_test.py` 0 FAIL、`run_a64_gates.sh` 12/12、
 `ab_bench`（b52/b61/b48/b68/b23/b37/b9，b37 不许 >5% 回归）、
 `check_docs` / `check_cases --strict --max-gap 108` / `check_bad`。
+
+---
+
+## §6 下一轮的明确靶子：b37 的 2.57×
+
+b37_swap 的开销**不是** LICM 能救的。同一份源码、同一个基线编译器，只差一个开关：
+
+| 编译方式 | `mov r8,(%r12)`（数据指针装载） | `mov %r12,%rcx`（len 检查用句柄拷贝） | 墙钟（`wine`，单次） | 倍数 |
+|---|---|---|---|---|
+| 默认（`bounds_check = true`） | 7 | 7 | 8393.7 ms | — |
+| `--no-bounds-check` | 1 | 0 | 3266.8 ms | **2.57×** |
+
+三种复位后的真实原因，按收益排序，**都比任何 LICM 改动更直接**：
+
+### 靶子 A（最大）：`JCMPVLEN` 不在 `_loadhoist_pure` 白名单里
+
+`_loadhoist_pure`（`qlmc.qma:23111`）的白名单只列 `OP_JCMP`/`OP_JCMPI`，
+**没有 `OP_JCMPVLEN`/`OP_JCMPSTR`**，所以循环体里只要有一条越界检查，整个循环
+就被判「不纯」⇒ `_loadhoist_mem_safe` 返回 0 ⇒ 这个循环的所有基址装载
+**一条都提不出去**。而 `JCMPVLEN` 是 `cmp a, [h+8]; jcc`，读的是**头块**，
+和 `LOADD [h+0]` 读同一块 —— 只要同时证明「循环体内不写 `[h+8]`」就能连它一起提。
+
+* **收益**：b37 每元素 1 条 `mov rcx,r12`（→ 提到循环外）+ 装到寄存器的
+  `cmp r,[rcx+8]`（仍每轮但省一次装载）。按 2.57× 的量级，这是最大的一块。
+* **前置**：`_loadhoist_mem_safe` 已经认 `STORED [h+off]`（`_vec_field` 里同款
+  判据），但 push/clear/pop 改 `[h+8]` 的路径要逐个确认；`Bounds_check=false`
+  时这条自然不触发。
+* **风险**：中。这是「把 has_call 一票否决改成逐条白名单」的另一半。
+
+### 靶子 B：越界检查冷路径的 `ARG`/`CALLRT` 落在循环体内
+
+`_bounds_fail_ir` 在**循环体内**发 `LEA + ARG + CALLRT(RT_EPRINT) + EXIT`，
+于是 `_load_hoist_one` 的 `callish` 一票否决、`_licm_has_call` 同款，
+**所有带越界检查的 vec 循环**都被整圈跳过（§3.3 的最小形状 trace 已证）。
+冷路径必然 `EXIT`，不返回 —— 它不该被当成「体内有调用」。
+
+* **收益**：这一条一旦修好，`PARAM` 基址那条死代码（§3.1）才有可能真正开始
+  命中；否则第 2 步永远零命中。
+* **风险**：低-中。判据可以从「体内有 `CALLRT`」收紧成「体内有**会返回的**
+  `CALLRT`」：`RT_EPRINT` 后面紧跟 `EXIT` 的冷路径是一段**不含回边的直线终止块**，
+  可以按「该 `CALLRT` 所在区间内其后唯一的后继是 `EXIT`」来识别。
+* **这是靶子 A 的前置**：两条必须一起做，单独做 A 也可能被 `callish` 挡住。
+
+### 靶子 C：`_load_hoist_one` 的每头 1 条预算
+
+`done_heads` 按循环头去重，`_hoist_per_head()` 默认 1 ⇒ 同一个头最多提 1 条，
+而 b37 有 **7 条**数据指针装载。提到 2–3 条能吃掉一部分，但 v4.116 的教训
+（多提会把循环自己的临时值挤进溢出槽，b28/b18/b22 实测慢 2.4 倍）要求逐基准
+A/B + 复测 `hoist_dcnt` 闸。
+
+* **风险**：中低，但收益远小于 A。
+
+### 靶子 D（正交，独立一轮）：§2.7 的 CSE/发射器口径不一致
+
+`_opt_cse` 认为 `LOADX` 可复用（irdump 里 `LOADX`=0、`JCMP`=0），而机器码
+仍做两次元素装载 + 一条换序 `cmp`。每轮 1 条装载 + 1 条比较的浪费，与 LICM
+完全正交。已登记到 `docs/07-gaps.md` §5。
+
+**排序建议**：B → A → C → D。B 是 A 的前置，两者合起来才对应 b37 的 2.57×。
+
+---
+
+## §7 门禁与验收（第 2 步撤回后的实测口径）
+
+第 2 步的源码改动已撤回，所以本轮**没有编译器行为变化**。为了让下一轮直接
+可用，下面把这一轮跑过的门禁与它们的**真实状态**记清楚，尤其是两条在
+master 上**本来就红**的门禁 —— 避免下一轮误以为是自己的改动弄红的。
+
+| 门禁 | 结果 | 说明 |
+|---|---|---|
+| `python3 tools/dev/check_docs.py` | **PASS** | 871 篇 Markdown，索引完整、无过期断言、数字单一来源 |
+| `python3 tools/dev/check_bad.py` | **PASS** | 114 个负向用例两侧都按预期编不过（其中 45 个两侧正文逐字相同） |
+| `python3 tools/dev/check_cases.py --strict --max-gap 108` | ❌ **红，但 master 上本来就红** | 见下 |
+| `build/qlmc.exe` md5 | `9152b61c` | 与主工作树 `/root/Quelmara/Quelmara/build/qlmc.exe` 一致（撤回后复验） |
+| `tests/s_load_hoist_break.qma` | 10/10 全绿 | 基线编译器 |
+| `tests/s_licm_handle.qma` | 14/14 全绿，末行 `LICM_HANDLE_OK` | 基线编译器 |
+| `--no-licm` vs 默认编译上述夹具 | **逐字节相同**（`cmp` 通过） | §2.2 的铁证 |
+
+### `check_cases --strict --max-gap 108` 的真实状态
+
+这个门禁是**棘轮**（`check_cases.py:633` 的 `exit_code`：`strict and max_gap is not
+None and n <= max_gap → 0`）。在 master `98f66a14` 的**干净树上**实测：
+
+```
+$ python3 tools/dev/check_cases.py --strict --max-gap 108   # 干净 master，未加任何夹具
+  [两侧都引用但未对拍（不在 CASES）] 12 项
+  [仅 stage-0（run_win_tests 自检）] 55 项
+  [仅 stage-0（shell 门禁）] 6 项
+  [仅 stage-0（自检 + shell 两处）] 21 项
+  [仅 qlmc（无 stage-0 基线）] 9 项
+  [仅其它脚本引用] 2 项
+  [零引用（完全不可见）] 5 项
+FAIL：--strict 下，只有 CASES 里的逐字节差分才算覆盖      (rc=1)
+```
+
+合计 **110 > 108**，**干净 master 上就已经是红的**。本轮新增的两个夹具落在
+`[零引用]` 组里，而该组在 master 上也是 5 项（`t13` / `t140_net6` /
+`t200_ucore` 等）—— 本轮**没有改变**这个数字，也没有改变任何分组的计数
+（加夹具前后逐行 diff：`[零引用]` 组都是 5 项）。按纪律「108 不许动」，本轮
+**不调整棘轮、也不谎报绿**。
+
+**给下一轮的建议**：要把它变绿有两条路，都需要单独授权 ——
+① 把 `tests/s_licm_handle.qma` / `tests/s_load_hoist_break.qma` 登记进
+`tests/qlmc_test.py` 的 `CASES`（两侧都正确，符合登记条件），这样它们进
+「真差分」而不进「零引用」；② 单独清理 master 上既有的 110 → 108 积压
+（本轮不动，因为那是别人的面）。
