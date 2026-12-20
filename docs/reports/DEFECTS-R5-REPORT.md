@@ -273,13 +273,12 @@ rc 全 0。⇒ **与 v5.70 的改动无关，本来就不可复现。**
 
 | 门禁 | 结果 |
 |---|---|
-| 自举 | `s1 = 5094433d`（求值序）→ **`s2 == s3 = 606cc81e`**；<br>`h1 = f3454314`（+位数闸）→ **`h2 == h3 = 63f45e38`** —— 两次都不动点 |
+| 自举（每次改动后各跑一次） | `s1 = 5094433d` → **`s2 == s3 = 606cc81e`**（求值序）；<br>`h1 = f3454314` → **`h2 == h3 = 63f45e38`**（+位数闸） —— 两次都不动点 |
+| **最终树可复现**（从 `git archive HEAD` 干净重编） | `r1 = f3454314` → **`r2 == r3 = 63f45e38`**，与工作树里的 `h1/h2/h3` **逐字节相同** —— 门禁数字可被任何人重跑复现 |
 | `qlmc_test.py --qlmc build/s2.exe` | **零失败**（含新增 eval_order 三端 4 条 + 位数闸 9 条；单一来源见 `docs/06-status.md`） |
-| `run_a64_gates.sh --qlmc build/s2.exe` | **12/12 PASS，0 FAIL**（a64_mem 41、a64_arch 22、a64_prologue 5、gfx 25、ucore_parity 10、a64_str2int 48、toml_serial 64、a64_f64 44、a64_exec 300、a64_bss_align 40、a64_net 21、a64_epoll 10） |
-| `check_docs.py` | PASS（874 个 Markdown） |
-| `check_cases.py --strict --max-gap 108` | **RATCHET PASS（108 ≤ 108，基线未动）** |
-| `check_bad.py` | PASS（114 个负向用例，45 个两侧逐字相同，0 单侧分叉） |
-| `check_static_words.py` | PASS（std 66 槽 + qlmc 19 个 SW_*，共 128 可用） |
+| `run_a64_gates.sh --qlmc <HEAD 自举产物>` | **12 PASS / 0 FAIL / 0 SKIP**（a64_mem 41、a64_arch 22、a64_prologue 5、gfx 25[+1 SKIP]、ucore_parity 10、a64_str2int 48、toml_serial 64、a64_f64 44、a64_exec 300[+86 SKIP]、a64_bss_align 40、a64_net 21、a64_epoll 10） |
+| `check_docs.py` / `check_cases.py --strict --max-gap 108` / `check_bad.py` / `check_static_words.py` | 全 PASS（棘轮基线 **108 未动**） |
+
 | `ab_bench --reps 9` 轮 1（`606cc81e`） | 78 项，**几何平均 B/A = 1.0025**；>5% 回退 6 项、>5% 改进 4 项、持平 68 项 |
 | `ab_bench --reps 9` 轮 2（`63f45e38`） | 见 §5.2 |
 
