@@ -3718,7 +3718,34 @@ def main():
     # 所以这里的期望值也必须是 str —— 写成 bytes 会让 stderr 判据**永远**不成立
     # （`'…' == b'…'` 恒 False），三端全红而 stdout 判据明明是对的。
     DV_ERR = "quelmara: integer division by zero (fail-fast)"
-    dv_src = os.path.join(ROOT, "tests", "robust_divmod_overflow.qma")
+    # **源码在运行期生成到 `build/`**（`robust_gen_*` 同一约定），不落
+    # `tests/*.qma`：`check_cases.py` 只扫 `tests/*.qma` 与 `tests/selfhost/*.qma`，
+    # 放进 tests/ 会把它记成"被引用但未差分"的**新缺口**，逼着把冻结的
+    # `--max-gap 108` 棘轮基线抬到 109 —— 那等于把"新增缺口"合法化，方向反了。
+    # 本夹具是 **qlmc-only** 判据（stage-0 无溢出守卫），本来就不该进 CASES
+    # 差分表，所以放在 build/ 下与 `_robust_reject` 的生成式用例同口径。
+    dv_src = os.path.join(BUILD, "robust_gen_divmod_overflow.qma")
+    with open(dv_src, "w", encoding="utf-8") as f:
+        f.write(
+            "fn main() {\n"
+            "    // ---- 正常路径：不能被溢出守卫误伤 ----\n"
+            "    let lo = -9223372036854775807 - 1          // INT64_MIN\n"
+            "    let mut two = 2\n"
+            "    print(lo / two)                             // -4611686018427387904\n"
+            "    let mut one = 1\n"
+            "    print(lo / one)                             // -9223372036854775808\n"
+            "    print(lo % one)                             // 0\n"
+            "    let hi = -9223372036854775807               // INT64_MIN + 1\n"
+            "    let mut neg = 0\n"
+            "    neg = 0 - 1                                 // -1（运行期算出来，不是字面量）\n"
+            "    print(hi / neg)                             // 9223372036854775807\n"
+            "    print(hi % neg)                             // 0\n"
+            "    print(\"divmod-bounds-ok\")\n"
+            "    // ---- 溢出：INT64_MIN / -1 必须 fail-fast ----\n"
+            "    print(\"before-overflow\")\n"
+            "    print(lo / neg)                             // ← 唯一 exit(1) 点\n"
+            "    print(\"UNREACHABLE\")\n"
+            "}\n")
     # 三个目标：PE 走 wine、ELF 走 execve、arm64 走 qemu-aarch64。
     # 缺 qemu 就 SKIP（**不计 PASS**，与 a64_exec_sweep 同口径）。
     dv_pairs = [("pe", "exe", None), ("elf", "elf", None)]
