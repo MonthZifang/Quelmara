@@ -24346,6 +24346,11 @@ fn _opt(fc: FnCtx, cok: vec[int], cval: vec[int], use: vec[int],
     // fail-fast）；这三个数组在 `_opt` 里按函数重填，跨函数复用容量。
     _opt_var_temp(fc, cok, cval, use)
     _opt_idx_disp(fc, cok)
+    // v5.70（r5-c）：`.get` 越界检查的**句柄副本收敛**（MEMVEC5）。最后一个
+    // pass：只删指令、只改 OP_JCMPVLEN 的 `b` 槽，不动 IR 长度。
+    if _no_bounds() == 0 {
+        _opt_jcmpvlen_usedead(fc)
+    }
     // v5.68.0：**停用链原地化**。它在 b37_swap 上把内层循环 `and` 链改成了
     // 更差的形式（实测 2.85ms → 4.92ms，+74%，复测 4 趟同值），而收益只有 b65
     // 的 ~4%。留代码不调用，等有更细的判据再开。
@@ -32360,6 +32365,121 @@ fn _dump_fn_ir(fc: FnCtx, fname: str) {
               + "  a=" + ins.a.to_str()
               + "  b=" + ins.b.to_str()
               + "  imm=" + imms)
+        i = i + 1
+    }
+}
+
+/// 从 `i` 往回走、在**不跨基本块边界**的前提下，区间里有没有对 `v` 的定义。
+///
+/// 返回 `1` = 走回基本块起点都没写过 `v`（可以安全复用"检查前那次装载"）；
+/// 返回 `2` = 写过 / 判不准（保守：不动）。
+///
+/// 边界是任何控制流指令与 `LAB`：一律**停下且不算定义**。判据因此只会比
+/// "真支配"更保守（停下 → 返回 2 → 不动），绝不会把"跨分支定义"误判成
+/// "没定义"。这与 `_vec_field` 的缓存扫描（只看直线代码、15 条上限）是
+/// 同一套思路 —— 那儿的注释解释了为什么跨控制流就不能复用。
+fn _blk_def_between(ir: vec[Ir], i: int, v: int) -> int {
+    let mut k = i - 1
+    let mut steps = 0
+    while k >= 0 && steps < 192 {
+        let w = ir.get(k)
+        let op = w.op
+        if op == OP_LAB || op == OP_JMP || op == OP_JZ || op == OP_JNZ ||
+           op == OP_JCMP || op == OP_JCMPI || op == OP_JCMPVLEN ||
+           op == OP_JCMPSTR {
+            return 1          // 走到基本块起点：这一段里没写过
+        }
+        if _opt_writes(op) == 1 && w.dst == v {
+            return 2          // 这一段里写过 —— 不能复用检查前的装载
+        }
+        steps = steps + 1
+        k = k - 1
+    }
+    return 2              // 超预算：保守当"写过"
+}
+
+/// v5.70（r5-c / MEMVEC5）：`OP_JCMPVLEN` 的**句柄副本收敛**。
+///
+/// 形状（默认构建 = 越界检查开，`.get/.set/vec 下标` 的热路径）：
+///
+/// ```text
+///   LOAD   D <- [b + 0]     ; data = h->data（先装一次数据指针）
+///   JCMPVLEN cc, i, b, L    ; cmp i, [b + 8]   ← 检查
+///   ...                     ; 冷路径（CALLRT + EXIT），直落 gobal 块
+///   LAB L
+///   LOADX  d, D ...
+/// ```
+///
+/// `b` 要跨过检查的冷路径存活到检查之后，所以它被放进帧槽；发射器于是
+/// 必须先 `mov rcx,[rbp-X]` 再 `cmp rax,[rcx+8]`。本 pass 的判据：
+/// **若 `b` 在这条检查之前没有任何定义，就把 `b` 改指 `D`**。
+///
+///  · `D` 与 `b` 此时**逐位相等**（`D` 是同一句柄的一次装载，且 `b` 自它
+///    定义以来没被写过）—— 所以 `cmp i,[D+8]` 与 `cmp i,[b+8]` 是同一条
+///    内存语义；
+///  · `D` 在这里一定活着（它自己往下被 `LOADX` 用），不需要额外的活跃分析；
+///  · `D` 非帧槽时发射器能直接发 `cmp rax,[rdx+8]`，省一条 `mov rcx,...`；
+///    `D` 仍在帧槽时发射器走原路径，一个字节都不变。
+///
+/// 为什么放在最后一步（`_opt` 末尾）而不是 lowering 期：`b` 只有在
+/// `_opt_load_hoist` 之后才变成"定义点在后、检查点在前"的单定义区间
+/// （`_alloc` 用 `vstart/vend` 决定它落寄存器还是帧槽）；lowering 期判
+/// 等于在判一个还没成型的形状。
+///
+/// 正确性要点（为什么"没有定义"就够）：
+///  · 只改**读**：检查读 `[b+8]`，改读 `[D+8]`，两者此时值相同；
+///  · 不放宽任何条件：旧形状在多线程里同样允许"句柄在存活期间（这里活到最后
+///    一次用）被另一个线程原地写"，检查读到的是那个时刻的 `[B+8]`；新形状
+///    读 `[D+8]` 与之一致（`D == B` 是**本线程**在一条直线上确立的事实，
+///    别的线程只能改 `[B+*]` 里存的东西，改不了"`D` 就是 `B`"）；
+///  · 不新增状态：`vstart[0] = 0`（LAB 也写 0）所以"0 表示未定义"是现成的；
+///    编译器没有 GC，新开数组会在"qlmc 编自己"时把堆顶爆（见 `_opt` 里
+///    scalar3 那段的教训）。
+fn _opt_jcmpvlen_usedead(fc: FnCtx) {
+    let ir = fc.ir
+    let n = len(ir)
+    let mut i = 0
+    while i < n {
+        let ins = ir.get(i)
+        if ins.op == OP_JCMPVLEN && i >= 1 {
+            // 只认**紧贴**在上一条的装载。历史上试过"往回跳过 NOP/ALIGN 去
+            // 找最近一条活指令"，被垃圾操作数槽坑过（`OP_NOP` 只换了 op 字段
+            // —— 详见下面"紧贴"那段）；而真正要收的形状（b37/b52/b61）
+            // 的装载本来就在检查的前一条，所以直接钉死"i-1"。
+            let k = i - 1
+            let b = ins.b
+            if k >= 0 {
+                if b > 0 && b < len(fc.vloc) &&
+                   _blk_def_between(ir, i, b) == 1 {
+                    let p = ir.get(k)
+                    // `LOAD[D] D <- [a + 0]`：**紧贴**在这条检查之前。
+                    //
+                    // "紧贴"必须用 (a - b) == -k 来判，不能看 `imm`：优化层
+                    // 的 NOP 不清操作数槽（`OP_NOP` 只换了 op 字段，操作数槽
+                    // 还是上一个 pass 留下的垃圾），
+                    // `imm` 里可能是上一个 pass 留下的垃圾。只有 lowering 期
+                    // 直接发出来的搬运指令满足"imm = dst - a"（见 `_ir_emit`
+                    // 的注释），这与 `_opt_rot_meta` 判 `OP_MOV` 的手法是同一个。
+                    if (p.op == OP_LOAD || p.op == OP_LOADD) &&
+                       (p.a - p.b) == (0 - k) && p.dst > 0 && p.dst != b {
+                        // 指针形状（`[b+0]` 里存着 `b` 的地址）是**三端照跑的
+                        // lowering 形状**（`_addr_of` 之后紧跟检查），发射器的
+                        // 寄存器窗口按它标定 —— 这里不碰它。
+                        let mut isptr = 0
+                        if p.a > 0 && p.a < len(fc.vstart) {
+                            if fc.vstart.get(p.a) == k {
+                                isptr = 1
+                            }
+                        }
+                        // `D` 必须是那个数据指针：只认 vec 句柄（TY_INT）。
+                        if isptr == 0 && fc.vty.get(p.dst) == TY_INT {
+                            ir.set(i, Ir { op: OP_JCMPVLEN, dst: ins.dst,
+                                           a: ins.a, b: p.dst, imm: ins.imm })
+                        }
+                    }
+                }
+            }
+        }
         i = i + 1
     }
 }
