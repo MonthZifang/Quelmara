@@ -173,6 +173,9 @@
 | [`PERF-HEAD-AEF4BCB6.md`](reports/PERF-HEAD-AEF4BCB6.md) |
 | [`PERF-HEAD-AUDIT.md`](reports/PERF-HEAD-AUDIT.md) |
 | [`PERF-R2-B9ALIGN.md`](reports/PERF-R2-B9ALIGN.md) |
+| [`PERF-R3-BASELINE.md`](reports/PERF-R3-BASELINE.md) |
+| [`PERF-R3-OPTIMIZE.md`](reports/PERF-R3-OPTIMIZE.md) |
+| [`PERF-MERGE-CHECKLIST.md`](reports/PERF-MERGE-CHECKLIST.md) |
 | [`PERF-R2-V562.md`](reports/PERF-R2-V562.md) |
 | [`PERF-REF-V559.md`](reports/PERF-REF-V559.md) |
 | [`PERF-RESIDUAL-AUDIT.md`](reports/PERF-RESIDUAL-AUDIT.md) |
