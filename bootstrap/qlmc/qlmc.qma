@@ -10129,6 +10129,9 @@ const RT_PINT = 0
 const RT_PSTR = 1
 const RT_MEMCPY = 2
 const RT_ALLOC = 3
+/// v5.71（DEFECTS-R6 §5.2 / D7）：`cstr_read` 的扫描上界（64 MB，与
+/// `_bi_mem_str` 的长度上限同一口径）。stage-0 的版本没有上界。
+const CSTR_READ_MAX = 67108864
 const RT_CAT = 4
 const RT_EQ = 5
 const RT_DIE = 6
@@ -18042,6 +18045,7 @@ fn _own_heap_fn(nm: str) -> int {
     if nm == "mem_str" { return 1 }
     if nm == "substr" { return 1 }
     if nm == "str_from_mem" { return 1 }
+    if nm == "cstr_read" { return 1 }      // v5.71：与 str_from_mem 同性质（新分配）
     if nm == "str_from_bytes" { return 1 }
     if nm == "str_alloc" { return 1 }
     if nm == "chr" { return 1 }
@@ -40678,6 +40682,8 @@ fn _builtin_arity(bn: str) -> int {
     // 2 参
     if bn == "atomic_add" || bn == "mem_free" || bn == "mem_load32" || bn == "mem_load64" || bn == "mem_load8" || bn == "mem_ptr" { return 2 }
     if bn == "mem_store_rel" || bn == "mem_str" || bn == "mem_xchg" || bn == "mem_zero" || bn == "str_from_mem" || bn == "tcp_connect" { return 2 }
+    // v5.71（DEFECTS-R6 §5.2 / D7）：`cstr_read(p)` 一个实参（stage-0 同口径）。
+    if bn == "cstr_read" { return 1 }
     if bn == "tcp_recv" || bn == "tcp_send" || bn == "thread_start" || bn == "udp_bind" || bn == "udp_recvfrom" || bn == "udp_recvfrom6" { return 2 }
     if bn == "write_text" { return 2 }
     // 3 参
@@ -41081,6 +41087,16 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     if bn == "mem_str" {
         return _bi_lower_mem_str(fc, nd)
     }
+    // v5.71（DEFECTS-R6 §5.2 / DEFECTS-ROUND3 §7 D7）：`cstr_read(p) -> str`。
+    //
+    // stage-0 从 v1.87 起就有它（`qlm_native.py` 的 `cstr_read` 分支），
+    // `docs/02-language.md` 的内建函数总表也**公开承诺**了它（§7.2 那一行），
+    // `tests/t120_ffi.qma` 与 `bootstrap/driver/qlm_drv.qma` 都在用 —— 只有
+    // qlmc 没有，于是同一份 `@ffi` 代码在 qlmc 上 rc=2 `未定义函数 cstr_read`。
+    // 详见 `_bi_cstr_read` 的函数头。
+    if bn == "cstr_read" {
+        return _bi_lower_cstr_read(fc, nd)
+    }
     // v3.42：tcp_listen(port) -> fd
     //
     // 与 stage-0 的 __tcp_listen 对齐：绑定 0.0.0.0:port 并监听，
@@ -41344,6 +41360,9 @@ fn _lower_builtin(fc: FnCtx, nd: Node) -> int {
     // 带长度头）。stage-0 里两者是分开的内建，std/ 用 str_from_mem 更多。
     if bn == "str_from_mem" {
         return _bi_lower_str_from_mem(fc, nd)
+    }
+    if bn == "cstr_read" {
+        return _bi_lower_cstr_read(fc, nd)
     }
     // v3.36：mem_load32(p, i) -> int（读第 i 个 4 字节，零扩展）
     // 与 mem_load64 同构，只是宽度 4。std/crc32 / crc64 用它。
@@ -42111,6 +42130,90 @@ fn _bi_lower_str_from_mem(fc: FnCtx, nd: Node) -> int {
     let p = _lower_expr(fc, nd.b)
     let n = _lower_expr(fc, nd.c)
     return _bi_mem_str(fc, p, n)
+}
+
+fn _bi_lower_cstr_read(fc: FnCtx, nd: Node) -> int {
+    let p = _lower_expr(fc, nd.b)
+    return _bi_cstr_read(fc, p)
+}
+
+/// `cstr_read(p) -> str`（v5.71）：C 字符串指针 → 本语言的 `str`。
+///
+/// **为什么需要它**（`docs/07-gaps.md` §7.68.2 / `DEFECTS-ROUND3` §7 D7）：
+/// `str` 是长度前缀 ABI（`[len][bytes][NUL]`），而 C 返回的 `char*` 没有前缀 ——
+/// 直接把指针当 `str` 用，运行库会去读 `[p-8]`。stage-0 从 v1.87 就有这个内建，
+/// `docs/02-language.md` 的内建总表也公开承诺了它，**只有 qlmc 没有**：同一份
+/// `@ffi` 代码在 stage-0 上 rc=0、在 qlmc 上 rc=2 `未定义函数 cstr_read`。
+///
+/// **实现方式（零新 opcode / 零新运行库例程 / 零新 `static_word` 槽）**：
+/// 与本文件其它"需要控制流的内建"同一手法 —— 全部用既有 IR 表达：
+///
+///     k = 0
+///   ltop: JCMP.lt k, CSTR_READ_MAX -> lok     // 到上限就跳出（fail-fast 在下面）
+///         LOAD8 c, p + k
+///         JZ    c, ldone                        // 遇到 NUL：长度就是 k
+///         ADD   k, k, 1
+///         JMP   ltop
+///   ldone: <mem_str(p, k) 的 IR>
+///   lok:   CONST 7 ; EXIT 7                     // 扫满 64 MB 没有 NUL
+///
+/// 尾部直接接 `_bi_mem_str`（= `mem_str(p, n)`）**而不是**重写一遍分配/拷贝：
+/// 那条路已经包含长度上界校验、`RT_ALLOC`、拷贝与补 NUL，口径与 stage-0 的
+/// `__str_from_mem` 一致。
+///
+/// **上界保护**：stage-0 的版本没有任何上界（一直扫到 NUL，指针不合法就崩）。这里
+/// 给 `CSTR_READ_MAX` = 64 MB（与 `_bi_mem_str` 的长度上限同一口径）：扫满仍没
+/// 遇到 NUL 就 `EXIT 7` fail-fast，把"静默扫穿整片内存"换成能定位的报错。
+/// 退 7 沿用 `_bi_mem_str` 的指纹（降级期拿不到字符串常量，见那里的注释）。
+///
+/// **平台**：IR 里只有 `OP_LOAD8` / `OP_JCMP` / `OP_JMP` / `OP_ADD` / `OP_CONST` /
+/// `OP_EXIT`，**没有任何 `CALLIAT` / 平台分叉** —— 可用范围与 `mem_str` 一致
+/// （PE / ELF / A64 都能编；A64 的执行级由 `a64_exec_sweep` 覆盖）。
+fn _bi_cstr_read(fc: FnCtx, p: int) -> int {
+    let ltop = _newlab(fc.labs)
+    let ldone = _newlab(fc.labs)
+    let lmax = _newlab(fc.labs)
+    // 注意：**只有两个标签**。首版还发了一个 `lok` 汇合点，在它之后又发
+    // `OP_CONST 7` + `OP_EXIT` —— `OP_CONST` 的 `imm` 是**立即数**，`a` 才是
+    // vreg，我写成了 `OP_CONST(seven, 0, 0, 7)` 但 `seven` 本身没被任何指令
+    // 定义，活跃区间分析报 `OP 3 的 a=… 超出 vreg 表`。这里干脆不要汇合点：
+    // 扫满上限那条边**直接 EXIT**，`ldone` 之后就是正常返回路径。
+    let mut k = _vnew(fc)
+    fc.vty.set(k, TY_INT)
+    let zero = _vnew(fc)
+    fc.vty.set(zero, TY_INT)
+    _ir_emit(fc, OP_CONST, zero, 0, 0, 0)
+    _ir_emit(fc, OP_MOV, k, zero, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ltop)
+    // 扫满上限（k >= CSTR_READ_MAX）→ 悬空指针 fail-fast（退 7，与
+    // `_bi_mem_str` 的长度闸同一指纹）。比较用**立即数形式**（`OP_JCMPI`），
+    // 不额外占一个 vreg 寄存器。
+    //
+    // **必须走 `_avx_jcmpi` 而不是 `_ir_emit`**：`_ir_emit` 的 `b` 槽约定是
+    // vreg（会做越界诊断并写 `vend`），而 `OP_JCMPI` 的 `b` 是**立即数**。
+    _avx_jcmpi(fc, 0x8D, k, CSTR_READ_MAX, lmax)          // jge：到上限
+    let off = _vnew(fc)
+    fc.vty.set(off, TY_INT)
+    _ir_emit(fc, OP_ADD, off, p, k, 0)
+    let c = _vnew(fc)
+    fc.vty.set(c, TY_INT)
+    _ir_emit(fc, OP_LOAD8, c, off, 0, 0)
+    _ir_emit(fc, OP_JZ, 0, c, 0, ldone)
+    let one = _vnew(fc)
+    fc.vty.set(one, TY_INT)
+    _ir_emit(fc, OP_CONST, one, 0, 0, 1)
+    let k2 = _vnew(fc)
+    fc.vty.set(k2, TY_INT)
+    _ir_emit(fc, OP_ADD, k2, k, one, 0)
+    _ir_emit(fc, OP_MOV, k, k2, 0, 0)
+    _ir_emit(fc, OP_JMP, 0, 0, 0, ltop)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, lmax)
+    let seven = _vnew(fc)
+    fc.vty.set(seven, TY_INT)
+    _ir_emit(fc, OP_CONST, seven, 0, 0, 7)
+    _ir_emit(fc, OP_EXIT, 0, seven, 0, 0)
+    _ir_emit(fc, OP_LAB, 0, 0, 0, ldone)
+    return _bi_mem_str(fc, p, k)
 }
 
 /// `mem_load32` 分支体（从 `_lower_builtin` 原样搬出）。

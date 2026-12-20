@@ -863,6 +863,13 @@ CASES = [
     # 必然假红；v5.28 给 stdout 判据加了时间戳归一化（`qlm_stdout_norm.py`），
     # 抹掉时间戳后两编译器仍逐字节一致（含 stderr 的 err-line 分流）。
     ("log_streams", "tests/log_streams.qma"),
+    # v5.71（DEFECTS-R6 §5.2 / DEFECTS-ROUND3 §7 D7）：内建 `cstr_read(p) -> str`。
+    # `docs/02-language.md` §7.2 的内建总表公开承诺了它（v1.87），stage-0 一直
+    # 有、qlmc 一直没有（`07-gaps.md` §7.68.2：qlmc rc=2 `未定义函数 cstr_read`）。
+    # 夹具只用**手工构造的缓冲区**（不调任何 Win32），所以 PE / ELF / AArch64
+    # 三端跑同一份期望值；覆盖 ASCII / 空串 / 多字节 UTF-8 / 含空格 /
+    # 非打印前导字节（0x01）/ "结果是独立的新 str"六类。
+    ("cstr_read", "tests/t210_cstr_read.qma"),
     # B015/B042：顶层 `test "..." {}` 块（SPEC §8）。v5.28 前 qlmc 直接报
     # "顶层期望 fn / const / struct"；现在 token 层改写成函数 + 合成 main，
     # 语义与 stage-0 `with_test_runner` 一致（依次调用、打印 `ok <名字>`、
@@ -1621,8 +1628,10 @@ NEGATIVE_BOTH_SIDES = [
     # v5.71（DEFECTS-R6 §2）：裸 `{}` 语句块。修前两侧都拒绝，但正文完全不同
     # （stage-0 `意外的记号 '{'` / qlmc `期望表达式`）且都不指向真正的原因；
     # 现在两侧给同一段正文 + 同一个行号（`{` 那一行）。
+    # **行号 = 那条 `{` 所在行**（夹具改行就要跟着改这里：只锁正文，不锁
+    # 行号会让"报错行漂到别处"这个真实回归漏过去）。
     ("bare_block", "tests/bad/bare_block.qma", 1, 2,
-     "line 9: 本语言没有独立的 {} 语句块："
+     "line 17: 本语言没有独立的 {} 语句块："
      "{ 只跟在 fn/if/else/while/for/match/arena 之后"),
     ("let_rebind", "tests/bad/let_rebind.qma", 1, 2,
      "line 7: 不可变绑定 x 不能重新赋值（若需重绑定请写成 `let mut x`）"),
