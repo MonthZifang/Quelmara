@@ -4864,6 +4864,55 @@ def main():
     except (RuntimeError, OSError) as ex:
         bad(f"cstr_read 上界夹具失败：{ex}")
 
+    # ---- v5.72（DEFECTS-R7 §3 / DH1）：stage-0 展开器的**提前出口**闸 ----
+    #
+    # 修前：stage-0 编 `let s = cstr_read(big)`（`cstr_read` 的扫描环 =
+    # `while` + `break`）直接抛 `KeyError: 'main.cstrd.5.u1'` —— 因为 4× 循环
+    # 展开只给**重建区间内**的标签改名，而 `break` 的出口落在循环头之前。
+    # 修法（方案 C）：展开候选里只要有"副本 K 的某条分支目标不在重建段内"
+    # 就**放弃这次展开**（不展开只有性能损失、语义严格不变）。
+    #
+    # 判据两层：
+    #   L1 **stage-0 编得过**（修前是 rc=1 + Python 异常），且产物 rc=7、
+    #      stdout 恰为 "alloc ok\n"（与 qlmc 侧一致）；
+    #   L2 **qlmc 侧未变**：同一份源码 qlmc 编 elf，rc/stdout 与 stage-0 逐字节相同。
+    print("== v5.72（DH1）：stage-0 展开器提前出口闸（编译期崩溃 → 三端一致） ==")
+    try:
+        dh_src = os.path.join(ROOT, "tests", "dh1_break_unroll.qma.txt")
+        dh_tmp = os.path.join(BUILD, "dh1_break_unroll.qma")
+        with open(dh_src, encoding="utf-8") as _f:
+            dh_text = _f.read()
+        with open(dh_tmp, "w", encoding="utf-8") as _f:
+            _f.write(dh_text)
+        dh_want = (7, b"alloc ok\n")
+        for who, build_cmd in (
+                ("stage-0", [PY, CLI, "build", dh_tmp, "--target", "native",
+                             "-o", os.path.join(BUILD, "dh1_s0")]),
+                ("qlmc", _exe_runner(QLMC) + ["build", dh_tmp, "--target", "elf",
+                                              "-o", os.path.join(BUILD, "dh1_q")])):
+            exe = build_cmd[build_cmd.index("-o") + 1]
+            r = run_timed(build_cmd, cwd=ROOT, capture_output=True, text=True,
+                          env=_RUN_ENV)
+            if r.timed_out or r.returncode != 0 or not os.path.exists(exe):
+                # 修前的症状出现在**这一行**：stage-0 rc=1 且 stderr 里有
+                # `KeyError: 'main.cstrd.5.u1'`。这里把它点名写进诊断，
+                # 免得下一个人只看到一句"构建失败"。
+                bad(f"DH1（{who}）构建失败：rc={r.returncode} "
+                    f"{(r.stdout + r.stderr)[-200:]!r} —— 若出现 "
+                    f"KeyError: 'main.cstrd.5.u1' 就是展开器提前出口回归")
+                continue
+            os.chmod(exe, 0o755)
+            rr = run_timed([exe], capture_output=True, env=_RUN_ENV, timeout=300)
+            if rr.timed_out:
+                bad(timed_out_msg(f"DH1（{who}）", rr))
+            elif (rr.returncode, rr.stdout or b"") != dh_want:
+                bad(f"DH1（{who}）：期望 rc=7 stdout={dh_want[1]!r}，实得 "
+                    f"rc={rr.returncode} stdout={(rr.stdout or b'')[:80]!r}")
+            else:
+                ok(f"DH1（{who}）：编得过 + rc=7 + stdout \"alloc ok\"")
+    except (RuntimeError, OSError) as ex:
+        bad(f"DH1 夹具失败：{ex}")
+
     # ---- 多核：线程数不得影响产物字节（v2.16） ----
     print("== 并行确定性（-j1 vs -j4，200 个函数） ==")
     big = os.path.join(ROOT, "tests/selfhost/s3_manyfns.qma")

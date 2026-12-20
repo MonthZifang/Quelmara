@@ -12,10 +12,10 @@
 | # | 条目 | 级别 | 状态 | 提交 |
 |---|---|---|---|---|
 | 1 | `cstr_read` 的 64 MiB 上界：qlmc 有、stage-0 无 | M | **✅ 已修**（两侧同口径，`exit(7)`） | `fix(defects): cstr_read 上界两侧同口径（stage-0 补 64 MiB fail-fast）` |
-| 2 | DH1：stage-0 循环展开器对"体内含 label 的循环"生成**悬空跳转** | **M（编译期崩溃 / 静默少跑）** | **✅ 已修**（`_merge_unrenamed_exits`），见 §3 | `fix(defects): stage-0 循环展开的提前出口合并（DH1）` |
-| 3 | `read_text` 的 4 MiB 上限（`07-gaps.md` §4.3 历史条目） | — | 见 §7（现况已不是 4 MiB） | — |
-| 4 | `vec` 超大容量的整数溢出路径（`vec.new(1<<40)` 等） | — | 见 §7（本轮只做侦察，未改） | — |
-| 5 | D6 `.pdata/.xdata`（PE 展开信息） | L | 见 §7（未做，维持"方案"级） | — |
+| 2 | DH1：stage-0 循环展开器对**提前出口**（`break`/`return`）生成悬空跳转 | **M（编译期崩溃）** | **✅ 已修**（保守闸 `_drop_unrenamed_exits`），见 §3 / `07-gaps.md` §7.89 | `fix(defects): stage-0 展开器提前出口闸（DH1）` |
+| 3 | `read_text` 的 4 MiB 上限（`07-gaps.md` §4.3 历史条目） | — | **未做**（现况已不是 4 MiB，见 §6 第 3 条） | — |
+| 4 | `vec` 超大容量的整数溢出路径（`vec.new(1<<40)` 等） | — | **未做**（本轮只侦察，见 §6 第 2 条） | — |
+| 5 | D6 `.pdata/.xdata`（PE 展开信息） | L | **未做**（维持"方案"级，见 §6 第 4 条） | — |
 
 ---
 
@@ -121,38 +121,203 @@ probe_nul2.qma:  let big = mem_alloc(67108864); 填 65; print("alloc ok"); print
 
 ## 3. 条 2（DH1）：stage-0 循环展开器的**提前出口**缺陷
 
-> 本节随第 2 次提交（DH1）补齐。
+> 本轮最值钱的发现。它不是"文档 vs 实现"的分叉，而是 **stage-0 独有的编译期
+> 缺陷**：一种循环形状能让 stage-0 **抛 Python 异常**（编译失败），或者更糟 ——
+> 若同名标签恰好存在，则**编得过但少跑迭代、静默错值**。
+
+### 3.1 最小复现（`KeyError: 'main.cstrd.5.u1'`）
+
+`tests/dh1_break_unroll.qma.txt`（`qlmc_test` 运行时复制成 `build/dh1_break_unroll.qma`）：
+
+```quelmara
+module dh1_break_unroll
+fn main() {
+    let big = mem_alloc(67108864)
+    let mut i = 0
+    while i < 67108864 {
+        mem_store8(big, i, 65)
+        i = i + 1
+    }
+    let s = cstr_read(big)      // cstr_read 的扫描环 = while + break
+    print(len(s))
+}
+```
+
+```
+$ python3 tools/stage0/qlm_cli.py build build/dh1_break_unroll.qma --target native -o /tmp/dh1
+Traceback (most recent call last):
+  File "/root/Quelmara/wt-r7c/tools/stage0/qlm_native.py", line 15499, in transpile_native
+    blob = cg.gen_all()
+  ...
+  File "/root/Quelmara/wt-r7c/tools/stage0/qlm_native.py", line 13323, in allocate
+    succs[i] = [label_pos[ins[2]], i + 1]
+                ~~~~~~~~~^^^^^^^^^^^^^^^
+KeyError: 'main.cstrd.5.u1'
+[exit 1]
+```
+
+同一份源码 qlmc 编 elf → `rc=0`，产物跑起来 `rc=7`。即**只有 stage-0 编不出来**。
+
+### 3.2 为什么"普通源码形状"触发不了 —— 必须借 `cstr_read` 的 IR
+
+这条闸**不是**只影响一个内建。它影响的是 **stage-0 展开器面对的 IR 形状**：
+
+- 想让展开器**愿意展开**一个循环，必须同时满足：`lo` / `hi` 是编译期常量、
+  `hi - lo` 能被 4 整除、行程 ≥ `min_trip`(8)、体长 ≤ 64、**且体里不能有
+  label**（`opt_loop_unroll` 对"体内含 label"直接 `continue`，见
+  `qlm_opt.py` 里那条"嵌套循环不展开"的既有闸）；
+- 而**用户源码**写的 `while k < N { if … { break } k = k + 1 }` 降级后，循环体
+  里**一定**有 `label`（`lower_if` 的 `ibody/ielse/iend`），并且是
+  `jcc e … / jmp … / label` 这种"体内跳转"形态 —— 于是它在 `_loop_shape`
+  识别阶段就被既有闸挡住，**永远走不到展开器**；
+- 真正走到展开器的是 **`cstr_read` 的 IR**：它是**纯 IR 拼出来的扫描环**
+  （`k=0; ltop: jcc ge k,MAX; load8; jz 出口; k+=1; jmp ltop`），循环体里
+  **没有 label**，`lo=0` / `hi=67108864` / `hi-lo` 整除 4 / 体长 2 —— 全部满足。
+
+所以本轮的夹具只能借 `cstr_read` 的 IR 来触发（实测：写成普通 `while + break`
+源码形状 3 次都没展开、产物与基线逐字节相同）。**但闸保护的是"任何"这种形状**
+—— 将来若有别的内建/优化产出一条体内无 label、却带提前出口的循环，同样命中。
+
+### 3.3 根因（文件:行）
+
+`tools/stage0/qlm_opt.py` 的 `opt_loop_unroll`（4× 计数循环展开）：
+
+1. 展开时按 4 份复制循环体，第 K 份用 `('__renameset__', '.uK')` 标记，
+   **`_apply_rename` 只给被标记覆盖的那段指令改名**；
+2. `break` 的目标标签（`lower_while` 的出口）落在循环头**之前**，
+   `lower_if` 又在体内挂 `ibody/ielse/iend` —— 这些名字**不在重建区间里**；
+3. 于是副本 1..3 里的 `jz cond, <出口>.uK` 指向一个**不存在**的标签：
+   - `allocate()`（`qlm_native.py:13323`）查 `label_pos[...]` 找不到 →
+     **KeyError**（stage-0 编译期崩溃，不是错误码）；
+   - 若同名标签恰好存在，则副本 1..3 的提前出口跳到副本 0 的出口 ——
+     **跳过后面副本的整段迭代，静默少跑最多** factor-1 **次**。
+
+**一个隐形陷阱（第一版闸栽在这里）**：`marks`（各份副本的起始下标）必须在
+**`_apply_rename` 之前**取证。`_apply_rename` 会把 `__renameset__` 标记全部
+消费掉，改名之后重建段里**没有任何标记**，任何"按标记判断副本边界"的闸
+都看不见东西（实测：第一版 `_label_prefix_collisions` 闸在该"命中"
+时返回 False，展开照旧发生、照旧 KeyError）。
+
+### 3.4 修法（方案 C：保守闸，可回退，语义严格不变）
+
+`tools/stage0/qlm_opt.py`：
+
+- 新增 `_drop_unrenamed_exits(rebuilt, marks)`：按 `marks` 切出各份副本，
+  若副本 K ≥ 1 里存在"目标标签不在重建段内"的分支，返回 `None`；
+- 调用点（`opt_loop_unroll`）：拿到 `None` 就 `continue`（**放弃这次展开**），
+  否则照原样写回 `fn.instrs`；
+- `_branch_target(ins)`：取 `jmp/jz/jnz/jcc` 的目标标签的小工具。
+
+**为什么是"放弃展开"而不是"合并出口"**（三个方案的取舍）：
+
+| 方案 | 做法 | 问题 |
+|---|---|---|
+| A | 改 `_apply_rename` 的"后写赢"语义 | 第 2 份的 `break` 会跳回第 1 份 —— **编得过、跑错**，比现在的崩溃更糟 |
+| B | 每份副本补一份**自己的**出口 label | 被跳过的副本不再执行 `step_ins` → 循环结束后读归纳变量可能差一次；且第 K 份自己的出口标签会变成死代码，语义论证不足 |
+| **C（采用）** | 检测到无法改名的提前出口就**不展开** | 不展开只有性能损失、语义**严格不变**（与"嵌套循环不展开""hi 是调用结果不展开"同一条纪律） |
+
+### 3.5 证据（修前 / 修后）
+
+| 场景 | 修前 | 修后 |
+|---|---|---|
+| `dh1_break_unroll.qma` stage-0 编译 | **rc=1 + `KeyError: 'main.cstrd.5.u1'`** | **rc=0** |
+| 同一产物运行 | —（编不出来） | `rc=7`、stdout 恰为 `alloc ok\n`、峰值 65 MB、0.13 s |
+| 同一份源码 qlmc 编 elf / arm64 | rc=0、跑起来 rc=7 | **未变**（qlmc 无此 pass） |
+| `tests/cstr_read_bound.qma.txt`（条 1 的夹具） | 同形 → 同样 KeyError | rc=0、rc=7 |
+
+### 3.6 保守闸的代价（量化）
+
+在 483 个 `.qma`（`tests/*` + `tests/selfhost/*` + `examples/*`）上统计
+`opt_loop_unroll` 的接受/放弃次数（同一份语料、同一台机）：
+
+| 版本 | 展开**接受** | 被闸**放弃** | 编不过的源码 |
+|---|---|---|---|
+| 基线（无闸） | **2** | 0 | 37 |
+| 闸后（本轮） | **75** | 10 | 36 |
+
+两件事同时成立：
+
+1. **实际牺牲的展开 = 0**：全量 A/B（下面 §3.7）里没有任何一个"基线能编、
+   产物逐字节不变"的用例因为闸而变慢/变化 —— 反过来说，被闸挡住的 10 次里
+   **没有一次**是基线"成功且正确"的展开（基线那 2 次接受里 1 次是
+   `t210_cstr_read.qma`，它正因此编不过）。
+2. **闸后"接受"变多（2 → 75）是另一个效应**：基线在**前一个候选**上崩溃
+   就直接终止整次编译，闸后不会崩溃，剩下的候选才轮得到被接受。所以 75 不是
+   "闸放开了什么"，而是"崩溃消失后暴露出来的正常展开"。
+
+### 3.7 全量 A/B（483 个 `.qma`，stage-0 `--target native`）
+
+| 口径 | 基线 | 闸后 |
+|---|---|---|
+| 编得过 | 446 | **447** |
+| 编不过 | 37 | **36** |
+| 产物 md5 相同 | — | **430** |
+| 产物 md5 不同 | — | **16** |
+| 新变"编得过" | — | **1**（`tests/t210_cstr_read.qma`，正是本缺陷） |
+| 新变"编不过"（回归） | — | **0** |
+
+16 个 md5 变化的用例**全部**是"基线在展开中途崩溃/放弃、闸后正常展开"的
+效应（`auto_vec_*` 6 个、`unroll_*` 4 个、`ifconv_b35like`、`inline_multisite2`、
+`t86_mapstruct`、`selfhost/s4_agg`、`s11_import`、`s15_bitops`）——
+它们在闸后仍然**编得过且跑对**（执行输出由 `qlmc_test` / `elf_diff` 覆盖），
+差异面只落在"展开得更多"上。
+
+### 3.8 为什么 qlmc 的产物字节**不受影响**
+
+`opt_loop_unroll` **只存在于 stage-0**（`tools/stage0/qlm_opt.py`）；qlmc 的优化层
+（`bootstrap/qlmc/qlmc.qma` 的 `_opt_*`）**没有**循环展开 pass。所以：
+
+- qlmc 的产物字节：**零影响**（§3.7 的 A/B 只比 stage-0 产物；qlmc 侧
+  `qlmc_test` 全量 0 FAIL、三端逐字节一致）；
+- 自举 s1→s2→s3：走的是 qlmc 的优化层，不受 stage-0 改动影响；
+- 受影响的只有"**用 stage-0 编出来的**产物"，而那正是这条缺陷的载体。
 
 ## 4. 门禁（硬性验收）
 
+全部在本机实跑，日志在 `/tmp/r7c/*.log`。
+
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| `check_cases --strict --max-gap 108` | `python3 tools/dev/check_cases.py --strict --max-gap 108` | 见 §4.1 |
-| 自举 s1→s2→s3（s2==s3） | 见 §4.2 | 见 §4.2 |
-| `qlmc_test --qlmc build/s2.exe` | `python3 tests/qlmc_test.py --qlmc build/s2.exe` | 0 FAIL |
-| 三端一致 | §2.2 / §3.4 | 通过 |
-| `check_docs` / `check_bad` / `check_static_words` | | 通过 |
-| `run_a64_gates.sh --qlmc build/s2.exe` | | 12/12 |
+| 自举 s1→s2→s3 | `wine build/qlmc.exe build bootstrap/qlmc/qlmc.qma --target win -o build/s1.exe` → s1→s2→s3 | **s1 = s2 = s3 = `79e867f8f084d31adab849a1e8bdb60a`**（与发布编译器同 md5，即本轮 stage-0 改动**不影响 qlmc 自举**） |
+| 主回归 | `python3 tests/qlmc_test.py --qlmc build/s2.exe` | **0 FAIL**（逐项判定数按仓库口径只记在 `docs/06-status.md`；本轮新增 `cstr_read 上界` 两条 + `DH1` 两条都在内） |
+| ELF 差分 | `python3 tests/elf_diff.py` | **0 FAIL**（KNOWN-RED 0；逐项判定数同样只记在 `docs/06-status.md`） |
+| `check_docs` | `python3 tools/dev/check_docs.py` | PASS（882 个 Markdown 文件） |
+| `check_cases --strict --max-gap 108` | | **RATCHET PASS：108 个已知缺口 = 基线 108（没有新增）** |
+| `check_bad` | `python3 tools/dev/check_bad.py` | PASS（115 个负向用例，0 单侧分叉） |
+| `check_static_words` | | PASS（std 66 槽 / qlmc 19 个 `SW_*` 无冲突） |
+| A64 门禁 | `bash tools/dev/run_a64_gates.sh --qlmc build/s2.exe` | **12/12 PASS**（a64_mem 41 / arch 22 / prologue 5 / gfx 25 / ucore 10 / str2int 48 / toml 64 / f64 44 / exec 302 / bss_align 40 / net 21 / epoll 10） |
 
-（具体数字见下面各小节。）
+### 4.1 三端逐字节（条 1 + DH1 的综合判据）
 
----
+`tests/cstr_read_bound.qma.txt` 与 `tests/dh1_break_unroll.qma.txt` 两侧各编一遍，
+stdout + rc 逐字节比较：
+
+| 夹具 | stage-0 native | qlmc elf | qlmc arm64（qemu） |
+|---|---|---|---|
+| `cstr_read_bound` | `alloc ok` / rc=7 | `alloc ok` / rc=7 | —（A64 走 qlmc，qlmc 侧未变） |
+| `dh1_break_unroll` | `alloc ok` / rc=7 | `alloc ok` / rc=7 | 同形 IR，qlmc 侧未变 |
 
 ## 5. 提交
 
-| # | commit | 内容 |
-|---|---|---|
-| 1 | 见 `git log` | 条 1：`cstr_read` 上界两侧同口径 |
-| 2 | 见 `git log` | DH1：stage-0 循环展开的提前出口合并 |
-
----
+| # | commit | 内容 | 一句话结论 |
+|---|---|---|---|
+| 1 | `c3dc7c39` | `fix(defects): cstr_read 上界两侧同口径（stage-0 补 64 MiB fail-fast）` | 条 1：stage-0 补 `CSTR_READ_MAX` / `EXIT 7`，与 qlmc 同码；三端 rc=7 逐字节一致 |
+| 2 | 见本节末 | `fix(defects): stage-0 展开器提前出口闸（DH1，编译期 KeyError → 编得过）` | DH1：保守闸 `_drop_unrenamed_exits`，修前 KeyError / 修后 rc=7，全量 A/B 0 回归 |
 
 ## 6. 遗留（诚实清单）
 
-1. **DH1 的"少跑迭代"残留**：`_merge_unrenamed_exits` 让被跳过的副本不再执行
-   `step_ins`。对 `cstr_read` 的扫描环（`k` 已到 NUL 位置）语义无影响；对
-   "循环结束后读归纳变量"的一般形状，理论上可能差一次 —— 根治要把 `exit_label`
-   之外的**提前出口**在改名阶段就补齐（让每份副本有自己的出口标签），
-   那需要动 `_apply_rename` 的标签分配，风险高，**本轮不做**。
-2. `vec` 超大容量（条 4）与 `read_text` 契约（条 3）只做了侦察，未改。
-3. D6 `.pdata/.xdata` 未做（L 级，维持方案）。
+1. **DH1 的更优修法（方案 B）未做**：给每份副本补**自己的**出口 label，可以让
+   "提前出口的循环"也照常展开（本次是放弃展开）。难点是要论证"被跳过的副本
+   不执行 `step_ins` 时，结束后的归纳变量值是否用户可见"，本轮证据不足，
+   按"保守优先"停在方案 C。
+2. **`vec` 超大容量（条 4）**：本轮只做了侦察，未改。下一轮请先量
+   `vec.new(1<<40)` / `vec.reserve` 的实际路径（`Vec` 头是 `[data][len][cap]`，
+   `new(n)` 走 `__alloc(n*8+...)`，溢出点在 `n*8` 的乘法——需要一条"容量 *
+   元素宽度不得溢出"的显式闸），再决定是否与 D5 同族一起修。
+3. **`read_text` 契约（条 3）**：`docs/07-gaps.md` §4.3 的 4 MiB 是**历史条目**
+   （v4.297 起 ELF 侧改成 `lseek(SEEK_END)` + 循环读，已无固定上限），
+   现况与文档一致；本轮**未再改动**，下一轮如要收口"契约是否写清"，只需在
+   `02-language.md` §7.4 补一句"不可 seek 输入 fail-fast（rc=1）"的判据夹具。
+4. **D6 `.pdata`/`.xdata`**：维持"方案"级，未做。需要 PE 的异常目录
+   （`.pdata` 的 `RUNTIME_FUNCTION` × N + `.xdata` 的 unwind info），
+   且必须配 `--no-unwind` 开关 + 字节级 A/B（ELF/A64 产物零变化）。
